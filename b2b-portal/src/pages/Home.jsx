@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../supabaseClient';
-import { Smartphone, X, Download, Share, Home as HomeIcon, BookOpen, ClipboardList, Receipt, Truck, Banknote, CheckCircle2, RotateCcw, Wrench, Flame, CreditCard, ShieldCheck } from 'lucide-react';
+import { Smartphone, X, Download, Share, Home as HomeIcon, BookOpen, ClipboardList, Receipt, Truck, Banknote, CheckCircle2, RotateCcw, Wrench, Flame, CreditCard, ShieldCheck, Layers } from 'lucide-react';
 import InfoComercialModal from '../components/InfoComercialModal';
 import { fetchInfoComercialCliente } from '../utils/infoComercialB2B';
 import { registrarAccesoTelemetria } from '../utils/telemetria';
@@ -419,6 +419,53 @@ export default function Home({ setCurrentTab, profile, tramitesAlerts = { pedido
               <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
                 (Efectivo) • Conteo y sellado
               </span>
+            </div>
+          </div>
+
+          {/* Ficha Pool Mayorista B2B */}
+          <div 
+            onClick={() => handleNavigation('pool_mayorista')}
+            className="home-tile-card"
+            style={{
+              gridColumn: 'span 2',
+              background: 'linear-gradient(135deg, rgba(124, 58, 237, 0.16), rgba(16, 185, 129, 0.10))',
+              border: '1px solid rgba(167, 139, 250, 0.45)',
+              borderRadius: '14px',
+              padding: '0.85rem 1rem',
+              cursor: 'pointer',
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.75rem',
+              transition: 'all 0.2s ease',
+              backdropFilter: 'blur(10px)',
+              boxShadow: '0 4px 20px rgba(124, 58, 237, 0.18)'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+              <div style={{ background: 'rgba(124, 58, 237, 0.25)', border: '1px solid rgba(167, 139, 250, 0.5)', padding: '8px', borderRadius: '10px', color: '#c4b5fd', display: 'flex' }}>
+                <Layers size={20} />
+              </div>
+              <div style={{ textAlign: 'left' }}>
+                <span style={{ fontWeight: '800', fontSize: '0.94rem', color: '#f8fafc', display: 'block' }}>
+                  Pool Mayorista B2B
+                </span>
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
+                  Compras directas a origen consolidadas en La Plata
+                </span>
+              </div>
+            </div>
+            <div style={{
+              background: 'rgba(124, 58, 237, 0.28)',
+              color: '#e9d5ff',
+              fontWeight: 800,
+              fontSize: '0.74rem',
+              padding: '0.35rem 0.65rem',
+              borderRadius: '8px',
+              whiteSpace: 'nowrap'
+            }}>
+              Explorar ➔
             </div>
           </div>
 

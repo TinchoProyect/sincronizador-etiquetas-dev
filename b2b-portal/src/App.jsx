@@ -8,7 +8,7 @@ import ActivarCuenta from './pages/ActivarCuenta';
 import Home from './pages/Home';
 import Articulos from './pages/Articulos';
 import Pedidos from './pages/Pedidos';
-import { Loader2, Menu, Home as HomeIcon, BookOpen, ClipboardList, Receipt, Truck, Banknote, Settings, MessageSquare, LogOut, Smartphone, Wrench } from 'lucide-react';
+import { Loader2, Menu, Home as HomeIcon, BookOpen, ClipboardList, Receipt, Truck, Banknote, Settings, MessageSquare, LogOut, Smartphone, Wrench, Layers } from 'lucide-react';
 import Swal from 'sweetalert2';
 import VincularDispositivoModal from './components/VincularDispositivoModal';
 
@@ -21,6 +21,10 @@ const CheckinPublico = lazy(() => import('./pages/CheckinPublico'));
 const EnsobradoPublico = lazy(() => import('./pages/EnsobradoPublico'));
 const PrePedidoPublico = lazy(() => import('./pages/PrePedidoPublico'));
 const ServiciosColaborador = lazy(() => import('./pages/ServiciosColaborador'));
+const PoolMayoristaB2B = lazy(() => import('./pages/PoolMayoristaB2B'));
+const PoolProspectoPublico = lazy(() => import('./pages/PoolProspectoPublico'));
+const PoolProductorPublico = lazy(() => import('./pages/PoolProductorPublico'));
+const PoolTransportePublico = lazy(() => import('./pages/PoolTransportePublico'));
 
 function esEntornoLocalLaboratorio() {
   if (typeof window === 'undefined') return false;
@@ -837,6 +841,29 @@ export default function App() {
     );
   }
 
+  const fullPoolRouteStr = `${currentPathname} ${currentHash} ${path}`;
+  if (/\/pool\/transporte\//i.test(fullPoolRouteStr)) {
+    return (
+      <Suspense fallback={<div className="spinner-container" style={{ minHeight: '100vh', width: '100vw' }}><Loader2 className="spinner" /></div>}>
+        <PoolTransportePublico path={currentHash || currentPathname || path} />
+      </Suspense>
+    );
+  }
+  if (/\/pool\/productor\//i.test(fullPoolRouteStr)) {
+    return (
+      <Suspense fallback={<div className="spinner-container" style={{ minHeight: '100vh', width: '100vw' }}><Loader2 className="spinner" /></div>}>
+        <PoolProductorPublico path={currentHash || currentPathname || path} />
+      </Suspense>
+    );
+  }
+  if (/\/pool\/(?:campana|orden)\//i.test(fullPoolRouteStr)) {
+    return (
+      <Suspense fallback={<div className="spinner-container" style={{ minHeight: '100vh', width: '100vw' }}><Loader2 className="spinner" /></div>}>
+        <PoolProspectoPublico path={currentHash || currentPathname || path} />
+      </Suspense>
+    );
+  }
+
   if (loadingSession) {
     return (
       <div className="spinner-container" style={{ minHeight: '100vh', width: '100vw' }}>
@@ -898,7 +925,7 @@ export default function App() {
               </button>
             )}
             <span>
-              {currentTab === 'articulos' ? 'Artículos' : (currentTab === 'pedidos' ? 'Mi Pedido' : (currentTab === 'cc' ? 'Cta. Corriente' : (currentTab === 'retiros' ? 'Devoluciones' : '')))}
+              {currentTab === 'articulos' ? 'Artículos' : (currentTab === 'pool_mayorista' ? 'Pool Mayorista' : (currentTab === 'pedidos' ? 'Mi Pedido' : (currentTab === 'cc' ? 'Cta. Corriente' : (currentTab === 'retiros' ? 'Devoluciones' : ''))))}
             </span>
           </span>
 
@@ -950,6 +977,13 @@ export default function App() {
                 >
                   <BookOpen size={14} />
                   <span>Artículos</span>
+                </button>
+                <button 
+                  onClick={() => { setCurrentTab('pool_mayorista'); setMobileMenuOpen(false); }} 
+                  className={`mobile-menu-item ${currentTab === 'pool_mayorista' ? 'active' : ''}`}
+                >
+                  <Layers size={14} />
+                  <span>Pool Mayorista</span>
                 </button>
                 <button 
                   onClick={() => { setCurrentTab('pedidos'); setMobileMenuOpen(false); }} 
@@ -1103,6 +1137,11 @@ export default function App() {
             <ServiciosColaborador 
               profile={effectiveProfile} 
               setCurrentTab={setCurrentTab}
+            />
+          )}
+          {currentTab === 'pool_mayorista' && (
+            <PoolMayoristaB2B 
+              profile={effectiveProfile} 
             />
           )}
         </Suspense>

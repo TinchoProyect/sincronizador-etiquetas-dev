@@ -15,6 +15,7 @@ export default function Sidebar({ profile, currentTab, setCurrentTab, totalAlert
   const menuItems = [
     { id: 'home', label: 'Inicio', icon: Home },
     { id: 'articulos', label: 'Artículos', icon: BookOpen },
+    { id: 'pool_mayorista', label: 'Pool Mayorista', icon: Layers },
     { id: 'pedidos', label: 'Mis Pedidos', icon: ClipboardList },
     { id: 'cc', label: 'Cuenta Corriente', icon: Receipt },
     { id: 'pagos_efectivo', label: 'Aviso de Ensobrado (Efectivo)', icon: Banknote },

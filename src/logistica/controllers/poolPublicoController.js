@@ -1,0 +1,1030 @@
+'use strict';
+
+/**
+ * Controlador Multi-Actor Público / Portal B2B para Pool Mayorista.
+ * Expuesto bajo /api/public/pool (allowlist estricta en lamdaCloudAuthGuard).
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const multer = require('multer');
+
+const { pool, ejecutarTransaccion } = require('../config/database');
+const { consultarPadron } = require('../services/arcaService');
+const { geocodificarDireccionArgentina } = require('../services/geocoderArService');
+const { verificarTokenOExtraerUsuario } = require('../../shared/lamdaCloudAuthGuard');
+const {
+    CATEGORIAS_PUBLICAS_LOTE,
+    guardarArchivoPool,
+    obtenerArchivoPoolPorUid
+} = require('../services/poolMediaStorageService');
+const {
+    validarTokenAcceso,
+    autenticarClienteB2BDesdeRequest,
+    solicitarOtpProspecto,
+    verificarOtpProspecto,
+    esModoLaboratorioPool
+} = require('../services/poolAuthService');
+const PoolSvc = require('../services/poolMayoristaService');
+
+const uploadTempDisk = multer({
+    storage: multer.diskStorage({
+        destination: (_req, _file, cb) => cb(null, os.tmpdir()),
+        filename: (_req, file, cb) => {
+            const ext = path.extname(String(file.originalname || '')).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 10) || '.bin';
+            cb(null, `lamda_pool_pub_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`);
+        }
+    }),
+    limits: { fileSize: 10 * 1024 * 1024, files: 1 }
+});
+
+const middlewareUpload = uploadTempDisk.single('archivo');
+
+async function limpiarTemporal(file) {
+    if (file && file.path) {
+        await fs.promises.unlink(file.path).catch(() => {});
+    }
+}
+
+function handleError(res, err) {
+    const status = Number(err.statusCode) || 500;
+    if (status >= 500) {
+        console.error('[POOL-PUBLICO] ❌', err);
+    }
+    return res.status(status).json({
+        success: false,
+        ok: false,
+        error: err.message || 'Error procesando solicitud',
+        code: err.code || undefined,
+        disponibles: err.disponibles !== undefined ? err.disponibles : undefined
+    });
+}
+
+function getReqIp(req) {
+    return String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+}
+
+// ---------------------------------------------------------------------------
+// 1. TRANSPORTE / EXPRESO (Token TRANSPORTE_COTIZACION)
+// ---------------------------------------------------------------------------
+
+exports.obtenerVistaTransporte = async (req, res) => {
+    try {
+        const tok = await validarTokenAcceso(pool, req.params.token, 'TRANSPORTE_COTIZACION');
+        const cotRes = await pool.query(
+            `SELECT fc.*, c.codigo AS campana_codigo, c.estado AS campana_estado, c.producto_nombre,
+                    c.tipo_envase, c.peso_neto_caja_kg, c.peso_bruto_caja_kg, c.dimensiones_caja_cm,
+                    c.cupo_minimo_cajas, c.cupo_maximo_cajas, c.cajas_reservadas_activas,
+                    p.nombre_marca AS productor_marca, p.localidad AS origen_localidad, p.provincia AS origen_provincia
+             FROM public.pool_flete_cotizaciones fc
+             INNER JOIN public.pool_campanas c ON c.id = fc.campana_id
+             INNER JOIN public.pool_productores p ON p.id = c.productor_id
+             WHERE fc.id = $1 LIMIT 1`,
+            [tok.cotizacion_id]
+        );
+        if (cotRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Cotización no encontrada.' });
+        const cot = cotRes.rows[0];
+
+        let envioTroncal = null;
+        if (cot.estado === 'APROBADA') {
+            const envRes = await pool.query(
+                `SELECT et.*, a.archivo_uid AS remito_archivo_uid
+                 FROM public.pool_envios_troncales et
+                 LEFT JOIN public.pool_archivos a ON a.id = et.remito_archivo_id
+                 WHERE et.campana_id = $1 LIMIT 1`,
+                [cot.campana_id]
+            );
+            envioTroncal = envRes.rows[0] || null;
+        }
+
+        // Principio de menor privilegio: sin precios de producto, comisión ni datos de compradores
+        return res.json({
+            success: true,
+            data: {
+                cotizacion: {
+                    id: Number(cot.id),
+                    estado: cot.estado,
+                    nombre_transporte: cot.nombre_transporte_snapshot,
+                    origen_direccion: cot.origen_direccion,
+                    destino_direccion: cot.destino_direccion,
+                    cajas_estimadas: Number(cot.cajas_estimadas),
+                    kilos_totales_estimados: Number(cot.kilos_totales_estimados),
+                    volumen_m3_estimado: cot.volumen_m3_estimado ? Number(cot.volumen_m3_estimado) : null,
+                    condiciones_estiba: cot.condiciones_estiba,
+                    monto_neto: cot.monto_neto ? Number(cot.monto_neto) : null,
+                    alicuota_iva: Number(cot.alicuota_iva),
+                    monto_total: cot.monto_total ? Number(cot.monto_total) : null,
+                    incluye_seguro: Boolean(cot.incluye_seguro),
+                    plazo_transito_dias: cot.plazo_transito_dias,
+                    validez_hasta: cot.validez_hasta,
+                    observaciones_transporte: cot.observaciones_transporte,
+                    cotizada_at: cot.cotizada_at
+                },
+                despacho_tecnico: {
+                    campana_codigo: cot.campana_codigo,
+                    campana_estado: cot.campana_estado,
+                    producto_descripcion_carga: cot.producto_nombre,
+                    tipo_envase: cot.tipo_envase,
+                    peso_bruto_caja_kg: Number(cot.peso_bruto_caja_kg || cot.peso_neto_caja_kg),
+                    dimensiones_caja_cm: cot.dimensiones_caja_cm,
+                    cajas_actuales_en_pool: Number(cot.cajas_reservadas_activas || cot.cajas_estimadas),
+                    productor_marca: cot.productor_marca,
+                    origen_localidad: cot.origen_localidad,
+                    origen_provincia: cot.origen_provincia
+                },
+                envio_troncal: envioTroncal
+            }
+        });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.enviarCotizacionTransporte = async (req, res) => {
+    try {
+        const tok = await validarTokenAcceso(pool, req.params.token, 'TRANSPORTE_COTIZACION');
+        const b = req.body || {};
+        const montoNeto = Number(b.monto_neto);
+        if (!Number.isFinite(montoNeto) || montoNeto <= 0) {
+            return res.status(400).json({ success: false, error: 'Ingresá un importe neto válido mayor a 0.' });
+        }
+        const iva = b.alicuota_iva !== undefined ? Number(b.alicuota_iva) : 21;
+        const montoTotal = PoolSvc.round2(montoNeto * (1 + iva / 100));
+
+        const updated = await ejecutarTransaccion(async (client) => {
+            const cotRes = await client.query(`SELECT * FROM public.pool_flete_cotizaciones WHERE id = $1 FOR UPDATE`, [tok.cotizacion_id]);
+            if (cotRes.rowCount === 0) throw Object.assign(new Error('Cotización no encontrada.'), { statusCode: 404 });
+            const cot = cotRes.rows[0];
+            if (!['SOLICITADA', 'COTIZADA'].includes(cot.estado)) {
+                throw Object.assign(new Error(`Esta solicitud ya está cerrada (${cot.estado}).`), { statusCode: 409 });
+            }
+
+            const upd = await client.query(
+                `UPDATE public.pool_flete_cotizaciones
+                 SET estado = 'COTIZADA',
+                     monto_neto = $2,
+                     alicuota_iva = $3,
+                     monto_total = $4,
+                     incluye_seguro = $5,
+                     plazo_transito_dias = $6,
+                     validez_hasta = COALESCE($7, NOW() + INTERVAL '7 days'),
+                     observaciones_transporte = $8,
+                     cotizada_at = NOW(),
+                     updated_at = NOW()
+                 WHERE id = $1 RETURNING *`,
+                [
+                    cot.id,
+                    PoolSvc.round2(montoNeto),
+                    iva,
+                    montoTotal,
+                    Boolean(b.incluye_seguro),
+                    b.plazo_transito_dias ? parseInt(b.plazo_transito_dias, 10) : null,
+                    b.validez_hasta ? new Date(b.validez_hasta) : null,
+                    b.observaciones ? String(b.observaciones).trim() : null
+                ]
+            );
+
+            await client.query(
+                `UPDATE public.pool_campanas
+                 SET estado = CASE WHEN estado IN ('BORRADOR','EN_CARGA_PRODUCTOR','EN_COTIZACION_FLETE') THEN 'EN_REVISION_LAMDA' ELSE estado END,
+                     updated_at = NOW()
+                 WHERE id = $1`,
+                [cot.campana_id]
+            );
+
+            await PoolSvc.registrarEventoAuditoria(client, {
+                campanaId: cot.campana_id,
+                actorTipo: 'TRANSPORTE',
+                actorId: cot.transportista_id || tok.id,
+                actorNombre: cot.nombre_transporte_snapshot,
+                tipoEvento: 'COTIZACION_FLETE_RECIBIDA',
+                entidadAfectada: 'COTIZACION',
+                estadoAnterior: cot.estado,
+                estadoNuevo: 'COTIZADA',
+                payload: { cotizacion_id: cot.id, monto_neto: montoNeto, monto_total: montoTotal, plazo_dias: b.plazo_transito_dias || null },
+                ipOrigen: getReqIp(req)
+            });
+
+            return upd.rows[0];
+        });
+
+        return res.json({ success: true, data: updated });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.actualizarDespachoTransporte = [
+    middlewareUpload,
+    async (req, res) => {
+        try {
+            const tok = await validarTokenAcceso(pool, req.params.token, 'TRANSPORTE_COTIZACION');
+            const cotRes = await pool.query(`SELECT * FROM public.pool_flete_cotizaciones WHERE id = $1 LIMIT 1`, [tok.cotizacion_id]);
+            if (cotRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Cotización no encontrada.' });
+            const cot = cotRes.rows[0];
+            if (cot.estado !== 'APROBADA') {
+                return res.status(403).json({ success: false, error: 'Solo la cotización aprobada puede cargar guía y eventos de viaje.' });
+            }
+
+            let remitoArchivoId = null;
+            if (req.file) {
+                const arch = await guardarArchivoPool({
+                    db: pool,
+                    file: req.file,
+                    categoria: 'REMITO_TRANSPORTE',
+                    campanaId: cot.campana_id,
+                    cotizacionId: cot.id,
+                    actorTipo: 'TRANSPORTE',
+                    actorLabel: cot.nombre_transporte_snapshot
+                });
+                remitoArchivoId = arch.id;
+            }
+
+            const b = req.body || {};
+            const data = await PoolSvc.registrarAvanceTransporte(pool, cot.campana_id, {
+                accion: b.accion,
+                numeroGuia: b.numero_guia_remito || '',
+                patente: b.patente_vehiculo || '',
+                choferNombre: b.chofer_troncal_nombre || '',
+                choferTelefono: b.chofer_troncal_telefono || '',
+                fechaEta: b.fecha_eta_deposito || null,
+                remitoArchivoId
+            }, cot.nombre_transporte_snapshot);
+
+            return res.json({ success: true, data });
+        } catch (err) {
+            return handleError(res, err);
+        } finally {
+            await limpiarTemporal(req.file);
+        }
+    }
+];
+
+// ---------------------------------------------------------------------------
+// 2. PRODUCTOR EXTERNO (Token PRODUCTOR_CAMPANA)
+// ---------------------------------------------------------------------------
+
+exports.obtenerVistaProductor = async (req, res) => {
+    try {
+        const tok = await validarTokenAcceso(pool, req.params.token, 'PRODUCTOR_CAMPANA');
+        const det = await PoolSvc.obtenerCampanaDetalle360(pool, tok.campana_id);
+        const c = det.campana;
+
+        // Ocultar estructura privada de flete/comisión LAMDA, mostrando datos técnicos, cupo, reservas y validaciones de pago
+        return res.json({
+            success: true,
+            data: {
+                campana: {
+                    id: Number(c.id),
+                    codigo: c.codigo,
+                    slug: c.slug,
+                    estado: c.estado,
+                    snapshot_congelado: Boolean(c.snapshot_congelado_at),
+                    snapshot_congelado_at: c.snapshot_congelado_at,
+                    titulo_comercial: c.titulo_comercial,
+                    producto_nombre: c.producto_nombre,
+                    calibre_categoria: c.calibre_categoria,
+                    cosecha: c.cosecha,
+                    origen_texto: c.origen_texto,
+                    tipo_envase: c.tipo_envase,
+                    peso_neto_caja_kg: Number(c.peso_neto_caja_kg),
+                    peso_bruto_caja_kg: c.peso_bruto_caja_kg ? Number(c.peso_bruto_caja_kg) : null,
+                    dimensiones_caja_cm: c.dimensiones_caja_cm,
+                    condiciones_estiba: c.condiciones_estiba,
+                    notas_tecnicas: c.notas_tecnicas,
+                    cupo_minimo_cajas: Number(c.cupo_minimo_cajas),
+                    cupo_maximo_cajas: c.cupo_maximo_cajas ? Number(c.cupo_maximo_cajas) : null,
+                    cajas_reservadas_activas: Number(c.cajas_reservadas_activas),
+                    fecha_corte_sugerida: c.fecha_corte_sugerida,
+                    fecha_corte_efectiva: c.fecha_corte_efectiva,
+                    precio_productor_neto_caja: c.precio_productor_neto_caja ? Number(c.precio_productor_neto_caja) : null,
+                    alicuota_iva_producto: Number(c.alicuota_iva_producto),
+                    precio_plano_final_caja: c.precio_plano_final_caja ? Number(c.precio_plano_final_caja) : null
+                },
+                productor: {
+                    razon_social: c.productor_razon_social,
+                    nombre_marca: c.productor_marca,
+                    cuit: c.productor_cuit,
+                    condicion_iva: c.productor_condicion_iva,
+                    provincia: c.productor_provincia,
+                    localidad: c.productor_localidad,
+                    direccion_planta: c.productor_direccion_planta,
+                    banco_nombre: c.productor_banco,
+                    cbu: c.productor_cbu,
+                    alias_bancario: c.productor_alias,
+                    titular_cuenta: c.productor_titular
+                },
+                fotos: det.archivos.filter(a => ['FOTO_LOTE', 'CERTIFICADO_LOTE'].includes(a.categoria)),
+                envio_troncal: det.envio_troncal,
+                ordenes: det.ordenes.map(o => ({
+                    id: Number(o.id),
+                    codigo_orden: o.codigo_orden,
+                    comprador_nombre: o.comprador_nombre_fantasia || o.comprador_razon_social,
+                    comprador_razon_social: o.comprador_razon_social,
+                    comprador_cuit: o.comprador_cuit,
+                    comprador_condicion_iva: o.comprador_condicion_iva,
+                    entrega_localidad: o.entrega_localidad,
+                    cantidad_cajas: Number(o.cantidad_cajas),
+                    kilos_totales: Number(o.kilos_totales),
+                    total_final: Number(o.total_final),
+                    estado: o.estado,
+                    estado_pago: o.estado_pago,
+                    liberado_para_despacho: Boolean(o.liberado_para_despacho),
+                    liberado_tipo: o.liberado_tipo,
+                    liberado_por_actor: o.liberado_por_actor,
+                    comprobante_url: o.comprobante_archivo_uid ? `/api/public/pool/media/${o.comprobante_archivo_uid}?token=${encodeURIComponent(req.params.token)}` : null,
+                    comprobante_referencia: o.comprobante_referencia,
+                    comprobante_subido_at: o.comprobante_subido_at,
+                    factura_productor_nro: o.factura_productor_nro,
+                    motivo_rechazo_pago: o.motivo_rechazo_pago
+                }))
+            }
+        });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.guardarFichaProductor = async (req, res) => {
+    try {
+        const tok = await validarTokenAcceso(pool, req.params.token, 'PRODUCTOR_CAMPANA');
+        const b = req.body || {};
+
+        const updated = await ejecutarTransaccion(async (client) => {
+            const cRes = await client.query(`SELECT * FROM public.pool_campanas WHERE id = $1 FOR UPDATE`, [tok.campana_id]);
+            if (cRes.rowCount === 0) throw Object.assign(new Error('Campaña no encontrada.'), { statusCode: 404 });
+            const c = cRes.rows[0];
+            if (c.snapshot_congelado_at) {
+                throw Object.assign(new Error('La ficha está congelada porque el pool ya fue publicado. Contactá a LAMDA por ajustes.'), { statusCode: 409 });
+            }
+
+            const updCamp = await client.query(
+                `UPDATE public.pool_campanas
+                 SET titulo_comercial = COALESCE(NULLIF($2,''), titulo_comercial),
+                     producto_nombre = COALESCE(NULLIF($3,''), producto_nombre),
+                     calibre_categoria = COALESCE($4, calibre_categoria),
+                     cosecha = COALESCE($5, cosecha),
+                     tipo_envase = COALESCE(NULLIF($6,''), tipo_envase),
+                     peso_neto_caja_kg = COALESCE($7, peso_neto_caja_kg),
+                     condiciones_estiba = COALESCE($8, condiciones_estiba),
+                     cupo_minimo_cajas = COALESCE($9, cupo_minimo_cajas),
+                     fecha_corte_sugerida = COALESCE($10, fecha_corte_sugerida),
+                     precio_productor_neto_caja = COALESCE($11, precio_productor_neto_caja),
+                     alicuota_iva_producto = COALESCE($12, alicuota_iva_producto),
+                     estado = CASE WHEN estado = 'BORRADOR' THEN 'EN_CARGA_PRODUCTOR' ELSE estado END,
+                     updated_at = NOW()
+                 WHERE id = $1 RETURNING *`,
+                [
+                    c.id,
+                    b.titulo_comercial ?? '',
+                    b.producto_nombre ?? '',
+                    b.calibre_categoria !== undefined ? b.calibre_categoria : null,
+                    b.cosecha !== undefined ? b.cosecha : null,
+                    b.tipo_envase ?? '',
+                    b.peso_neto_caja_kg ? Number(b.peso_neto_caja_kg) : null,
+                    b.condiciones_estiba !== undefined ? b.condiciones_estiba : null,
+                    b.cupo_minimo_cajas ? parseInt(b.cupo_minimo_cajas, 10) : null,
+                    b.fecha_corte_sugerida ? new Date(b.fecha_corte_sugerida) : null,
+                    b.precio_productor_neto_caja ? Number(b.precio_productor_neto_caja) : null,
+                    b.alicuota_iva_producto !== undefined ? Number(b.alicuota_iva_producto) : null
+                ]
+            );
+
+            if (b.cbu || b.alias_bancario || b.banco_nombre || b.titular_cuenta) {
+                await client.query(
+                    `UPDATE public.pool_productores
+                     SET banco_nombre = COALESCE(NULLIF($2,''), banco_nombre),
+                         cbu = COALESCE(NULLIF($3,''), cbu),
+                         alias_bancario = COALESCE(NULLIF($4,''), alias_bancario),
+                         titular_cuenta = COALESCE(NULLIF($5,''), titular_cuenta),
+                         updated_at = NOW()
+                     WHERE id = $1`,
+                    [
+                        c.productor_id,
+                        b.banco_nombre ?? '',
+                        b.cbu ? String(b.cbu).replace(/\s+/g, '') : '',
+                        b.alias_bancario ?? '',
+                        b.titular_cuenta ?? ''
+                    ]
+                );
+            }
+
+            await PoolSvc.registrarEventoAuditoria(client, {
+                campanaId: c.id,
+                actorTipo: 'PRODUCTOR',
+                actorId: c.productor_id,
+                actorNombre: tok.destinatario_label || 'Productor',
+                tipoEvento: 'FICHA_PRODUCTOR_ACTUALIZADA',
+                entidadAfectada: 'CAMPANA',
+                payload: { precio_productor_neto_caja: b.precio_productor_neto_caja || null, alicuota_iva_producto: b.alicuota_iva_producto || null },
+                ipOrigen: getReqIp(req)
+            });
+
+            return updCamp.rows[0];
+        });
+
+        return res.json({ success: true, data: updated });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.subirFotoProductor = [
+    middlewareUpload,
+    async (req, res) => {
+        try {
+            const tok = await validarTokenAcceso(pool, req.params.token, 'PRODUCTOR_CAMPANA');
+            const cRes = await pool.query(`SELECT snapshot_congelado_at FROM public.pool_campanas WHERE id = $1`, [tok.campana_id]);
+            if (cRes.rows[0]?.snapshot_congelado_at) {
+                return res.status(409).json({ success: false, error: 'Snapshot congelado: no se pueden cambiar fotos de esta ronda.' });
+            }
+            const arch = await guardarArchivoPool({
+                db: pool,
+                file: req.file,
+                categoria: String(req.body?.categoria || 'FOTO_LOTE').toUpperCase(),
+                campanaId: tok.campana_id,
+                actorTipo: 'PRODUCTOR',
+                actorLabel: tok.destinatario_label || 'Productor'
+            });
+            await PoolSvc.registrarEventoAuditoria(pool, {
+                campanaId: tok.campana_id,
+                actorTipo: 'PRODUCTOR',
+                actorNombre: tok.destinatario_label || 'Productor',
+                tipoEvento: 'FOTO_LOTE_SUBIDA_PRODUCTOR',
+                entidadAfectada: 'CAMPANA',
+                archivoId: arch.id,
+                ipOrigen: getReqIp(req)
+            });
+            return res.status(201).json({ success: true, data: arch });
+        } catch (err) {
+            return handleError(res, err);
+        } finally {
+            await limpiarTemporal(req.file);
+        }
+    }
+];
+
+exports.validarPagoOrdenProductor = async (req, res) => {
+    try {
+        const tok = await validarTokenAcceso(pool, req.params.token, 'PRODUCTOR_CAMPANA');
+        const b = req.body || {};
+        const data = await PoolSvc.validarPagoPorProductor(pool, tok.campana_id, req.params.ordenId, {
+            accion: b.accion,
+            motivo: b.motivo || '',
+            facturaNro: b.factura_productor_nro || ''
+        }, tok.destinatario_label || 'Productor');
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.registrarEntregaTransporteProductor = async (req, res) => {
+    try {
+        const tok = await validarTokenAcceso(pool, req.params.token, 'PRODUCTOR_CAMPANA');
+        const data = await PoolSvc.registrarEntregaATransportePorProductor(pool, tok.campana_id, {
+            cajasDeclaradas: req.body?.cajas_declaradas || null,
+            observaciones: req.body?.observaciones || ''
+        }, tok.destinatario_label || 'Productor');
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+// ---------------------------------------------------------------------------
+// 3. CLIENTE B2B PORTAL (JWT Supabase / Lab)
+// ---------------------------------------------------------------------------
+
+exports.listarCampanasB2B = async (req, res) => {
+    try {
+        const { cliente } = await autenticarClienteB2BDesdeRequest(pool, req);
+        const r = await pool.query(
+            `SELECT c.*, p.nombre_marca AS productor_marca, p.razon_social AS productor_razon_social,
+                    p.localidad AS productor_localidad, p.provincia AS productor_provincia
+             FROM public.pool_campanas c
+             INNER JOIN public.pool_productores p ON p.id = c.productor_id
+             WHERE c.estado IN ('PUBLICADA','CUPO_ALCANZADO_ABIERTA','CONFIRMADA_EN_COBRO','LISTA_PARA_DESPACHO','EN_TRANSITO_ORIGEN','EN_DEPOSITO_LAMDA','EN_REPARTO_LOCAL')
+             ORDER BY c.id DESC`
+        );
+
+        const campanas = [];
+        for (const row of r.rows) {
+            await PoolSvc.evaluarVencimientoCorteSiAplica(pool, row.id);
+            const fotosRes = await pool.query(
+                `SELECT archivo_uid, categoria FROM public.pool_archivos
+                 WHERE campana_id = $1 AND activo = TRUE AND categoria IN ('FOTO_LOTE','CERTIFICADO_LOTE')
+                 ORDER BY created_at ASC`,
+                [row.id]
+            );
+            campanas.push(PoolSvc.sanitizarCampanaParaComprador(row, fotosRes.rows.map(f => ({
+                archivo_uid: f.archivo_uid,
+                categoria: f.categoria,
+                url: `/api/public/pool/media/${f.archivo_uid}`
+            }))));
+        }
+
+        return res.json({
+            success: true,
+            cliente: {
+                id: cliente.id,
+                codigo: cliente.codigo_bunker_cliente,
+                razon_social: cliente.razon_social || cliente.cliente_nombre,
+                nombre: cliente.cliente_nombre,
+                cuit: cliente.cuit_cuil,
+                condicion_iva: cliente.condicion_iva
+            },
+            data: campanas
+        });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.obtenerCampanaB2B = async (req, res) => {
+    try {
+        const { cliente, domicilios } = await autenticarClienteB2BDesdeRequest(pool, req);
+        const r = await pool.query(
+            `SELECT c.*, p.nombre_marca AS productor_marca, p.razon_social AS productor_razon_social,
+                    p.localidad AS productor_localidad, p.provincia AS productor_provincia
+             FROM public.pool_campanas c
+             INNER JOIN public.pool_productores p ON p.id = c.productor_id
+             WHERE c.slug = $1 LIMIT 1`,
+            [String(req.params.slug || '').trim()]
+        );
+        if (r.rowCount === 0) return res.status(404).json({ success: false, error: 'Campaña no encontrada.' });
+        const row = r.rows[0];
+        await PoolSvc.evaluarVencimientoCorteSiAplica(pool, row.id);
+
+        await PoolSvc.registrarVistaCampana(pool, {
+            campanaId: row.id,
+            visitorKey: `B2B_${cliente.id}`,
+            tipoVisitante: 'CLIENTE_B2B',
+            bunkerClienteId: cliente.id,
+            labelVisitante: `${cliente.cliente_nombre} (${cliente.codigo_bunker_cliente})`
+        }).catch(() => {});
+
+        return res.json({
+            success: true,
+            data: {
+                campana: PoolSvc.sanitizarCampanaParaComprador(row),
+                cliente: {
+                    id: cliente.id,
+                    codigo: cliente.codigo_bunker_cliente,
+                    razon_social: cliente.razon_social || cliente.cliente_nombre,
+                    nombre: cliente.cliente_nombre,
+                    cuit: cliente.cuit_cuil,
+                    condicion_iva: cliente.condicion_iva
+                },
+                domicilios
+            }
+        });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.reservarComoClienteB2B = async (req, res) => {
+    try {
+        const { cliente, domicilios } = await autenticarClienteB2BDesdeRequest(pool, req);
+        const b = req.body || {};
+        const domElegido = domicilios.find(d => Number(d.id) === Number(b.domicilio_id)) || domicilios[0] || null;
+        const direccionFinal = String(b.entrega_direccion || domElegido?.direccion || cliente.domicilio_fiscal || '').trim();
+        const localidadFinal = String(b.entrega_localidad || domElegido?.localidad || 'La Plata').trim();
+
+        const cuitFinal = PoolSvc.limpiarCuit(b.cuit || cliente.cuit_cuil);
+        if (cuitFinal.length !== 11) {
+            return res.status(400).json({ success: false, error: 'Tu ficha necesita un CUIT válido (11 dígitos) para reservar en el Pool.' });
+        }
+
+        const resultado = await PoolSvc.crearReservaOrden(pool, {
+            campanaSlugOrId: req.params.slug,
+            tipoComprador: 'CLIENTE_B2B',
+            bunkerClienteId: cliente.id,
+            domicilioId: domElegido?.id || null,
+            compradorRazonSocial: cliente.razon_social || cliente.cliente_nombre,
+            compradorNombreFantasia: cliente.cliente_nombre,
+            compradorCuit: cuitFinal,
+            compradorCondicionIva: cliente.condicion_iva || 'Responsable Inscripto',
+            contactoNombre: b.contacto_nombre || cliente.email_portal_nombre || cliente.cliente_nombre,
+            contactoWhatsapp: b.contacto_whatsapp || domElegido?.telefono_contacto || cliente.whatsapp_facturas || '2210000000',
+            contactoEmail: cliente.email_portal || cliente.email_facturas || '',
+            entregaDireccion: direccionFinal,
+            entregaLocalidad: localidadFinal,
+            entregaLatitud: domElegido?.latitud || b.entrega_latitud || null,
+            entregaLongitud: domElegido?.longitud || b.entrega_longitud || null,
+            entregaHorarioNotas: b.entrega_horario_notas || domElegido?.instrucciones_entrega || '',
+            cantidadCajas: b.cantidad_cajas,
+            visitorKey: `B2B_${cliente.id}`,
+            actorIp: getReqIp(req),
+            actorUserAgent: req.headers['user-agent']
+        });
+
+        return res.status(201).json({
+            success: true,
+            data: {
+                orden: resultado.orden,
+                campana_estado: resultado.campana_estado,
+                cajas_reservadas_activas: resultado.cajas_reservadas_activas,
+                tracking_token: resultado.tracking.token,
+                tracking_url: resultado.tracking.url_portal
+            }
+        });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.listarMisOrdenesB2B = async (req, res) => {
+    try {
+        const { cliente } = await autenticarClienteB2BDesdeRequest(pool, req);
+        const r = await pool.query(
+            `SELECT id, codigo_orden FROM public.pool_ordenes
+             WHERE bunker_cliente_id = $1
+             ORDER BY id DESC LIMIT 30`,
+            [cliente.id]
+        );
+        const items = [];
+        for (const row of r.rows) {
+            items.push(await PoolSvc.obtenerTrackingOrdenPorId(pool, row.id));
+        }
+        return res.json({ success: true, data: items });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.subirComprobanteB2B = [
+    middlewareUpload,
+    async (req, res) => {
+        try {
+            const { cliente } = await autenticarClienteB2BDesdeRequest(pool, req);
+            const ordRes = await pool.query(
+                `SELECT id, campana_id FROM public.pool_ordenes WHERE codigo_orden = $1 AND bunker_cliente_id = $2 LIMIT 1`,
+                [String(req.params.codigo || '').trim(), cliente.id]
+            );
+            if (ordRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Orden no encontrada.' });
+            const ord = ordRes.rows[0];
+
+            const arch = await guardarArchivoPool({
+                db: pool,
+                file: req.file,
+                categoria: 'COMPROBANTE_PAGO',
+                campanaId: ord.campana_id,
+                ordenId: ord.id,
+                actorTipo: 'CLIENTE_B2B',
+                actorLabel: cliente.cliente_nombre
+            });
+
+            const updated = await PoolSvc.registrarComprobantePagoOrden(pool, ord.id, {
+                archivoId: arch.id,
+                referencia: req.body?.referencia || '',
+                actorTipo: 'CLIENTE_B2B',
+                actorNombre: cliente.cliente_nombre
+            });
+
+            return res.json({ success: true, data: updated, archivo_url: arch.url_publica });
+        } catch (err) {
+            return handleError(res, err);
+        } finally {
+            await limpiarTemporal(req.file);
+        }
+    }
+];
+
+exports.cancelarReservaB2B = async (req, res) => {
+    try {
+        const { cliente } = await autenticarClienteB2BDesdeRequest(pool, req);
+        const ordRes = await pool.query(
+            `SELECT id FROM public.pool_ordenes WHERE codigo_orden = $1 AND bunker_cliente_id = $2 LIMIT 1`,
+            [String(req.params.codigo || '').trim(), cliente.id]
+        );
+        if (ordRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Orden no encontrada.' });
+        const data = await PoolSvc.cancelarOrdenPorCliente(pool, ordRes.rows[0].id, {
+            actorTipo: 'CLIENTE_B2B',
+            actorId: cliente.id,
+            actorNombre: cliente.cliente_nombre
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+// ---------------------------------------------------------------------------
+// 4. PROSPECTO INVITADO POR WHATSAPP + TRACKING PÚBLICO 7 ETAPAS
+// ---------------------------------------------------------------------------
+
+exports.obtenerCampanaProspectoPublico = async (req, res) => {
+    try {
+        const slug = String(req.params.slug || '').trim();
+        const invToken = String(req.query.inv || '').trim();
+        const r = await pool.query(
+            `SELECT c.*, p.nombre_marca AS productor_marca, p.razon_social AS productor_razon_social,
+                    p.localidad AS productor_localidad, p.provincia AS productor_provincia
+             FROM public.pool_campanas c
+             INNER JOIN public.pool_productores p ON p.id = c.productor_id
+             WHERE c.slug = $1 LIMIT 1`,
+            [slug]
+        );
+        if (r.rowCount === 0) return res.status(404).json({ success: false, error: 'Campaña no encontrada.' });
+        const row = r.rows[0];
+        await PoolSvc.evaluarVencimientoCorteSiAplica(pool, row.id);
+
+        if (!row.snapshot_congelado_at && !['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA', 'CONFIRMADA_EN_COBRO'].includes(row.estado)) {
+            return res.status(404).json({ success: false, error: 'Esta campaña todavía no está publicada.' });
+        }
+
+        let invitacionValida = null;
+        if (invToken) {
+            try {
+                const tok = await validarTokenAcceso(pool, invToken, 'PROSPECTO_INVITACION');
+                if (Number(tok.campana_id) === Number(row.id)) {
+                    invitacionValida = {
+                        destinatario_label: tok.destinatario_label,
+                        destinatario_contacto: tok.destinatario_contacto
+                    };
+                    await PoolSvc.registrarVistaCampana(pool, {
+                        campanaId: row.id,
+                        visitorKey: `INV_${tok.id}`,
+                        tipoVisitante: 'PROSPECTO_INVITADO',
+                        prospectoId: tok.prospecto_id || null,
+                        tokenAccesoId: tok.id,
+                        labelVisitante: tok.destinatario_label || 'Prospecto invitado'
+                    }).catch(() => {});
+                }
+            } catch (_) {}
+        } else {
+            const anonKey = `ANON_${crypto.createHash('sha256').update(`${getReqIp(req)}|${req.headers['user-agent'] || ''}`).digest('hex').slice(0, 16)}`;
+            await PoolSvc.registrarVistaCampana(pool, {
+                campanaId: row.id,
+                visitorKey: anonKey,
+                tipoVisitante: 'ANONIMO',
+                labelVisitante: 'Visita enlace abierto'
+            }).catch(() => {});
+        }
+
+        return res.json({
+            success: true,
+            data: {
+                campana: PoolSvc.sanitizarCampanaParaComprador(row),
+                invitacion: invitacionValida,
+                requiere_otp_whatsapp: !invitacionValida
+            }
+        });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.lookupCuitProspecto = async (req, res) => {
+    try {
+        const cuit = PoolSvc.limpiarCuit(req.params.cuit);
+        if (cuit.length !== 11) {
+            return res.status(400).json({ success: false, error: 'Ingresá un CUIT válido de 11 dígitos.' });
+        }
+
+        const b2bRes = await pool.query(
+            `SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social, condicion_iva
+             FROM public.bunker_clientes
+             WHERE regexp_replace(COALESCE(cuit_cuil,''), '[^0-9]', '', 'g') = $1
+             LIMIT 1`,
+            [cuit]
+        );
+        if (b2bRes.rowCount > 0) {
+            const cli = b2bRes.rows[0];
+            return res.json({
+                success: true,
+                es_cliente_b2b_existente: true,
+                cliente_b2b: {
+                    codigo: cli.codigo_bunker_cliente,
+                    nombre: cli.cliente_nombre,
+                    razon_social: cli.razon_social,
+                    condicion_iva: cli.condicion_iva
+                }
+            });
+        }
+
+        let arca = null;
+        try {
+            arca = await consultarPadron(cuit);
+        } catch (_) {}
+
+        return res.json({
+            success: true,
+            es_cliente_b2b_existente: false,
+            arca: arca && arca.razonSocial ? {
+                razon_social: arca.razonSocial,
+                condicion_iva: arca.condicionIva || 'Monotributo',
+                domicilio_fiscal: arca.domicilio || ''
+            } : null
+        });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.geocodificarProspecto = async (req, res) => {
+    try {
+        const dir = String(req.query.q || '').trim();
+        if (dir.length < 5) return res.status(400).json({ success: false, error: 'Dirección muy corta.' });
+        const geo = await geocodificarDireccionArgentina(dir, { partido: 'La Plata' }).catch(() => null);
+        return res.json({ success: true, data: geo });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.solicitarOtpProspectoHandler = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const cRes = await pool.query(`SELECT id FROM public.pool_campanas WHERE slug = $1 LIMIT 1`, [String(b.slug || '').trim()]);
+        if (cRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Campaña no encontrada.' });
+        const data = await solicitarOtpProspecto(pool, {
+            campanaId: cRes.rows[0].id,
+            whatsappRaw: b.whatsapp
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.reservarComoProspecto = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const slug = String(req.params.slug || '').trim();
+        const cRes = await pool.query(`SELECT id FROM public.pool_campanas WHERE slug = $1 LIMIT 1`, [slug]);
+        if (cRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Campaña no encontrada.' });
+        const campId = cRes.rows[0].id;
+
+        let tokInv = null;
+        if (b.inv_token) {
+            tokInv = await validarTokenAcceso(pool, b.inv_token, 'PROSPECTO_INVITACION');
+            if (Number(tokInv.campana_id) !== Number(campId)) {
+                return res.status(403).json({ success: false, error: 'Invitación no corresponde a esta campaña.' });
+            }
+        } else {
+            await verificarOtpProspecto(pool, {
+                campanaId: campId,
+                whatsappRaw: b.contacto_whatsapp,
+                otpCode: b.otp_code
+            });
+        }
+
+        const resultado = await PoolSvc.crearReservaOrden(pool, {
+            campanaSlugOrId: campId,
+            tipoComprador: 'PROSPECTO',
+            prospectoId: tokInv?.prospecto_id || null,
+            compradorRazonSocial: b.comprador_razon_social,
+            compradorNombreFantasia: b.comprador_nombre_fantasia || b.comprador_razon_social,
+            compradorCuit: b.comprador_cuit,
+            compradorCondicionIva: b.comprador_condicion_iva || 'Monotributo',
+            contactoNombre: b.contacto_nombre,
+            contactoWhatsapp: b.contacto_whatsapp,
+            contactoEmail: b.contacto_email || '',
+            entregaDireccion: b.entrega_direccion,
+            entregaLocalidad: b.entrega_localidad || 'La Plata',
+            entregaLatitud: b.entrega_latitud ?? null,
+            entregaLongitud: b.entrega_longitud ?? null,
+            entregaHorarioNotas: b.entrega_horario_notas || '',
+            cantidadCajas: b.cantidad_cajas,
+            visitorKey: tokInv ? `INV_${tokInv.id}` : null,
+            actorIp: getReqIp(req),
+            actorUserAgent: req.headers['user-agent']
+        });
+
+        // Enviar link de tracking personal por WhatsApp (:3004, simulado en Lab)
+        try {
+            const factBase = String(process.env.FACTURACION_API_URL || `http://127.0.0.1:${process.env.FACTURACION_PORT || 3004}`).replace(/\/+$/, '');
+            await fetch(`${factBase}/facturacion/whatsapp/enviar-mensaje`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    destinatarios: resultado.orden.contacto_whatsapp,
+                    mensajeTexto: `✅ *Reserva registrada en Pool Mayorista LAMDA*\nOrden: *${resultado.orden.codigo_orden}* (${resultado.orden.cantidad_cajas} cajas)\nSeguí el estado en tiempo real y subí tu comprobante cuando se confirme el pool desde:\n👉 ${resultado.tracking.url_portal}`
+                }),
+                signal: AbortSignal.timeout(4000)
+            }).catch(() => {});
+        } catch (_) {}
+
+        return res.status(201).json({
+            success: true,
+            data: {
+                orden: resultado.orden,
+                campana_estado: resultado.campana_estado,
+                cajas_reservadas_activas: resultado.cajas_reservadas_activas,
+                tracking_token: resultado.tracking.token,
+                tracking_url: resultado.tracking.url_portal
+            }
+        });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+// ---------------------------------------------------------------------------
+// 5. TRACKING PÚBLICO 7 ETAPAS Y MEDIA PROTEGIDA
+// ---------------------------------------------------------------------------
+
+exports.obtenerTrackingPublico = async (req, res) => {
+    try {
+        const tok = await validarTokenAcceso(pool, req.params.token, 'TRACKING_ORDEN');
+        const data = await PoolSvc.obtenerTrackingOrdenPorId(pool, tok.orden_id);
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.subirComprobanteTracking = [
+    middlewareUpload,
+    async (req, res) => {
+        try {
+            const tok = await validarTokenAcceso(pool, req.params.token, 'TRACKING_ORDEN');
+            const ordRes = await pool.query(`SELECT id, campana_id, comprador_razon_social FROM public.pool_ordenes WHERE id = $1 LIMIT 1`, [tok.orden_id]);
+            if (ordRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Orden no encontrada.' });
+            const ord = ordRes.rows[0];
+
+            const arch = await guardarArchivoPool({
+                db: pool,
+                file: req.file,
+                categoria: 'COMPROBANTE_PAGO',
+                campanaId: ord.campana_id,
+                ordenId: ord.id,
+                actorTipo: 'PROSPECTO',
+                actorLabel: ord.comprador_razon_social
+            });
+
+            const updated = await PoolSvc.registrarComprobantePagoOrden(pool, ord.id, {
+                archivoId: arch.id,
+                referencia: req.body?.referencia || '',
+                actorTipo: 'PROSPECTO',
+                actorNombre: ord.comprador_razon_social
+            });
+
+            return res.json({ success: true, data: updated, archivo_url: arch.url_publica });
+        } catch (err) {
+            return handleError(res, err);
+        } finally {
+            await limpiarTemporal(req.file);
+        }
+    }
+];
+
+exports.servirMediaPoolProtegida = async (req, res) => {
+    try {
+        const found = await obtenerArchivoPoolPorUid(pool, req.params.archivoUid);
+        if (!found) return res.status(404).json({ success: false, error: 'Archivo no encontrado.' });
+        const { row, absPath } = found;
+
+        if (!fs.existsSync(absPath)) {
+            return res.status(404).json({ success: false, error: 'Archivo físico no disponible.' });
+        }
+
+        // Fotos/certificados de lote son visibles para compradores
+        let autorizado = CATEGORIAS_PUBLICAS_LOTE.has(row.categoria);
+
+        // Operador interno LAMDA (cookie/Bearer o modo laboratorio local)
+        if (!autorizado) {
+            const adminUser = verificarTokenOExtraerUsuario(req);
+            if (adminUser || esModoLaboratorioPool()) {
+                autorizado = true;
+            }
+        }
+
+        // Token multi-actor (Productor, Transporte, Tracking)
+        if (!autorizado) {
+            const rawTok = String(req.headers['x-pool-token'] || req.query.token || '').trim();
+            if (rawTok) {
+                try {
+                    const tok = await validarTokenAcceso(pool, rawTok, null, { touch: false });
+                    if (tok.rol === 'PRODUCTOR_CAMPANA' && Number(tok.campana_id) === Number(row.campana_id)) autorizado = true;
+                    if (tok.rol === 'TRANSPORTE_COTIZACION' && Number(tok.campana_id) === Number(row.campana_id)) autorizado = true;
+                    if (tok.rol === 'TRACKING_ORDEN' && row.orden_id && Number(tok.orden_id) === Number(row.orden_id)) autorizado = true;
+                } catch (_) {}
+            }
+        }
+
+        // Cliente B2B autenticado viendo su propio comprobante
+        if (!autorizado && req.headers.authorization && row.orden_id) {
+            try {
+                const { cliente } = await autenticarClienteB2BDesdeRequest(pool, req);
+                const ordCheck = await pool.query(`SELECT bunker_cliente_id FROM public.pool_ordenes WHERE id = $1 LIMIT 1`, [row.orden_id]);
+                if (Number(ordCheck.rows[0]?.bunker_cliente_id) === Number(cliente.id)) autorizado = true;
+            } catch (_) {}
+        }
+
+        if (!autorizado) {
+            return res.status(401).json({ success: false, error: 'No autorizado para acceder a este documento.' });
+        }
+
+        res.setHeader('Content-Type', row.mime_type);
+        res.setHeader('Cache-Control', CATEGORIAS_PUBLICAS_LOTE.has(row.categoria) ? 'public, max-age=3600' : 'private, no-store');
+        return res.sendFile(absPath);
+    } catch (err) {
+        return handleError(res, err);
+    }
+};

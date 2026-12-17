@@ -107,11 +107,12 @@ const corsOptions = {
         }
     },
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Lamda-Physical-Station', 'X-Lamda-Physical-Token', 'X-Lamda-Print-Token', 'X-Nodo-Gestor-Token', 'X-Nodo-Context-Slug', 'X-Portal-Token', 'X-Visitor-Id'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Lamda-Physical-Station', 'X-Lamda-Physical-Token', 'X-Lamda-Print-Token', 'X-Nodo-Gestor-Token', 'X-Nodo-Context-Slug', 'X-Portal-Token', 'X-Visitor-Id', 'X-Pool-Token', 'X-Lab-Cliente-Codigo'],
     credentials: true
 };
 
 app.use(cors(corsOptions));
+app.options('/api/public/pool/*', cors(corsOptions));
 console.log('[LOGISTICA] ✅ CORS configurado');
 
 // CUIDADO: El Middleware json() debe ir DESPUÉS de los Proxys
@@ -733,6 +734,11 @@ console.log('[LOGISTICA] ✅ Rutas de Pagos en Efectivo montadas en /api/logisti
 app.use('/api/logistica/b2b-fotos-lotes', require('./routes/b2bFotosLotes'));
 console.log('[LOGISTICA] ✅ Rutas de Fotos de Partidas B2B montadas en /api/logistica/b2b-fotos-lotes');
 
+// Rutas del Módulo Pool Mayorista B2B (Torre de Control interna + Endpoints públicos multi-actor)
+app.use('/api/logistica/pool', require('./routes/poolMayorista'));
+app.use('/api/public/pool', require('./routes/poolPublico'));
+console.log('[LOGISTICA] ✅ Rutas de Pool Mayorista B2B montadas en /api/logistica/pool y /api/public/pool');
+
 
 // Ruta de health check
 app.get('/health', (req, res) => {
@@ -859,6 +865,9 @@ const server = app.listen(PORT, '0.0.0.0', () => {
             const { asegurarSyncNoProducidoPorLambda } = require('../shared/syncNoProducidoHelper');
             const resSyncNoProd = await asegurarSyncNoProducidoPorLambda(logisticaDbPool);
             console.log('[LOGISTICA] ✅ Sincronización no_producido_por_lambda verificada:', JSON.stringify(resSyncNoProd));
+            const { asegurarEsquemaPoolMayorista } = require('./services/poolSchemaService');
+            const resPoolSchema = await asegurarEsquemaPoolMayorista(logisticaDbPool);
+            console.log('[LOGISTICA] ✅ Esquema Pool Mayorista B2B verificado:', JSON.stringify(resPoolSchema));
         } catch (err) {
             console.warn('[LOGISTICA] ⚠️ Aviso asegurando tablas/jerarquía inicial Búnker:', err.message);
         }
