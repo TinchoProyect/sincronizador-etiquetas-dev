@@ -2545,6 +2545,27 @@ router.post('/gestor/:nodoId/pedidos/:pedidoId/aviso-transferencia-puerta', aute
     }
 });
 
+// Aprobación o rechazo de envío fuera de zona a coordinar (desbloquea recién ahí pago y preparación)
+router.post('/gestor/:nodoId/pedidos/:pedidoId/resolver-envio-coordinar', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth) {
+            if (Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+                return res.status(403).json({ ok: false, error: 'No autorizado para resolver pedidos de otro Nodo.' });
+            }
+            await nodosService.asegurarPedidoPerteneceANodo(req.params.pedidoId, req.nodoAuth.id);
+        }
+        const resultado = await nodosService.resolverAprobacionEnvioFueraZonaGestor(
+            req.params.nodoId,
+            req.params.pedidoId,
+            req.body || {}
+        );
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en resolver-envio-coordinar:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
 // Gestión operativa de pedidos desde Panel del Gestor (Edición, Pausa/Suspensión, Reanudación, Cambio a Efectivo y Cancelación)
 router.put('/gestor/:nodoId/pedidos/:pedidoId/editar', autenticarGestorSiPublicoOToken, async (req, res) => {
     try {

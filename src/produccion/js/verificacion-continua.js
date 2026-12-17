@@ -566,7 +566,7 @@ async function vc_procesarEscaneo(codigo) {
     }
 
     if (vc_estado_actual.estado === ESTADOS_VC.ESPERANDO_PEDIDO) {
-        vc_buscarYActivarPedido(codigo);
+        await vc_buscarYActivarPedido(codigo);
     } else if (vc_estado_actual.estado === ESTADOS_VC.ESPERANDO_ARTICULOS) {
         vc_procesarArticuloFisico(codigo);
     } else if (vc_estado_actual.estado === ESTADOS_VC.ESPERANDO_EMPAQUE) {
@@ -603,76 +603,211 @@ function vc_confirmarEmpaqueMesa(cantidad) {
 }
 window.vc_confirmarEmpaqueMesa = vc_confirmarEmpaqueMesa;
 
-function vc_buscarYActivarPedido(codigo_escaneado) {
+function vc_normalizarTokenEscaneoNodo(raw = '') {
+    return String(raw || '')
+        .trim()
+        .replace(/[¿?¡!'"`´]/g, (ch) => {
+            if (ch === "'" || ch === '`' || ch === '´') return '-';
+            return ch;
+        });
+}
+
+function vc_buscarVnInfoDeArticulos(cliente, articulosPed = [], presupuestoSel = '') {
+    const mapVn = (cliente && cliente.vecinos_nodos && typeof cliente.vecinos_nodos === 'object')
+        ? cliente.vecinos_nodos
+        : null;
+    if (!mapVn) return null;
+    if (presupuestoSel && mapVn[presupuestoSel]) return mapVn[presupuestoSel];
+    for (const art of (articulosPed || [])) {
+        const ext = String(art?.id_presupuesto_ext || art?.presupuesto_ext || '').trim();
+        const loc = String(art?.id_presupuesto_local || art?.presupuesto_id || '').trim();
+        if (ext && mapVn[ext]) return mapVn[ext];
+        if (loc && mapVn[loc]) return mapVn[loc];
+    }
+    return null;
+}
+
+/**
+ * Resuelve en memoria (`clientesLista`) un código escaneado en Manos Libres, soportando:
+ * - Código de barras estándar (`8234969-1`, `8234969`)
+ * - Código vecinal (`#NB-1007`, `NB-1007-1`, `NB-1007-H1`)
+ * - URL o token de seguimiento postventa de Hoja Vecino (`?seguimiento=<token>`)
+ * - QR Maestro de Canasto de Control (`LAMDA-CANASTO|<codigo_canasto>|NODO-<id>` o `CAN-...`)
+ */
+function vc_resolverCoincidenciaPedidoEnClientes(codigoEscaneado, clientesLista = []) {
+    const lista = Array.isArray(clientesLista) ? clientesLista : [];
+    const rawLimpio = vc_normalizarTokenEscaneoNodo(codigoEscaneado);
+    const term = rawLimpio.toLowerCase();
+
+    // 1) Detectar QR Maestro de Canasto: "LAMDA-CANASTO|CAN-...|NODO-..." o "CAN-..."
+    const mCanQr = rawLimpio.match(/LAMDA[-_]CANASTO[|:\/_]+([A-Z0-9_-]+)/i) || rawLimpio.match(/^(CAN-[A-Z0-9_-]+)$/i);
+    if (mCanQr && mCanQr[1]) {
+        const codCanBuscado = String(mCanQr[1]).trim().toUpperCase();
+        const matchesCan = [];
+        const vistosPid = new Set();
+        for (const cliente of lista) {
+            for (const art of (cliente.articulos || [])) {
+                const sec = String(art.secuencia || 'Imprimir').trim();
+                if (sec !== 'Armar_Pedido') continue;
+                const pid = String(art.presupuesto_id || '').trim();
+                if (!pid || vistosPid.has(pid)) continue;
+                const vn = vc_buscarVnInfoDeArticulos(cliente, [art], pid);
+                const codCanArt = String(vn?.codigo_canasto || '').trim().toUpperCase();
+                const qrPayArt = String(vn?.qr_maestro_payload || '').trim().toUpperCase();
+                const extArt = String(art.id_presupuesto_ext || art.presupuesto_ext || '').trim().toUpperCase();
+                if (
+                    codCanArt === codCanBuscado ||
+                    extArt === codCanBuscado ||
+                    (qrPayArt && qrPayArt.includes(codCanBuscado))
+                ) {
+                    vistosPid.add(pid);
+                    matchesCan.push({
+                        presupuestoSeleccionado: art.presupuesto_id,
+                        clienteAsociado: cliente,
+                        codigoPedido: vn?.codigo_pedido || art.id_presupuesto_ext || pid
+                    });
+                }
+            }
+        }
+        if (matchesCan.length === 1) {
+            return {
+                ok: true,
+                presupuestoSeleccionado: matchesCan[0].presupuestoSeleccionado,
+                clienteAsociado: matchesCan[0].clienteAsociado,
+                origenMatch: 'QR_MAESTRO_CANASTO_UNICO'
+            };
+        }
+        if (matchesCan.length > 1) {
+            return {
+                ok: false,
+                ambiguousCanasto: true,
+                codigoCanasto: codCanBuscado,
+                pedidosCanasto: matchesCan.map(m => `#${m.codigoPedido}`),
+                mensajeAmbiguo: `🧺 Canasto ${codCanBuscado} tiene ${matchesCan.length} pedidos en Armar Pedido (${matchesCan.map(m => '#' + m.codigoPedido).join(', ')}): pistoleá el código de cada Hoja Vecino.`
+            };
+        }
+    }
+
+    // 2) Detectar URL / token de seguimiento del vecino (?seguimiento=<token> o token directo >= 12 chars)
+    const mSeg = rawLimpio.match(/(?:seguimiento=|\/seguimiento\/)([a-z0-9_-]{10,})/i);
+    const tokenSegBuscado = mSeg && mSeg[1]
+        ? String(mSeg[1]).trim().toLowerCase()
+        : (/^[a-f0-9]{16,64}$/i.test(rawLimpio) ? term : '');
+
+    if (tokenSegBuscado) {
+        for (const cliente of lista) {
+            for (const art of (cliente.articulos || [])) {
+                const sec = String(art.secuencia || 'Imprimir').trim();
+                if (sec !== 'Armar_Pedido') continue;
+                const vn = vc_buscarVnInfoDeArticulos(cliente, [art], art.presupuesto_id);
+                const tokVn = String(vn?.tracking_token || '').trim().toLowerCase();
+                if (tokVn && (tokVn === tokenSegBuscado || tokenSegBuscado.includes(tokVn))) {
+                    return {
+                        ok: true,
+                        presupuestoSeleccionado: art.presupuesto_id,
+                        clienteAsociado: cliente,
+                        origenMatch: 'QR_SEGUIMIENTO_VECINO'
+                    };
+                }
+            }
+        }
+    }
+
+    // 3) Códigos estándar / NB: #NB-1007, NB-1007-1, NB-1007-H1, 8234969-1, 8234969
+    const sinHash = term.replace(/^#+/, '').trim();
+    const sinSufijoH = sinHash.replace(/-(?:h)?\d+$/i, '');
+    const termSinSufijoImpresion = /^\d+-\d+$/.test(sinHash)
+        ? sinHash.split('-')[0]
+        : (/^[a-z]+-\d+-(?:h)?\d+$/i.test(sinHash) ? sinSufijoH : sinHash);
+
+    const candidatosEscaneo = Array.from(new Set([
+        termSinSufijoImpresion.replace(/[^\w-]/g, ''),
+        termSinSufijoImpresion.replace(/[^\w]/g, ''),
+        sinHash.replace(/[^\w-]/g, ''),
+        sinHash.replace(/[^\w]/g, '')
+    ].filter(Boolean)));
+
+    for (const cliente of lista) {
+        for (const art of (cliente.articulos || [])) {
+            const secuencia = String(art.secuencia || 'Imprimir').trim();
+            if (secuencia === 'Armar_Pedido') {
+                const vn = vc_buscarVnInfoDeArticulos(cliente, [art], art.presupuesto_id);
+                const posiblesIDs = [];
+                [art.presupuesto_id, art.id_presupuesto_local, art.presupuesto_ext, art.id_presupuesto_ext, vn?.codigo_pedido, vn?.tracking_token]
+                    .filter(Boolean)
+                    .forEach(rawId => {
+                        const s = String(rawId).trim().toLowerCase();
+                        const conGuion = s.replace(/[^\w-]/g, '');
+                        const alfanum = s.replace(/[^\w]/g, '');
+                        if (conGuion) posiblesIDs.push(conGuion);
+                        if (alfanum) posiblesIDs.push(alfanum);
+                    });
+
+                if (candidatosEscaneo.some(cand => posiblesIDs.includes(cand))) {
+                    return {
+                        ok: true,
+                        presupuestoSeleccionado: art.presupuesto_id,
+                        clienteAsociado: cliente,
+                        origenMatch: 'CODIGO_PEDIDO_DIRECTO'
+                    };
+                }
+            }
+        }
+    }
+
+    return { ok: false, candidatosEscaneo };
+}
+
+if (typeof window !== 'undefined') {
+    window.vc_resolverCoincidenciaPedidoEnClientes = vc_resolverCoincidenciaPedidoEnClientes;
+}
+
+async function vc_buscarYActivarPedido(codigo_escaneado, reintentoTrasRefresh = false) {
     console.log(`[VC] Buscando pedido: ${codigo_escaneado}`);
-    
-    // Buscar el presupuesto en los datos globales parseados por la vista normal (window.clientesPedidos)
+
+    // Si aún no hay datos cargados, refrescar una vez antes de fallar
+    if ((!window.clientesPedidos || window.clientesPedidos.length === 0) && !reintentoTrasRefresh && typeof cargarPedidosPorCliente === 'function') {
+        vc_mostrarFeedback('🔄 Actualizando lista de pedidos...', 'success');
+        try { await cargarPedidosPorCliente(); } catch (_) {}
+        return vc_buscarYActivarPedido(codigo_escaneado, true);
+    }
+
     if (!window.clientesPedidos || window.clientesPedidos.length === 0) {
         vc_beepError();
         vc_mostrarFeedback("ERROR CRÍTICO: No hay datos de pedidos cargados de fondo.", "error");
         return;
     }
 
-    let encontrado = false;
-    let presupuestoSeleccionado = null;
-    let clienteAsociado = null;
-    
-    // Normalizar entrada de escáner a String seguro (contemplando teclado ES-LA donde '-' o '/' pueden variar)
-    let term = codigo_escaneado.toString().trim().toLowerCase().replace(/['`´]/g, '-');
+    let matchRes = vc_resolverCoincidenciaPedidoEnClientes(codigo_escaneado, window.clientesPedidos);
 
-    // Si es formato numérico con sufijo de impresión (ej: "8234895-1"), extraer el ID local "8234895";
-    // si tiene prefijo alfanumérico (ej: "nb-1001"), conservar también el código completo con guión.
-    const termSinSufijoImpresion = /^\d+-\d+$/.test(term) ? term.split('-')[0] : term;
-    const candidatosEscaneo = Array.from(new Set([
-        termSinSufijoImpresion.replace(/[^\w-]/g, ''),
-        termSinSufijoImpresion.replace(/[^\w]/g, ''),
-        term.replace(/[^\w-]/g, '')
-    ].filter(Boolean)));
-
-    console.log(`[VIGÍA SEARCH] Term Original: "${term}" -> Candidatos:`, candidatosEscaneo);
-
-    // Loop profundo: buscar entre todos los clientes
-    for (const cliente of window.clientesPedidos) {
-        for (const art of cliente.articulos) {
-            const secuencia = (art.secuencia || 'Imprimir').trim();
-            if (secuencia === 'Armar_Pedido') {
-                // BUGFIX: No usar `||` para short-circuit porque `presupuesto_id` (UUID) oculta el `id_presupuesto_local` (Numérico).
-                const posiblesIDs = [];
-                [art.presupuesto_id, art.id_presupuesto_local, art.presupuesto_ext, art.id_presupuesto_ext]
-                    .filter(Boolean)
-                    .forEach(rawId => {
-                        const conGuion = rawId.toString().toLowerCase().replace(/[^\w-]/g, '');
-                        const alfanum = rawId.toString().toLowerCase().replace(/[^\w]/g, '');
-                        if (conGuion) posiblesIDs.push(conGuion);
-                        if (alfanum) posiblesIDs.push(alfanum);
-                    });
-                
-                // Si encontramos coincidencia en cualquiera de sus posibles IDs (local o externo NB-XXXX)
-                if (candidatosEscaneo.some(cand => posiblesIDs.includes(cand))) {
-                    encontrado = true;
-                    presupuestoSeleccionado = art.presupuesto_id; // id base para agrupar internamente
-                    clienteAsociado = cliente;
-                    console.log(`✅ [VIGÍA SEARCH] MATCH PERFECTO! Pedido en memoria: UUID/Local/Ext(${posiblesIDs.join(' | ')}) concuerda con`, candidatosEscaneo);
-                    break;
-                }
-            }
-        }
-        if (encontrado) break;
+    if (!matchRes.ok && !matchRes.ambiguousCanasto && !reintentoTrasRefresh && typeof cargarPedidosPorCliente === 'function') {
+        vc_mostrarFeedback('🔄 Actualizando lista de pedidos para ubicar el código...', 'success');
+        try {
+            await cargarPedidosPorCliente();
+            matchRes = vc_resolverCoincidenciaPedidoEnClientes(codigo_escaneado, window.clientesPedidos);
+        } catch (_) {}
     }
 
-    if (!encontrado) {
+    if (matchRes.ambiguousCanasto) {
+        vc_playTone(540, 'sine', 0.16);
+        vc_mostrarFeedback(matchRes.mensajeAmbiguo, 'success');
+        return;
+    }
+
+    if (!matchRes.ok) {
         vc_beepError();
         vc_mostrarFeedback(`ERROR: Pedido "${codigo_escaneado}" NO encontrado o no está en estado "Armar Pedido".`, "error");
         return;
     }
 
+    const presupuestoSeleccionado = matchRes.presupuestoSeleccionado;
+    const clienteAsociado = matchRes.clienteAsociado;
+
     // Pedido encontrado -> Cargar todos los artículos de dicho presupuesto y armar snapshot de estado
-    console.log(`[VC] Pedido ${presupuestoSeleccionado} encontrado. Procesando cliente ${clienteAsociado.cliente_nombre}`);
-    
+    console.log(`[VC] Pedido ${presupuestoSeleccionado} encontrado (${matchRes.origenMatch}). Procesando cliente ${clienteAsociado.cliente_nombre}`);
+
     const articulosAProcesar = clienteAsociado.articulos.filter(a => a.presupuesto_id === presupuestoSeleccionado);
-    const vnInfo = (clienteAsociado.vecinos_nodos && clienteAsociado.vecinos_nodos[presupuestoSeleccionado])
-        ? clienteAsociado.vecinos_nodos[presupuestoSeleccionado]
-        : null;
+    const vnInfo = vc_buscarVnInfoDeArticulos(clienteAsociado, articulosAProcesar, presupuestoSeleccionado);
     
     // Inicializar contadores del pedido
     vc_estado_actual.cliente_id = clienteAsociado.cliente_id;
@@ -1078,9 +1213,11 @@ function vc_cerrarPedidoAutomáticamente(opts = {}) {
     // Bloquear inputs temporalmente
     document.getElementById('vc-scanner-input').disabled = true;
 
+    const esRetiroDepNodo = esPedidoNodo &&
+        String(vc_estado_actual.vecino_info?.abastecimiento_modo || '').trim().toLowerCase() === 'retiro_deposito';
     const payloadCierre = {
         presupuestos_ids: [idLocalCerrado],
-        nueva_secuencia: 'Pedido_Listo',
+        nueva_secuencia: esRetiroDepNodo ? 'Retira_Deposito' : 'Pedido_Listo',
         origen_cierre: 'VERIFICACION_CONTINUA'
     };
     if (bolsasCantidad !== null && bolsasCantidad !== undefined) {
@@ -1106,6 +1243,9 @@ function vc_cerrarPedidoAutomáticamente(opts = {}) {
                 if (totalBolsas > 0) partesMsg.push(`🛍️ Stock descontado: -${totalBolsas} empaque`);
             }
             if (esPedidoNodo) {
+                if (data.secuencia_final === 'Retira_Deposito' || esRetiroDepNodo) {
+                    partesMsg.push('🏠 Movido a Retira por Depósito (listo para retiro del gestor)');
+                }
                 const sync = data.nodos_sync;
                 if (sync && (sync.zebra_resultados?.length || sync.promovidos_logistica_local?.length)) {
                     const zOk = (sync.zebra_resultados || []).filter(z => z.ok);

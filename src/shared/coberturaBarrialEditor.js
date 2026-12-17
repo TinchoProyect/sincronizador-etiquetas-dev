@@ -1547,6 +1547,17 @@
                         <input type="checkbox" id="cob-chk-activo" data-testid="cob-editor-activo" ${state.cfg.activo ? 'checked' : ''} ${disAttr}>
                         <span>Activar límite geográfico de reparto</span>
                     </label>
+                    <label class="cob-ed-switch" style="margin-top:8px; font-size:0.78rem; color:#475569;">
+                        <input type="checkbox" id="cob-chk-coord-activo" data-testid="cob-editor-coord-activo" ${state.cfg.coordinacion_fuera_zona?.activo ? 'checked' : ''} ${disAttr}>
+                        <span>Permitir pedidos fuera de zona a coordinar (con pago bloqueado hasta aprobar)</span>
+                    </label>
+                    ${state.cfg.coordinacion_fuera_zona?.activo ? `
+                        <div style="margin-top:8px; display:flex; align-items:center; gap:8px;">
+                            <label class="cob-ed-label" style="margin:0; flex:1;">Radio máximo de coordinación (km):</label>
+                            <input type="number" id="cob-inp-coord-radio-km" data-testid="cob-editor-coord-radio-km" class="cob-ed-input" min="1" max="100" step="1"
+                              style="width:76px;" value="${Math.round(Number(state.cfg.coordinacion_fuera_zona?.radio_max_metros || 25000) / 1000)}" ${disAttr}>
+                        </div>
+                    ` : ''}
                     ${modoAdmin ? `
                         <label class="cob-ed-switch" style="margin-top:8px; font-size:0.78rem; color:#475569;">
                             <input type="checkbox" id="cob-chk-bloq-gestor" data-testid="cob-editor-bloquear-gestor" ${state.cfg.bloquear_edicion_gestor ? 'checked' : ''}>
@@ -1598,6 +1609,25 @@
             };
             const chkBloq = document.getElementById('cob-chk-bloq-gestor');
             if (chkBloq) chkBloq.onchange = () => { state.cfg.bloquear_edicion_gestor = Boolean(chkBloq.checked); };
+            const chkCoord = document.getElementById('cob-chk-coord-activo');
+            if (chkCoord) chkCoord.onchange = () => {
+                if (!state.cfg.coordinacion_fuera_zona) {
+                    state.cfg.coordinacion_fuera_zona = { activo: false, radio_max_metros: 25000 };
+                }
+                state.cfg.coordinacion_fuera_zona.activo = Boolean(chkCoord.checked);
+                recalcularTodo();
+                if (state.testPin) { revaluarTestPin(); renderMapPills(); }
+                renderSideControls();
+            };
+            const inpCoordKm = document.getElementById('cob-inp-coord-radio-km');
+            if (inpCoordKm) inpCoordKm.oninput = () => {
+                if (!state.cfg.coordinacion_fuera_zona) {
+                    state.cfg.coordinacion_fuera_zona = { activo: true, radio_max_metros: 25000 };
+                }
+                const km = Math.max(1, Math.min(100, Number(inpCoordKm.value || 25)));
+                state.cfg.coordinacion_fuera_zona.radio_max_metros = Math.round(km * 1000);
+                if (state.testPin) { revaluarTestPin(); renderMapPills(); }
+            };
 
             document.getElementById('cob-btn-tab-base').onclick = () => {
                 state.tab = 'base';

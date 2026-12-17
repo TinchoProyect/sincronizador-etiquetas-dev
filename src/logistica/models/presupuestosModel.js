@@ -306,6 +306,7 @@ async function obtenerPresupuestosDisponibles(pool) {
         WHERE 
             -- Filtro 1: Secuencia exacta (valor real en BD)
             p.secuencia = 'Pedido_Listo'
+            AND p.secuencia NOT IN ('Retira_Deposito', 'En_Reparto_Nodo', 'Entregado', 'Finalizado', 'Cancelado')
             
             -- Filtro 2: Estado exacto (Whitelisting de estados válidos para reparto)
             AND p.estado IN ('Presupuesto/Orden', 'Orden de Tratamiento', 'Orden de Retiro', 'Facturado', 'Administrativa NC', 'Enviado a Facturación')
@@ -313,8 +314,8 @@ async function obtenerPresupuestosDisponibles(pool) {
             -- Filtro 3: Solo activos
             AND p.activo = true
             
-            -- Filtro 4: EXCLUIR mercadería que el cliente traerá directamente al mostrador o trámites administrativos (sin retiro físico)
-            AND (p.estado_logistico IS NULL OR (p.estado_logistico != 'ESPERANDO_MOSTRADOR' AND p.estado_logistico != 'OMITIDO'))
+            -- Filtro 4: EXCLUIR mercadería que el cliente traerá directamente al mostrador, trámites administrativos o reparto interno de Nodos
+            AND (p.estado_logistico IS NULL OR p.estado_logistico NOT IN ('ESPERANDO_MOSTRADOR', 'OMITIDO', 'EN_REPARTO_NODO', 'ENTREGADO', 'ENTREGADO_DEPOSITO'))
             -- Filtro 5: Evitar duplicar órdenes Fulfillment (e-commerce o ruta local se gestionan como NL- o en Mesa de Armado)
             AND COALESCE(p.tipo_comprobante, '') <> 'Orden Fulfillment Paquetería'
             AND COALESCE(p.estado_logistico, '') <> 'EN_RUTA_LOCAL_NODO'

@@ -2423,6 +2423,21 @@
                     </div>
                 </section>
 
+                <!-- 5. En Reparto de Nodos (Solo lectura) -->
+                <section class="pedidos-por-cliente-section collapsible-section">
+                    <button class="section-toggle" onclick="toggleSection('pedidos-en-reparto-nodo-section')"
+                        aria-expanded="false">
+                        <span class="toggle-icon">▶</span>
+                        <h2>🛵 En Reparto de Nodos <span id="contador-en-reparto-nodo" class="contador-secuencia">(0)</span></h2>
+                    </button>
+
+                    <div id="pedidos-en-reparto-nodo-section" class="collapsible-content" style="display: none;">
+                        <div id="pedidos-en-reparto-nodo" class="pedidos-container">
+                            <!-- Contenido dinámico en solo lectura -->
+                        </div>
+                    </div>
+                </section>
+
                 <!-- Nueva sección: Presupuestos sin Confirmar (Stand By) -->
                 <section class="pedidos-por-cliente-section collapsible-section">
                     <!-- Botón de Toggle -->

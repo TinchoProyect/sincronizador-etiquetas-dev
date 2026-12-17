@@ -796,7 +796,7 @@ function renderizarPDFHojaVecinoMarcaBlanca(doc, {
                { width: 385 }
            );
         doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#6b5348')
-           .text(`PEDIDO #${codigoPedido}${urlTiendaPublica ? '  ·  ' + urlTiendaPublica : ''}`, 146, boxQrY + 60, { width: 385 });
+           .text(`PEDIDO #${codigoPedido} · QR Seguimiento (también válido en Manos Libres)${urlTiendaPublica ? ' · ' + urlTiendaPublica : ''}`, 146, boxQrY + 58, { width: 385 });
         bloqueQrBottom = boxQrY + boxQrH;
     }
 
@@ -804,6 +804,8 @@ function renderizarPDFHojaVecinoMarcaBlanca(doc, {
 
     if (bufferCodigoBarras) {
         try {
+            doc.fontSize(6.5).font('Helvetica-Bold').fillColor('#475569')
+               .text(`CÓDIGO MANOS LIBRES DEPÓSITO: ${codigoBarras} (#${codigoPedido})`, 160, pieY - 46, { width: 275, align: 'center', lineBreak: false });
             doc.image(bufferCodigoBarras, 227, pieY - 36, { width: 140, height: 35 });
         } catch (imgErr) {
             console.error('❌ [BARCODE-PDF-VECINO] Error insertando código de barras:', imgErr.message);
@@ -1018,8 +1020,15 @@ function renderizarPDFResumenControlNodo(doc, resumen, { fechaHoy, horaHoy, qrBu
     doc.fontSize(9.5).font('Helvetica-Bold').fillColor('#166534')
        .text(`${resumen.totalCanastos} canasto${resumen.totalCanastos === 1 ? '' : 's'} · ${resumen.totalUnidades} bolsas (${resumen.totalKilosFmt} kg)`, 380, 132, { width: 157, align: 'right' });
 
+    // Aviso operativo explícito para Manos Libres
+    doc.fillColor('#fffbeb').roundedRect(50, 155, 495, 22, 4).fill();
+    doc.strokeColor('#f59e0b').lineWidth(0.8).roundedRect(50, 155, 495, 22, 4).stroke();
+    doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#92400e')
+       .text('HOJA RESUMEN DE CANASTO (CONTROL INTERNO) — Para verificar en Manos Libres pistoleá cada Hoja Vecino (o el QR Maestro abajo si hay 1 pedido).',
+             58, 162, { width: 479 });
+
     // SECCIÓN 1: DETALLE DE CANASTOS INDIVIDUALES
-    let currentY = 160;
+    let currentY = 183;
     doc.fillColor('#f8fafc').rect(50, currentY, 495, 18).fill();
     doc.fillColor('#16a34a').rect(50, currentY, 3.5, 18).fill();
     doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#0f172a')
@@ -1169,6 +1178,22 @@ function renderizarPDFResumenControlNodo(doc, resumen, { fechaHoy, horaHoy, qrBu
     doc.moveTo(435, fy + 8).lineTo(532, fy + 8).stroke();
 
     const pieY = tieneQr ? Math.min(controlY + controlH + 14, 695) : Math.min(controlY + controlH + 22, 770);
+    const bufCmdOnRes = generarBufferComando('CMD-ON');
+    const bufCmdOffRes = generarBufferComando('CMD-OFF');
+    if (bufCmdOnRes) {
+        try {
+            doc.image(bufCmdOnRes, 50, pieY + 12, { width: 70, height: 20 });
+            doc.fontSize(7).font('Helvetica-Bold').fillColor('#334155')
+               .text('ON', 50, pieY + 34, { width: 70, align: 'center', lineBreak: false });
+        } catch (_) {}
+    }
+    if (bufCmdOffRes) {
+        try {
+            doc.image(bufCmdOffRes, 475, pieY + 12, { width: 70, height: 20 });
+            doc.fontSize(7).font('Helvetica-Bold').fillColor('#334155')
+               .text('OFF', 475, pieY + 34, { width: 70, align: 'center', lineBreak: false });
+        } catch (_) {}
+    }
     if (tieneQr) {
         try {
             const qrSize = 72;

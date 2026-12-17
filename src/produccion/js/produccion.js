@@ -155,7 +155,7 @@ async function cargarPedidosPorCliente() {
     const fechaCorte = document.getElementById('fecha-corte').value;
 
     // Mostrar loading en todos los contenedores
-    const containers = ['pedidos-imprimir', 'pedidos-armar', 'pedidos-listo', 'pedidos-retira'];
+    const containers = ['pedidos-imprimir', 'pedidos-armar', 'pedidos-listo', 'pedidos-retira', 'pedidos-en-reparto-nodo'];
     containers.forEach(id => {
         const container = document.getElementById(id);
         if (container) {
@@ -198,7 +198,7 @@ async function cargarPedidosPorCliente() {
             }
         });
         // Resetear contadores
-        actualizarContadoresSecuencia({ imprimir: [], armar_pedido: [], pedido_listo: [] });
+        actualizarContadoresSecuencia({ imprimir: [], armar_pedido: [], pedido_listo: [], retira_deposito: [], en_reparto_nodo: [] });
     }
 }
 
@@ -211,7 +211,8 @@ function agruparPresupuestosPorSecuencia(clientes) {
         imprimir: [],        // Imprimir + Imprimir_Modificado
         armar_pedido: [],    // Armar_Pedido
         pedido_listo: [],    // Pedido_Listo
-        retira_deposito: []  // NUEVO: Retira_Deposito
+        retira_deposito: [], // Retira_Deposito
+        en_reparto_nodo: []  // En_Reparto_Nodo (Solo lectura)
     };
 
     clientes.forEach(cliente => {
@@ -219,12 +220,14 @@ function agruparPresupuestosPorSecuencia(clientes) {
         const clienteImprimir = { ...cliente, articulos: [], total_articulos: 0, total_presupuestos: 0 };
         const clienteArmar = { ...cliente, articulos: [], total_articulos: 0, total_presupuestos: 0 };
         const clienteListo = { ...cliente, articulos: [], total_articulos: 0, total_presupuestos: 0 };
-        const clienteRetira = { ...cliente, articulos: [], total_articulos: 0, total_presupuestos: 0 }; // NUEVO
+        const clienteRetira = { ...cliente, articulos: [], total_articulos: 0, total_presupuestos: 0 };
+        const clienteEnRepartoNodo = { ...cliente, articulos: [], total_articulos: 0, total_presupuestos: 0 };
 
         const presupuestosImprimir = new Set();
         const presupuestosArmar = new Set();
         const presupuestosListo = new Set();
-        const presupuestosRetira = new Set(); // NUEVO
+        const presupuestosRetira = new Set();
+        const presupuestosEnRepartoNodo = new Set();
 
         cliente.articulos.forEach(articulo => {
             const secuencia = (articulo.secuencia || 'Imprimir').trim();
@@ -238,9 +241,12 @@ function agruparPresupuestosPorSecuencia(clientes) {
             } else if (secuencia === 'Pedido_Listo') {
                 clienteListo.articulos.push(articulo);
                 presupuestosListo.add(articulo.presupuesto_id);
-            } else if (secuencia === 'Retira_Deposito') { // NUEVO
+            } else if (secuencia === 'Retira_Deposito') {
                 clienteRetira.articulos.push(articulo);
                 presupuestosRetira.add(articulo.presupuesto_id);
+            } else if (secuencia === 'En_Reparto_Nodo') {
+                clienteEnRepartoNodo.articulos.push(articulo);
+                presupuestosEnRepartoNodo.add(articulo.presupuesto_id);
             } else {
                 // Fallback: si no reconoce la secuencia, va a imprimir
                 console.log(`⚠️ Secuencia no reconocida: "${secuencia}", usando Imprimir como fallback`);
@@ -265,10 +271,15 @@ function agruparPresupuestosPorSecuencia(clientes) {
             clienteListo.total_presupuestos = presupuestosListo.size;
             grupos.pedido_listo.push(clienteListo);
         }
-        if (clienteRetira.articulos.length > 0) { // NUEVO
+        if (clienteRetira.articulos.length > 0) {
             clienteRetira.total_articulos = clienteRetira.articulos.length;
             clienteRetira.total_presupuestos = presupuestosRetira.size;
             grupos.retira_deposito.push(clienteRetira);
+        }
+        if (clienteEnRepartoNodo.articulos.length > 0) {
+            clienteEnRepartoNodo.total_articulos = clienteEnRepartoNodo.articulos.length;
+            clienteEnRepartoNodo.total_presupuestos = presupuestosEnRepartoNodo.size;
+            grupos.en_reparto_nodo.push(clienteEnRepartoNodo);
         }
     });
 
@@ -276,7 +287,8 @@ function agruparPresupuestosPorSecuencia(clientes) {
         imprimir: grupos.imprimir.length,
         armar_pedido: grupos.armar_pedido.length,
         pedido_listo: grupos.pedido_listo.length,
-        retira_deposito: grupos.retira_deposito.length
+        retira_deposito: grupos.retira_deposito.length,
+        en_reparto_nodo: grupos.en_reparto_nodo.length
     });
 
     return grupos;
@@ -289,13 +301,15 @@ function actualizarContadoresSecuencia(grupos) {
     const contadorImprimir = document.getElementById('contador-imprimir');
     const contadorArmar = document.getElementById('contador-armar');
     const contadorListo = document.getElementById('contador-listo');
-    const contadorRetira = document.getElementById('contador-retira'); // NUEVO
+    const contadorRetira = document.getElementById('contador-retira');
+    const contadorEnRepartoNodo = document.getElementById('contador-en-reparto-nodo');
 
     // Contar total de presupuestos en cada grupo
     const totalImprimir = grupos.imprimir.reduce((sum, cliente) => sum + cliente.total_presupuestos, 0);
     const totalArmar = grupos.armar_pedido.reduce((sum, cliente) => sum + cliente.total_presupuestos, 0);
     const totalListo = grupos.pedido_listo.reduce((sum, cliente) => sum + cliente.total_presupuestos, 0);
-    const totalRetira = grupos.retira_deposito ? grupos.retira_deposito.reduce((sum, cliente) => sum + cliente.total_presupuestos, 0) : 0; // NUEVO
+    const totalRetira = grupos.retira_deposito ? grupos.retira_deposito.reduce((sum, cliente) => sum + cliente.total_presupuestos, 0) : 0;
+    const totalEnRepartoNodo = grupos.en_reparto_nodo ? grupos.en_reparto_nodo.reduce((sum, cliente) => sum + cliente.total_presupuestos, 0) : 0;
 
     // Mostrar solo el número sin paréntesis
     if (contadorImprimir) contadorImprimir.textContent = totalImprimir;
@@ -309,8 +323,16 @@ function actualizarContadoresSecuencia(grupos) {
         contadorRetira.style.borderRadius = totalRetira > 0 ? '999px' : '';
         contadorRetira.style.fontWeight = totalRetira > 0 ? '800' : '';
     }
+    if (contadorEnRepartoNodo) {
+        contadorEnRepartoNodo.textContent = totalEnRepartoNodo;
+        contadorEnRepartoNodo.style.backgroundColor = totalEnRepartoNodo > 0 ? '#fef3c7' : '';
+        contadorEnRepartoNodo.style.color = totalEnRepartoNodo > 0 ? '#92400e' : '';
+        contadorEnRepartoNodo.style.padding = totalEnRepartoNodo > 0 ? '2px 8px' : '';
+        contadorEnRepartoNodo.style.borderRadius = totalEnRepartoNodo > 0 ? '999px' : '';
+        contadorEnRepartoNodo.style.fontWeight = totalEnRepartoNodo > 0 ? '800' : '';
+    }
 
-    console.log('🔢 [CONTADORES] Actualizados:', { totalImprimir, totalArmar, totalListo, totalRetira });
+    console.log('🔢 [CONTADORES] Actualizados:', { totalImprimir, totalArmar, totalListo, totalRetira, totalEnRepartoNodo });
 }
 
 /**
@@ -372,13 +394,14 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
             spanTituloNodo.innerHTML = `<strong>🏘️ ${primerNodoInfo.nombre_marca}</strong> <span style="font-weight:500; font-size:0.92em; color:#166534;">(Nodo · Gestor: ${primerNodoInfo.gestor_nombre || '-'}${codCanastoTxt})</span> — <strong>${presupuestosDistintosSeccion} ${sustantivoPedidos}</strong> · ${totalUnidadesSeccion} bolsas/u. (${articulosDistintosSeccion} artículos distintos)`;
             header.appendChild(spanTituloNodo);
 
+            const soloLecturaNodoReparto = containerId === 'pedidos-en-reparto-nodo';
             const accionesHeaderNodo = document.createElement('div');
             accionesHeaderNodo.style.display = 'flex';
             accionesHeaderNodo.style.gap = '6px';
             accionesHeaderNodo.style.alignItems = 'center';
             accionesHeaderNodo.style.flexWrap = 'wrap';
 
-            if (esCanastoNodo) {
+            if (!soloLecturaNodoReparto && esCanastoNodo) {
                 const btnEtiquetasHeader = document.createElement('button');
                 btnEtiquetasHeader.type = 'button';
                 btnEtiquetasHeader.textContent = '🏷️ Etiquetas Zebra / QR Canasto';
@@ -674,7 +697,20 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
 
             const estadoSpan = document.createElement('span');
             estadoSpan.className = `indicador-estado ${estadoClass}`;
-            estadoSpan.textContent = estadoPresupuesto;
+            if (containerId === 'pedidos-en-reparto-nodo') {
+                const esAusenteVivo = Boolean(vecinoNodo?.ausente_pasa_retirar);
+                const estVivoTxt = esAusenteVivo
+                    ? '🚪 Ausente (pendiente retiro/reprogramación)'
+                    : (String(vecinoNodo?.estado_operativo || '').toUpperCase() === 'EN_CAMINO_VECINO'
+                        ? '🛵 En camino'
+                        : '📦 Retirado por gestor');
+                estadoSpan.textContent = `${estVivoTxt} · ${vecinoNodo?.nombre_marca || 'Nodo'} (${vecinoNodo?.gestor_nombre || 'Gestor'})`;
+                estadoSpan.style.backgroundColor = esAusenteVivo ? '#fef3c7' : '#e0f2fe';
+                estadoSpan.style.color = esAusenteVivo ? '#92400e' : '#0369a1';
+                estadoSpan.style.border = `1px solid ${esAusenteVivo ? '#f59e0b' : '#7dd3fc'}`;
+            } else {
+                estadoSpan.textContent = estadoPresupuesto;
+            }
             estadoSpan.style.marginRight = '10px';
 
             const infoSpan = document.createElement('span');
@@ -999,7 +1035,8 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
                 }
             });
 
-            if (esVecinoNodo && vecinoNodo && vecinoNodo.pedido_id && vecinoNodo.codigo_canasto) {
+            if (containerId !== 'pedidos-en-reparto-nodo') {
+                if (esVecinoNodo && vecinoNodo && vecinoNodo.pedido_id && vecinoNodo.codigo_canasto) {
                 const btnZebraVecino = document.createElement('button');
                 btnZebraVecino.textContent = vecinoNodo.bolsa_lista ? '🏷️ Reimprimir Etiqueta' : '🏷️ Etiqueta Zebra';
                 btnZebraVecino.className = 'admin-button';
@@ -1047,6 +1084,7 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
                     botonesPresupuesto.appendChild(btnQrGestor);
                 }
             }
+            }
 
             if (esCanastoNodo || esVecinoNodo) {
                 presupuestoHeader.style.backgroundColor = '#f0fdf4';
@@ -1066,8 +1104,8 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
             tabla.className = 'articulos-tabla';
 
             const thead = document.createElement('thead');
-            // Para el acordeón de Stand By y Retira por Depósito, solo mostrar Descripción y Cantidad
-            if (containerId === 'pedidos-standby-container' || containerId === 'pedidos-retira') {
+            // Para Stand By, Retira por Depósito y En Reparto de Nodos (solo lectura), mostrar Descripción y Cantidad
+            if (containerId === 'pedidos-standby-container' || containerId === 'pedidos-retira' || containerId === 'pedidos-en-reparto-nodo') {
                 thead.innerHTML = `
                     <tr>
                         <th>Descripción</th>
@@ -1092,8 +1130,8 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
             presupuesto.articulos.forEach(articulo => {
                 const tr = document.createElement('tr');
 
-                // Para Stand By y Retira por Depósito: solo Descripción y Cantidad
-                if (containerId === 'pedidos-standby-container' || containerId === 'pedidos-retira') {
+                // Para Stand By, Retira por Depósito y En Reparto de Nodos: solo Descripción y Cantidad
+                if (containerId === 'pedidos-standby-container' || containerId === 'pedidos-retira' || containerId === 'pedidos-en-reparto-nodo') {
                     const tdDescripcion = document.createElement('td');
                     tdDescripcion.textContent = articulo.descripcion || articulo.articulo_numero || '-';
                     tr.appendChild(tdDescripcion);
@@ -1381,34 +1419,38 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
         accionesDiv.style.borderTop = '2px solid #dee2e6';
         accionesDiv.style.marginTop = '10px';
 
-        // Calcular artículos faltantes de todos los presupuestos
-        const articulosFaltantes = cliente.articulos.filter(art => art.faltante > 0);
+        if (containerId !== 'pedidos-en-reparto-nodo') {
+            // Calcular artículos faltantes de todos los presupuestos
+            const articulosFaltantes = cliente.articulos.filter(art => art.faltante > 0);
 
-        if (articulosFaltantes.length > 0) {
-            const btnAsignar = document.createElement('button');
-            btnAsignar.textContent = `Asignar Faltantes (${articulosFaltantes.length})`;
-            btnAsignar.className = 'admin-button';
-            btnAsignar.addEventListener('click', () => mostrarModalAsignarFaltantes(cliente.cliente_id, articulosFaltantes));
-            accionesDiv.appendChild(btnAsignar);
-        }
-
-        // Mostrar botón "Imprimir Todos" en acordeón "Imprimir" (para Nodos incluso con 1 canasto, para incluir la Hoja Resumen LAMDA -> Nodo)
-        if (containerId === 'pedidos-imprimir' && (esClienteNodo ? presupuestos.length >= 1 : presupuestos.length > 1)) {
-            const btnImprimirTodos = document.createElement('button');
-            btnImprimirTodos.textContent = esClienteNodo
-                ? `📄 Imprimir Nodo: 1 Hoja Resumen LAMDA + ${presupuestos.length} ${presupuestos.length === 1 ? 'Hoja Vecino (Marca Blanca)' : 'Hojas Vecinos (Marca Blanca)'}`
-                : '📄 Imprimir Todos de Este Cliente';
-            btnImprimirTodos.className = 'admin-button';
-            btnImprimirTodos.style.marginLeft = '10px';
-            if (esClienteNodo) {
-                btnImprimirTodos.style.background = '#15803d';
-                btnImprimirTodos.style.color = '#ffffff';
+            if (articulosFaltantes.length > 0) {
+                const btnAsignar = document.createElement('button');
+                btnAsignar.textContent = `Asignar Faltantes (${articulosFaltantes.length})`;
+                btnAsignar.className = 'admin-button';
+                btnAsignar.addEventListener('click', () => mostrarModalAsignarFaltantes(cliente.cliente_id, articulosFaltantes));
+                accionesDiv.appendChild(btnAsignar);
             }
-            btnImprimirTodos.addEventListener('click', () => imprimirPresupuestoCliente(cliente.cliente_id));
-            accionesDiv.appendChild(btnImprimirTodos);
+
+            // Mostrar botón "Imprimir Todos" en acordeón "Imprimir" (para Nodos incluso con 1 canasto, para incluir la Hoja Resumen LAMDA -> Nodo)
+            if (containerId === 'pedidos-imprimir' && (esClienteNodo ? presupuestos.length >= 1 : presupuestos.length > 1)) {
+                const btnImprimirTodos = document.createElement('button');
+                btnImprimirTodos.textContent = esClienteNodo
+                    ? `📄 Imprimir Nodo: 1 Hoja Resumen LAMDA + ${presupuestos.length} ${presupuestos.length === 1 ? 'Hoja Vecino (Marca Blanca)' : 'Hojas Vecinos (Marca Blanca)'}`
+                    : '📄 Imprimir Todos de Este Cliente';
+                btnImprimirTodos.className = 'admin-button';
+                btnImprimirTodos.style.marginLeft = '10px';
+                if (esClienteNodo) {
+                    btnImprimirTodos.style.background = '#15803d';
+                    btnImprimirTodos.style.color = '#ffffff';
+                }
+                btnImprimirTodos.addEventListener('click', () => imprimirPresupuestoCliente(cliente.cliente_id));
+                accionesDiv.appendChild(btnImprimirTodos);
+            }
         }
 
-        contenido.appendChild(accionesDiv);
+        if (accionesDiv.childElementCount > 0) {
+            contenido.appendChild(accionesDiv);
+        }
         clienteDiv.appendChild(contenido);
         contenedor.appendChild(clienteDiv);
     });
@@ -1418,7 +1460,7 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
 function renderPedidosCliente(pedidos) {
     if (!pedidos || pedidos.length === 0) {
         // Si no hay datos, limpiar todos los contenedores
-        const containers = ['pedidos-imprimir', 'pedidos-armar', 'pedidos-listo'];
+        const containers = ['pedidos-imprimir', 'pedidos-armar', 'pedidos-listo', 'pedidos-retira', 'pedidos-en-reparto-nodo'];
         containers.forEach(id => {
             const container = document.getElementById(id);
             if (container) {
@@ -1427,7 +1469,7 @@ function renderPedidosCliente(pedidos) {
         });
 
         // Resetear contadores
-        actualizarContadoresSecuencia({ imprimir: [], armar_pedido: [], pedido_listo: [] });
+        actualizarContadoresSecuencia({ imprimir: [], armar_pedido: [], pedido_listo: [], retira_deposito: [], en_reparto_nodo: [] });
         return;
     }
 
@@ -1440,7 +1482,8 @@ function renderPedidosCliente(pedidos) {
     renderizarGrupoSecuencia('pedidos-imprimir', grupos.imprimir, 'Imprimir / Imprimir Modificado');
     renderizarGrupoSecuencia('pedidos-armar', grupos.armar_pedido, 'Armar Pedido');
     renderizarGrupoSecuencia('pedidos-listo', grupos.pedido_listo, 'Pedido Listo');
-    renderizarGrupoSecuencia('pedidos-retira', grupos.retira_deposito, 'Retira por Depósito'); // NUEVO
+    renderizarGrupoSecuencia('pedidos-retira', grupos.retira_deposito, 'Retira por Depósito');
+    renderizarGrupoSecuencia('pedidos-en-reparto-nodo', grupos.en_reparto_nodo, 'En Reparto de Nodos');
 
     // Actualizar contadores en títulos
     actualizarContadoresSecuencia(grupos);

@@ -215,7 +215,8 @@ function esPedidoPagoConfirmadoNodos(ped = {}) {
  */
 function esPedidoHabilitadoArmadoDepositoNodos(ped = {}) {
     const estOp = String(ped.estado_operativo || '').toUpperCase();
-    if (estOp === 'ANULADO') return false;
+    const estPago = String(ped.estado_pago || '').toUpperCase();
+    if (estOp === 'ANULADO' || estOp === 'PENDIENTE_APROBACION_ENVIO' || estPago === 'PENDIENTE_APROBACION_ENVIO') return false;
     if (String(ped.medio_pago || 'TRANSFERENCIA').toUpperCase() === 'EFECTIVO') return true;
     return esPedidoPagoConfirmadoNodos(ped);
 }
@@ -799,7 +800,9 @@ async function obtenerEstadoPagoPublicoPedido(slug, codigoOToken, credenciales =
     ]);
     const resumenPago = enriquecerPedidoConResumenPago(ped, mapaPagos.get(Number(ped.id)));
 
-    const datosBancarios = resolverDatosBancariosSegurosTienda(ped, cfgCanal);
+    const estBloqEnvio = String(ped.estado_operativo || '').toUpperCase() === 'PENDIENTE_APROBACION_ENVIO'
+        || String(ped.estado_pago || '').toUpperCase() === 'PENDIENTE_APROBACION_ENVIO';
+    const datosBancarios = estBloqEnvio ? null : resolverDatosBancariosSegurosTienda(ped, cfgCanal);
     const pedidoPayload = {
         id: Number(ped.id),
         pedido_id: Number(ped.id),
@@ -808,11 +811,13 @@ async function obtenerEstadoPagoPublicoPedido(slug, codigoOToken, credenciales =
         vecino_nombre: ped.vecino_nombre,
         medio_pago: ped.medio_pago,
         total_vecino: Number(ped.total_vecino || 0),
+        pago_bloqueado_por_envio: estBloqEnvio,
         ...resumenPago
     };
 
     return {
         ok: true,
+        pago_bloqueado_por_envio: estBloqEnvio,
         ...pedidoPayload,
         pedido: pedidoPayload,
         cuenta_bancaria: datosBancarios,
@@ -852,6 +857,12 @@ async function registrarAvisoPagoComprador(slug, codigoOToken, payload = {}, fil
 
         if (String(ped.estado_operativo || '').toUpperCase() === 'ANULADO') {
             const err = new Error('Este pedido se encuentra anulado.');
+            err.statusCode = 400;
+            throw err;
+        }
+        if (String(ped.estado_operativo || '').toUpperCase() === 'PENDIENTE_APROBACION_ENVIO' ||
+            String(ped.estado_pago || '').toUpperCase() === 'PENDIENTE_APROBACION_ENVIO') {
+            const err = new Error('El envío fuera de zona todavía requiere aprobación del gestor antes de habilitar el pago.');
             err.statusCode = 400;
             throw err;
         }
@@ -1047,6 +1058,11 @@ async function registrarTransferenciaEnPuertaPorGestor(nodoId, pedidoId, payload
         const estOp = String(pedLocked.estado_operativo || '').toUpperCase();
         if (estOp === 'ANULADO' || estOp === 'DEVUELTO_SIN_ENTREGAR') {
             const err = new Error(`El pedido #${pedLocked.codigo_pedido} se encuentra ${estOp === 'ANULADO' ? 'anulado' : 'devuelto'}.`);
+            err.statusCode = 400;
+            throw err;
+        }
+        if (estOp === 'PENDIENTE_APROBACION_ENVIO' || String(pedLocked.estado_pago || '').toUpperCase() === 'PENDIENTE_APROBACION_ENVIO') {
+            const err = new Error('El envío fuera de zona todavía requiere aprobación del gestor antes de habilitar el pago.');
             err.statusCode = 400;
             throw err;
         }

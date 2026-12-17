@@ -25,7 +25,15 @@
     const MIN_ANCHO_CORREDOR_M = 100;
     const MAX_ANCHO_CORREDOR_M = 2500;
     const DEFAULT_ANCHO_CORREDOR_M = 300;
+    const DEFAULT_RADIO_COORDINACION_FUERA_ZONA_METROS = 25000;
     const METROS_POR_LAT = 111320;
+
+    function clampRadioCoordinacionMetros(raw, fallback = DEFAULT_RADIO_COORDINACION_FUERA_ZONA_METROS) {
+        if (raw === null || raw === undefined || raw === '') return fallback;
+        const n = Math.round(Number(raw));
+        if (!Number.isFinite(n) || n <= 0) return fallback;
+        return Math.max(1000, Math.min(100000, n));
+    }
 
     function clampRadioMetros(raw, fallback = 1200) {
         if (raw === null || raw === undefined || raw === '') return fallback;
@@ -269,6 +277,13 @@
             zona_base: zonaBase,
             corredores_ruta: corredoresRuta,
             zona_extendida: zonaExtendida,
+            coordinacion_fuera_zona: {
+                activo: Boolean(src.coordinacion_fuera_zona?.activo),
+                radio_max_metros: clampRadioCoordinacionMetros(
+                    src.coordinacion_fuera_zona?.radio_max_metros,
+                    DEFAULT_RADIO_COORDINACION_FUERA_ZONA_METROS
+                )
+            },
             mensaje_fuera_zona: String(src.mensaje_fuera_zona || '').trim().slice(0, 240),
             bloquear_edicion_gestor: Boolean(src.bloquear_edicion_gestor),
             updated_at: src.updated_at || null
@@ -517,9 +532,34 @@
             };
         }
 
+        if (cfg.coordinacion_fuera_zona?.activo) {
+            const radioMaxCoord = clampRadioCoordinacionMetros(
+                cfg.coordinacion_fuera_zona.radio_max_metros,
+                DEFAULT_RADIO_COORDINACION_FUERA_ZONA_METROS
+            );
+            if (distCentro === null || distCentro <= radioMaxCoord) {
+                return {
+                    restringido: true,
+                    permitido: true,
+                    requiere_aprobacion_envio: true,
+                    estado: 'COORDINAR_FUERA_ZONA',
+                    zona_codigo: 'COORDINAR',
+                    zona_nombre: 'Fuera de zona habitual (a coordinar)',
+                    cargo_efectivo: 0,
+                    bonificado: false,
+                    bonificado_desde_monto: null,
+                    faltante_bonificacion: 0,
+                    distancia_centro_metros: distCentro,
+                    radio_coordinacion_metros: radioMaxCoord,
+                    mensaje_personalizado: cfg.mensaje_fuera_zona || ''
+                };
+            }
+        }
+
         return {
             restringido: true,
             permitido: false,
+            requiere_aprobacion_envio: false,
             estado: 'FUERA_DE_ZONA',
             zona_codigo: 'FUERA',
             zona_nombre: cfg.zona_base.geometria_valida ? cfg.zona_base.nombre : (cfg.corredores_ruta[0]?.nombre || 'la zona de reparto'),
@@ -607,6 +647,9 @@
         if (tieneGeomBase) partes.push(`${cfg.zona_base.nombre} · ${descBase}`);
         if (corActivos.length > 0) partes.push(`${corActivos.length} ruta${corActivos.length > 1 ? 's' : ''} de paso`);
         if (descExt) partes.push('2° anillo');
+        if (cfg.coordinacion_fuera_zona?.activo) {
+            partes.push(`coord. fuera de zona hasta ${formatearDistanciaHumana(cfg.coordinacion_fuera_zona.radio_max_metros)}`);
+        }
         return {
             activa: true,
             tiene_geometria_guardada: true,
@@ -632,7 +675,9 @@
         MIN_ANCHO_CORREDOR_M,
         MAX_ANCHO_CORREDOR_M,
         DEFAULT_ANCHO_CORREDOR_M,
+        DEFAULT_RADIO_COORDINACION_FUERA_ZONA_METROS,
         clampRadioMetros,
+        clampRadioCoordinacionMetros,
         clampAnchoCorredorMetros,
         crearPoligonoMoldeCircular,
         normalizarZonaGeografica,

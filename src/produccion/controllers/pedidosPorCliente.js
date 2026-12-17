@@ -8,7 +8,8 @@ const {
     obtenerArbolCanastosPorCodigos,
     obtenerMetadataPedidosVecinosPorCodigos,
     normalizarConfigEmpaqueNodo,
-    calcularImporteEmpaquePedido
+    calcularImporteEmpaquePedido,
+    resolverModulosActivosNodo
 } = require('../services/nodosBarrialesService');
 const { registrarMovimientoIngrediente } = require('./ingredientesMovimientos');
 
@@ -155,6 +156,7 @@ const obtenerPedidosPorCliente = async (req, res) => {
                       OR (REPLACE(LOWER(TRIM($1)), ' ', '') = 'presupuesto/orden' AND p.estado IN ('Facturado', 'Administrativa NC', 'Enviado a Facturación'))
                       OR p.estado = 'Retira por Deposito'
                       OR (p.secuencia = 'Retira_Deposito' AND COALESCE(p.estado_logistico, '') = 'PENDIENTE')
+                      OR (p.secuencia = 'En_Reparto_Nodo' AND COALESCE(p.estado_logistico, '') = 'EN_REPARTO_NODO')
                   )
                   AND p.fecha::date <= $2::date
                   AND ($3::integer IS NULL OR CAST(p.id_cliente AS integer) = $3)
@@ -184,8 +186,8 @@ const obtenerPedidosPorCliente = async (req, res) => {
                   AND pcd.id_presupuesto_local IS NULL
                   AND COALESCE(p.tipo_comprobante, '') != 'Orden de Retiro'
                   AND COALESCE(p.archivado, false) = false
-                  AND COALESCE(p.secuencia, 'Imprimir') NOT IN ('Asignado_Ruta', 'Entregado', 'Finalizado', 'Cancelado')
-                  AND COALESCE(p.estado_logistico, '') NOT IN ('ENTREGADO', 'ENTREGADO_DEPOSITO', 'OMITIDO')
+                  AND COALESCE(p.secuencia, 'Imprimir') NOT IN ('Asignado_Ruta', 'En_Reparto_Nodo', 'Entregado', 'Finalizado', 'Cancelado')
+                  AND COALESCE(p.estado_logistico, '') NOT IN ('EN_REPARTO_NODO', 'ENTREGADO', 'ENTREGADO_DEPOSITO', 'OMITIDO')
                   AND (COALESCE(p.secuencia, 'Imprimir') != 'Retira_Deposito' OR COALESCE(p.estado_logistico, '') = 'PENDIENTE')
             ),
             pedidos_listos_reservados AS (
@@ -906,8 +908,8 @@ const obtenerPedidosArticulos = async (req, res) => {
                   AND p.fecha::date <= $2::date
                   AND COALESCE(p.archivado, false) = false
                   AND COALESCE(p.tipo_comprobante, '') != 'Orden de Retiro'
-                  AND COALESCE(p.secuencia, 'Imprimir') NOT IN ('Asignado_Ruta', 'Entregado', 'Finalizado', 'Cancelado')
-                  AND COALESCE(p.estado_logistico, '') NOT IN ('ENTREGADO', 'ENTREGADO_DEPOSITO', 'OMITIDO')
+                  AND COALESCE(p.secuencia, 'Imprimir') NOT IN ('Asignado_Ruta', 'En_Reparto_Nodo', 'Entregado', 'Finalizado', 'Cancelado')
+                  AND COALESCE(p.estado_logistico, '') NOT IN ('EN_REPARTO_NODO', 'ENTREGADO', 'ENTREGADO_DEPOSITO', 'OMITIDO')
                   AND (COALESCE(p.secuencia, 'Imprimir') != 'Retira_Deposito' OR COALESCE(p.estado_logistico, '') = 'PENDIENTE')
             ),
             articulos_consolidados AS (
@@ -1943,75 +1945,106 @@ const actualizarSecuenciaPresupuestos = async (req, res) => {
             });
         }
         
-        // 🔧 CORRECCIÓN: Determinar si necesitamos actualizar estado y estado_logistico
-        let updateQuery;
-        let queryParams;
-        
-        if (nueva_secuencia === 'Retira_Deposito') {
-            // Para "Retira por Depósito": actualizar secuencia, estado y estado_logistico
-            console.log('🏪 [RETIRA-DEPOSITO] Actualizando secuencia + estado + estado_logistico');
-            
-            updateQuery = `
-                UPDATE public.presupuestos
-                SET secuencia = $1,
-                    estado = $2,
-                    estado_logistico = $3,
-                    fecha_actualizacion = CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'
-                WHERE (id_presupuesto_ext = ANY($4::text[]) OR id::text = ANY($4::text[]))
-                  AND activo = true
-                RETURNING id, id_presupuesto_ext, secuencia, estado, estado_logistico
-            `;
-            
-            queryParams = [
-                nueva_secuencia,           // $1: secuencia = 'Retira_Deposito'
-                'Retira por Deposito',     // $2: estado = 'Retira por Deposito' (sin tilde)
-                'PENDIENTE',               // $3: estado_logistico = 'PENDIENTE'
-                presupuestos_ids           // $4: array de IDs
-            ];
-        } else if (nueva_secuencia === 'Pedido_Listo') {
-            // Para "Pedido Listo": actualizar secuencia, estado y estado_logistico
-            // IMPORTANTE: Esto permite que el pedido aparezca en Logística cuando se revierte desde "Retira por Depósito"
-            console.log('📦 [PEDIDO-LISTO] Actualizando secuencia + estado + estado_logistico para Logística');
-            
-            updateQuery = `
-                UPDATE public.presupuestos
-                SET secuencia = $1,
-                    estado = $2,
-                    estado_logistico = $3,
-                    fecha_actualizacion = CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'
-                WHERE (id_presupuesto_ext = ANY($4::text[]) OR id::text = ANY($4::text[]))
-                  AND activo = true
-                RETURNING id, id_presupuesto_ext, secuencia, estado, estado_logistico
-            `;
-            
-            queryParams = [
-                nueva_secuencia,           // $1: secuencia = 'Pedido_Listo'
-                'Presupuesto/Orden',       // $2: estado = 'Presupuesto/Orden'
-                'PENDIENTE_ASIGNAR',       // $3: estado_logistico = 'PENDIENTE_ASIGNAR' (para Logística)
-                presupuestos_ids           // $4: array de IDs
-            ];
-        } else {
-            // Para otras secuencias: solo actualizar secuencia (comportamiento original)
-            updateQuery = `
-                UPDATE public.presupuestos
-                SET secuencia = $1,
-                    fecha_actualizacion = CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'
-                WHERE (id_presupuesto_ext = ANY($2::text[]) OR id::text = ANY($2::text[]))
-                  AND activo = true
-                RETURNING id, id_presupuesto_ext, secuencia
-            `;
-            
-            queryParams = [nueva_secuencia, presupuestos_ids];
+        const idsAsStr = presupuestos_ids.map(x => String(x));
+        const esCierreVerificacion = ['verificacion_continua', 'verificacion_manual', 'modal_armar_pedido']
+            .includes(String(origen_cierre || '').trim().toLowerCase());
+        let idsParaRetiraDeposito = [];
+        let idsParaPedidoListo = [...presupuestos_ids];
+
+        if (nueva_secuencia === 'Pedido_Listo' && esCierreVerificacion) {
+            const modoNodoRes = await pool.query(
+                `SELECT p.id, p.id_presupuesto_ext, nm.perfil_operativo, nm.modulos_activos
+                 FROM public.presupuestos p
+                 JOIN public.nodos_pedidos_vecinos npv
+                   ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
+                 JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+                 WHERE (p.id_presupuesto_ext = ANY($1::text[]) OR p.id::text = ANY($1::text[]))
+                   AND p.activo = true`,
+                [idsAsStr]
+            );
+            const setRetiraDepKeys = new Set();
+            for (const rowM of modoNodoRes.rows) {
+                const modInfo = resolverModulosActivosNodo(rowM);
+                if (modInfo.abastecimiento_modo === 'retiro_deposito') {
+                    setRetiraDepKeys.add(String(rowM.id));
+                    if (rowM.id_presupuesto_ext) setRetiraDepKeys.add(String(rowM.id_presupuesto_ext));
+                }
+            }
+            if (setRetiraDepKeys.size > 0) {
+                idsParaRetiraDeposito = presupuestos_ids.filter(idRaw => setRetiraDepKeys.has(String(idRaw)));
+                idsParaPedidoListo = presupuestos_ids.filter(idRaw => !setRetiraDepKeys.has(String(idRaw)));
+            }
         }
+
+        // 🔧 CORRECCIÓN: Determinar si necesitamos actualizar estado y estado_logistico
+        let rowsActualizados = [];
+        let rowsRetiraDep = [];
+        let rowsPedidoListo = [];
+
+        if (nueva_secuencia === 'Retira_Deposito' || (nueva_secuencia === 'Pedido_Listo' && idsParaRetiraDeposito.length > 0)) {
+            const idsTargetRetira = nueva_secuencia === 'Retira_Deposito' ? presupuestos_ids : idsParaRetiraDeposito;
+            if (idsTargetRetira.length > 0) {
+                console.log('🏪 [RETIRA-DEPOSITO] Actualizando secuencia + estado + estado_logistico');
+                const resRetira = await pool.query(
+                    `UPDATE public.presupuestos
+                     SET secuencia = $1,
+                         estado = $2,
+                         estado_logistico = $3,
+                         fecha_actualizacion = CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'
+                     WHERE (id_presupuesto_ext = ANY($4::text[]) OR id::text = ANY($4::text[]))
+                       AND activo = true
+                     RETURNING id, id_presupuesto_ext, secuencia, estado, estado_logistico`,
+                    ['Retira_Deposito', 'Retira por Deposito', 'PENDIENTE', idsTargetRetira]
+                );
+                rowsRetiraDep = resRetira.rows;
+                rowsActualizados.push(...resRetira.rows);
+            }
+        }
+
+        if (nueva_secuencia === 'Pedido_Listo' && idsParaPedidoListo.length > 0) {
+            console.log('📦 [PEDIDO-LISTO] Actualizando secuencia + estado + estado_logistico para Logística');
+            const resListo = await pool.query(
+                `UPDATE public.presupuestos
+                 SET secuencia = $1,
+                     estado = $2,
+                     estado_logistico = $3,
+                     fecha_actualizacion = CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'
+                 WHERE (id_presupuesto_ext = ANY($4::text[]) OR id::text = ANY($4::text[]))
+                   AND activo = true
+                 RETURNING id, id_presupuesto_ext, secuencia, estado, estado_logistico`,
+                ['Pedido_Listo', 'Presupuesto/Orden', 'PENDIENTE_ASIGNAR', idsParaPedidoListo]
+            );
+            rowsPedidoListo = resListo.rows;
+            rowsActualizados.push(...resListo.rows);
+        } else if (nueva_secuencia !== 'Retira_Deposito' && nueva_secuencia !== 'Pedido_Listo') {
+            const resOtros = await pool.query(
+                `UPDATE public.presupuestos
+                 SET secuencia = $1,
+                     fecha_actualizacion = CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'
+                 WHERE (id_presupuesto_ext = ANY($2::text[]) OR id::text = ANY($2::text[]))
+                   AND activo = true
+                 RETURNING id, id_presupuesto_ext, secuencia`,
+                [nueva_secuencia, presupuestos_ids]
+            );
+            rowsActualizados.push(...resOtros.rows);
+        }
+
+        const result = {
+            rowCount: rowsActualizados.length,
+            rows: rowsActualizados
+        };
+        const secuenciaEfectivaGlobal = (nueva_secuencia === 'Pedido_Listo' && rowsRetiraDep.length > 0 && rowsPedidoListo.length === 0)
+            ? 'Retira_Deposito'
+            : nueva_secuencia;
         
-        const result = await pool.query(updateQuery, queryParams);
-        
-        console.log(`✅ [SECUENCIA] Actualizados: ${result.rowCount} presupuestos`);
+        console.log(`✅ [SECUENCIA] Actualizados: ${result.rowCount} presupuestos (efectiva: ${secuenciaEfectivaGlobal})`);
 
         let empaquesRegistrados = [];
         let empaquesRevertidos = null;
         if (result.rowCount > 0) {
-            if (nueva_secuencia === 'Pedido_Listo') {
+            const tieneEmpaquePayload = (empaque_bolsas_cantidad !== undefined && empaque_bolsas_cantidad !== null && empaque_bolsas_cantidad !== '') ||
+                (Array.isArray(empaque_insumos) && empaque_insumos.length > 0);
+            if (nueva_secuencia === 'Pedido_Listo' || (nueva_secuencia === 'Retira_Deposito' && tieneEmpaquePayload)) {
                 empaquesRegistrados = await registrarEmpaquesYStockPedidoListo(result.rows, {
                     empaque_bolsas_cantidad,
                     empaque_insumos,
@@ -2025,18 +2058,35 @@ const actualizarSecuenciaPresupuestos = async (req, res) => {
         let nodosSyncResumen = null;
         if (result.rowCount > 0) {
             try {
-                const idsSinc = Array.from(new Set([
-                    ...presupuestos_ids.map(x => String(x)),
-                    ...result.rows.map(r => String(r.id_presupuesto_ext || r.id))
-                ]));
-                nodosSyncResumen = await sincronizarCambioSecuenciaDesdeLamda(idsSinc, nueva_secuencia);
+                if (nueva_secuencia === 'Pedido_Listo' && rowsRetiraDep.length > 0) {
+                    const syncParts = [];
+                    if (rowsRetiraDep.length > 0) {
+                        const idsRet = Array.from(new Set(rowsRetiraDep.map(r => String(r.id_presupuesto_ext || r.id))));
+                        syncParts.push(await sincronizarCambioSecuenciaDesdeLamda(idsRet, 'Retira_Deposito'));
+                    }
+                    if (rowsPedidoListo.length > 0) {
+                        const idsLst = Array.from(new Set(rowsPedidoListo.map(r => String(r.id_presupuesto_ext || r.id))));
+                        syncParts.push(await sincronizarCambioSecuenciaDesdeLamda(idsLst, 'Pedido_Listo'));
+                    }
+                    nodosSyncResumen = {
+                        pedidos_procesados: syncParts.reduce((a, b) => a + Number(b?.pedidos_procesados || 0), 0),
+                        zebra_resultados: syncParts.flatMap(s => s?.zebra_resultados || []),
+                        promovidos_logistica_local: syncParts.flatMap(s => s?.promovidos_logistica_local || [])
+                    };
+                } else {
+                    const idsSinc = Array.from(new Set([
+                        ...presupuestos_ids.map(x => String(x)),
+                        ...result.rows.map(r => String(r.id_presupuesto_ext || r.id))
+                    ]));
+                    nodosSyncResumen = await sincronizarCambioSecuenciaDesdeLamda(idsSinc, nueva_secuencia);
+                }
             } catch (errNodoSync) {
                 console.warn('⚠️ [SECUENCIA] Advertencia sincronizando secuencia con Nodo Barrial:', errNodoSync.message);
             }
         }
         
         if ((nueva_secuencia === 'Retira_Deposito' || nueva_secuencia === 'Pedido_Listo') && result.rowCount > 0) {
-            const tipoOperacion = nueva_secuencia === 'Retira_Deposito' ? 'RETIRA-DEPOSITO' : 'PEDIDO-LISTO';
+            const tipoOperacion = secuenciaEfectivaGlobal === 'Retira_Deposito' ? 'RETIRA-DEPOSITO' : 'PEDIDO-LISTO';
             console.log(`✅ [${tipoOperacion}] Campos actualizados correctamente:`);
             result.rows.forEach(row => {
                 console.log(`   - Presupuesto ${row.id_presupuesto_ext}:`);
@@ -2057,12 +2107,14 @@ const actualizarSecuenciaPresupuestos = async (req, res) => {
         res.json({
             success: true,
             actualizados: result.rowCount,
-            nueva_secuencia: nueva_secuencia,
+            nueva_secuencia: secuenciaEfectivaGlobal,
+            secuencia_final: secuenciaEfectivaGlobal,
+            nueva_secuencia_solicitada: nueva_secuencia,
             presupuestos: result.rows,
             empaques_registrados: empaquesRegistrados,
             empaques_revertidos: empaquesRevertidos,
             nodos_sync: nodosSyncResumen,
-            message: `${result.rowCount} presupuesto(s) actualizado(s) a secuencia "${nueva_secuencia}"`,
+            message: `${result.rowCount} presupuesto(s) actualizado(s) a secuencia "${secuenciaEfectivaGlobal}"`,
             timestamp: new Date().toISOString()
         });
         

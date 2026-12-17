@@ -4530,6 +4530,7 @@
 
       const mostrarHojaDeRuta = Boolean(mod.hoja_de_ruta && !esEc);
       const enviosListosReparto = mostrarHojaDeRuta ? pedidosActivos.filter(p => esPedidoEnHojaRutaActiva(p)) : [];
+      const entregasPendientesMenu = obtenerPedidosTransitoPendientesDefinirGestor();
       const mostrarPwa = !esModoPwaInstaladaGestor();
       const tiendaHref = `/tienda/${encodeURIComponent(GSTATE.slug)}`;
       const perfilMenu = obtenerPerfilPublicoGestor();
@@ -4560,8 +4561,11 @@
                 <div class="gdrawer-item-left">
                   <span class="gdrawer-item-icon">🚗</span>
                   <div style="min-width:0;">
-                    <div class="gdrawer-item-title">Modo Reparto / Hoja de ruta</div>
-                    <div class="gdrawer-item-sub">${enviosListosReparto.length > 0 ? `${enviosListosReparto.length} entrega${enviosListosReparto.length === 1 ? '' : 's'} en ruta` : 'Ordenar paradas y conducción nocturna'}</div>
+                    <div class="gdrawer-item-title">
+                      Modo Reparto / Hoja de ruta
+                      ${entregasPendientesMenu.length > 0 ? `<span data-testid="badge-menu-entregas-pendientes" style="display:inline-flex; align-items:center; justify-content:center; margin-left:6px; padding:1px 7px; border-radius:999px; background:#dc2626; color:#ffffff; font-size:0.72rem; font-weight:900;">${entregasPendientesMenu.length}</span>` : ''}
+                    </div>
+                    <div class="gdrawer-item-sub">${entregasPendientesMenu.length > 0 ? `⚠️ ${entregasPendientesMenu.length} entrega${entregasPendientesMenu.length === 1 ? '' : 's'} pendiente${entregasPendientesMenu.length === 1 ? '' : 's'} de confirmar` : (enviosListosReparto.length > 0 ? `${enviosListosReparto.length} entrega${enviosListosReparto.length === 1 ? '' : 's'} en ruta` : 'Ordenar paradas y conducción nocturna')}</div>
                   </div>
                 </div>
                 <span class="gdrawer-item-chevron">›</span>
@@ -4851,6 +4855,277 @@
       if (GSTATE.nocturnoAbierto && mod.hoja_de_ruta && !esEc) {
         renderOverlayConduccionNocturna();
       }
+      actualizarBadgeMenuEntregasPendientesGestor();
+    }
+
+    function obtenerFechaIsoArgentinaHoyGestor() {
+      try {
+        return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+      } catch (_) {
+        return new Date().toISOString().slice(0, 10);
+      }
+    }
+
+    function obtenerPedidosTransitoPendientesDefinirGestor() {
+      if (esPerfilEcommerceGestor()) return [];
+      const hoyAr = obtenerFechaIsoArgentinaHoyGestor();
+      return (GSTATE.pedidos || []).filter(p => {
+        if (!p) return false;
+        const est = String(p.estado_operativo || '').toUpperCase();
+        if (['ANULADO', 'PENDIENTE_APROBACION_ENVIO', 'DEVUELTO_SIN_ENTREGAR'].includes(est)) return false;
+        const hito = Number(p.hito_tracking_actual || 1);
+        if (hito >= 6) return false;
+        if (Boolean(p.ausente_pasa_retirar)) return false;
+        const modUp = String(p.modalidad_entrega || '').toUpperCase();
+        const opPostUp = String(p.postal_operador || '').toUpperCase();
+        if (['PAQUETERIA_DOMICILIO', 'PAQUETERIA_SUCURSAL', 'ENCOMIENDA', 'ENVIO_POSTAL', 'ENVIO_LOCAL_PROGRAMADO'].includes(modUp)) return false;
+        if (['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(opPostUp)) return false;
+        if (p.ruta_maestra_id || p.id_ruta_lamda || p.estado_entrega_lamda) return false;
+
+        if (hito === 4 || hito === 5) return true;
+        if (hito === 3) {
+          if (p.en_hoja_ruta === true || Boolean(p.incluido_reparto_manual)) return true;
+          const fechaComp = p.fecha_entrega_comprometida ? String(p.fecha_entrega_comprometida).slice(0, 10) : '';
+          if (fechaComp && fechaComp < hoyAr && modUp === 'ENVIO_BARRIAL') return true;
+        }
+        return false;
+      });
+    }
+
+    function obtenerPedidosFueraZonaPendientesGestor() {
+      return (GSTATE.pedidos || []).filter(p =>
+        p && String(p.estado_operativo || '').toUpperCase() === 'PENDIENTE_APROBACION_ENVIO'
+      );
+    }
+
+    function renderTarjetaAprobacionFueraZonaPortada(pendientes) {
+      if (!Array.isArray(pendientes) || pendientes.length === 0) return '';
+      const n = pendientes.length;
+      return `
+        <section class="card" data-testid="alerta-aprobacion-envio-fuera-zona"
+          style="border:2px solid #0284c7; background:linear-gradient(180deg, #f0f9ff 0%, #ffffff 100%); margin-bottom:14px; box-shadow:0 8px 22px rgba(2,132,199,0.12);">
+          <div style="margin-bottom:10px;">
+            <div style="font-size:0.98rem; font-weight:900; color:#0c4a6e; line-height:1.3;">
+              📍 ${n} pedido${n === 1 ? '' : 's'} fuera de zona esperando tu aprobación de envío
+            </div>
+            <div style="font-size:0.8rem; color:#0369a1; margin-top:2px; font-weight:600;">
+              El cliente aún no ve los datos para transferir. Definí $0 o el costo de envío acordado por WhatsApp para habilitarle el pago.
+            </div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:9px;">
+            ${pendientes.map(p => `
+              <div data-testid="aprobacion-envio-item-${p.id}" style="background:#ffffff; border:1px solid #bae6fd; border-radius:12px; padding:10px 11px;">
+                <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
+                  <div style="min-width:0; flex:1;">
+                    <div style="font-weight:900; font-size:0.92rem; color:#0f172a;">
+                      #${esc(p.codigo_pedido)} · ${esc(p.vecino_nombre || 'Cliente')}
+                    </div>
+                    <div style="font-size:0.8rem; color:#334155; margin-top:2px; overflow-wrap:anywhere;">
+                      📍 ${esc(p.direccion_entrega || 'Sin dirección')}
+                    </div>
+                    <div style="font-size:0.78rem; color:#0369a1; font-weight:800; margin-top:2px;">
+                      Productos: ${fmt(p.subtotal_productos_vecino ?? p.total_vecino)} · Pago bloqueado hasta aprobar
+                    </div>
+                  </div>
+                </div>
+                <div style="display:flex; gap:7px; flex-wrap:wrap; align-items:center; margin-top:9px;">
+                  <label style="display:flex; align-items:center; gap:5px; font-size:0.78rem; font-weight:800; color:#0f172a; background:#f8fafc; border:1px solid #cbd5e1; border-radius:9px; padding:4px 8px;">
+                    Envío $:
+                    <input type="number" id="cargo-envio-coord-${p.id}" data-testid="input-cargo-envio-coord-${p.id}"
+                      min="0" step="100" value="0"
+                      style="width:78px; border:none; background:transparent; font-family:inherit; font-weight:900; font-size:0.88rem; color:#0f172a; outline:none;" />
+                  </label>
+                  <button type="button" data-testid="btn-aprobar-envio-fz-${p.id}" onclick="aprobarEnvioFueraZonaGestor(${p.id})"
+                    style="flex:1; min-width:130px; min-height:38px; padding:6px 12px; border-radius:10px; border:none; background:#15803d; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.83rem; cursor:pointer;">
+                    ✅ Aprobar envío
+                  </button>
+                  <button type="button" data-testid="btn-rechazar-envio-fz-${p.id}" onclick="rechazarEnvioFueraZonaGestor(${p.id})"
+                    style="min-height:38px; padding:6px 11px; border-radius:10px; border:1px solid #fecaca; background:#fef2f2; color:#b91c1c; font-family:inherit; font-weight:800; font-size:0.8rem; cursor:pointer;">
+                    ✕ Rechazar
+                  </button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </section>
+      `;
+    }
+
+    async function aprobarEnvioFueraZonaGestor(pedidoId) {
+      if (!GSTATE.nodo?.id) return;
+      const p = (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId));
+      const inp = document.getElementById(`cargo-envio-coord-${pedidoId}`);
+      const cargo = Math.max(0, Number(inp?.value || 0));
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/pedidos/${pedidoId}/resolver-envio-coordinar`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            accion: 'APROBAR',
+            cargo_envio_acordado: cargo,
+            actor: GSTATE.nodo.gestor_nombre || 'Gestor'
+          })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          mostrarAvisoPantallaGestor('No se pudo aprobar el envío: ' + (data.error || `HTTP ${resp.status}`), 'error');
+          return;
+        }
+        await cargarPanelGestor();
+        const pedApr = data.pedido || p || {};
+        const linkSeg = data.tracking_url ? `${window.location.origin}${data.tracking_url}` : `${window.location.origin}/tienda/${encodeURIComponent(GSTATE.slug)}`;
+        const telNum = String(pedApr.vecino_telefono || p?.vecino_telefono || '').replace(/\D+/g, '');
+        const waDigits = telNum ? (telNum.startsWith('54') ? telNum : '549' + telNum) : '';
+        const msgWa = `Hola ${pedApr.vecino_nombre || 'vecino/a'}! Aprobamos el envío de tu pedido #${pedApr.codigo_pedido} en ${GSTATE.nodo.nombre_marca} (envío: ${cargo > 0 ? '$' + cargo.toLocaleString('es-AR') : '$0'} · Total: $${Number(pedApr.total_vecino || 0).toLocaleString('es-AR')}). Ya podés ver los datos para transferir e informar el pago acá: ${linkSeg}`;
+        const waHref = waDigits ? `https://wa.me/${waDigits}?text=${encodeURIComponent(msgWa)}` : '';
+        mostrarAvisoPantallaGestor(`✅ Envío aprobado para #${pedApr.codigo_pedido}. Pago habilitado al cliente.`, 'ok');
+        const modal = document.getElementById('modal-recibo-gestor');
+        const body = document.getElementById('modal-recibo-gestor-body');
+        if (modal && body && waHref) {
+          body.innerHTML = `
+            <div style="background:#15803d; color:#ffffff; padding:15px 18px; display:flex; justify-content:space-between; align-items:center;">
+              <div>
+                <div style="font-size:0.72rem; text-transform:uppercase; font-weight:800; opacity:0.9;">Envío Fuera de Zona Aprobado</div>
+                <div style="font-size:1.05rem; font-weight:900; margin-top:2px;">Pedido #${esc(pedApr.codigo_pedido)} · ${fmt(pedApr.total_vecino)}</div>
+              </div>
+              <button type="button" onclick="cerrarModalReciboGestor()" style="background:rgba(0,0,0,0.2); border:none; color:#fff; width:32px; height:32px; border-radius:999px; font-weight:900; cursor:pointer;">✕</button>
+            </div>
+            <div style="padding:16px 18px; color:var(--text);">
+              <p style="margin:0 0 12px 0; font-size:0.86rem; line-height:1.4;">
+                Ya quedaron habilitados los datos bancarios para <strong>${esc(pedApr.vecino_nombre || 'el comprador')}</strong>. Avisale por WhatsApp en 1 toque:
+              </p>
+              <a href="${esc(waHref)}" target="_blank" rel="noopener" data-testid="btn-wa-habilitar-pago-aprobado"
+                onclick="cerrarModalReciboGestor()"
+                style="display:flex; align-items:center; justify-content:center; width:100%; min-height:44px; border-radius:12px; background:#15803d; color:#ffffff; text-decoration:none; font-weight:900; font-size:0.9rem; margin-bottom:8px;">
+                📲 Enviar link de pago por WhatsApp
+              </a>
+              <button type="button" class="btn-soft" style="width:100%;" onclick="cerrarModalReciboGestor()">Cerrar</button>
+            </div>
+          `;
+          modal.style.display = 'flex';
+        }
+      } catch (_) {
+        mostrarAvisoPantallaGestor('Error de red al aprobar el envío fuera de zona.', 'error');
+      }
+    }
+
+    async function rechazarEnvioFueraZonaGestor(pedidoId) {
+      if (!GSTATE.nodo?.id) return;
+      const p = (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId));
+      const motivo = window.prompt(`Motivo del rechazo para #${p?.codigo_pedido || pedidoId} (opcional):`, 'Por esta vuelta no llegamos hasta esa zona');
+      if (motivo === null) return;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/pedidos/${pedidoId}/resolver-envio-coordinar`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            accion: 'RECHAZAR',
+            nota: motivo.trim(),
+            actor: GSTATE.nodo.gestor_nombre || 'Gestor'
+          })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          mostrarAvisoPantallaGestor('No se pudo rechazar la solicitud: ' + (data.error || `HTTP ${resp.status}`), 'error');
+          return;
+        }
+        mostrarAvisoPantallaGestor(`Solicitud #${p?.codigo_pedido || pedidoId} rechazada y anulada sin cargos.`, 'ok');
+        await cargarPanelGestor();
+      } catch (_) {
+        mostrarAvisoPantallaGestor('Error de red al rechazar la solicitud.', 'error');
+      }
+    }
+
+    function actualizarBadgeMenuEntregasPendientesGestor() {
+      const btn = document.getElementById('btn-gestor-menu');
+      if (!btn) return;
+      btn.style.position = 'relative';
+      let pill = document.getElementById('btn-gestor-menu-globito');
+      const total = obtenerPedidosTransitoPendientesDefinirGestor().length + obtenerPedidosFueraZonaPendientesGestor().length;
+      if (total <= 0) {
+        if (pill) pill.remove();
+        return;
+      }
+      if (!pill) {
+        pill = document.createElement('span');
+        pill.id = 'btn-gestor-menu-globito';
+        pill.setAttribute('data-testid', 'badge-hamburguesa-entregas-pendientes');
+        pill.style.cssText = 'position:absolute; top:-4px; right:-4px; min-width:19px; height:19px; padding:0 5px; border-radius:999px; background:#dc2626; color:#ffffff; font-size:0.7rem; font-weight:900; display:inline-flex; align-items:center; justify-content:center; border:2px solid #ffffff; box-shadow:0 2px 6px rgba(0,0,0,0.2);';
+        btn.appendChild(pill);
+      }
+      pill.textContent = String(total);
+    }
+
+    async function reprogramarEntregaPendienteGestor(pedidoId) {
+      await avanzarEstadoEntregaGestor(pedidoId, 'REPROGRAMAR_REPARTO', false, {
+        motivo: 'Confirmado en reparto / reprogramado desde portada'
+      });
+    }
+
+    function renderTarjetaAlertaEntregasPendientesPortada(pendientes) {
+      if (!Array.isArray(pendientes) || pendientes.length === 0) return '';
+      const mod = obtenerModulosActivosGestor();
+      const n = pendientes.length;
+      return `
+        <section class="card" data-testid="alerta-entregas-pendientes-portada"
+          style="border:2px solid #f59e0b; background:linear-gradient(180deg, #fffbeb 0%, #ffffff 100%); margin-bottom:14px; box-shadow:0 8px 22px rgba(217,119,6,0.12);">
+          <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+            <div>
+              <div style="font-size:0.98rem; font-weight:900; color:#92400e; line-height:1.3;">
+                ⚠️ Tenés ${n} pedido${n === 1 ? '' : 's'} en reparto pendiente${n === 1 ? '' : 's'} de confirmar
+              </div>
+              <div style="font-size:0.8rem; color:#78350f; margin-top:2px; font-weight:600;">
+                Definí en 1 toque si ya se entregó, sigue en calle o no atendieron para mantener el depósito y tu tienda sincronizados.
+              </div>
+            </div>
+            ${mod.hoja_de_ruta ? `
+              <button type="button" class="btn-soft" onclick="abrirSeccionGestor('reparto')"
+                style="min-height:34px; padding:5px 10px; font-size:0.78rem; border-color:#fcd34d; background:#ffffff; color:#92400e; font-weight:800;">
+                🚗 Ver Hoja de Ruta
+              </button>
+            ` : ''}
+          </div>
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            ${pendientes.map(p => {
+              const hito = Number(p.hito_tracking_actual || 1);
+              const estadoTxt = hito === 5
+                ? '🛵 En reparto activo'
+                : (hito === 4 ? '📦 Retirado · Listo para entrega' : '🧺 Armado · En hoja de ruta');
+              return `
+                <div data-testid="alerta-entrega-item-${p.id}" style="background:#ffffff; border:1px solid #fde68a; border-radius:12px; padding:10px 11px;">
+                  <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
+                    <div style="min-width:0; flex:1;">
+                      <div style="font-weight:900; font-size:0.9rem; color:#0f172a;">
+                        #${esc(p.codigo_pedido)} · ${esc(p.vecino_nombre || 'Cliente')}
+                      </div>
+                      <div style="font-size:0.79rem; color:#475569; margin-top:2px; overflow-wrap:anywhere;">
+                        📍 ${esc(p.direccion_entrega || 'Retiro en punto / Sin dirección')}
+                      </div>
+                    </div>
+                    <span style="padding:2px 8px; border-radius:999px; font-size:0.71rem; font-weight:800; background:#fef3c7; color:#92400e; border:1px solid #fcd34d; white-space:nowrap;">
+                      ${esc(estadoTxt)}
+                    </span>
+                  </div>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">
+                    <button type="button" data-testid="btn-alerta-entregado-${p.id}" onclick="tocarBotonEntregadoGestor(${p.id})"
+                      style="flex:1; min-width:130px; min-height:38px; padding:6px 10px; border-radius:10px; border:none; background:#15803d; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.81rem; cursor:pointer;">
+                      ✅ Ya lo entregué
+                    </button>
+                    <button type="button" data-testid="btn-alerta-reprogramar-${p.id}" onclick="reprogramarEntregaPendienteGestor(${p.id})"
+                      style="flex:1; min-width:165px; min-height:38px; padding:6px 10px; border-radius:10px; border:1px solid #93c5fd; background:#eff6ff; color:#1d4ed8; font-family:inherit; font-weight:800; font-size:0.79rem; cursor:pointer;">
+                      🕒 Sigue en reparto / Reprogramar
+                    </button>
+                    <button type="button" data-testid="btn-alerta-ausente-${p.id}" onclick="abrirModalAusenteGestor(${p.id})"
+                      style="min-height:38px; padding:6px 10px; border-radius:10px; border:1px solid #fcd34d; background:#fffbeb; color:#92400e; font-family:inherit; font-weight:800; font-size:0.79rem; cursor:pointer;">
+                      🚪 No estaba
+                    </button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </section>
+      `;
     }
 
     // -------------------------------------------------------------------------
@@ -4873,6 +5148,8 @@
       const listosRecibirLote = !esEc && mod.canasto_consolidado
         ? pedidosActivos.filter(p => Number(p.hito_tracking_actual || 1) === 3 && p.lote_canasto_id && !p.lote_debito_registrado).length
         : 0;
+      const pedidosPendientesDefinir = obtenerPedidosTransitoPendientesDefinirGestor();
+      const pedidosFueraZonaPend = obtenerPedidosFueraZonaPendientesGestor();
 
       const totClientes = Number(GSTATE.compradoresResumen?.total_compradores || GSTATE.compradores?.length || 0);
       const actClientes = Number(GSTATE.compradoresResumen?.con_pedido_activo || 0);
@@ -4890,6 +5167,14 @@
         badgePedidos = `🚨 ${pedidosReclamoPago.length} revisar`;
         badgePedidosCls = 'alert';
         metaPedidos = 'Solicitar comprobante de transferencia';
+      } else if (pedidosFueraZonaPend.length > 0) {
+        badgePedidos = `📍 ${pedidosFueraZonaPend.length} aprobar envío`;
+        badgePedidosCls = 'warn';
+        metaPedidos = `${pedidosFueraZonaPend.length} envío${pedidosFueraZonaPend.length === 1 ? '' : 's'} fuera de zona por coordinar`;
+      } else if (pedidosPendientesDefinir.length > 0) {
+        badgePedidos = `🛵 ${pedidosPendientesDefinir.length} por confirmar`;
+        badgePedidosCls = 'warn';
+        metaPedidos = `${pedidosPendientesDefinir.length} entrega${pedidosPendientesDefinir.length === 1 ? '' : 's'} en reparto sin definir`;
       } else if (pedidosAvisoCliente.length > 0) {
         badgePedidos = `🔔 ${pedidosAvisoCliente.length} aviso${pedidosAvisoCliente.length === 1 ? '' : 's'}`;
         badgePedidosCls = 'warn';
@@ -4932,7 +5217,7 @@
           badge: badgePedidos,
           badgeCls: badgePedidosCls,
           meta: metaPedidos,
-          alerta: pedidosReclamoPago.length > 0
+          alerta: pedidosReclamoPago.length > 0 || pedidosFueraZonaPend.length > 0 || pedidosPendientesDefinir.length > 0
         },
         {
           id: 'compradores',
@@ -4951,15 +5236,19 @@
 
       const enModoPrueba = Boolean(GSTATE.nodo?.modo_prueba);
       const simuladorHtml = enModoPrueba ? renderTarjetaSimuladorGananciasGestor() : '';
+      const alertaFueraZonaHtml = renderTarjetaAprobacionFueraZonaPortada(pedidosFueraZonaPend);
+      const alertaEntregasPendientesHtml = renderTarjetaAlertaEntregasPendientesPortada(pedidosPendientesDefinir);
 
       return `
         ${simuladorHtml}
+        ${alertaFueraZonaHtml}
+        ${alertaEntregasPendientesHtml}
         <div class="gestor-home-grid-2x2" data-testid="gestor-home-grid-2x2">
           ${tarjetas2x2.map(c => `
             <button type="button" class="gestor-square-card${c.alerta ? ' has-alert' : ''}" data-testid="gestor-card-${esc(c.id)}" onclick="abrirSeccionGestor('${esc(c.id)}')">
               <div class="sq-card-top">
                 <span class="sq-card-icon" aria-hidden="true">${c.icono}</span>
-                ${c.badge ? `<span class="sq-card-badge ${esc(c.badgeCls)}">${esc(c.badge)}</span>` : ''}
+                ${c.badge ? `<span class="sq-card-badge ${esc(c.badgeCls)}"${c.id === 'pedidos' ? ' data-testid="badge-entregas-pendientes-nav"' : ''}>${esc(c.badge)}</span>` : ''}
               </div>
               <div class="sq-card-body">
                 <div class="sq-card-title">${esc(c.titulo)}</div>
@@ -12048,10 +12337,14 @@
         </div>
       `;
 
+      const pedidosFueraZonaSec = obtenerPedidosFueraZonaPendientesGestor();
+      const alertaFueraZonaSecHtml = renderTarjetaAprobacionFueraZonaPortada(pedidosFueraZonaSec);
+      const pendDefinirSec = obtenerPedidosTransitoPendientesDefinirGestor();
       const accesoRapidoRepartoHtml = (!esEc && mod.hoja_de_ruta) ? `
         <div style="display:flex; justify-content:flex-end; margin-bottom:10px;">
-          <button type="button" class="btn-soft" onclick="abrirSeccionGestor('reparto')" style="border-color:var(--brand-border); color:var(--brand-dark);">
+          <button type="button" class="btn-soft" onclick="abrirSeccionGestor('reparto')" style="border-color:var(--brand-border); color:var(--brand-dark); display:inline-flex; align-items:center; gap:6px;">
             🚗 Modo Reparto / Hoja de ruta →
+            ${pendDefinirSec.length > 0 ? `<span style="padding:1px 7px; border-radius:999px; background:#dc2626; color:#ffffff; font-size:0.72rem; font-weight:900;">${pendDefinirSec.length}</span>` : ''}
           </button>
         </div>
       ` : '';
@@ -12063,6 +12356,7 @@
       return `
         ${simuladorPedidosHtml}
         ${accesoRapidoRepartoHtml}
+        ${alertaFueraZonaSecHtml}
         ${alertaReclamoSecHtml}
         ${alertaInformadosSecHtml}
         ${alertaConfirmadosPendientesHtml}
@@ -12635,8 +12929,10 @@
 
         const msgExito = accion === 'SALIO_REPARTO'
           ? `🛵 Pedido #${p.codigo_pedido} marcado "En camino a domicilio". El comprador ya lo ve en vivo.`
-          : accion === 'AUSENTE_PASA_RETIRAR'
-            ? `🏡 Pedido #${p.codigo_pedido} pasado a "Ausente — Pasa por punto de retiro" (se conserva envío).`
+          : accion === 'REPROGRAMAR_REPARTO'
+            ? `🕒 Pedido #${p.codigo_pedido} confirmado en reparto activo / reprogramado.`
+            : accion === 'AUSENTE_PASA_RETIRAR'
+              ? `🏡 Pedido #${p.codigo_pedido} pasado a "Ausente — Pasa por punto de retiro" (se conserva envío).`
             : accion === 'REINTEGRAR_REPARTO'
               ? `🔄 Pedido #${p.codigo_pedido} reintegrado a la Hoja de Ruta.`
               : (data.cobro_efectivo_registrado
@@ -14159,6 +14455,101 @@
       return null;
     }
 
+    function obtenerCentroideZonaBaseNodoGestor() {
+      const zb = GSTATE.nodo?.config_envio_barrial?.zona_base;
+      if (zb?.tipo === 'POLIGONO' && Array.isArray(zb.poligono) && zb.poligono.length >= 3) {
+        let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+        zb.poligono.forEach(pt => {
+          const la = Number(pt?.lat);
+          const ln = Number(pt?.lng);
+          if (Number.isFinite(la) && Number.isFinite(ln)) {
+            if (la < minLat) minLat = la;
+            if (la > maxLat) maxLat = la;
+            if (ln < minLng) minLng = ln;
+            if (ln > maxLng) maxLng = ln;
+          }
+        });
+        if (Number.isFinite(minLat) && Number.isFinite(maxLat) && Number.isFinite(minLng) && Number.isFinite(maxLng)) {
+          return { lat: (minLat + maxLat) / 2, lng: (minLng + maxLng) / 2 };
+        }
+      }
+      if (zb?.centro && Number.isFinite(Number(zb.centro.lat)) && Number.isFinite(Number(zb.centro.lng))) {
+        return { lat: Number(zb.centro.lat), lng: Number(zb.centro.lng) };
+      }
+      const zLat = Number(GSTATE.nodo?.zona_centro_lat);
+      const zLng = Number(GSTATE.nodo?.zona_centro_lng);
+      if (Number.isFinite(zLat) && Number.isFinite(zLng) && zLat !== 0 && zLng !== 0) {
+        return { lat: zLat, lng: zLng };
+      }
+      return null;
+    }
+
+    function construirQueryDireccionLimpiaGestor(p) {
+      const dir = String(p?.direccion_entrega || '').trim();
+      if (!dir) {
+        return [GSTATE.nodo?.barrio_zona, 'Buenos Aires, Argentina'].filter(Boolean).join(', ');
+      }
+      if (/,/.test(dir) || /\b(la\s+plata|gonnet|city\s+bell|tolosa|ringuelet|los\s+hornos|villa\s+elvira|berisso|ensenada|arana|elizalde)\b/i.test(dir)) {
+        return /\bargentina\b/i.test(dir) ? dir : `${dir}, Buenos Aires, Argentina`;
+      }
+      const mAlt = dir.match(/\b(\d{3,5})\b/g);
+      const maxAlt = mAlt ? Math.max(...mAlt.map(n => Number(n))) : 0;
+      const pareceCascoUrbano = /\b(diag(?:onal)?|av\.?|avenida|plaza)\b/i.test(dir) || maxAlt >= 500;
+      if (pareceCascoUrbano) {
+        return `${dir}, La Plata, Buenos Aires, Argentina`;
+      }
+      return [dir, GSTATE.nodo?.barrio_zona, 'Buenos Aires, Argentina'].filter(Boolean).join(', ');
+    }
+
+    function evaluarSospechaPinPedidoGestor(p) {
+      if (!p) return { sospechoso: false, motivo: '' };
+      const origenUp = String(p.gps_origen || '').trim().toUpperCase();
+      if (['GESTOR_MAPA', 'SANEAMIENTO_DIRECCION_REAL'].includes(origenUp)) {
+        return { sospechoso: false, motivo: '' };
+      }
+      const coords = _resolverCoordsEfectivasPedidoGestor(p);
+      if (!coords) return { sospechoso: false, motivo: '' };
+
+      const centroide = obtenerCentroideZonaBaseNodoGestor();
+      if (centroide) {
+        const distCentro = _distanciaMetrosGestor(coords.lat, coords.lng, centroide.lat, centroide.lng);
+        if (Number.isFinite(distCentro) && distCentro <= 25) {
+          return {
+            sospechoso: true,
+            motivo: 'El pin quedó clavado en el centro automático del polígono de cobertura.'
+          };
+        }
+      }
+
+      const nLat = Number(GSTATE.nodo?.latitud);
+      const nLng = Number(GSTATE.nodo?.longitud);
+      if (Number.isFinite(nLat) && Number.isFinite(nLng) && nLat !== 0 && nLng !== 0) {
+        const normTxt = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+        const dirPed = normTxt(p.direccion_entrega);
+        const dirNodo = normTxt(GSTATE.nodo?.direccion_retiro);
+        const distNodo = _distanciaMetrosGestor(coords.lat, coords.lng, nLat, nLng);
+        if (Number.isFinite(distNodo) && distNodo <= 30 && (!dirNodo || dirPed !== dirNodo)) {
+          return {
+            sospechoso: true,
+            motivo: 'El pin coincide con la ubicación base del nodo y no con la calle escrita.'
+          };
+        }
+      }
+
+      const dirTxt = String(p.direccion_entrega || '');
+      const pareceFueraBarrio = /\b(diag(?:onal)?|la\s+plata|centro|casco|plaza)\b/i.test(dirTxt);
+      if (pareceFueraBarrio && centroide) {
+        const distCentro = _distanciaMetrosGestor(coords.lat, coords.lng, centroide.lat, centroide.lng);
+        if (Number.isFinite(distCentro) && distCentro <= 600) {
+          return {
+            sospechoso: true,
+            motivo: 'La dirección escrita apunta al casco urbano pero el pin está dentro del barrio.'
+          };
+        }
+      }
+      return { sospechoso: false, motivo: '' };
+    }
+
     function _clavePuertaParadaGestor(p) {
       const coords = _resolverCoordsEfectivasPedidoGestor(p);
       if (coords) {
@@ -14259,12 +14650,13 @@
     function esPedidoEnHojaRutaActiva(p) {
       if (!p) return false;
       const est = String(p.estado_operativo || '').toUpperCase();
-      if (est === 'ANULADO') return false;
+      if (['ANULADO', 'PENDIENTE_APROBACION_ENVIO', 'DEVUELTO_SIN_ENTREGAR'].includes(est)) return false;
       if (Boolean(p.ausente_pasa_retirar)) return false;
       if (p.en_hoja_ruta === false) return false;
       const hito = Number(p.hito_tracking_actual || 1);
       const mod = String(p.modalidad_entrega || '').toUpperCase();
-      if (mod === 'ENVIO_BARRIAL' && [4, 5].includes(hito)) return true;
+      const esRetiroDep = String(GSTATE.nodo?.modulos_activos?.abastecimiento_modo || '').toLowerCase() === 'retiro_deposito';
+      if (mod === 'ENVIO_BARRIAL' && ([4, 5].includes(hito) || (esRetiroDep && hito === 3))) return true;
       if (Boolean(p.incluido_reparto_manual) && [3, 4, 5].includes(hito)) return true;
       return false;
     }
@@ -14384,6 +14776,7 @@
       const primeraParada = paradas[0] || null;
       const primerGrupo = gruposPuerta[0] || null;
       const coordsPrimera = primeraParada ? _resolverCoordsEfectivasPedidoGestor(primeraParada) : null;
+      const sospechaPrimera = primeraParada ? evaluarSospechaPinPedidoGestor(primeraParada) : { sospechoso: false, motivo: '' };
       const urlMapsPrimera = primeraParada ? armarUrlGoogleMapsNocturno(primeraParada) : '#';
 
       return `
@@ -14485,19 +14878,33 @@
               </div>
             ` : ''}
 
+            ${sospechaPrimera.sospechoso ? `
+              <div data-testid="badge-pin-sospechoso-primera" style="margin-top:6px; padding:7px 9px; border-radius:9px; background:#fffbeb; border:1px solid #f59e0b; color:#92400e; font-size:0.78rem; font-weight:800; line-height:1.35;">
+                ⚠️ <strong>Revisar ubicación:</strong> ${esc(sospechaPrimera.motivo)}
+              </div>
+            ` : ''}
+
             <div style="display:flex; gap:7px; flex-wrap:wrap; margin-top:8px;">
-              <a href="${esc(urlMapsPrimera)}" target="_blank" rel="noopener" id="btn-gps-proxima-entrega"
-                style="flex:1; min-width:160px; display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:40px; padding:0 12px; border-radius:10px; background:#2563eb; color:#ffffff; text-decoration:none; font-family:inherit; font-weight:900; font-size:0.9rem; box-shadow:0 4px 10px rgba(37,99,235,0.22);">
-                📍 Abrir GPS Domicilio
-              </a>
+              ${sospechaPrimera.sospechoso ? `
+                <button type="button" id="btn-gps-proxima-entrega" data-testid="btn-revisar-pin-primera-${primeraParada.id}"
+                  onclick="abrirModalPinCasaGestor(${primeraParada.id}, { alertaSospecha: '${esc(sospechaPrimera.motivo)}' })"
+                  style="flex:1; min-width:160px; display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:40px; padding:0 12px; border-radius:10px; border:none; background:#d97706; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.88rem; cursor:pointer; box-shadow:0 4px 10px rgba(217,119,6,0.24);">
+                  ⚠️ Corregir Pin antes de ir
+                </button>
+              ` : `
+                <a href="${esc(urlMapsPrimera)}" target="_blank" rel="noopener" id="btn-gps-proxima-entrega"
+                  style="flex:1; min-width:160px; display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:40px; padding:0 12px; border-radius:10px; background:#2563eb; color:#ffffff; text-decoration:none; font-family:inherit; font-weight:900; font-size:0.9rem; box-shadow:0 4px 10px rgba(37,99,235,0.22);">
+                  📍 Abrir GPS Domicilio
+                </a>
+              `}
               <button type="button" onclick="iniciarYEntrarModoNocturnoGestor()"
                 style="flex:1; min-width:150px; min-height:40px; padding:0 10px; border-radius:10px; border:1px solid #0f766e; background:#f0fdfa; color:#0f766e; font-family:inherit; font-weight:900; font-size:0.84rem; cursor:pointer;">
                 🌙 Conducción (WA/Radar)
               </button>
-              ${!coordsPrimera ? `
-                <button type="button" onclick="abrirModalPinCasaGestor(${primeraParada.id})"
+              ${(!coordsPrimera || sospechaPrimera.sospechoso) ? `
+                <button type="button" onclick="abrirModalPinCasaGestor(${primeraParada.id}, { alertaSospecha: '${esc(sospechaPrimera.motivo)}' })"
                   style="min-height:40px; padding:0 10px; border-radius:10px; border:1px solid #f59e0b; background:#fffbeb; color:#92400e; font-family:inherit; font-weight:900; font-size:0.82rem; cursor:pointer;">
-                  📌 Fijar Pin
+                  📌 ${sospechaPrimera.sospechoso ? 'Ubicar calle' : 'Fijar Pin'}
                 </button>
               ` : ''}
             </div>
@@ -14530,6 +14937,7 @@
           </div>
           ${paradas.map((p, idx) => {
             const coords = _resolverCoordsEfectivasPedidoGestor(p);
+            const sospechaPin = evaluarSospechaPinPedidoGestor(p);
             const cantPuerta = conteoPorPuerta.get(Number(p.id)) || 1;
             const puertaNro = numeroPuertaPorClave.get(Number(p.id)) || (idx + 1);
             const enCamino = Number(p.hito_tracking_actual || 1) === 5;
@@ -14584,9 +14992,15 @@
                 ` : ''}
 
                 <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-top:5px;">
-                  <span style="padding:2px 7px; border-radius:999px; font-size:0.72rem; font-weight:800; background:${coords ? '#ecfdf5' : '#fef3c7'}; color:${coords ? '#047857' : '#92400e'}; border:1px solid ${coords ? '#a7f3d0' : '#fcd34d'};">
-                    ${coords ? `📌 GPS (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})` : '⚠️ Sin pin GPS'}
-                  </span>
+                  ${sospechaPin.sospechoso ? `
+                    <span data-testid="badge-pin-sospechoso-${p.id}" style="padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:900; background:#fef3c7; color:#92400e; border:1.5px solid #f59e0b;">
+                      ⚠️ Revisar ubicación
+                    </span>
+                  ` : `
+                    <span style="padding:2px 7px; border-radius:999px; font-size:0.72rem; font-weight:800; background:${coords ? '#ecfdf5' : '#fef3c7'}; color:${coords ? '#047857' : '#92400e'}; border:1px solid ${coords ? '#a7f3d0' : '#fcd34d'};">
+                      ${coords ? `📌 GPS (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})` : '⚠️ Sin pin GPS'}
+                    </span>
+                  `}
                   ${enCamino ? `
                     <span style="padding:2px 7px; border-radius:999px; font-size:0.72rem; font-weight:900; background:#ede9fe; color:#5b21b6;">
                       🛵 En camino
@@ -14621,14 +15035,22 @@
                     style="min-height:36px; min-width:36px; padding:0 8px; font-size:0.86rem;" title="Bajar parada">
                     ⬇️
                   </button>
-                  <button type="button" class="btn-soft" onclick="abrirModalPinCasaGestor(${p.id})"
-                    style="flex:1; min-height:36px; font-size:0.8rem; border-color:#38bdf8; background:#f0f9ff; color:#0369a1;">
-                    📌 ${coords ? 'Pin' : 'Fijar pin'}
+                  <button type="button" class="btn-soft" onclick="abrirModalPinCasaGestor(${p.id}, { alertaSospecha: '${esc(sospechaPin.motivo)}' })"
+                    style="flex:1; min-height:36px; font-size:0.8rem; border-color:${sospechaPin.sospechoso ? '#f59e0b' : '#38bdf8'}; background:${sospechaPin.sospechoso ? '#fffbeb' : '#f0f9ff'}; color:${sospechaPin.sospechoso ? '#92400e' : '#0369a1'};">
+                    📌 ${sospechaPin.sospechoso ? 'Corregir pin' : (coords ? 'Pin' : 'Fijar pin')}
                   </button>
-                  <a href="${esc(armarUrlGoogleMapsNocturno(p))}" target="_blank" rel="noopener" class="btn-soft"
-                    style="min-height:36px; text-decoration:none; font-size:0.8rem; border-color:#93c5fd; background:#eff6ff; color:#1d4ed8;">
-                    📍 GPS
-                  </a>
+                  ${sospechaPin.sospechoso ? `
+                    <button type="button" class="btn-soft" data-testid="btn-gps-sospechoso-${p.id}"
+                      onclick="abrirModalPinCasaGestor(${p.id}, { alertaSospecha: '${esc(sospechaPin.motivo)}' })"
+                      style="min-height:36px; font-size:0.8rem; border-color:#f59e0b; background:#d97706; color:#ffffff; font-weight:900;">
+                      ⚠️ Verificar GPS
+                    </button>
+                  ` : `
+                    <a href="${esc(armarUrlGoogleMapsNocturno(p))}" target="_blank" rel="noopener" class="btn-soft"
+                      style="min-height:36px; text-decoration:none; font-size:0.8rem; border-color:#93c5fd; background:#eff6ff; color:#1d4ed8;">
+                      📍 GPS
+                    </a>
+                  `}
                   <button type="button" class="btn-soft" onclick="abrirModalAusenteGestor(${p.id})"
                     style="min-height:36px; font-size:0.8rem; border-color:#f59e0b; background:#fffbeb; color:#92400e;">
                     🏡 Ausente
@@ -16062,12 +16484,14 @@
       if (modal) modal.style.display = 'none';
     }
 
-    function abrirModalPinCasaGestor(pedidoId) {
+    function abrirModalPinCasaGestor(pedidoId, opts = {}) {
       const p = (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId));
       if (!p || !GSTATE.nodo) return;
 
       GSTATE.repartoPinPedidoId = Number(p.id);
       const coords = _resolverCoordsEfectivasPedidoGestor(p);
+      const sospechaAuto = evaluarSospechaPinPedidoGestor(p);
+      const alertaSospecha = opts.alertaSospecha || (sospechaAuto.sospechoso ? sospechaAuto.motivo : '');
       const latIni = coords ? coords.lat : (Number(GSTATE.nodo.latitud) || -34.92145);
       const lngIni = coords ? coords.lng : (Number(GSTATE.nodo.longitud) || -57.95453);
       _pinCasaCoordsDraft = coords ? { lat: coords.lat, lng: coords.lng } : null;
@@ -16076,7 +16500,7 @@
       const body = document.getElementById('modal-pin-reparto-gestor-body');
       if (!modal || !body) return;
 
-      const queryInicial = [p.direccion_entrega, GSTATE.nodo.barrio_zona].filter(Boolean).join(', ');
+      const queryInicial = construirQueryDireccionLimpiaGestor(p);
 
       body.innerHTML = `
         <div style="background:var(--brand); color:#ffffff; padding:12px 14px; display:flex; justify-content:space-between; align-items:center;">
@@ -16087,6 +16511,18 @@
           <button type="button" onclick="cerrarModalPinCasaGestor()" style="background:rgba(0,0,0,0.2); border:none; color:#fff; width:32px; height:32px; border-radius:999px; font-weight:900; font-size:0.95rem; cursor:pointer;">✕</button>
         </div>
         <div style="padding:12px 14px; color:var(--text);">
+          ${alertaSospecha ? `
+            <div data-testid="banner-pin-sospechoso-modal" style="background:#fffbeb; border:1.5px solid #f59e0b; border-radius:10px; padding:9px 10px; margin-bottom:8px; font-size:0.8rem; color:#92400e; font-weight:800; line-height:1.35;">
+              ⚠️ <strong>Pin sospechoso:</strong> ${esc(alertaSospecha)}<br>
+              Dirección escrita: <strong>${esc(p.direccion_entrega || 'Sin dirección')}</strong>
+            </div>
+          ` : ''}
+          ${p.direccion_entrega ? `
+            <button type="button" data-testid="btn-ubicar-direccion-escrita-gestor" onclick="ubicarDireccionEscritaModalPinGestor(${p.id})"
+              style="width:100%; min-height:38px; margin-bottom:8px; padding:6px 10px; border-radius:10px; border:1.5px solid #2563eb; background:#eff6ff; color:#1d4ed8; font-family:inherit; font-weight:900; font-size:0.84rem; cursor:pointer;">
+              🔎 Ubicar dirección escrita (${esc(p.direccion_entrega)})
+            </button>
+          ` : ''}
           <div style="display:flex; gap:6px; margin-bottom:8px;">
             <input type="text" id="pin-casa-search-input" value="${esc(queryInicial)}"
               placeholder="Buscar calle, altura y localidad..."
@@ -16138,6 +16574,15 @@
         _pinCasaLeafletMarker = marker;
         setTimeout(() => { try { map.invalidateSize(); } catch (_) {} }, 150);
       }, 60);
+    }
+
+    async function ubicarDireccionEscritaModalPinGestor(pedidoId) {
+      const p = (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId));
+      if (!p) return;
+      const inp = document.getElementById('pin-casa-search-input');
+      const q = construirQueryDireccionLimpiaGestor(p);
+      if (inp) inp.value = q;
+      await buscarDireccionPinCasaGestor();
     }
 
     async function buscarDireccionPinCasaGestor() {
@@ -16287,7 +16732,7 @@
         return;
       }
 
-      const necesitaHito5 = paradas.some(p => Number(p.hito_tracking_actual || 1) === 4);
+      const necesitaHito5 = paradas.some(p => [3, 4].includes(Number(p.hito_tracking_actual || 1)));
       if (necesitaHito5) {
         try {
           const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/reparto/iniciar`, {
@@ -16430,10 +16875,11 @@
 
     function armarUrlGoogleMapsNocturno(p) {
       const coords = _resolverCoordsEfectivasPedidoGestor(p);
-      if (coords) {
+      const sospecha = evaluarSospechaPinPedidoGestor(p);
+      if (coords && !sospecha.sospechoso) {
         return `https://www.google.com/maps/dir/?api=1&destination=${coords.lat},${coords.lng}&travelmode=driving`;
       }
-      const destino = [p.direccion_entrega, GSTATE.nodo?.barrio_zona, 'Argentina'].filter(Boolean).join(', ');
+      const destino = construirQueryDireccionLimpiaGestor(p);
       return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destino)}&travelmode=driving`;
     }
 
@@ -16670,10 +17116,17 @@
 
           <!-- Acciones táctiles compactas en 1 pantalla -->
           <div style="display:grid; grid-template-columns:1fr; gap:8px;">
-            <a href="${esc(urlMaps)}" target="_blank" rel="noopener" class="nocturno-btn"
-              style="background:#2563eb; color:#ffffff;">
-              🗺️ Ir con Google Maps
-            </a>
+            ${evaluarSospechaPinPedidoGestor(p).sospechoso ? `
+              <button type="button" onclick="cerrarModoNocturno(true); abrirModalPinCasaGestor(${p.id})" class="nocturno-btn"
+                style="background:#d97706; color:#ffffff;">
+                ⚠️ Corregir Pin GPS (${esc(p.direccion_entrega || 'ver dirección')})
+              </button>
+            ` : `
+              <a href="${esc(urlMaps)}" target="_blank" rel="noopener" class="nocturno-btn"
+                style="background:#2563eb; color:#ffffff;">
+                🗺️ Ir con Google Maps
+              </a>
+            `}
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
               <button type="button" data-testid="btn-nocturno-wa-llegando" onclick="abrirWaNocturnoSeguroGestor(${p.id}, 'llegando')" class="nocturno-btn"
                 style="background:#0f766e; color:#ffffff; font-size:0.84rem; padding:6px 8px;">
