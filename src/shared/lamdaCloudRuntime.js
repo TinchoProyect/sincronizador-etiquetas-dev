@@ -29,7 +29,9 @@ const {
     confirmarImpresionAgente
 } = require('../services/zebraPrintBridgeService');
 const {
+    COOKIE_NAME,
     JWT_SECRET,
+    parseCookies,
     galponBridgeRoleLockMiddleware,
     emitirCookieSesionCloud,
     verificarTokenOExtraerUsuario
@@ -750,11 +752,15 @@ const CLIENT_RUNTIME_SCRIPT = `
     function syncAuthCookieIfPresent() {
         try {
             var tok = localStorage.getItem('token') || '';
+            var tokSource = tok ? 'token' : '';
             if (!tok) {
                 var rawChofer = localStorage.getItem('sesion_chofer') || sessionStorage.getItem('sesion_chofer');
                 if (rawChofer) {
                     var parsed = JSON.parse(rawChofer);
-                    if (parsed && parsed.token) tok = parsed.token;
+                    if (parsed && parsed.token) {
+                        tok = parsed.token;
+                        tokSource = 'sesion_chofer';
+                    }
                 }
             }
             if (!tok || sessionStorage.getItem('__lamda_cookie_synced__') === tok) return;
@@ -764,7 +770,24 @@ const CLIENT_RUNTIME_SCRIPT = `
                     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tok },
                     body: JSON.stringify({ token: tok })
                 }).then(function(r) {
-                    if (r && r.ok) sessionStorage.setItem('__lamda_cookie_synced__', tok);
+                    if (!r) return;
+                    if (r.status === 401) {
+                        if (tokSource === 'token') localStorage.removeItem('token');
+                        sessionStorage.removeItem('__lamda_cookie_synced__');
+                        return;
+                    }
+                    if (r.ok) {
+                        return r.json().then(function(data) {
+                            if (data && data.clear_stale_local_token) {
+                                if (tokSource === 'token') localStorage.removeItem('token');
+                                sessionStorage.removeItem('__lamda_cookie_synced__');
+                            } else {
+                                sessionStorage.setItem('__lamda_cookie_synced__', tok);
+                            }
+                        }).catch(function() {
+                            sessionStorage.setItem('__lamda_cookie_synced__', tok);
+                        });
+                    }
                 }).catch(function() {});
             }
         } catch (e) {}
@@ -1975,7 +1998,7 @@ const CLIENT_RUNTIME_SCRIPT = `
 })();
 `;
 
-const RUNTIME_ASSET_VERSION = '20261130_estacion_deposito';
+const RUNTIME_ASSET_VERSION = '20261217_sync_cookie_v2';
 
 function injectScriptTagInHtml(htmlContent, servicePort = 3005, options = {}) {
     if (typeof htmlContent !== 'string') return htmlContent;
@@ -2155,12 +2178,34 @@ function attachLamdaCloudRuntime(app, servicePort = 3000) {
 
     // 1B. Sincronización de Cookie HttpOnly lamda_cloud_jwt desde sesión activa
     app.post('/api/system/auth/sync-cookie', (req, res) => {
-        const user = verificarTokenOExtraerUsuario(req);
-        if (!user) {
-            return res.status(401).json({ ok: false, error: 'Token no válido para sincronizar cookie' });
+        const hdrs = req.headers || {};
+        const tokenEnviado = String(
+            hdrs.authorization ||
+            hdrs['x-access-token'] ||
+            hdrs['x-chofer-token'] ||
+            (req.body && req.body.token) ||
+            ''
+        ).trim().replace(/^Bearer\s+/i, '').trim();
+
+        const userFromToken = tokenEnviado ? verificarTokenOExtraerUsuario(tokenEnviado) : null;
+        if (userFromToken) {
+            emitirCookieSesionCloud(req, res, userFromToken);
+            return res.json({ ok: true, usuario: userFromToken.usuario || userFromToken.id });
         }
-        emitirCookieSesionCloud(res, user);
-        return res.json({ ok: true, usuario: user.usuario || user.id });
+
+        const cookies = parseCookies(hdrs.cookie || '');
+        const cookieTok = cookies[COOKIE_NAME] || '';
+        const userFromCookie = cookieTok ? verificarTokenOExtraerUsuario(cookieTok) : null;
+        if (userFromCookie) {
+            return res.json({
+                ok: true,
+                usuario: userFromCookie.usuario || userFromCookie.id,
+                already_authenticated: true,
+                clear_stale_local_token: Boolean(tokenEnviado)
+            });
+        }
+
+        return res.status(401).json({ ok: false, error: 'Token no válido para sincronizar cookie' });
     });
 
     // 2. Endpoint de estado de entorno (Modo Laboratorio + Cola Zebra Retenida + Presencia Física)

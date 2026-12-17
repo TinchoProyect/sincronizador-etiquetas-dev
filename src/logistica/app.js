@@ -260,6 +260,7 @@ app.use((req, res, next) => {
         return next();
     }
     if ((req.method === 'GET' || req.method === 'HEAD') && /^\/(js|css)\//i.test(reqPath)) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.redirect(307, `/gw/${gwPort}${req.originalUrl || req.url}`);
     }
     req.url = `/gw/${gwPort}${req.url}`;
@@ -309,21 +310,23 @@ app.use((req, res, next) => {
         changeOrigin: true,
         ws: true,
         pathRewrite: (pathUrl) => pathUrl.replace(new RegExp('^' + prefix), '') || '/',
-        onProxyRes: (proxyRes, req) => {
-            const reqPath = String(req?.path || req?.url || '');
-            const ctype = String(proxyRes.headers['content-type'] || '').toLowerCase();
-            if (reqPath === '/' || reqPath === '' || /\.(html?|js)(\?.*)?$/i.test(reqPath) || ctype.includes('text/html') || ctype.includes('javascript')) {
-                delete proxyRes.headers['etag'];
-                delete proxyRes.headers['last-modified'];
-                proxyRes.headers['cache-control'] = 'no-store, no-cache, must-revalidate, proxy-revalidate';
-                proxyRes.headers['pragma'] = 'no-cache';
-                proxyRes.headers['expires'] = '0';
-            }
-        },
-        onError: (err, req, res) => {
-            console.error(`[LOGISTICA-GW] ❌ Error en Gateway ${name}:`, err.message);
-            if (!res.headersSent) {
-                res.status(503).json({ error: `Módulo ${name} fuera de línea.` });
+        on: {
+            proxyRes: (proxyRes, req) => {
+                const reqPath = String(req?.path || req?.url || '');
+                const ctype = String(proxyRes.headers['content-type'] || '').toLowerCase();
+                if (reqPath === '/' || reqPath === '' || /\.(html?|js|css)(\?.*)?$/i.test(reqPath) || ctype.includes('text/html') || ctype.includes('javascript')) {
+                    delete proxyRes.headers['etag'];
+                    delete proxyRes.headers['last-modified'];
+                    proxyRes.headers['cache-control'] = 'no-store, no-cache, must-revalidate, proxy-revalidate';
+                    proxyRes.headers['pragma'] = 'no-cache';
+                    proxyRes.headers['expires'] = '0';
+                }
+            },
+            error: (err, req, res) => {
+                console.error(`[LOGISTICA-GW] ❌ Error en Gateway ${name}:`, err.message);
+                if (!res.headersSent) {
+                    res.status(503).json({ error: `Módulo ${name} fuera de línea.` });
+                }
             }
         }
     }));
@@ -426,9 +429,11 @@ app.use('/presupuestos', createProxyMiddleware({
     pathRewrite: {
         '^/presupuestos': '', // Remueve /presupuestos cuando llega al 3003
     },
-    onError: (err, req, res) => {
-        console.error('[LOGISTICA] ❌ Error en Proxy de Presupuestos (UI):', err.message);
-        res.status(503).send('Módulo de presupuestos fuera de línea.');
+    on: {
+        error: (err, req, res) => {
+            console.error('[LOGISTICA] ❌ Error en Proxy de Presupuestos (UI):', err.message);
+            if (!res.headersSent) res.status(503).send('Módulo de presupuestos fuera de línea.');
+        }
     }
 }));
 
@@ -440,9 +445,11 @@ app.use('/api/presupuestos', createProxyMiddleware({
         // Restauramos el prefijo que Express elimina para que enganche al router del 3003
         return '/api/presupuestos' + req.url; 
     },
-    onError: (err, req, res) => {
-        console.error('[LOGISTICA] ❌ Error en Proxy de Presupuestos (API):', err.message);
-        res.status(503).json({ error: 'Módulo de presupuestos fuera de línea.' });
+    on: {
+        error: (err, req, res) => {
+            console.error('[LOGISTICA] ❌ Error en Proxy de Presupuestos (API):', err.message);
+            if (!res.headersSent) res.status(503).json({ error: 'Módulo de presupuestos fuera de línea.' });
+        }
     }
 }));
 
@@ -550,9 +557,11 @@ app.use('/api/facturacion', createProxyMiddleware({
     pathRewrite: (path, req) => {
         return '/facturacion' + req.url; 
     },
-    onError: (err, req, res) => {
-        console.error('[LOGISTICA] ❌ Error en Proxy de Facturación (API):', err.message);
-        res.status(503).json({ error: 'Módulo de facturación fuera de línea.' });
+    on: {
+        error: (err, req, res) => {
+            console.error('[LOGISTICA] ❌ Error en Proxy de Facturación (API):', err.message);
+            if (!res.headersSent) res.status(503).json({ error: 'Módulo de facturación fuera de línea.' });
+        }
     }
 }));
 // ==========================================

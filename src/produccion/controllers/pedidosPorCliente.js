@@ -551,8 +551,21 @@ const obtenerPedidosPorCliente = async (req, res) => {
                         (cli.articulos || []).forEach(art => {
                             const pExt = String(art.id_presupuesto_ext || art.presupuesto_id || '').trim();
                             if (pExt && mapaVecinos[pExt]) {
-                                vecinosCli[pExt] = mapaVecinos[pExt];
-                                const codCan = mapaVecinos[pExt].codigo_canasto;
+                                const vn = mapaVecinos[pExt];
+                                vecinosCli[pExt] = vn;
+                                const secActual = String(art.secuencia || '').trim();
+                                const esRetiroDepHito3EnRuta = (
+                                    ['Pedido_Listo', 'Retira_Deposito'].includes(secActual) &&
+                                    String(vn.abastecimiento_modo || '').trim().toLowerCase() === 'retiro_deposito' &&
+                                    Number(vn.hito_tracking_actual) === 3 &&
+                                    (vn.en_hoja_ruta === true || vn.incluido_reparto_manual === true)
+                                );
+                                if (esRetiroDepHito3EnRuta) {
+                                    art.secuencia_db = secActual;
+                                    art.secuencia = 'En_Reparto_Nodo';
+                                    art.en_reparto_nodo_pendiente_confirmacion = true;
+                                }
+                                const codCan = vn.codigo_canasto;
                                 if (codCan && mapaArbolNodos[codCan]) {
                                     canastosCli[codCan] = mapaArbolNodos[codCan];
                                 }

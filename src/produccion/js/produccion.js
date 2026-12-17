@@ -230,7 +230,19 @@ function agruparPresupuestosPorSecuencia(clientes) {
         const presupuestosEnRepartoNodo = new Set();
 
         cliente.articulos.forEach(articulo => {
-            const secuencia = (articulo.secuencia || 'Imprimir').trim();
+            let secuencia = (articulo.secuencia || 'Imprimir').trim();
+            const vnArt = cliente.vecinos_nodos
+                ? (cliente.vecinos_nodos[articulo.id_presupuesto_ext] || cliente.vecinos_nodos[articulo.presupuesto_id] || null)
+                : null;
+            if (
+                vnArt &&
+                ['Pedido_Listo', 'Retira_Deposito'].includes(secuencia) &&
+                String(vnArt.abastecimiento_modo || '').trim().toLowerCase() === 'retiro_deposito' &&
+                Number(vnArt.hito_tracking_actual) === 3 &&
+                (vnArt.en_hoja_ruta === true || vnArt.incluido_reparto_manual === true)
+            ) {
+                secuencia = 'En_Reparto_Nodo';
+            }
 
             if (secuencia === 'Imprimir' || secuencia === 'Imprimir_Modificado') {
                 clienteImprimir.articulos.push(articulo);
@@ -699,15 +711,21 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
             estadoSpan.className = `indicador-estado ${estadoClass}`;
             if (containerId === 'pedidos-en-reparto-nodo') {
                 const esAusenteVivo = Boolean(vecinoNodo?.ausente_pasa_retirar);
+                const esHito3EnHojaRuta = (
+                    Number(vecinoNodo?.hito_tracking_actual) === 3 &&
+                    (vecinoNodo?.en_hoja_ruta === true || vecinoNodo?.incluido_reparto_manual === true)
+                );
                 const estVivoTxt = esAusenteVivo
                     ? '🚪 Ausente (pendiente retiro/reprogramación)'
-                    : (String(vecinoNodo?.estado_operativo || '').toUpperCase() === 'EN_CAMINO_VECINO'
-                        ? '🛵 En camino'
-                        : '📦 Retirado por gestor');
+                    : (esHito3EnHojaRuta
+                        ? '📋 En hoja de ruta (pendiente confirmar)'
+                        : (String(vecinoNodo?.estado_operativo || '').toUpperCase() === 'EN_CAMINO_VECINO'
+                            ? '🛵 En camino'
+                            : '📦 Retirado por gestor'));
                 estadoSpan.textContent = `${estVivoTxt} · ${vecinoNodo?.nombre_marca || 'Nodo'} (${vecinoNodo?.gestor_nombre || 'Gestor'})`;
-                estadoSpan.style.backgroundColor = esAusenteVivo ? '#fef3c7' : '#e0f2fe';
-                estadoSpan.style.color = esAusenteVivo ? '#92400e' : '#0369a1';
-                estadoSpan.style.border = `1px solid ${esAusenteVivo ? '#f59e0b' : '#7dd3fc'}`;
+                estadoSpan.style.backgroundColor = (esAusenteVivo || esHito3EnHojaRuta) ? '#fef3c7' : '#e0f2fe';
+                estadoSpan.style.color = (esAusenteVivo || esHito3EnHojaRuta) ? '#92400e' : '#0369a1';
+                estadoSpan.style.border = `1px solid ${(esAusenteVivo || esHito3EnHojaRuta) ? '#f59e0b' : '#7dd3fc'}`;
             } else {
                 estadoSpan.textContent = estadoPresupuesto;
             }

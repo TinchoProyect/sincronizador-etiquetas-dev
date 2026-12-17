@@ -2,7 +2,7 @@
 <html lang="es">
 
 <head>
-    <script src="/lamda-cloud-runtime.js?v=20261130_estacion_deposito"></script>
+    <script src="/lamda-cloud-runtime.js?v=20261217_sync_cookie_v2"></script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Producción - Gestiones Lamda</title>
@@ -2353,7 +2353,7 @@
                         aria-expanded="false">
                         <span class="toggle-icon">▶</span>
                         <h2>📄 Imprimir / Imprimir Modificado <span id="contador-imprimir"
-                                class="contador-secuencia">(0)</span></h2>
+                                class="contador-secuencia">0</span></h2>
                     </button>
 
                     <div id="pedidos-imprimir-section" class="collapsible-content" style="display: none;">
@@ -2378,7 +2378,7 @@
                     <button class="section-toggle" onclick="toggleSection('pedidos-armar-section')"
                         aria-expanded="false">
                         <span class="toggle-icon">▶</span>
-                        <h2>📦 Armar Pedido <span id="contador-armar" class="contador-secuencia">(0)</span></h2>
+                        <h2>📦 Armar Pedido <span id="contador-armar" class="contador-secuencia">0</span></h2>
                     </button>
 
                     <div id="pedidos-armar-section" class="collapsible-content" style="display: none;">
@@ -2398,7 +2398,7 @@
                     <button class="section-toggle" onclick="toggleSection('pedidos-listo-section')"
                         aria-expanded="false">
                         <span class="toggle-icon">▶</span>
-                        <h2>✅ Pedido Listo <span id="contador-listo" class="contador-secuencia">(0)</span></h2>
+                        <h2>✅ Pedido Listo <span id="contador-listo" class="contador-secuencia">0</span></h2>
                     </button>
 
                     <div id="pedidos-listo-section" class="collapsible-content" style="display: none;">
@@ -2413,7 +2413,7 @@
                     <button class="section-toggle" onclick="toggleSection('pedidos-retira-section')"
                         aria-expanded="false">
                         <span class="toggle-icon">▶</span>
-                        <h2>🏪 Retira por Depósito <span id="contador-retira" class="contador-secuencia">(0)</span></h2>
+                        <h2>🏪 Retira por Depósito <span id="contador-retira" class="contador-secuencia">0</span></h2>
                     </button>
 
                     <div id="pedidos-retira-section" class="collapsible-content" style="display: none;">
@@ -2428,7 +2428,7 @@
                     <button class="section-toggle" onclick="toggleSection('pedidos-en-reparto-nodo-section')"
                         aria-expanded="false">
                         <span class="toggle-icon">▶</span>
-                        <h2>🛵 En Reparto de Nodos <span id="contador-en-reparto-nodo" class="contador-secuencia">(0)</span></h2>
+                        <h2>🛵 En Reparto de Nodos <span id="contador-en-reparto-nodo" class="contador-secuencia">0</span></h2>
                     </button>
 
                     <div id="pedidos-en-reparto-nodo-section" class="collapsible-content" style="display: none;">
@@ -2444,7 +2444,7 @@
                     <button class="section-toggle" onclick="toggleSection('presupuestos-standby-section')"
                         aria-expanded="false">
                         <span class="toggle-icon">▶</span>
-                        <h2>Presupuestos sin Confirmar <span id="contador-standby" class="contador-secuencia">(0)</span>
+                        <h2>Presupuestos sin Confirmar <span id="contador-standby" class="contador-secuencia">0</span>
                         </h2>
                     </button>
 
@@ -3281,7 +3281,7 @@
         </div>
     </div>
 
-    <script src="/js/produccion.js?v=8.9_pedido_listo_nodos_reimpresion"></script>
+    <script src="/js/produccion.js?v=9.0_reparto_nodos"></script>
     <script src="/js/produccion-resumen-expandible.js?v=18.2"></script>
     <script src="/js/modal-pack-dual-search.js?v=3.0"></script>
     <script src="/js/configurar-carros-ui.js?v=2.6_render_atomico_sin_duplicados"></script>
@@ -3289,7 +3289,7 @@
     <script src="/js/modal-abrir-caja.js?v=5.2_sin_fechas_multilote"></script>
 
     <!-- Script Máquina Estados Verificación Continua -->
-    <script src="/js/verificacion-continua.js?v=1.10_empaque_reserva_no_bloqueante"></script>
+    <script src="/js/verificacion-continua.js?v=1.11_manos_libres_nodos"></script>
 
     <!-- Script para funcionalidad de secciones colapsables y menú Gestión y Trazabilidad -->
     <script>
