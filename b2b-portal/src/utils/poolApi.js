@@ -1,4 +1,4 @@
-import { API_BASE_URL } from './portalConfig';
+import { API_BASE_URL, esHostLaboratorioRed } from './portalConfig';
 import { supabase, isSupabaseOfflineLab } from '../supabaseClient';
 
 export function formatArs(value, decimals = 2) {
@@ -34,7 +34,7 @@ export async function getB2BAuthHeaders(profile = null) {
     headers.Authorization = `Bearer ${accessToken}`;
   } else if (
     typeof window !== 'undefined' &&
-    ['localhost', '127.0.0.1'].includes(window.location.hostname)
+    esHostLaboratorioRed(window.location.hostname)
   ) {
     headers.Authorization = 'Bearer LAB-OFFLINE-TOKEN';
     if (profile?.cliente_id && profile.cliente_id !== 'LAB-DEMO') {

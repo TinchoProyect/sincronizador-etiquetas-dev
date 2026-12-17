@@ -16,9 +16,14 @@ async function asegurarEsquemaPoolMayorista(dbPool, opts = {}) {
     if (_promesaEsquema && !opts.force) return _promesaEsquema;
 
     _promesaEsquema = (async () => {
-        const sqlPath = path.resolve(__dirname, '../../../migrations/36_pool_mayorista_b2b.sql');
-        const sql = await fs.promises.readFile(sqlPath, 'utf8');
-        await dbPool.query(sql);
+        const migs = ['36_pool_mayorista_b2b.sql', '37_pool_mayorista_fase2.sql'];
+        for (const mig of migs) {
+            const sqlPath = path.resolve(__dirname, '../../../migrations', mig);
+            if (fs.existsSync(sqlPath)) {
+                const sql = await fs.promises.readFile(sqlPath, 'utf8');
+                await dbPool.query(sql);
+            }
+        }
         _esquemaAsegurado = true;
         return { ok: true, cached: false };
     })().catch((err) => {

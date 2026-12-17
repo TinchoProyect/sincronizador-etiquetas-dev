@@ -7,6 +7,7 @@
 
 const fs = require('fs');
 const os = require('os');
+const net = require('net');
 const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
@@ -18,6 +19,7 @@ const { guardarArchivoPool } = require('../services/poolMediaStorageService');
 const { crearTokenAcceso, revocarTokenAcceso, esModoLaboratorioPool } = require('../services/poolAuthService');
 const { imprimirRotulosCajasZebra, generarPdfRotulosOrden } = require('../services/poolZebraRotulosService');
 const PoolSvc = require('../services/poolMayoristaService');
+const PoolLiqSvc = require('../services/poolLiquidacionService');
 
 const uploadTempDisk = multer({
     storage: multer.diskStorage({
@@ -49,7 +51,7 @@ function getActorUsuario(req) {
 function handleError(res, err, contexto = 'POOL-ADMIN') {
     const status = Number(err.statusCode) || 500;
     if (status >= 500) {
-        console.error(`[${context}] ❌`, err);
+        console.error(`[${contexto}] ❌`, err);
     }
     return res.status(status).json({
         success: false,
@@ -133,6 +135,101 @@ exports.listarClientesBunkerResumen = async (req, res) => {
         return res.json({ success: true, data: r.rows });
     } catch (err) {
         return handleError(res, err);
+    }
+};
+
+function sondearPuertoLocalTcp(port, timeoutMs = 350) {
+    return new Promise((resolve) => {
+        let settled = false;
+        const sock = net.createConnection({ host: '127.0.0.1', port: Number(port) });
+        const finish = (ok) => {
+            if (settled) return;
+            settled = true;
+            try { sock.destroy(); } catch (_) {}
+            resolve(ok);
+        };
+        sock.setTimeout(timeoutMs);
+        sock.on('connect', () => finish(true));
+        sock.on('timeout', () => finish(false));
+        sock.on('error', () => finish(false));
+    });
+}
+
+function detectarInterfacesRedLocales() {
+    const nets = os.networkInterfaces();
+    const encontrados = [];
+    for (const [iface, addrs] of Object.entries(nets || {})) {
+        for (const a of (addrs || [])) {
+            if (a.family !== 'IPv4' || a.internal) continue;
+            const ip = String(a.address || '').trim();
+            if (!ip) continue;
+            let tipo = 'LAN';
+            let icono = '📱';
+            if (ip.startsWith('100.')) {
+                tipo = 'TAILSCALE';
+                icono = '🌐';
+            } else if (/tailscale/i.test(iface)) {
+                tipo = 'TAILSCALE';
+                icono = '🌐';
+            } else if (ip.startsWith('192.168.') || ip.startsWith('10.') || /^172\.(1[6-9]|2\d|3[01])\./.test(ip)) {
+                tipo = 'LAN';
+                icono = '📶';
+            }
+            encontrados.push({
+                ip,
+                tipo,
+                iface,
+                label: `${icono} ${tipo === 'TAILSCALE' ? 'Tailscale' : 'Wi-Fi / LAN'} (${iface}): ${ip}`
+            });
+        }
+    }
+    // Priorizar LAN primero, luego Tailscale, luego localhost
+    encontrados.sort((a, b) => {
+        const score = (x) => (x.tipo === 'LAN' ? 0 : (x.tipo === 'TAILSCALE' ? 1 : 2));
+        return score(a) - score(b);
+    });
+    encontrados.push({
+        ip: 'localhost',
+        tipo: 'LOCALHOST',
+        iface: 'loopback',
+        label: '💻 Solo esta PC: localhost'
+    });
+    return encontrados;
+}
+
+exports.obtenerLabNetworkInfo = async (_req, res) => {
+    try {
+        const esLab = esModoLaboratorioPool();
+        const hosts = detectarInterfacesRedLocales();
+        const hostMovilPref = hosts.find(h => h.tipo === 'LAN') || hosts.find(h => h.tipo === 'TAILSCALE') || hosts[0];
+        const viteActivo = esLab ? await sondearPuertoLocalTcp(5173, 350) : false;
+        const distPath = path.resolve(__dirname, '../../../b2b-portal/dist/index.html');
+        const distDisponible = fs.existsSync(distPath);
+
+        const cliRes = await pool.query(
+            `SELECT bc.id, bc.codigo_bunker_cliente, bc.cliente_nombre, bc.razon_social, bc.cuit_cuil, bc.condicion_iva,
+                    EXISTS (SELECT 1 FROM public.pool_ordenes po WHERE po.bunker_cliente_id = bc.id) AS participo_pool
+             FROM public.bunker_clientes bc
+             WHERE UPPER(COALESCE(bc.codigo_bunker_cliente, '')) NOT LIKE 'CB-NODO-%'
+             ORDER BY participo_pool DESC, bc.id ASC
+             LIMIT 25`
+        );
+
+        return res.json({
+            success: true,
+            data: {
+                es_laboratorio: esLab,
+                vite_activo: viteActivo,
+                dist_disponible: distDisponible,
+                puerto_logistica: Number(process.env.LOGISTICA_PORT || process.env.PORT_LOGISTICA || 3005),
+                puerto_vite: 5173,
+                hosts,
+                host_recomendado_movil: hostMovilPref?.ip || 'localhost',
+                clientes_b2b_preview: cliRes.rows
+            }
+        });
+    } catch (err) {
+        return handleError(res, err, 'POOL-LAB-NET');
     }
 };
 
@@ -274,6 +371,7 @@ exports.generarTokenActor = async (req, res) => {
             ordenId: b.orden_id || null,
             prospectoId: b.prospecto_id || null,
             slug: camp.slug,
+            baseUrlOverride: b.base_url || '',
             destinatarioLabel: b.destinatario_label || '',
             destinatarioContacto: b.destinatario_contacto || '',
             permisos: b.permisos || [],
@@ -444,7 +542,8 @@ exports.solicitarCotizacionFlete = async (req, res) => {
             transportistaId: b.transportista_id || null,
             nombreTransporte: b.nombre_transporte || '',
             destinoDireccion: b.destino_direccion || 'Depósito LAMDA La Plata, Buenos Aires',
-            notas: b.notas || ''
+            notas: b.notas || '',
+            baseUrlOverride: b.base_url || ''
         }, getActorUsuario(req));
         return res.status(201).json({ success: true, data });
     } catch (err) {
@@ -538,13 +637,102 @@ exports.cerrarRondaACobro = async (req, res) => {
     }
 };
 
+async function despacharAvisoMasivoOmnicanal(campanaId, {
+    tipoEvento = 'AVISO_OMNICANAL_POOL',
+    asunto = 'LAMDA · Pool Mayorista B2B',
+    mensaje = '',
+    canales = { whatsapp: true, email: true },
+    contactos = null,
+    usuario = {}
+}) {
+    const dest = contactos || await PoolSvc.obtenerContactosReservantesCampana(pool, campanaId);
+    const usarWa = Boolean(canales?.whatsapp) && dest.whatsapps.length > 0;
+    const usarEmail = Boolean(canales?.email) && dest.emails.length > 0;
+    const resultados = { whatsapp: null, email: null, destinatarios: dest };
+
+    if (usarWa && mensaje) {
+        const factBase = String(process.env.FACTURACION_API_URL || `http://127.0.0.1:${process.env.FACTURACION_PORT || 3004}`).replace(/\/+$/, '');
+        try {
+            const resp = await fetch(`${factBase}/facturacion/whatsapp/enviar-mensaje`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    destinatarios: dest.whatsapps.join(','),
+                    mensajeTexto: mensaje
+                }),
+                signal: AbortSignal.timeout(8000)
+            });
+            const j = await resp.json().catch(() => ({}));
+            resultados.whatsapp = {
+                success: Boolean(resp.ok && j.success),
+                simulated: Boolean(j.simulated || esModoLaboratorioPool()),
+                destinatarios: dest.whatsapps,
+                detalle: j
+            };
+        } catch (errWa) {
+            resultados.whatsapp = { success: false, destinatarios: dest.whatsapps, error: errWa.message };
+        }
+    }
+
+    if (usarEmail && mensaje) {
+        try {
+            const emailService = require('../../facturacion/services/emailService');
+            const cuerpoHtml = String(mensaje)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+            const eRes = await emailService.enviarEmail({
+                to: dest.emails.join(', '),
+                subject: asunto,
+                htmlBody: `<div style="font-family:Arial,sans-serif;line-height:1.5;color:#0f172a;">${cuerpoHtml}</div>`
+            });
+            resultados.email = {
+                success: true,
+                simulated: Boolean(eRes.simulated),
+                destinatarios: dest.emails,
+                messageId: eRes.messageId || null
+            };
+        } catch (errEm) {
+            resultados.email = { success: false, destinatarios: dest.emails, error: errEm.message };
+        }
+    }
+
+    if (usarWa || usarEmail) {
+        await PoolSvc.registrarEventoAuditoria(pool, {
+            campanaId: Number(campanaId),
+            actorTipo: 'LAMDA_ADMIN',
+            actorId: usuario?.id || 1,
+            actorNombre: usuario?.usuario || 'Operador LAMDA',
+            tipoEvento,
+            entidadAfectada: 'COMUNICACION',
+            payload: resultados
+        });
+    }
+
+    return resultados;
+}
+
 exports.prorrogarCampana = async (req, res) => {
     try {
+        const usuario = getActorUsuario(req);
+        const b = req.body || {};
         const data = await PoolSvc.prorrogarCampana(pool, req.params.id, {
-            nuevaFechaCorte: req.body?.nueva_fecha_corte,
-            motivo: req.body?.motivo || ''
-        }, getActorUsuario(req));
-        return res.json({ success: true, data });
+            nuevaFechaCorte: b.nueva_fecha_corte,
+            motivo: b.motivo || ''
+        }, usuario);
+
+        let aviso = null;
+        if (b.notificar_reservantes) {
+            const fechaTxt = new Date(data.fecha_corte_efectiva).toLocaleDateString('es-AR');
+            const msg = String(b.mensaje_personalizado || '').trim()
+                || `Hola! Te informamos que la ronda del Pool Mayorista "${data.titulo_comercial}" (${data.codigo}) fue prorrogada hasta el ${fechaTxt}.${b.motivo ? ` Motivo: ${b.motivo}.` : ''} Tu reserva sigue vigente.`;
+            aviso = await despacharAvisoMasivoOmnicanal(data.id, {
+                tipoEvento: 'AVISO_PRORROGA_ENVIADO',
+                asunto: `Prórroga Pool Mayorista · ${data.titulo_comercial}`,
+                mensaje: msg,
+                canales: b.canales || { whatsapp: true, email: true },
+                usuario
+            });
+        }
+        return res.json({ success: true, data, aviso_omnicanal: aviso });
     } catch (err) {
         return handleError(res, err);
     }
@@ -552,9 +740,43 @@ exports.prorrogarCampana = async (req, res) => {
 
 exports.cancelarCampana = async (req, res) => {
     try {
+        const usuario = getActorUsuario(req);
+        const b = req.body || {};
+        const contactosPrevios = b.notificar_reservantes
+            ? await PoolSvc.obtenerContactosReservantesCampana(pool, req.params.id)
+            : null;
+
         const data = await PoolSvc.cancelarCampanaSinCupo(pool, req.params.id, {
-            motivo: req.body?.motivo || 'Cancelada desde Torre de Control',
-            tipo: req.body?.tipo || 'CANCELADA_SIN_CUPO'
+            motivo: b.motivo || 'Cancelada desde Torre de Control',
+            tipo: b.tipo || 'CANCELADA_SIN_CUPO'
+        }, usuario);
+
+        let aviso = null;
+        if (b.notificar_reservantes && contactosPrevios) {
+            const msg = String(b.mensaje_personalizado || '').trim()
+                || `Hola! La ronda del Pool Mayorista "${data.titulo_comercial}" (${data.codigo}) cerró sin alcanzar el cupo mínimo (${b.motivo || 'sin cargo'}). Tu reserva fue anulada limpiamente sin compromiso de pago.`;
+            aviso = await despacharAvisoMasivoOmnicanal(data.id, {
+                tipoEvento: 'AVISO_CANCELACION_ENVIADO',
+                asunto: `Cierre sin cupo Pool Mayorista · ${data.titulo_comercial}`,
+                mensaje: msg,
+                canales: b.canales || { whatsapp: true, email: true },
+                contactos: contactosPrevios,
+                usuario
+            });
+        }
+        return res.json({ success: true, data, aviso_omnicanal: aviso });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.cancelarOrdenFaltaPago = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const data = await PoolSvc.cancelarOrdenPorFaltaDePago(pool, req.params.ordenId, {
+            motivo: b.motivo || '',
+            reabrirCupo: Boolean(b.reabrir_cupo),
+            nuevaFechaCorteReapertura: b.nueva_fecha_corte_reapertura || null
         }, getActorUsuario(req));
         return res.json({ success: true, data });
     } catch (err) {
@@ -707,6 +929,28 @@ exports.actualizarLiquidacion = async (req, res) => {
         return res.json({ success: true, data });
     } catch (err) {
         return handleError(res, err);
+    }
+};
+
+exports.generarFacturaComisionBorrador = async (req, res) => {
+    try {
+        const data = await PoolLiqSvc.generarBorradorFacturaComision(pool, req.params.id, {
+            incluirAjusteFlete: Boolean(req.body?.incluir_ajuste_flete)
+        }, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-LIQ-FACTURA');
+    }
+};
+
+exports.descargarPdfLiquidacion = async (req, res) => {
+    try {
+        const { buffer, filename } = await PoolLiqSvc.generarPdfResumenLiquidacion(pool, req.params.id);
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+        return res.send(buffer);
+    } catch (err) {
+        return handleError(res, err, 'POOL-LIQ-PDF');
     }
 };
 

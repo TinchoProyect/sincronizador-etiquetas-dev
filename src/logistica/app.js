@@ -374,6 +374,35 @@ app.use('/pages', express.static(path.join(staticPath, 'pages')));
 app.use('/js', express.static(path.join(staticPath, 'js')));
 app.use('/css', express.static(path.join(staticPath, 'css')));
 app.use('/img', express.static(path.join(staticPath, 'img')));
+
+// 🧪 SOLO en Modo Laboratorio: servir el build compilado de b2b-portal (/portal-lab y /pool/*) desde :3005
+// para poder probar vistas de Cliente B2B, Prospecto, Productor y Transporte tanto en PC como en celular
+// sin requerir consola adicional en :5173. En Producción (etiquetas) este bloque no se activa.
+const esModoLabApp = String(process.env.LAMDA_MODO_LABORATORIO || process.env.MODO_LABORATORIO || '').toLowerCase() === 'true'
+    || String(process.env.DB_NAME || '').trim().toLowerCase() === 'etiquetas_pruebas';
+const b2bDistDir = path.join(__dirname, '../../b2b-portal/dist');
+const b2bDistIndex = path.join(b2bDistDir, 'index.html');
+if (esModoLabApp && fs.existsSync(b2bDistIndex)) {
+    app.use('/assets', express.static(path.join(b2bDistDir, 'assets'), { fallthrough: true }));
+    app.get('/isotipo_L_LAMDA.png', (req, res, next) => {
+        const isoFile = path.join(b2bDistDir, 'isotipo_L_LAMDA.png');
+        if (fs.existsSync(isoFile)) return res.sendFile(isoFile);
+        return next();
+    });
+    const servirPortalLabHtml = (_req, res) => {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.sendFile(b2bDistIndex);
+    };
+    app.get([
+        '/portal-lab',
+        '/portal-lab/*',
+        '/pool/productor/:token',
+        '/pool/transporte/:token',
+        '/pool/campana/:slug',
+        '/pool/orden/:token'
+    ], servirPortalLabHtml);
+    console.log('[LOGISTICA] 🧪 Portal B2B Laboratorio embebido disponible en /portal-lab y /pool/* (:3005)');
+}
 app.get(['/mobile', '/mobile/', '/mobile/index.html'], (req, res, next) => {
     const isLab = String(process.env.MODO_LABORATORIO).toLowerCase() === 'true' || process.env.DB_NAME === 'etiquetas_pruebas';
     if (!isLab) return next();

@@ -544,7 +544,7 @@ async function obtenerCampanaDetalle360(db, campanaId) {
 /**
  * Solicita flete a un transporte y genera token TRANSPORTE_COTIZACION.
  */
-async function solicitarCotizacionFlete(db, campanaId, { transportistaId = null, nombreTransporte = '', destinoDireccion = 'Depósito LAMDA La Plata, Buenos Aires', notas = '' }, usuario = {}) {
+async function solicitarCotizacionFlete(db, campanaId, { transportistaId = null, nombreTransporte = '', destinoDireccion = 'Depósito LAMDA La Plata, Buenos Aires', notas = '', baseUrlOverride = '' }, usuario = {}) {
     const campRes = await db.query(
         `SELECT c.*, p.localidad, p.provincia, p.direccion_planta
          FROM public.pool_campanas c
@@ -603,6 +603,7 @@ async function solicitarCotizacionFlete(db, campanaId, { transportistaId = null,
             rol: 'TRANSPORTE_COTIZACION',
             campanaId: camp.id,
             cotizacionId: cot.id,
+            baseUrlOverride,
             destinatarioLabel: transpNombre,
             destinatarioContacto: transpContacto,
             permisos: ['COTIZAR_FLETE', 'ACTUALIZAR_VIAJE'],
@@ -1397,6 +1398,148 @@ async function cancelarCampanaSinCupo(db, campanaId, { motivo = 'No alcanzó cup
         }
         return upd.rows[0];
     });
+}
+
+/**
+ * Cancela por falta de pago una orden no liberada antes del despacho.
+ * Libera las cajas reservadas y, si se solicita y la campaña aún está en cobro, reabre cupo.
+ */
+async function cancelarOrdenPorFaltaDePago(db, ordenId, {
+    motivo = '',
+    reabrirCupo = false,
+    nuevaFechaCorteReapertura = null
+} = {}, usuario = {}) {
+    const motivoClean = String(motivo || '').trim();
+    if (motivoClean.length < 5) {
+        throw crearErrorHttp(400, 'Indicá el motivo de cancelación por falta de pago (mínimo 5 caracteres).');
+    }
+
+    return ejecutarTransaccion(async (client) => {
+        const ordRes = await client.query(`SELECT * FROM public.pool_ordenes WHERE id = $1::bigint FOR UPDATE`, [Number(ordenId)]);
+        if (ordRes.rowCount === 0) throw crearErrorHttp(404, 'Orden no encontrada.');
+        const o = ordRes.rows[0];
+
+        if (ESTADOS_ORDEN_INACTIVOS.has(o.estado)) {
+            throw crearErrorHttp(409, `La orden ${o.codigo_orden} ya se encuentra en estado ${o.estado}.`);
+        }
+        if (o.liberado_para_despacho) {
+            throw crearErrorHttp(409, `No se puede cancelar por falta de pago: la orden ${o.codigo_orden} ya fue liberada para despacho.`);
+        }
+        if (Number(o.cajas_entregadas || 0) > 0 || o.id_ruta_lamda) {
+            throw crearErrorHttp(409, `La orden ${o.codigo_orden} ya tiene logística asignada o entregas registradas.`);
+        }
+
+        const campRes = await client.query(`SELECT * FROM public.pool_campanas WHERE id = $1::bigint FOR UPDATE`, [o.campana_id]);
+        const c = campRes.rows[0];
+
+        const ordUpd = await client.query(
+            `UPDATE public.pool_ordenes
+             SET estado = 'CANCELADA_FALTA_DE_PAGO',
+                 estado_pago = 'RECHAZADO',
+                 motivo_cancelacion = $2::text,
+                 cancelada_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1::bigint
+             RETURNING *`,
+            [o.id, motivoClean]
+        );
+
+        const sumRes = await client.query(
+            `SELECT COALESCE(SUM(cantidad_cajas), 0)::int AS activas
+             FROM public.pool_ordenes
+             WHERE campana_id = $1::bigint
+               AND estado NOT IN ('CANCELADA_POR_CLIENTE', 'CANCELADA_POOL_NO_COMPLETADO', 'CANCELADA_FALTA_DE_PAGO')`,
+            [c.id]
+        );
+        const nuevasActivas = Number(sumRes.rows[0]?.activas || 0);
+
+        let nuevoEstadoCamp = c.estado;
+        let nuevaFechaCorte = c.fecha_corte_efectiva;
+        if (reabrirCupo && c.estado === 'CONFIRMADA_EN_COBRO') {
+            nuevoEstadoCamp = nuevasActivas >= Number(c.cupo_minimo_cajas || 1) ? 'CUPO_ALCANZADO_ABIERTA' : 'PUBLICADA';
+            if (nuevaFechaCorteReapertura) {
+                nuevaFechaCorte = new Date(nuevaFechaCorteReapertura);
+            } else if (!nuevaFechaCorte || new Date(nuevaFechaCorte).getTime() <= Date.now()) {
+                nuevaFechaCorte = new Date(Date.now() + 48 * 3600 * 1000);
+            }
+        }
+
+        const campUpd = await client.query(
+            `UPDATE public.pool_campanas
+             SET cajas_reservadas_activas = $2::int,
+                 estado = $3::text,
+                 fecha_corte_efectiva = $4::timestamptz,
+                 updated_at = NOW()
+             WHERE id = $1::bigint
+             RETURNING *`,
+            [c.id, nuevasActivas, nuevoEstadoCamp, nuevaFechaCorte]
+        );
+
+        await registrarEventoAuditoria(client, {
+            campanaId: c.id,
+            ordenId: o.id,
+            actorTipo: 'LAMDA_ADMIN',
+            actorId: usuario?.id || 1,
+            actorNombre: usuario?.usuario || 'Operador LAMDA',
+            tipoEvento: 'ORDEN_CANCELADA_FALTA_DE_PAGO',
+            entidadAfectada: 'ORDEN',
+            estadoAnterior: o.estado,
+            estadoNuevo: 'CANCELADA_FALTA_DE_PAGO',
+            visibleCliente: true,
+            tituloVisibleCliente: `Reserva caída por falta de acreditación de pago (${motivoClean})`,
+            payload: {
+                cajas_liberadas: Number(o.cantidad_cajas),
+                nuevas_cajas_reservadas_activas: nuevasActivas,
+                cupo_reabierto: Boolean(reabrirCupo && c.estado === 'CONFIRMADA_EN_COBRO'),
+                motivo: motivoClean
+            }
+        });
+
+        return {
+            orden: ordUpd.rows[0],
+            campana: campUpd.rows[0],
+            cajas_liberadas: Number(o.cantidad_cajas)
+        };
+    });
+}
+
+/**
+ * Reúne destinatarios omnicanal (WhatsApp y Email) de los compradores activos de una campaña.
+ */
+async function obtenerContactosReservantesCampana(db, campanaId) {
+    const r = await db.query(
+        `SELECT o.id AS orden_id, o.codigo_orden, o.comprador_razon_social,
+                o.contacto_whatsapp, o.contacto_email,
+                bc.whatsapp_facturas AS bc_wa, bc.email_facturas AS bc_email, bc.email_portal AS bc_email_portal
+         FROM public.pool_ordenes o
+         LEFT JOIN public.bunker_clientes bc ON bc.id = o.bunker_cliente_id
+         WHERE o.campana_id = $1::bigint
+           AND o.estado NOT IN ('CANCELADA_POR_CLIENTE', 'CANCELADA_POOL_NO_COMPLETADO', 'CANCELADA_FALTA_DE_PAGO')
+         ORDER BY o.id ASC`,
+        [Number(campanaId)]
+    );
+
+    const waSet = new Set();
+    const emailSet = new Set();
+    for (const row of r.rows) {
+        [row.contacto_whatsapp, row.bc_wa]
+            .filter(Boolean)
+            .forEach(tel => {
+                const s = String(tel).trim();
+                if (s.replace(/\D/g, '').length >= 8) waSet.add(s);
+            });
+        [row.contacto_email, row.bc_email, row.bc_email_portal]
+            .filter(Boolean)
+            .forEach(em => {
+                const s = String(em).trim();
+                if (s.includes('@')) emailSet.add(s);
+            });
+    }
+    return {
+        ordenes_activas: r.rows.length,
+        whatsapps: Array.from(waSet),
+        emails: Array.from(emailSet)
+    };
 }
 
 async function registrarComprobantePagoOrden(db, ordenId, { archivoId, referencia = '', actorTipo = 'CLIENTE_B2B', actorNombre = 'Cliente' }) {
@@ -2218,7 +2361,7 @@ async function obtenerTrackingOrdenPorId(db, ordenId) {
     else if (o.estado === 'PAGO_LIBERADO') pasoActual = 3;
     else if (o.estado === 'EN_TRANSITO_HACIA_LP') pasoActual = 4;
     else if (o.estado === 'EN_DEPOSITO_LAMDA' || o.estado === 'RETENIDA_CUARENTENA') pasoActual = 5;
-    else if (o.estado === 'EN_REPARTO_LOCAL') pasoActual = 6;
+    else if (o.estado === 'EN_REPARTO_LOCAL' || o.estado_logistico_lamda === 'EN_CAMINO') pasoActual = 6;
     else if (o.estado === 'ENTREGADA' || o.estado === 'ENTREGADA_PARCIAL') pasoActual = 7;
 
     const etapas = [
@@ -2261,7 +2404,11 @@ async function obtenerTrackingOrdenPorId(db, ordenId) {
             comprobante_archivo_uid: o.comprobante_archivo_uid || null,
             comprobante_url: o.comprobante_archivo_uid ? `/api/public/pool/media/${o.comprobante_archivo_uid}` : null,
             comprobante_subido_at: o.comprobante_subido_at,
+            estado_logistico_lamda: o.estado_logistico_lamda,
             receptor_nombre: o.receptor_nombre,
+            receptor_dni: o.receptor_dni,
+            observaciones_entrega: o.observaciones_entrega,
+            foto_entrega_url: o.foto_entrega_url || null,
             fecha_entrega_real: o.fecha_entrega_real,
             created_at: o.created_at
         },
@@ -2355,6 +2502,8 @@ module.exports = {
     cerrarRondaACobro,
     prorrogarCampana,
     cancelarCampanaSinCupo,
+    cancelarOrdenPorFaltaDePago,
+    obtenerContactosReservantesCampana,
     registrarComprobantePagoOrden,
     validarPagoPorProductor,
     liberarOrdenAsistidoPorLamda,

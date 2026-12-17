@@ -2,17 +2,35 @@ export const CANONICAL_PORTAL_URL = (
   import.meta.env.VITE_PORTAL_B2B_URL || 'https://portal.lamdaser.com'
 ).replace(/\/+$/, '');
 
-export const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL ||
-  (typeof window !== 'undefined' &&
-  (window.location.hostname === 'localhost' ||
-    window.location.hostname === '127.0.0.1' ||
-    window.location.hostname.startsWith('192.168.') ||
-    window.location.hostname.startsWith('10.') ||
-    window.location.hostname.startsWith('100.'))
-    ? 'http://127.0.0.1:3005'
-    : 'https://logistica.lamdaser.com')
-).replace(/\/+$/, '');
+export function esHostLaboratorioRed(hostname = '') {
+  const h = String(hostname || '').trim().toLowerCase();
+  return (
+    h === 'localhost' ||
+    h === '127.0.0.1' ||
+    h.startsWith('192.168.') ||
+    h.startsWith('10.') ||
+    h.startsWith('100.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+  );
+}
+
+function resolveApiBaseUrl() {
+  if (import.meta.env.VITE_API_BASE_URL) {
+    return String(import.meta.env.VITE_API_BASE_URL);
+  }
+  if (typeof window !== 'undefined') {
+    const { protocol, hostname, port, origin } = window.location;
+    if (esHostLaboratorioRed(hostname)) {
+      if (String(port) === '3005') {
+        return origin;
+      }
+      return `${protocol || 'http:'}//${hostname}:3005`;
+    }
+  }
+  return 'https://logistica.lamdaser.com';
+}
+
+export const API_BASE_URL = resolveApiBaseUrl().replace(/\/+$/, '');
 
 const EMAIL_SINTETICO_DOMAINS = [
   '@lamdaclientes.com',

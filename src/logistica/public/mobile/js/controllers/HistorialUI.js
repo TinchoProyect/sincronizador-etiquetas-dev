@@ -78,10 +78,11 @@ async function abrirDetalleRutaHistorial(idRuta) {
                 const esSobre = e.es_sobre_efectivo === true || e.estado === 'Sobre de Efectivo';
                 const esVisita = e.es_visita_preventa === true || e.estado === 'Visita Comercial';
                 const esNodoLocal = e.es_nodo_local === true || e.estado === 'Entrega Nodo Local' || /^NL-\d+$/i.test(String(e.id || ''));
+                const esPoolMayorista = e.es_pool_mayorista === true || e.estado === 'Pool Mayorista' || /^PM-\d+$/i.test(String(e.id || ''));
                 const esOrdenRetiro = e.es_orden_retiro === true || e.tipo_comprobante === 'Orden de Retiro' || e.estado === 'Orden de Retiro';
-                const esEntregaMant = !esSobre && !esVisita && !esNodoLocal && e.estado === 'Orden de Tratamiento' && e.estado_tratamiento === 'COMPLETADO';
-                const esRetiro = !esSobre && !esVisita && !esNodoLocal && !esEntregaMant && (e.estado === 'Orden de Tratamiento' || esOrdenRetiro || e.es_retiro_tratamiento === true);
-                const color = esNodoLocal ? '#059669' : (esSobre ? '#7c3aed' : (esVisita ? '#ea580c' : (esRetiro ? '#d35400' : '#2563eb')));
+                const esEntregaMant = !esSobre && !esVisita && !esNodoLocal && !esPoolMayorista && e.estado === 'Orden de Tratamiento' && e.estado_tratamiento === 'COMPLETADO';
+                const esRetiro = !esSobre && !esVisita && !esNodoLocal && !esPoolMayorista && !esEntregaMant && (e.estado === 'Orden de Tratamiento' || esOrdenRetiro || e.es_retiro_tratamiento === true);
+                const color = esPoolMayorista ? '#4f46e5' : (esNodoLocal ? '#059669' : (esSobre ? '#7c3aed' : (esVisita ? '#ea580c' : (esRetiro ? '#d35400' : '#2563eb'))));
                 
                 let articulosHtml = '<ul style="margin: 0.5rem 0 0.5rem 1.5rem; font-size: 0.85rem; color: #475569; padding-left:0;">';
                 (e.articulos || []).forEach(art => {
@@ -99,7 +100,9 @@ async function abrirDetalleRutaHistorial(idRuta) {
 
                 const idStrHist = String(e.id || '');
                 const idRtNorm = idStrHist.toUpperCase().startsWith('RT-') ? idStrHist : `RT-${idStrHist}`;
-                const prefijoTitulo = esNodoLocal
+                const prefijoTitulo = esPoolMayorista
+                    ? `🤝 Pool · ${e.codigo_orden || idStrHist} (${e.cajas_entregadas || 0}/${e.cajas_aprobadas_qc || 0} cajas)`
+                    : (esNodoLocal
                     ? `🛵 ${e.nodo_nombre_marca || 'Nodo'} · #${e.codigo_pedido || e.id}`
                     : (esSobre
                     ? `💵 Sobre #${e.id}`
@@ -109,7 +112,7 @@ async function abrirDetalleRutaHistorial(idRuta) {
                             ? `📦 Entrega Mant. #${idRtNorm}`
                             : (esRetiro
                                 ? (esOrdenRetiro ? `🔄 Retiro #${idStrHist}` : `↩️ Retiro #${idRtNorm}`)
-                                : `📦 Pedido #${idStrHist}`))));
+                                : `📦 Pedido #${idStrHist}`)))));
 
                 const etaBadge = e.ventana_estimada_label
                     ? `<div style="font-size: 0.76rem; color: #1d4ed8; background: #eff6ff; border: 1px solid #bfdbfe; padding: 2px 7px; border-radius: 4px; display: inline-block; margin-top: 4px; font-weight: 700;">🕒 Ventana estimada: ${e.ventana_estimada_label}</div>`

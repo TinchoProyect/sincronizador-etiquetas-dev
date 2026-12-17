@@ -22,6 +22,11 @@ function esNodoLocalItem(p) {
     return p.es_nodo_local === true || /^NL-\d+$/i.test(String(p.id || ''));
 }
 
+function esPoolMayoristaItem(p) {
+    if (!p) return false;
+    return p.es_pool_mayorista === true || /^PM-\d+$/i.test(String(p.id || ''));
+}
+
 function esOrdenRetiroItem(p) {
     if (!p) return false;
     return p.es_orden_retiro === true
@@ -574,15 +579,72 @@ function obtenerPedidoHtml(pedido) {
     const esSobre = String(pedido.id).startsWith('SOB-') || pedido.es_sobre_efectivo === true;
     const esContacto = String(pedido.id).startsWith('PR-') || pedido.es_visita_preventa === true || pedido.estado === 'Visita Comercial';
     const esNodoLocal = esNodoLocalItem(pedido);
+    const esPoolMayorista = esPoolMayoristaItem(pedido);
     const esTratamiento = pedido.estado === 'Orden de Tratamiento';
     const esOrdenRetiro = esOrdenRetiroItem(pedido);
     const esDevolucion = esTratamiento && pedido.estado_tratamiento === 'COMPLETADO';
-    const esRetiro = !esSobre && !esContacto && !esNodoLocal && ((esTratamiento && !esDevolucion) || esOrdenRetiro);
+    const esRetiro = !esSobre && !esContacto && !esNodoLocal && !esPoolMayorista && ((esTratamiento && !esDevolucion) || esOrdenRetiro);
 
     // Fallbacks para edge cases
     const clienteId = pedido.cliente_id || pedido.id_cliente || 'S/N';
     const clienteNombre = pedido.cliente_nombre || 'Cliente Desconocido';
     const idCliNorm = String(clienteId).trim().replace(/^0+/, '');
+
+    // Tarjeta especial para Pool Mayorista B2B (PM-<orden_id>)
+    if (esPoolMayorista) {
+        const cajasAprob = Number(pedido.cajas_aprobadas_qc || 0);
+        const cajasCuar = Number(pedido.cajas_cuarentena_qc || 0);
+        const cajasPend = Number(pedido.cajas_pendientes_entrega ?? Math.max(0, cajasAprob - Number(pedido.cajas_entregadas || 0)));
+        const dirPm = pedido.domicilio_direccion || pedido.direccion_entrega || 'Sin dirección asignada';
+        const tieneGps = Boolean(pedido.latitud && pedido.longitud);
+        return `
+            <div class="pedido-card tipo-pool-mayorista"
+                 draggable="true"
+                 data-id="${pedido.id}"
+                 data-tipo="pool_mayorista"
+                 data-pedido='${pedidoJson}'
+                 ondragstart="handleDragStart(event)"
+                 ondragend="handleDragEnd(event)"
+                 onclick="toggleSeleccionPedido(event, '${pedido.id}')"
+                 style="border-left: 5px solid #4f46e5; background-color: #eef2ff;">
+                <div class="pedido-header">
+                    <div class="pedido-header-left">
+                        <input type="checkbox" class="pedido-selector" data-id="${pedido.id}" onchange="actualizarSeleccionPedidos()" onclick="event.stopPropagation()" style="margin: 0; width: 15px; height: 15px; min-width: 15px; cursor: pointer;">
+                        <span class="pedido-domicilio-indicator ${tieneGps ? 'tiene-domicilio' : ''}" style="background-color: #4f46e5;" title="${tieneGps ? 'GPS exacto cargado' : 'Sin coordenadas GPS'}"></span>
+                        <span class="pedido-cliente-id" style="font-size: 0.9rem; font-weight: 800; color: #3730a3;">
+                            🤝 POOL · ${pedido.codigo_orden || pedido.id}
+                        </span>
+                    </div>
+                    <div class="pedido-header-badges">
+                        <span class="pedido-badge" style="background-color:#4f46e5; color:white; font-weight:bold;">
+                            📦 ${cajasPend} caja${cajasPend === 1 ? '' : 's'} lista${cajasPend === 1 ? '' : 's'}
+                        </span>
+                        <span class="pedido-badge" style="background-color:#059669; color:white; font-weight:bold;">
+                            🔓 Liberado
+                        </span>
+                    </div>
+                </div>
+                <div class="pedido-cliente-nombre" style="font-weight: 800; margin-top: 0.2rem; color: #0f172a; font-size: 0.92rem;">
+                    🏪 ${clienteNombre}
+                </div>
+                <div style="font-size: 0.76rem; color: #4338ca; font-weight: 700; margin-top: 2px;">
+                    🏭 ${pedido.productor_marca || ''} · ${pedido.producto_nombre || ''} (${pedido.campana_codigo || ''})
+                </div>
+                <div class="pedido-direccion" style="margin-top: 0.2rem; color: #334155;">
+                    📍 ${dirPm}${pedido.localidad ? ` • <b>${pedido.localidad}</b>` : ''}
+                </div>
+                ${cajasCuar > 0 ? `<div style="margin-top:4px; font-size:0.73rem; font-weight:800; color:#92400e; background:#fef3c7; border:1px solid #f59e0b; border-radius:4px; padding:2px 6px;">⚠️ ${cajasCuar} caja(s) retenida(s) en cuarentena QC · entregar solo ${cajasPend}</div>` : ''}
+                <div class="pedido-footer">
+                    <div style="font-weight: 700; color: #3730a3; font-size: 0.76rem;">
+                        ${pedido.telefono_contacto ? `📱 ${pedido.telefono_contacto}` : ''}
+                    </div>
+                    <button type="button" onclick="event.stopPropagation(); window.location.href='/pages/pool-mayorista.html'" style="font-size:0.7rem; font-weight:800; padding:2px 7px; border-radius:6px; border:1px solid #4f46e5; background:#ffffff; color:#4f46e5; cursor:pointer;">
+                        🤝 Ver en Torre
+                    </button>
+                </div>
+            </div>
+        `;
+    }
 
     // Tarjeta especial para Entregas Locales de Nodos (NL-<id>, Marca Blanca hacia vecino)
     if (esNodoLocal) {
@@ -981,6 +1043,7 @@ function actualizarContadoresPool() {
     const lista = state.pedidos || [];
     let cantPedidos = 0;
     let cantNodosLocales = 0;
+    let cantPoolMayorista = 0;
     let cantSobres = 0;
     let cantRetiros = 0;
     let cantContactos = 0;
@@ -989,10 +1052,12 @@ function actualizarContadoresPool() {
         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true;
         const esContacto = String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial';
         const esNodoLocal = esNodoLocalItem(p);
-        const esRetiro = !esSobre && !esContacto && !esNodoLocal && (p.estado === 'Orden de Tratamiento' || esOrdenRetiroItem(p));
+        const esPoolMayorista = esPoolMayoristaItem(p);
+        const esRetiro = !esSobre && !esContacto && !esNodoLocal && !esPoolMayorista && (p.estado === 'Orden de Tratamiento' || esOrdenRetiroItem(p));
         if (esSobre) cantSobres++;
         else if (esContacto) cantContactos++;
         else if (esNodoLocal) cantNodosLocales++;
+        else if (esPoolMayorista) cantPoolMayorista++;
         else if (esRetiro) cantRetiros++;
         else cantPedidos++;
     });
@@ -1000,6 +1065,7 @@ function actualizarContadoresPool() {
     const elTodos = document.getElementById('count-pool-todos');
     const elPedidos = document.getElementById('count-pool-pedidos');
     const elNodos = document.getElementById('count-pool-nodos');
+    const elPool = document.getElementById('count-pool-mayorista');
     const elSobres = document.getElementById('count-pool-sobres');
     const elRetiros = document.getElementById('count-pool-retiros');
     const elContactos = document.getElementById('count-pool-contactos');
@@ -1007,6 +1073,7 @@ function actualizarContadoresPool() {
     if (elTodos) elTodos.textContent = `(${lista.length})`;
     if (elPedidos) elPedidos.textContent = `(${cantPedidos})`;
     if (elNodos) elNodos.textContent = `(${cantNodosLocales})`;
+    if (elPool) elPool.textContent = `(${cantPoolMayorista})`;
     if (elSobres) elSobres.textContent = `(${cantSobres})`;
     if (elRetiros) elRetiros.textContent = `(${cantRetiros})`;
     if (elContactos) elContactos.textContent = `(${cantContactos})`;
@@ -1024,7 +1091,7 @@ function cambiarFiltroTipoPool(tipo) {
         if (activo) {
             const activeBg = btnTipo === 'SOBRES'
                 ? '#7c3aed'
-                : (btnTipo === 'RETIROS' ? '#ea580c' : (btnTipo === 'CONTACTOS' ? '#0d9488' : (btnTipo === 'NODOS_LOCALES' ? '#059669' : '#2563eb')));
+                : (btnTipo === 'RETIROS' ? '#ea580c' : (btnTipo === 'CONTACTOS' ? '#0d9488' : (btnTipo === 'NODOS_LOCALES' ? '#059669' : (btnTipo === 'POOL_MAYORISTA' ? '#4f46e5' : '#2563eb'))));
             btn.style.background = activeBg;
             btn.style.borderColor = activeBg;
             btn.style.color = 'white';
@@ -1034,7 +1101,7 @@ function cambiarFiltroTipoPool(tipo) {
             btn.style.borderColor = '#cbd5e1';
             btn.style.color = btnTipo === 'SOBRES'
                 ? '#6d28d9'
-                : (btnTipo === 'RETIROS' ? '#c2410c' : (btnTipo === 'CONTACTOS' ? '#0f766e' : (btnTipo === 'NODOS_LOCALES' ? '#047857' : '#334155')));
+                : (btnTipo === 'RETIROS' ? '#c2410c' : (btnTipo === 'CONTACTOS' ? '#0f766e' : (btnTipo === 'NODOS_LOCALES' ? '#047857' : (btnTipo === 'POOL_MAYORISTA' ? '#4338ca' : '#334155'))));
             btn.style.fontWeight = '600';
         }
     });
@@ -2432,6 +2499,16 @@ function agruparPresupuestosEnParadas(presupuestos) {
             mapaParadas.get(key).presupuestos.push(p);
             return;
         }
+        if (esPoolMayoristaItem(p)) {
+            const key = `PM_${p.pool_orden_id || String(p.id).replace(/^PM-/i, '')}`;
+            if (!mapaParadas.has(key)) {
+                const nuevaParada = { key, presupuestos: [] };
+                paradas.push(nuevaParada);
+                mapaParadas.set(key, nuevaParada);
+            }
+            mapaParadas.get(key).presupuestos.push(p);
+            return;
+        }
         const cid = normClienteId(p);
         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
         // Si es un sobre de un cliente que ya tiene parada en la ruta, o si no tiene domicilio propio, unificar con el domicilio del cliente en la ruta
@@ -2680,20 +2757,25 @@ function filtrarPedidos() {
         const esSobre = String(pedido.id).startsWith('SOB-') || pedido.es_sobre_efectivo === true || pedido.estado === 'Sobre de Efectivo';
         const esContacto = String(pedido.id).startsWith('PR-') || pedido.es_visita_preventa === true || pedido.estado === 'Visita Comercial';
         const esNodoLocal = esNodoLocalItem(pedido);
+        const esPoolMayorista = esPoolMayoristaItem(pedido);
         const esTratamiento = pedido.estado === 'Orden de Tratamiento';
         const esOrdenRetiro = esOrdenRetiroItem(pedido);
         const esDevolucion = esTratamiento && pedido.estado_tratamiento === 'COMPLETADO';
-        const esRetiro = !esSobre && !esContacto && !esNodoLocal && ((esTratamiento && !esDevolucion) || esOrdenRetiro);
-        const esPedido = !esSobre && !esContacto && !esNodoLocal && !esRetiro;
+        const esRetiro = !esSobre && !esContacto && !esNodoLocal && !esPoolMayorista && ((esTratamiento && !esDevolucion) || esOrdenRetiro);
+        const esPedido = !esSobre && !esContacto && !esNodoLocal && !esPoolMayorista && !esRetiro;
 
         if (tipoFilter === 'PEDIDOS' && !esPedido) return false;
         if (tipoFilter === 'NODOS_LOCALES' && !esNodoLocal) return false;
+        if (tipoFilter === 'POOL_MAYORISTA' && !esPoolMayorista) return false;
         if (tipoFilter === 'SOBRES' && !esSobre) return false;
         if (tipoFilter === 'RETIROS' && !esRetiro) return false;
         if (tipoFilter === 'CONTACTOS' && !esContacto) return false;
 
         const matchSearch = !searchTerm ||
             String(pedido.id || '').toLowerCase().includes(searchTerm) ||
+            String(pedido.codigo_orden || '').toLowerCase().includes(searchTerm) ||
+            String(pedido.campana_codigo || '').toLowerCase().includes(searchTerm) ||
+            String(pedido.productor_marca || '').toLowerCase().includes(searchTerm) ||
             String(pedido.codigo_pedido || '').toLowerCase().includes(searchTerm) ||
             String(pedido.nodo_nombre_marca || '').toLowerCase().includes(searchTerm) ||
             String(pedido.ruta_maestra_nombre || '').toLowerCase().includes(searchTerm) ||
@@ -2701,15 +2783,17 @@ function filtrarPedidos() {
             String(pedido.codigo_prospecto || '').toLowerCase().includes(searchTerm) ||
             String(pedido.id_cliente || pedido.cliente_id || '').toLowerCase().includes(searchTerm) ||
             (pedido.cliente_nombre || '').toLowerCase().includes(searchTerm) ||
-            (pedido.domicilio_direccion || '').toLowerCase().includes(searchTerm);
+            (pedido.domicilio_direccion || pedido.direccion_entrega || '').toLowerCase().includes(searchTerm);
 
         const matchEstado = !estadoFilter || (esNodoLocal
             ? (estadoFilter === 'PENDIENTE_ASIGNAR' ? ['PENDIENTE_ASIGNAR', 'REPROGRAMADO'].includes(String(pedido.estado_entrega_lamda || '').toUpperCase()) : pedido.estado_entrega_lamda === estadoFilter)
-            : (esTratamiento
+            : (esPoolMayorista
+                ? pedido.estado_logistico === estadoFilter
+                : (esTratamiento
                 ? (estadoFilter === 'PENDIENTE_ASIGNAR'
                     ? ['PENDIENTE_CLIENTE', 'PENDIENTE_VALIDACION'].includes(String(pedido.estado_logistico || '').toUpperCase())
                     : pedido.estado_logistico === estadoFilter)
-                : pedido.estado_logistico === estadoFilter));
+                : pedido.estado_logistico === estadoFilter)));
 
         let matchZona = !zonaFilter;
         if (zonaFilter && zonaFilter.startsWith('RM:')) {
@@ -2723,15 +2807,14 @@ function filtrarPedidos() {
     // Renderizar pedidos filtrados
     const container = document.getElementById('pedidos-list');
     if (pedidosFiltrados.length === 0) {
-        const msgVacio = tipoFilter === 'SOBRES'
-            ? 'No hay sobres cerrados pendientes de retiro'
-            : (tipoFilter === 'NODOS_LOCALES'
-                ? 'No hay pedidos de Nodos listos para entrega local'
-                : (tipoFilter === 'RETIROS'
-                ? 'No hay retiros pendientes'
-                : (tipoFilter === 'CONTACTOS'
-                    ? 'No hay contactos enviados manualmente a logística'
-                    : 'No se encontraron elementos')));
+        const MENSAJES_VACIO_POOL = {
+            SOBRES: 'No hay sobres cerrados pendientes de retiro',
+            NODOS_LOCALES: 'No hay pedidos de Nodos listos para entrega local',
+            POOL_MAYORISTA: 'No hay órdenes de Pool Mayorista liberadas y aprobadas en QC listas para ruta',
+            RETIROS: 'No hay retiros pendientes',
+            CONTACTOS: 'No hay contactos enviados manualmente a logística'
+        };
+        const msgVacio = MENSAJES_VACIO_POOL[tipoFilter] || 'No se encontraron elementos';
         container.innerHTML = `<div class="loading">${msgVacio}</div>`;
         const selectAll = document.getElementById('select-all-pedidos');
         if (selectAll) selectAll.checked = false;
@@ -3077,11 +3160,14 @@ async function verDetallesRuta(rutaId) {
                         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
                         const esContacto = String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial';
                         const esNodoLocalDet = esNodoLocalItem(p);
+                        const esPoolDet = esPoolMayoristaItem(p);
                         const esTratamiento = p.estado === 'Orden de Tratamiento';
                         const esDevMant = esTratamiento && p.estado_tratamiento === 'COMPLETADO';
                         const esOrdenRetiro = esOrdenRetiroItem(p);
                         let badgeFacturacionHTML = '';
-                        if (esNodoLocalDet) {
+                        if (esPoolDet) {
+                            badgeFacturacionHTML = `<span style="padding: 0.1rem 0.35rem; font-size: 0.65rem; border-radius: 0.25rem; font-weight: bold; color: #3730a3; background: #e0e7ff; border: 1px solid #a5b4fc; margin-left: 0.5rem; display: inline-block; vertical-align: middle;">🤝 Pool ${p.codigo_orden || p.id} · ${p.cajas_aprobadas_qc || 0} aprobadas${Number(p.cajas_cuarentena_qc || 0) > 0 ? ` (${p.cajas_cuarentena_qc} cuar.)` : ''}</span>`;
+                        } else if (esNodoLocalDet) {
                             badgeFacturacionHTML = `<span style="padding: 0.1rem 0.35rem; font-size: 0.65rem; border-radius: 0.25rem; font-weight: bold; color: #065f46; background: #d1fae5; border: 1px solid #6ee7b7; margin-left: 0.5rem; display: inline-block; vertical-align: middle;">🛵 ${p.nodo_nombre_marca || 'Nodo'} · #${p.codigo_pedido || p.id}</span>`;
                         } else if (esSobre) {
                             const codSobre = p.codigo_sobre || String(p.id).replace('SOB-', '');
@@ -3108,7 +3194,9 @@ async function verDetallesRuta(rutaId) {
                         }
 
                         const esRetiroTratDet = esTratamiento && !esDevMant;
-                        const labelOpDetalle = esNodoLocalDet
+                        const labelOpDetalle = esPoolDet
+                            ? `Entrega Pool Mayorista (${p.productor_marca || ''})`
+                            : (esNodoLocalDet
                             ? 'Entrega Domicilio'
                             : (esSobre
                                 ? `Sobre #${p.codigo_sobre || p.id}`
@@ -3118,13 +3206,13 @@ async function verDetallesRuta(rutaId) {
                                         ? `Retiro #${p.id}`
                                         : (esDevMant
                                             ? `Entrega Mant. #${p.id}`
-                                            : (esOrdenRetiro ? `Retiro #${p.id}` : `Pedido #${p.id}`)))));
+                                            : (esOrdenRetiro ? `Retiro #${p.id}` : `Pedido #${p.id}`))))));
 
                         pedidosHTML += `
                             <li style="margin: 0.25rem 0;">
-                                <strong style="color: ${esNodoLocalDet ? '#065f46' : (esSobre ? '#6d28d9' : (esContacto ? '#0f766e' : ((esRetiroTratDet || esOrdenRetiro) ? '#d35400' : (esDevMant ? '#2563eb' : '#1e40af'))))};">${esNodoLocalDet ? '🛵' : (esSobre ? '💵' : (esContacto ? '🎯' : (esRetiroTratDet ? '🔙' : (esDevMant ? '🚚' : (esOrdenRetiro ? '🔄' : '👤')))))} ${esNodoLocalDet ? `${p.nodo_nombre_marca || 'Nodo'} #${p.codigo_pedido || p.id}` : (esContacto ? `Contacto ${p.codigo_prospecto || clienteId}` : `Cliente #${clienteId}`)}</strong> - ${clienteNombre}
+                                <strong style="color: ${esPoolDet ? '#4338ca' : (esNodoLocalDet ? '#065f46' : (esSobre ? '#6d28d9' : (esContacto ? '#0f766e' : ((esRetiroTratDet || esOrdenRetiro) ? '#d35400' : (esDevMant ? '#2563eb' : '#1e40af')))))};">${esPoolDet ? '🤝' : (esNodoLocalDet ? '🛵' : (esSobre ? '💵' : (esContacto ? '🎯' : (esRetiroTratDet ? '🔙' : (esDevMant ? '🚚' : (esOrdenRetiro ? '🔄' : '👤'))))))} ${esPoolDet ? `${p.codigo_orden || p.id}` : (esNodoLocalDet ? `${p.nodo_nombre_marca || 'Nodo'} #${p.codigo_pedido || p.id}` : (esContacto ? `Contacto ${p.codigo_prospecto || clienteId}` : `Cliente #${clienteId}`))}</strong> - ${clienteNombre}
                                 <br><small style="color: #64748b;">${labelOpDetalle}</small>${badgeFacturacionHTML}
-                                <br><small style="color: #64748b;">📍 ${p.domicilio_direccion || 'Sin dirección'}</small>
+                                <br><small style="color: #64748b;">📍 ${p.domicilio_direccion || p.direccion_entrega || 'Sin dirección'}</small>
                                 ${esNodoLocalDet ? `<button type="button" data-testid="nl-ruta-btn-pin-${p.id}" onclick="abrirModalPinNodoLocal(event, ${Number(p.pedido_nodo_id || String(p.id).replace(/^NL-/i, ''))})" style="margin-left:6px; font-size:0.68rem; font-weight:800; padding:1px 6px; border-radius:5px; border:1px solid #0284c7; background:#f0f9ff; color:#0369a1; cursor:pointer;">📍 Pin</button>` : ''}
                             </li>
                         `;
@@ -3780,7 +3868,7 @@ async function handleDrop(event, rutaId) {
     const tipoPedidoActual = draggedPedidoTipo;
 
     try {
-        const esStringId = String(draggedPedidoId).startsWith('RT-') || String(draggedPedidoId).startsWith('SOB-') || String(draggedPedidoId).startsWith('PR-') || /^NL-\d+$/i.test(String(draggedPedidoId));
+        const esStringId = String(draggedPedidoId).startsWith('RT-') || String(draggedPedidoId).startsWith('SOB-') || String(draggedPedidoId).startsWith('PR-') || /^NL-\d+$/i.test(String(draggedPedidoId)) || /^PM-\d+$/i.test(String(draggedPedidoId));
         const response = await fetch(`/api/logistica/rutas/${rutaId}/asignar`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
@@ -3790,16 +3878,14 @@ async function handleDrop(event, rutaId) {
         const result = await response.json();
 
         if (result.success) {
-            // Feedback contextual según el tipo (usando variable local segura)
-            const mensaje = tipoPedidoActual === 'sobre'
-                ? '💵 Sobre de efectivo asignado a la ruta'
-                : (tipoPedidoActual === 'nodo_local'
-                    ? '🛵 Entrega de Nodo Local asignada a la ruta'
-                    : (tipoPedidoActual === 'contacto'
-                    ? '🎯 Visita de contacto asignada a la ruta'
-                    : (tipoPedidoActual === 'retiro'
-                        ? '✅ Orden de Tratamiento asignada exitosamente'
-                        : 'Pedido asignado exitosamente')));
+            const MENSAJES_DROP_TIPO = {
+                sobre: '💵 Sobre de efectivo asignado a la ruta',
+                pool_mayorista: '🤝 Orden de Pool Mayorista asignada a la ruta',
+                nodo_local: '🛵 Entrega de Nodo Local asignada a la ruta',
+                contacto: '🎯 Visita de contacto asignada a la ruta',
+                retiro: '✅ Orden de Tratamiento asignada exitosamente'
+            };
+            const mensaje = MENSAJES_DROP_TIPO[tipoPedidoActual] || 'Pedido asignado exitosamente';
 
             mostrarExito(mensaje);
             await Promise.all([cargarPedidos(), cargarRutas()]);

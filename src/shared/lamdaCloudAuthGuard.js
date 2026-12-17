@@ -288,6 +288,22 @@ function esRutaPublicaAllowlist(reqOrPath) {
         return true;
     }
 
+    // 3A-quinquies. SOLO en Modo Laboratorio: portal B2B compilado embebido en :3005 (/portal-lab, /pool/*, /assets/*)
+    if (
+        esModoLaboratorioAuth() &&
+        (reqMethod === 'GET' || reqMethod === 'HEAD') &&
+        (
+            reqPathLower === '/portal-lab' ||
+            reqPathLower.startsWith('/portal-lab/') ||
+            /^\/pool\/(?:productor|transporte|campana|orden)\/[a-z0-9_-]{3,128}$/i.test(reqPathLower) ||
+            reqPathLower.startsWith('/assets/') ||
+            reqPathLower === '/isotipo_l_lamda.png' ||
+            reqPathLower === '/manifest.webmanifest'
+        )
+    ) {
+        return true;
+    }
+
     // 3B. Prefijos públicos autorizados de sistema/login y manifiestos/íconos PWA de Nodos (sin cookies)
     if (
         (reqMethod === 'GET' || reqMethod === 'HEAD') &&

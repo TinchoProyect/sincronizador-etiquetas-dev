@@ -45,8 +45,11 @@ function resolverPortalBaseUrlPool() {
     return getPortalB2BUrl();
 }
 
-function construirUrlActorPool({ rol, rawToken, slug = '' }) {
-    const base = resolverPortalBaseUrlPool();
+function construirUrlActorPool({ rol, rawToken, slug = '', baseUrlOverride = '' }) {
+    const cleanOverride = (esModoLaboratorioPool() && /^https?:\/\/[a-z0-9.:-]+$/i.test(String(baseUrlOverride || '').trim()))
+        ? String(baseUrlOverride).trim().replace(/\/+$/, '')
+        : '';
+    const base = cleanOverride || resolverPortalBaseUrlPool();
     switch (rol) {
         case 'PRODUCTOR_CAMPANA':
             return `${base}/pool/productor/${rawToken}`;
@@ -68,6 +71,7 @@ async function crearTokenAcceso(db, {
     ordenId = null,
     prospectoId = null,
     slug = '',
+    baseUrlOverride = '',
     destinatarioLabel = '',
     destinatarioContacto = '',
     permisos = [],
@@ -111,7 +115,7 @@ async function crearTokenAcceso(db, {
         ]
     );
 
-    const urlPortal = construirUrlActorPool({ rol: rolNorm, rawToken, slug });
+    const urlPortal = construirUrlActorPool({ rol: rolNorm, rawToken, slug, baseUrlOverride });
     let qrDataUrl = null;
     try {
         qrDataUrl = await QRCode.toDataURL(urlPortal, { margin: 1, width: 220 });
@@ -185,27 +189,42 @@ async function autenticarClienteB2BDesdeRequest(db, req) {
 
     let codigoCliente = '';
     if (userJson && userJson.es_lab) {
-        codigoCliente = String(req.headers['x-lab-cliente-codigo'] || req.query?.lab_cliente || 'CB-0001').trim().toUpperCase();
+        const rawLabCli = String(req.headers['x-lab-cliente-codigo'] || req.query?.lab_cliente || '').trim().toUpperCase();
+        codigoCliente = (rawLabCli && rawLabCli !== 'LAB-DEMO') ? rawLabCli : '';
     } else {
         // Seguridad crítica: nunca leer user_metadata para autorización
         codigoCliente = String(userJson?.app_metadata?.cliente_id || '').trim().toUpperCase();
     }
 
-    if (!codigoCliente) {
+    if (!codigoCliente && !(userJson && userJson.es_lab)) {
         throw crearErrorHttp(403, 'La sesión B2B no tiene un cliente_id verificado en app_metadata.');
     }
 
-    const cliRes = await db.query(
-        `SELECT bc.id, bc.codigo_bunker_cliente, bc.lomas_soft_id, bc.cliente_nombre, bc.razon_social,
-                bc.cuit_cuil, bc.condicion_iva, bc.domicilio_fiscal, bc.provincia,
-                bc.whatsapp_facturas, bc.email_facturas, bc.email_portal, bc.email_portal_nombre
-         FROM public.bunker_clientes bc
-         WHERE UPPER(bc.codigo_bunker_cliente) = $1
-         LIMIT 1`,
-        [codigoCliente]
-    );
+    let cliRes;
+    if (codigoCliente) {
+        cliRes = await db.query(
+            `SELECT bc.id, bc.codigo_bunker_cliente, bc.lomas_soft_id, bc.cliente_nombre, bc.razon_social,
+                    bc.cuit_cuil, bc.condicion_iva, bc.domicilio_fiscal, bc.provincia,
+                    bc.whatsapp_facturas, bc.email_facturas, bc.email_portal, bc.email_portal_nombre
+             FROM public.bunker_clientes bc
+             WHERE UPPER(bc.codigo_bunker_cliente) = $1
+                OR bc.id::text = $1
+             LIMIT 1`,
+            [codigoCliente]
+        );
+    } else {
+        cliRes = await db.query(
+            `SELECT bc.id, bc.codigo_bunker_cliente, bc.lomas_soft_id, bc.cliente_nombre, bc.razon_social,
+                    bc.cuit_cuil, bc.condicion_iva, bc.domicilio_fiscal, bc.provincia,
+                    bc.whatsapp_facturas, bc.email_facturas, bc.email_portal, bc.email_portal_nombre
+             FROM public.bunker_clientes bc
+             WHERE UPPER(COALESCE(bc.codigo_bunker_cliente, '')) NOT LIKE 'CB-NODO-%'
+             ORDER BY (CASE WHEN EXISTS (SELECT 1 FROM public.pool_ordenes po WHERE po.bunker_cliente_id = bc.id) THEN 0 ELSE 1 END), bc.id ASC
+             LIMIT 1`
+        );
+    }
     if (cliRes.rowCount === 0) {
-        throw crearErrorHttp(404, `Cliente B2B ${codigoCliente} no encontrado en padrón LAMDA.`);
+        throw crearErrorHttp(404, `Cliente B2B ${codigoCliente || 'LAB'} no encontrado en padrón LAMDA.`);
     }
     const cliente = cliRes.rows[0];
 

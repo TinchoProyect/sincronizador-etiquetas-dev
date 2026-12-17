@@ -7,6 +7,10 @@ const {
     obtenerNodosLocalesDisponibles,
     obtenerNodosLocalesPorRuta
 } = require('../services/nodosLocalesHelper');
+const {
+    obtenerPoolOrdenesDisponibles,
+    obtenerPoolOrdenesPorRuta
+} = require('../services/poolEntregasHelper');
 
 /**
  * Auto-asignar domicilios a presupuestos huérfanos
@@ -562,8 +566,9 @@ async function obtenerPresupuestosDisponibles(pool) {
     `;
     const prospectosResult = await pool.query(queryProspectos);
     const nodosLocalesList = await obtenerNodosLocalesDisponibles(pool);
+    const poolMayoristaList = await obtenerPoolOrdenesDisponibles(pool);
 
-    return [...result.rows, ...treatResult.rows, ...sobresResult.rows, ...prospectosResult.rows, ...nodosLocalesList];
+    return [...result.rows, ...treatResult.rows, ...sobresResult.rows, ...prospectosResult.rows, ...nodosLocalesList, ...poolMayoristaList];
 }
 
 /**
@@ -806,8 +811,9 @@ async function obtenerPresupuestosPorRuta(pool, rutaId) {
     `;
     const prospectosRutaResult = await pool.query(queryProspectosRuta, [rutaId]);
     const nodosLocalesRuta = await obtenerNodosLocalesPorRuta(pool, rutaId, { incluirEstructuraMovil: false });
+    const poolMayoristaRuta = await obtenerPoolOrdenesPorRuta(pool, rutaId, { incluirEstructuraMovil: false });
 
-    const presupuestosHibridos = [...result.rows, ...treatResult.rows, ...sobresResult.rows, ...prospectosRutaResult.rows, ...nodosLocalesRuta];
+    const presupuestosHibridos = [...result.rows, ...treatResult.rows, ...sobresResult.rows, ...prospectosRutaResult.rows, ...nodosLocalesRuta, ...poolMayoristaRuta];
     presupuestosHibridos.sort((a, b) => {
         const ordenA = a.orden_entrega ?? 999;
         const ordenB = b.orden_entrega ?? 999;

@@ -6,6 +6,11 @@ let transportistasList = [];
 let campanaActivaId = null;
 let detalleActual = null;
 let tabActiva = 'publicacion';
+let labNetworkInfo = null;
+let labHostSeleccionado = 'localhost';
+let labModoPortalSeleccionado = 'AUTO'; // '5173' | '3005' | 'AUTO'
+let labClienteCodigoSeleccionado = '';
+const labTokensCache = new Map(); // `${campId}:${rol}` -> { token, cotizacion_id }
 
 const fmtArs = (n) => {
     const val = Number(n || 0);
@@ -34,14 +39,17 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 async function recargarTodo() {
     try {
-        const [rCamp, rProd, rTr] = await Promise.all([
+        const [rCamp, rProd, rTr, rLabNet] = await Promise.all([
             apiPool('/campanas'),
             apiPool('/productores'),
-            apiPool('/transportistas')
+            apiPool('/transportistas'),
+            apiPool('/lab-network-info').catch(() => ({ data: null }))
         ]);
         campanasList = rCamp.data || [];
         productoresList = rProd.data || [];
         transportistasList = rTr.data || [];
+        labNetworkInfo = rLabNet?.data || null;
+        inicializarEstadoRedLab();
 
         const sel = document.getElementById('select-campana');
         if (campanasList.length === 0) {
@@ -102,11 +110,254 @@ function badgeEstadoHtml(estado) {
 function renderizarTodo() {
     if (!detalleActual) return;
     renderCabeceraKpis();
+    renderBarraLabActores();
     renderTabPublicacion();
     renderTabOrdenes();
     renderTabDeposito();
     renderTabLiquidacion();
     renderTabAuditoria();
+}
+
+function inicializarEstadoRedLab() {
+    if (!labNetworkInfo || !labNetworkInfo.es_laboratorio) return;
+    const savedHost = localStorage.getItem('pm_lab_host_sel');
+    const hostsDisponibles = (labNetworkInfo.hosts || []).map(h => h.ip);
+    if (savedHost && hostsDisponibles.includes(savedHost)) {
+        labHostSeleccionado = savedHost;
+    } else {
+        labHostSeleccionado = labNetworkInfo.host_recomendado_movil || 'localhost';
+    }
+    const savedModo = localStorage.getItem('pm_lab_portal_modo');
+    if (savedModo && ['5173', '3005'].includes(savedModo)) {
+        if (savedModo === '5173' && !labNetworkInfo.vite_activo && labNetworkInfo.dist_disponible) {
+            labModoPortalSeleccionado = '3005';
+        } else {
+            labModoPortalSeleccionado = savedModo;
+        }
+    } else {
+        labModoPortalSeleccionado = labNetworkInfo.vite_activo ? '5173' : (labNetworkInfo.dist_disponible ? '3005' : '5173');
+    }
+    const clis = labNetworkInfo.clientes_b2b_preview || [];
+    const savedCli = localStorage.getItem('pm_lab_cliente_sel');
+    if (savedCli && clis.some(c => c.codigo_bunker_cliente === savedCli)) {
+        labClienteCodigoSeleccionado = savedCli;
+    } else if (clis.length > 0) {
+        labClienteCodigoSeleccionado = clis[0].codigo_bunker_cliente;
+    }
+}
+
+function obtenerPortalBaseSeleccionado(hostOverride = null) {
+    if (!labNetworkInfo || !labNetworkInfo.es_laboratorio) {
+        return window.location.origin;
+    }
+    const host = String(hostOverride || labHostSeleccionado || 'localhost').trim();
+    const modo = (labModoPortalSeleccionado === '3005')
+        ? '3005'
+        : (labModoPortalSeleccionado === '5173' ? '5173' : (labNetworkInfo.vite_activo ? '5173' : '3005'));
+    const puerto = modo === '3005' ? (labNetworkInfo.puerto_logistica || 3005) : (labNetworkInfo.puerto_vite || 5173);
+    return `http://${host}:${puerto}`;
+}
+
+function construirUrlClienteB2bLab(hostOverride = null) {
+    const base = obtenerPortalBaseSeleccionado(hostOverride);
+    const cliObj = (labNetworkInfo?.clientes_b2b_preview || []).find(c => c.codigo_bunker_cliente === labClienteCodigoSeleccionado);
+    const cod = labClienteCodigoSeleccionado || 'CB-0001';
+    const nom = cliObj ? (cliObj.razon_social || cliObj.cliente_nombre || cod) : cod;
+    const is3005 = base.endsWith(`:${labNetworkInfo?.puerto_logistica || 3005}`);
+    const prefix = is3005 ? '/portal-lab' : '/';
+    const qp = new URLSearchParams({
+        lab_tab: 'pool_mayorista',
+        lab_cliente: cod,
+        lab_cliente_nombre: nom
+    });
+    return `${base}${prefix}?${qp.toString()}`;
+}
+
+function onLabHostChange(val) {
+    labHostSeleccionado = val;
+    localStorage.setItem('pm_lab_host_sel', val);
+}
+
+function onLabModoPortalChange(val) {
+    labModoPortalSeleccionado = val;
+    localStorage.setItem('pm_lab_portal_modo', val);
+    renderBarraLabActores();
+}
+
+function onLabClienteChange(val) {
+    labClienteCodigoSeleccionado = val;
+    localStorage.setItem('pm_lab_cliente_sel', val);
+}
+
+function renderBarraLabActores() {
+    const bar = document.getElementById('pm-lab-actor-bar');
+    if (!bar) return;
+    if (!labNetworkInfo || !labNetworkInfo.es_laboratorio || !detalleActual) {
+        bar.style.display = 'none';
+        return;
+    }
+    bar.style.display = 'block';
+    const hosts = labNetworkInfo.hosts || [];
+    const clis = labNetworkInfo.clientes_b2b_preview || [];
+    const modoActual = (labModoPortalSeleccionado === '3005' || labModoPortalSeleccionado === '5173')
+        ? labModoPortalSeleccionado
+        : (labNetworkInfo.vite_activo ? '5173' : '3005');
+
+    const viteBadge = labNetworkInfo.vite_activo
+        ? `<span class="pm-lab-pill is-ok">⚡ Vite :5173 activo</span>`
+        : `<span class="pm-lab-pill is-warn" title="Podés usar :3005 integrado o levantar Vite con: cd b2b-portal; npm run dev">ℹ️ :5173 apagado · usando ${labNetworkInfo.dist_disponible ? ':3005 integrado' : 'manual (cd b2b-portal; npm run dev)'}</span>`;
+
+    bar.innerHTML = `
+        <div class="pm-lab-bar-row" style="margin-bottom:8px;">
+            <div class="pm-lab-bar-group">
+                <span class="pm-lab-pill">🧪 Ver como Actor (Laboratorio)</span>
+                ${viteBadge}
+            </div>
+            <div class="pm-lab-bar-group" style="font-size:0.78rem;">
+                <label style="font-weight:700; color:#4c1d95;">IP para QR / Celular:</label>
+                <select id="lab-host-select" class="pm-select" style="width:auto; padding:4px 8px; font-size:0.78rem;" onchange="onLabHostChange(this.value)">
+                    ${hosts.map(h => `<option value="${esc(h.ip)}" ${h.ip === labHostSeleccionado ? 'selected' : ''}>${esc(h.label)}</option>`).join('')}
+                </select>
+                <select id="lab-modo-portal-select" class="pm-select" style="width:auto; padding:4px 8px; font-size:0.78rem;" onchange="onLabModoPortalChange(this.value)">
+                    ${labNetworkInfo.dist_disponible ? `<option value="3005" ${modoActual === '3005' ? 'selected' : ''}>:${labNetworkInfo.puerto_logistica || 3005} integrado (1 consola)</option>` : ''}
+                    <option value="5173" ${modoActual === '5173' ? 'selected' : ''}>:5173 Vite dev ${labNetworkInfo.vite_activo ? '(online)' : '(offline)'}</option>
+                </select>
+            </div>
+        </div>
+        <div class="pm-lab-bar-row">
+            <div class="pm-lab-bar-group">
+                <label style="font-size:0.76rem; font-weight:700; color:#334155;">Cliente B2B:</label>
+                <select id="lab-cliente-select" class="pm-select" style="width:auto; max-width:250px; padding:5px 8px; font-size:0.8rem;" onchange="onLabClienteChange(this.value)">
+                    ${clis.map(c => `<option value="${esc(c.codigo_bunker_cliente)}" ${c.codigo_bunker_cliente === labClienteCodigoSeleccionado ? 'selected' : ''}>${esc(c.codigo_bunker_cliente)} · ${esc(c.razon_social || c.cliente_nombre)}${c.participo_pool ? ' ★' : ''}</option>`).join('')}
+                </select>
+                <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" onclick="abrirVistaComoActor('CLIENTE_B2B')">🏪 Ver como Cliente B2B</button>
+                <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaComoActor('PROSPECTO_INVITACION')">🆕 Ver como Prospecto</button>
+                <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaComoActor('PRODUCTOR_CAMPANA')">🏭 Ver como Productor</button>
+                <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaComoActor('TRANSPORTE_COTIZACION')">🚛 Ver como Transporte</button>
+            </div>
+            <div class="pm-lab-bar-group">
+                <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" onclick="abrirModalQrCelularLab()">📱 QR Celular (LAN / Tailscale)</button>
+            </div>
+        </div>
+        ${(!labNetworkInfo.vite_activo && modoActual === '5173') ? `<div style="margin-top:6px; font-size:0.75rem; color:#92400e; background:#fef3c7; padding:5px 8px; border-radius:6px;">⚠️ El servidor Vite (:5173) no está corriendo. Podés cambiar al modo <strong>:3005 integrado</strong> o levantarlo con: <code>cd b2b-portal; npm run dev</code></div>` : ''}
+    `;
+}
+
+async function obtenerUrlActorLab(rol, hostOverride = null) {
+    if (rol === 'CLIENTE_B2B') {
+        return construirUrlClienteB2bLab(hostOverride);
+    }
+    const c = detalleActual.campana;
+    const base = obtenerPortalBaseSeleccionado(hostOverride);
+    const cacheKey = `${c.id}:${rol}`;
+    let cached = labTokensCache.get(cacheKey);
+    if (!cached) {
+        const cotActiva = (detalleActual.cotizaciones_flete || [])[0] || null;
+        const res = await apiPool(`/campanas/${c.id}/tokens`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                rol,
+                cotizacion_id: rol === 'TRANSPORTE_COTIZACION' ? (cotActiva?.id || null) : null,
+                base_url: base,
+                destinatario_label: `Preview Lab (${rol})`
+            })
+        });
+        cached = { token: res.data.token };
+        labTokensCache.set(cacheKey, cached);
+    }
+    switch (rol) {
+        case 'PRODUCTOR_CAMPANA':
+            return `${base}/pool/productor/${cached.token}`;
+        case 'TRANSPORTE_COTIZACION':
+            return `${base}/pool/transporte/${cached.token}`;
+        case 'PROSPECTO_INVITACION':
+            return `${base}/pool/campana/${encodeURIComponent(c.slug)}?inv=${cached.token}`;
+        default:
+            return base;
+    }
+}
+
+async function abrirVistaComoActor(rol) {
+    try {
+        const url = await obtenerUrlActorLab(rol);
+        window.open(url, '_blank', 'noopener');
+    } catch (err) {
+        Swal.fire('No se pudo abrir vista de actor', err.message, 'error');
+    }
+}
+
+async function abrirModalQrCelularLab() {
+    if (!detalleActual || !labNetworkInfo) return;
+    const hosts = labNetworkInfo.hosts || [];
+    let rolQr = 'CLIENTE_B2B';
+    let hostQr = labHostSeleccionado || labNetworkInfo.host_recomendado_movil || 'localhost';
+
+    await Swal.fire({
+        title: '📱 Escanear QR desde tu Celular (Laboratorio)',
+        width: 560,
+        html: `
+            <div style="text-align:left; font-size:0.84rem;">
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+                    <div>
+                        <label style="font-size:0.74rem; font-weight:700; display:block; margin-bottom:3px;">Actor a probar</label>
+                        <select id="qr-lab-rol" class="pm-select" style="padding:6px;">
+                            <option value="CLIENTE_B2B">🏪 Cliente B2B logueado</option>
+                            <option value="PROSPECTO_INVITACION">🆕 Comercio Prospecto</option>
+                            <option value="PRODUCTOR_CAMPANA">🏭 Productor</option>
+                            <option value="TRANSPORTE_COTIZACION">🚛 Transporte</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="font-size:0.74rem; font-weight:700; display:block; margin-bottom:3px;">IP de red de esta PC</label>
+                        <select id="qr-lab-host" class="pm-select" style="padding:6px;">
+                            ${hosts.map(h => `<option value="${esc(h.ip)}" ${h.ip === hostQr ? 'selected' : ''}>${esc(h.label)}</option>`).join('')}
+                        </select>
+                    </div>
+                </div>
+                <div id="qr-lab-canvas-wrap" style="display:flex; justify-content:center; padding:12px; background:#fff; border:1px solid #e2e8f0; border-radius:10px; min-height:220px; align-items:center;">
+                    <span>Generando QR...</span>
+                </div>
+                <div style="display:flex; gap:6px; margin-top:10px;">
+                    <input id="qr-lab-url" type="text" readonly class="pm-input" style="font-size:0.78rem;">
+                    <button type="button" class="pm-btn pm-btn-sm" onclick="navigator.clipboard.writeText(document.getElementById('qr-lab-url').value)">📋 Copiar</button>
+                </div>
+                <div style="font-size:0.74rem; color:#64748b; margin-top:6px;">
+                    Asegurate de que el celular esté en la misma red Wi-Fi o conectado por Tailscale. El portal resolverá la API automáticamente hacia <code>${esc(obtenerPortalBaseSeleccionado(hostQr).replace(/:\d+$/, ':3005'))}</code>.
+                </div>
+            </div>
+        `,
+        confirmButtonText: 'Cerrar',
+        didOpen: async () => {
+            const selRol = document.getElementById('qr-lab-rol');
+            const selHost = document.getElementById('qr-lab-host');
+            const wrap = document.getElementById('qr-lab-canvas-wrap');
+            const urlInput = document.getElementById('qr-lab-url');
+
+            const renderQr = async () => {
+                rolQr = selRol.value;
+                hostQr = selHost.value;
+                wrap.innerHTML = '<span>Generando QR...</span>';
+                try {
+                    const url = await obtenerUrlActorLab(rolQr, hostQr);
+                    urlInput.value = url;
+                    wrap.innerHTML = '';
+                    new QRCode(wrap, {
+                        text: url,
+                        width: 210,
+                        height: 210,
+                        correctLevel: QRCode.CorrectLevel.M
+                    });
+                } catch (e) {
+                    wrap.innerHTML = `<span style="color:#dc2626;">Error: ${esc(e.message)}</span>`;
+                }
+            };
+
+            selRol.onchange = renderQr;
+            selHost.onchange = renderQr;
+            await renderQr();
+        }
+    });
 }
 
 function renderCabeceraKpis() {
@@ -468,26 +719,57 @@ async function cerrarRondaExcepcional() {
 }
 
 async function prorrogarCampanaPrompt() {
+    const c = detalleActual.campana;
     const defaultDate = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
     const { value: form } = await Swal.fire({
-        title: 'Prorrogar fecha de corte',
+        title: '📅 Prorrogar Fecha de Corte',
+        width: 520,
         html: `
-            <input id="sw-prorr-fecha" type="date" class="swal2-input" value="${defaultDate}">
-            <input id="sw-prorr-motivo" type="text" class="swal2-input" placeholder="Motivo (opcional)">
+            <div style="text-align:left; font-size:0.84rem;">
+                <label style="font-weight:700; display:block; margin-bottom:4px;">Nueva fecha de corte</label>
+                <input id="sw-prorr-fecha" type="date" class="pm-input" value="${defaultDate}" style="margin-bottom:8px;">
+                <label style="font-weight:700; display:block; margin-bottom:4px;">Motivo de la prórroga</label>
+                <input id="sw-prorr-motivo" type="text" class="pm-input" placeholder="Ej: Extensión 72 hs para completar últimas 3 cajas" style="margin-bottom:10px;">
+                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px;">
+                    <label style="font-weight:700; display:flex; align-items:center; gap:6px; margin-bottom:6px;">
+                        <input type="checkbox" id="sw-prorr-noti" checked> Avisar a reservantes vía backend LAMDA
+                    </label>
+                    <div style="display:flex; gap:12px; margin-bottom:6px; font-size:0.78rem;">
+                        <label><input type="checkbox" id="sw-prorr-wa" checked> WhatsApp (:3004)</label>
+                        <label><input type="checkbox" id="sw-prorr-em" checked> Email SMTP</label>
+                    </div>
+                    <textarea id="sw-prorr-msg" rows="3" class="pm-textarea" placeholder="Mensaje opcional">Hola! Extendimos la fecha de corte de "${esc(c.titulo_comercial)}" (${esc(c.codigo)}) hasta el ${new Date(defaultDate + 'T12:00:00').toLocaleDateString('es-AR')}. Tu reserva sigue activa sin cambios.</textarea>
+                </div>
+            </div>
         `,
         showCancelButton: true,
+        confirmButtonText: 'Confirmar Prórroga',
         preConfirm: () => ({
             nueva_fecha_corte: document.getElementById('sw-prorr-fecha').value,
-            motivo: document.getElementById('sw-prorr-motivo').value
+            motivo: document.getElementById('sw-prorr-motivo').value,
+            notificar_reservantes: document.getElementById('sw-prorr-noti').checked,
+            canales: {
+                whatsapp: document.getElementById('sw-prorr-wa').checked,
+                email: document.getElementById('sw-prorr-em').checked
+            },
+            mensaje_personalizado: document.getElementById('sw-prorr-msg').value.trim()
         })
     });
     if (!form || !form.nueva_fecha_corte) return;
     try {
-        await apiPool(`/campanas/${campanaActivaId}/prorrogar`, {
+        const res = await apiPool(`/campanas/${campanaActivaId}/prorrogar`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ nueva_fecha_corte: `${form.nueva_fecha_corte}T23:59:00-03:00`, motivo: form.motivo })
+            body: JSON.stringify({
+                nueva_fecha_corte: `${form.nueva_fecha_corte}T23:59:00-03:00`,
+                motivo: form.motivo,
+                notificar_reservantes: form.notificar_reservantes,
+                canales: form.canales,
+                mensaje_personalizado: form.mensaje_personalizado
+            })
         });
+        const waInfo = res.aviso_omnicanal?.whatsapp ? (res.aviso_omnicanal.whatsapp.success ? ' · Aviso WA OK' : '') : '';
+        Swal.fire('Prórroga aplicada', `Nueva fecha de corte guardada${waInfo}.`, 'success');
         await recargarTodo();
     } catch (err) {
         Swal.fire('Error', err.message, 'error');
@@ -495,19 +777,55 @@ async function prorrogarCampanaPrompt() {
 }
 
 async function cancelarCampanaSinCupo() {
-    const { value: motivo } = await Swal.fire({
-        title: 'Cancelar campaña sin cupo',
-        input: 'text',
-        inputValue: 'No se alcanzó el cupo mínimo al vencimiento del corte',
-        showCancelButton: true
+    const c = detalleActual.campana;
+    const { value: form } = await Swal.fire({
+        title: '🛑 Cancelar Campaña sin Cupo',
+        width: 520,
+        html: `
+            <div style="text-align:left; font-size:0.84rem;">
+                <label style="font-weight:700; display:block; margin-bottom:4px;">Motivo del cierre sin cupo</label>
+                <input id="sw-can-motivo" type="text" class="pm-input" value="No se alcanzó el cupo mínimo al vencimiento del corte" style="margin-bottom:10px;">
+                <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:10px;">
+                    <label style="font-weight:700; display:flex; align-items:center; gap:6px; margin-bottom:6px; color:#991b1b;">
+                        <input type="checkbox" id="sw-can-noti" checked> Notificar anulación sin cargo a reservantes
+                    </label>
+                    <div style="display:flex; gap:12px; margin-bottom:6px; font-size:0.78rem;">
+                        <label><input type="checkbox" id="sw-can-wa" checked> WhatsApp (:3004)</label>
+                        <label><input type="checkbox" id="sw-can-em" checked> Email SMTP</label>
+                    </div>
+                    <textarea id="sw-can-msg" rows="3" class="pm-textarea">Hola! La ronda del Pool Mayorista "${esc(c.titulo_comercial)}" (${esc(c.codigo)}) cerró sin alcanzar el cupo mínimo. Tu reserva quedó anulada sin ningún compromiso de pago.</textarea>
+                </div>
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: 'Confirmar Cancelación Limpia',
+        confirmButtonColor: '#dc2626',
+        preConfirm: () => {
+            const motivo = document.getElementById('sw-can-motivo').value.trim();
+            if (!motivo) {
+                Swal.showValidationMessage('Ingresá un motivo');
+                return false;
+            }
+            return {
+                motivo,
+                tipo: 'CANCELADA_SIN_CUPO',
+                notificar_reservantes: document.getElementById('sw-can-noti').checked,
+                canales: {
+                    whatsapp: document.getElementById('sw-can-wa').checked,
+                    email: document.getElementById('sw-can-em').checked
+                },
+                mensaje_personalizado: document.getElementById('sw-can-msg').value.trim()
+            };
+        }
     });
-    if (!motivo) return;
+    if (!form) return;
     try {
         await apiPool(`/campanas/${campanaActivaId}/cancelar`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ motivo, tipo: 'CANCELADA_SIN_CUPO' })
+            body: JSON.stringify(form)
         });
+        Swal.fire('Campaña cancelada', 'Se anularon reservas activas sin cargo y se registraron auditorías.', 'success');
         await recargarTodo();
     } catch (err) {
         Swal.fire('Error', err.message, 'error');
@@ -568,7 +886,8 @@ function renderTabOrdenes() {
                             </td>
                             <td style="display:flex; flex-direction:column; gap:5px;">
                                 ${(!candadoOk && !o.estado.startsWith('CANCELADA'))
-                                    ? `<button type="button" class="pm-btn pm-btn-sm pm-btn-warn" onclick="abrirModalLiberarAsistido(${o.id}, '${esc(o.codigo_orden)}')">🔓 Liberación Asistida LAMDA</button>`
+                                    ? `<button type="button" class="pm-btn pm-btn-sm pm-btn-warn" onclick="abrirModalLiberarAsistido(${o.id}, '${esc(o.codigo_orden)}')">🔓 Liberación Asistida LAMDA</button>
+                                       <button type="button" class="pm-btn pm-btn-sm pm-btn-danger" onclick="abrirModalCancelarFaltaPago(${o.id}, '${esc(o.codigo_orden)}', ${Number(o.cantidad_cajas || 0)})">❌ Caer por Falta de Pago</button>`
                                     : ''}
                                 <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" ${puedeEntregar ? '' : 'disabled'} onclick="confirmarEntregaMvpModal(${o.id}, ${aprobPend}, '${esc(o.codigo_orden)}')">
                                     🚚 Entregar (${aprobPend} disp.)
@@ -632,6 +951,56 @@ async function abrirModalLiberarAsistido(ordenId, codigoOrden) {
         await seleccionarCampana(campanaActivaId);
     } catch (err) {
         Swal.fire('Error', err.message, 'error');
+    }
+}
+
+async function abrirModalCancelarFaltaPago(ordenId, codigoOrden, cantidadCajas) {
+    const c = detalleActual.campana;
+    const puedeReabrir = c.estado === 'CONFIRMADA_EN_COBRO';
+    const { value: form } = await Swal.fire({
+        title: `❌ Caer Reserva por Falta de Pago · ${codigoOrden}`,
+        width: 500,
+        html: `
+            <div style="text-align:left; font-size:0.84rem;">
+                <p style="color:#64748b; margin-top:0;">
+                    Libera las <strong>${cantidadCajas} caja(s)</strong> de esta orden no acreditada antes del despacho.
+                </p>
+                <label style="font-weight:700; display:block; margin-bottom:4px;">Motivo obligatorio (mín. 5 caracteres)</label>
+                <input id="sw-fp-motivo" type="text" class="pm-input" value="Vencido plazo de transferencia sin acreditación" style="margin-bottom:10px;">
+                ${puedeReabrir ? `
+                    <label style="display:flex; align-items:center; gap:6px; font-weight:700; color:#4f46e5;">
+                        <input type="checkbox" id="sw-fp-reabrir" checked> Reabrir cupo de la ronda para reasignar estas ${cantidadCajas} caja(s)
+                    </label>
+                ` : '<input type="hidden" id="sw-fp-reabrir" value="">'}
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: 'Confirmar Baja por Falta de Pago',
+        confirmButtonColor: '#dc2626',
+        preConfirm: () => {
+            const motivo = document.getElementById('sw-fp-motivo').value.trim();
+            if (motivo.length < 5) {
+                Swal.showValidationMessage('Ingresá un motivo de al menos 5 caracteres.');
+                return false;
+            }
+            const reabEl = document.getElementById('sw-fp-reabrir');
+            return {
+                motivo,
+                reabrir_cupo: Boolean(reabEl && reabEl.type === 'checkbox' && reabEl.checked)
+            };
+        }
+    });
+    if (!form) return;
+    try {
+        await apiPool(`/ordenes/${ordenId}/cancelar-falta-pago`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(form)
+        });
+        Swal.fire('Orden cancelada', `Se liberaron ${cantidadCajas} caja(s) en el cupo del pool.`, 'success');
+        await recargarTodo();
+    } catch (err) {
+        Swal.fire('No se pudo cancelar', err.message, 'error');
     }
 }
 
@@ -854,13 +1223,23 @@ function renderTabLiquidacion() {
     const el = document.getElementById('liquidacion-panel');
     const liq = detalleActual.liquidacion;
     const c = detalleActual.campana;
+    const tieneFactura = Boolean(liq && liq.factura_lamda_id);
     el.innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
             <div>
                 <h3 style="margin:0;">Liquidación de Comisión y Conciliación de Flete Real</h3>
-                <div style="font-size:0.78rem; color:var(--muted);">Pagador de flete configurado: <strong>${esc(c.pagador_flete)}</strong></div>
+                <div style="font-size:0.78rem; color:var(--muted);">
+                    Pagador de flete configurado: <strong>${esc(c.pagador_flete)}</strong>
+                    ${tieneFactura ? ` · <span class="pm-badge pm-badge-ok">🧾 Borrador ARCA #${esc(liq.factura_lamda_id)} (${esc(liq.estado)})</span>` : ''}
+                </div>
             </div>
-            <button type="button" class="pm-btn pm-btn-primary" onclick="recalcularLiquidacion()">🧮 Calcular / Actualizar Liquidación</button>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="pm-btn pm-btn-primary" onclick="recalcularLiquidacion()">🧮 Calcular / Actualizar Liquidación</button>
+                <a class="pm-btn" href="/api/logistica/pool/campanas/${c.id}/liquidacion/pdf" target="_blank">📄 Descargar PDF Resumen</a>
+                ${tieneFactura
+                    ? `<a class="pm-btn pm-btn-ok" href="/gw/3004/pages/facturas.html" target="_blank">🧾 Ver Borrador #${esc(liq.factura_lamda_id)} en Facturación</a>`
+                    : `<button type="button" class="pm-btn pm-btn-ok" ${(!liq || Number(liq.comision_neta_lamda || 0) <= 0) ? 'disabled' : ''} onclick="generarFacturaComisionBorrador()">🧾 Generar Borrador Factura Comisión (ARCA)</button>`}
+            </div>
         </div>
         ${!liq ? `<p style="color:var(--muted);">Hacé clic en "Calcular / Actualizar Liquidación" para proyectar comisión y conciliación de flete.</p>` : `
             <div class="pm-kpis" style="margin-bottom:14px;">
@@ -917,6 +1296,41 @@ async function guardarConciliacionLiquidacion(e) {
         await seleccionarCampana(campanaActivaId);
     } catch (err) {
         Swal.fire('Error', err.message, 'error');
+    }
+}
+
+async function generarFacturaComisionBorrador() {
+    const liq = detalleActual?.liquidacion;
+    const conf = await Swal.fire({
+        title: '🧾 Generar Borrador Factura de Comisión (ARCA)',
+        html: `
+            <div style="text-align:left; font-size:0.86rem;">
+                <p style="margin-top:0;">Se generará un borrador en <strong>Facturación (:3004)</strong> a nombre del productor (Concepto Servicios, IVA 21%).</p>
+                <div style="background:#f8fafc; border:1px solid #cbd5e1; padding:8px 10px; border-radius:8px;">
+                    <div>Comisión neta: <strong>${fmtArs(liq?.comision_neta_lamda || 0)}</strong></div>
+                    <div>IVA 21%: <strong>${fmtArs(liq?.iva_comision_lamda || 0)}</strong></div>
+                    <div>Total liquidación: <strong>${fmtArs(liq?.total_a_facturar_productor || 0)}</strong></div>
+                </div>
+            </div>
+        `,
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonText: 'Generar Borrador ARCA',
+        confirmButtonColor: '#059669'
+    });
+    if (!conf.isConfirmed) return;
+    try {
+        const res = await apiPool(`/campanas/${campanaActivaId}/liquidacion/generar-factura-borrador`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+        });
+        const f = res.data?.factura;
+        const nroStr = f ? `${String(f.pto_vta).padStart(5, '0')}-${String(f.cbte_nro || 0).padStart(8, '0')}` : '';
+        Swal.fire('Borrador generado', `Factura ${f?.tipo_cbte_nombre || ''} ${nroStr} (ID #${f?.id || '-'}) lista en Facturación.${res.data?.entorno_laboratorio ? ' [Entorno HOMO Laboratorio]' : ''}`, 'success');
+        await seleccionarCampana(campanaActivaId);
+    } catch (err) {
+        Swal.fire('Error generando borrador', err.message, 'error');
     }
 }
 
@@ -1041,6 +1455,7 @@ async function generarYEnviarLinkActor(rol) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 rol,
+                base_url: (labNetworkInfo && labNetworkInfo.es_laboratorio) ? obtenerPortalBaseSeleccionado() : '',
                 destinatario_label: rol === 'PRODUCTOR_CAMPANA' ? c.productor_marca : 'Invitación Pool',
                 destinatario_contacto: rol === 'PRODUCTOR_CAMPANA' ? (c.productor_whatsapp || '') : ''
             })
@@ -1069,6 +1484,7 @@ async function abrirModalInvitarComprador(labelSugerido = '') {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 rol: 'PROSPECTO_INVITACION',
+                base_url: (labNetworkInfo && labNetworkInfo.es_laboratorio) ? obtenerPortalBaseSeleccionado() : '',
                 destinatario_label: labelSugerido || 'Comercio invitado'
             })
         });
@@ -1112,7 +1528,10 @@ async function abrirModalSolicitarFleteLink() {
         const res = await apiPool(`/campanas/${campanaActivaId}/cotizaciones/solicitar`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(form)
+            body: JSON.stringify({
+                ...form,
+                base_url: (labNetworkInfo && labNetworkInfo.es_laboratorio) ? obtenerPortalBaseSeleccionado() : ''
+            })
         });
         const tok = res.data.acceso_transporte;
         await seleccionarCampana(campanaActivaId);

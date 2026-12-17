@@ -11,6 +11,7 @@
  */
 
 require('dotenv').config();
+const os = require('os');
 const sharp = require('sharp');
 const { pool } = require('../src/logistica/config/database');
 
@@ -23,6 +24,25 @@ const CODIGO_CAMPANA_ACTIVA = 'POOL-2026-PECAN-01';
 const SLUG_CAMPANA_ACTIVA = 'helnuts-nuez-pecan-pelada-ronda-1';
 const CODIGO_CAMPANA_REVISION = 'POOL-2026-PECAN-SIM';
 const SLUG_CAMPANA_REVISION = 'helnuts-simulador-precio-plano';
+const CODIGO_CAMPANA_LOGISTICA = 'POOL-2026-PECAN-LOG';
+const SLUG_CAMPANA_LOGISTICA = 'helnuts-ronda-0-deposito-y-reparto';
+
+function detectarIpLanYTailscale() {
+    const nets = os.networkInterfaces();
+    let lan = null;
+    let tailscale = null;
+    for (const [iface, addrs] of Object.entries(nets || {})) {
+        for (const a of (addrs || [])) {
+            if (a.family !== 'IPv4' || a.internal) continue;
+            if (a.address.startsWith('100.') || /tailscale/i.test(iface)) {
+                tailscale = tailscale || a.address;
+            } else if (a.address.startsWith('192.168.') || a.address.startsWith('10.')) {
+                lan = lan || a.address;
+            }
+        }
+    }
+    return { lan, tailscale };
+}
 
 function validarEntornoLaboratorioEstricto() {
     const dbName = String(process.env.DB_NAME || '').trim().toLowerCase();
@@ -71,9 +91,9 @@ async function run() {
         await asegurarEsquemaPoolMayorista(client, { force: true });
 
         if (!isReset) {
-            const exists = await client.query(`SELECT id FROM public.pool_campanas WHERE codigo = $1 LIMIT 1`, [CODIGO_CAMPANA_ACTIVA]);
+            const exists = await client.query(`SELECT id FROM public.pool_campanas WHERE codigo = $1 LIMIT 1`, [CODIGO_CAMPANA_LOGISTICA]);
             if (exists.rowCount > 0) {
-                console.log(`ℹ️ Campaña demo ${CODIGO_CAMPANA_ACTIVA} ya existe en etiquetas_pruebas (id=${exists.rows[0].id}). Ejecutá con --reset para regenerarla.`);
+                console.log(`ℹ️ Campaña demo ${CODIGO_CAMPANA_ACTIVA} + ${CODIGO_CAMPANA_LOGISTICA} ya existen en etiquetas_pruebas. Ejecutá con --reset para regenerarlas.`);
                 return;
             }
         }
@@ -82,13 +102,22 @@ async function run() {
             await client.query('BEGIN');
             await client.query(`SET LOCAL lamda.pool_demo_reset = 'etiquetas_pruebas'`);
             const oldCamps = await client.query(
-                `SELECT id FROM public.pool_campanas WHERE codigo IN ($1, $2)`,
-                [CODIGO_CAMPANA_ACTIVA, CODIGO_CAMPANA_REVISION]
+                `SELECT id FROM public.pool_campanas WHERE codigo IN ($1, $2, $3)`,
+                [CODIGO_CAMPANA_ACTIVA, CODIGO_CAMPANA_REVISION, CODIGO_CAMPANA_LOGISTICA]
             );
             const oldIds = oldCamps.rows.map(r => Number(r.id));
             if (oldIds.length > 0) {
+                const liqFacts = await client.query(
+                    `SELECT factura_lamda_id FROM public.pool_liquidaciones WHERE campana_id = ANY($1::bigint[]) AND factura_lamda_id IS NOT NULL`,
+                    [oldIds]
+                );
+                const factIds = liqFacts.rows.map(r => Number(r.factura_lamda_id)).filter(Boolean);
                 await client.query(`DELETE FROM public.pool_prospecto_otp WHERE campana_id = ANY($1::bigint[])`, [oldIds]);
                 await client.query(`DELETE FROM public.pool_liquidaciones WHERE campana_id = ANY($1::bigint[])`, [oldIds]);
+                if (factIds.length > 0) {
+                    await client.query(`DELETE FROM public.factura_factura_items WHERE factura_id = ANY($1::bigint[])`, [factIds]);
+                    await client.query(`DELETE FROM public.factura_facturas WHERE id = ANY($1::bigint[]) AND estado = 'BORRADOR'`, [factIds]);
+                }
                 await client.query(`DELETE FROM public.pool_vistas_campana WHERE campana_id = ANY($1::bigint[])`, [oldIds]);
                 await client.query(`DELETE FROM public.pool_tokens_acceso WHERE campana_id = ANY($1::bigint[])`, [oldIds]);
                 await client.query(`DELETE FROM public.pool_eventos_auditoria WHERE campana_id = ANY($1::bigint[])`, [oldIds]);
@@ -100,15 +129,16 @@ async function run() {
                 await client.query(`DELETE FROM public.pool_campanas WHERE id = ANY($1::bigint[])`, [oldIds]);
             }
             await client.query(`DELETE FROM public.bunker_prospectos WHERE origen_contacto = 'POOL_MAYORISTA' AND notas LIKE '%POOL-2026-PECAN%'`);
+            await client.query(`UPDATE public.pool_productores SET cuit = '30716984520', updated_at = NOW() WHERE codigo = 'PROD-HELNUTS' AND cuit <> '30716984520'`);
             await client.query('COMMIT');
         }
 
-        // 1. Productor real del caso piloto: JAHN S.A.S. / Helnut's
+        // 1. Productor real del caso piloto: JAHN S.A.S. / Helnut's (CUIT mod-11 válido: 30716984520)
         const productor = await PoolSvc.crearProductor(client, {
             codigo: 'PROD-HELNUTS',
             razon_social: 'JAHN S.A.S.',
             nombre_marca: "Helnut's",
-            cuit: '30716984521',
+            cuit: '30716984520',
             condicion_iva: 'Responsable Inscripto',
             provincia: 'Entre Ríos',
             localidad: 'Gualeguaychú',
@@ -431,23 +461,155 @@ async function run() {
             comision_valor: 8
         }, { id: 2, usuario: 'Tincho' });
 
+        // 7. Tercera campaña en EN_DEPOSITO_LAMDA para probar Ruteo Móvil PM-*, QC parcial y Factura Borrador ARCA
+        const insLog = await client.query(
+            `INSERT INTO public.pool_campanas (
+                codigo, slug, productor_id, estado, titulo_comercial, producto_nombre,
+                calibre_categoria, cosecha, origen_texto, tipo_envase,
+                peso_neto_caja_kg, peso_bruto_caja_kg, dimensiones_caja_cm, condiciones_estiba,
+                cupo_minimo_cajas, cupo_maximo_cajas, fecha_corte_sugerida, fecha_corte_efectiva,
+                precio_productor_neto_caja, alicuota_iva_producto, pagador_flete,
+                comision_tipo, comision_valor, created_by_usuario_id
+            ) VALUES (
+                $1,$2,$3,'EN_COTIZACION_FLETE',$4,$5,$6,$7,$8,$9,
+                10.000,10.600,'{"largo":40,"ancho":30,"alto":25}'::jsonb,$10,
+                5,10,$11,$11,165000.00,21.00,'PRODUCTOR','PORCENTAJE',8.0000,2
+            ) RETURNING *`,
+            [
+                CODIGO_CAMPANA_LOGISTICA,
+                SLUG_CAMPANA_LOGISTICA,
+                productor.id,
+                "Helnut's Nuez Pecán — Ronda Piloto en Depósito LP (Lista para Reparto)",
+                'Nuez Pecán Pelada (Mariposa Extra Light)',
+                'Mariposa Extra Light',
+                'Cosecha 2026',
+                'Gualeguaychú, Entre Ríos',
+                'Caja lisa 10 kg netos (2 bolsas × 5 kg al vacío)',
+                'Carga seca alimentaria · Segregada de químicos',
+                new Date(Date.now() + 2 * 86400000)
+            ]
+        );
+        const campLog = insLog.rows[0];
+        await guardarPngOWeBpBufferEnPool({
+            db: client,
+            buffer: fotoBuf,
+            nombreOriginal: 'helnuts-deposito-lp.webp',
+            categoria: 'FOTO_LOTE',
+            campanaId: campLog.id,
+            actorTipo: 'LAMDA_ADMIN',
+            actorLabel: 'Seed Laboratorio'
+        });
+        const cotLog = await PoolSvc.solicitarCotizacionFlete(client, campLog.id, {
+            transportistaId: mostto.id,
+            destinoDireccion: 'Depósito LAMDA La Plata (Calle 137 y 52, La Plata)'
+        }, { id: 2, usuario: 'Tincho' });
+        await client.query(
+            `UPDATE public.pool_flete_cotizaciones SET estado = 'COTIZADA', monto_neto = 85000, alicuota_iva = 21, monto_total = 102850, plazo_transito_dias = 2, cotizada_at = NOW() WHERE id = $1`,
+            [cotLog.cotizacion.id]
+        );
+        await PoolSvc.aprobarCotizacionFlete(client, campLog.id, cotLog.cotizacion.id, { id: 2, usuario: 'Tincho' });
+        await PoolSvc.guardarConstructorPrecioPlano(client, campLog.id, {
+            precio_productor_neto_caja: 165000,
+            alicuota_iva_producto: 21,
+            cupo_minimo_cajas: 5,
+            cupo_maximo_cajas: 10,
+            pagador_flete: 'PRODUCTOR',
+            comision_tipo: 'PORCENTAJE',
+            comision_valor: 8
+        }, { id: 2, usuario: 'Tincho' });
+        await PoolSvc.publicarYCongelarCampana(client, campLog.id, { id: 2, usuario: 'Tincho' });
+
+        // Orden A (3 cajas): PAGO LIBERADO + QC Parcial (2 APROBADA, 1 CUARENTENA) -> visible como PM-* en Logística
+        const resOrdA = await PoolSvc.crearReservaOrden(client, {
+            campanaSlugOrId: campLog.id,
+            tipoComprador: 'CLIENTE_B2B',
+            bunkerClienteId: cli1 ? cli1.id : null,
+            domicilioId: cli1?.dom_id || null,
+            compradorRazonSocial: cli1?.razon_social || 'DIETETICA DIAGONAL SUR S.R.L.',
+            compradorNombreFantasia: cli1?.cliente_nombre || 'Dietética Diagonal Sur',
+            compradorCuit: cli1?.cuit_cuil || '30715223344',
+            compradorCondicionIva: cli1?.condicion_iva || 'Responsable Inscripto',
+            contactoNombre: cli1?.cliente_nombre || 'Martín López',
+            contactoWhatsapp: '2216615746',
+            contactoEmail: cli1?.email_portal || cli1?.email_facturas || 'compras@diagonalsur.demo.ar',
+            entregaDireccion: cli1?.direccion || 'Diagonal 74 N° 1640, La Plata',
+            entregaLocalidad: cli1?.localidad || 'La Plata',
+            entregaLatitud: cli1?.latitud || -34.91542,
+            entregaLongitud: cli1?.longitud || -57.95932,
+            cantidadCajas: 3
+        });
+
+        // Orden B (2 cajas): PENDIENTE DE PAGO (bloqueada por candado SQL) -> NO aparece en Logística
+        const resOrdB = await PoolSvc.crearReservaOrden(client, {
+            campanaSlugOrId: campLog.id,
+            tipoComprador: cli2 ? 'CLIENTE_B2B' : 'PROSPECTO',
+            bunkerClienteId: cli2?.id || null,
+            domicilioId: cli2?.dom_id || null,
+            compradorRazonSocial: cli2?.razon_social || 'SABORES DE TOLOSA S.A.S.',
+            compradorNombreFantasia: cli2?.cliente_nombre || 'Sabores de Tolosa',
+            compradorCuit: cli2?.cuit_cuil || '30716889900',
+            compradorCondicionIva: cli2?.condicion_iva || 'Responsable Inscripto',
+            contactoNombre: cli2?.cliente_nombre || 'Sofía Pérez',
+            contactoWhatsapp: '5492215559988',
+            contactoEmail: cli2?.email_portal || 'compras@tolosa.demo.ar',
+            entregaDireccion: cli2?.direccion || 'Calle 2 N° 540, Tolosa, La Plata',
+            entregaLocalidad: cli2?.localidad || 'La Plata',
+            entregaLatitud: cli2?.latitud || -34.9012,
+            entregaLongitud: cli2?.longitud || -57.9621,
+            cantidadCajas: 2
+        });
+
+        await PoolSvc.cerrarRondaACobro(client, campLog.id, {}, { id: 2, usuario: 'Tincho' });
+        await PoolSvc.validarPagoPorProductor(client, campLog.id, resOrdA.orden.id, {
+            accion: 'LIBERAR_PAGO',
+            facturaNro: '0001-00000412'
+        }, "JAHN S.A.S. (Helnut's)");
+        await PoolSvc.registrarEntregaATransportePorProductor(client, campLog.id, {
+            cajasDeclaradas: 5,
+            observaciones: 'Despacho consolidado Transporte Mostto Guía #M-8821'
+        }, "JAHN S.A.S. (Helnut's)");
+        await PoolSvc.registrarRecepcionDeposito(client, campLog.id, {
+            cajasRecibidas: 5,
+            montoFleteRealFinal: 85000,
+            observaciones: 'Recepción física en Galpón La Plata — 5 cajas lisas íntegras'
+        }, { id: 2, usuario: 'Tincho' });
+        await PoolSvc.registrarQcParcialOrden(client, resOrdA.orden.id, [
+            { numero_caja_en_orden: 1, estado_qc: 'APROBADA' },
+            { numero_caja_en_orden: 2, estado_qc: 'APROBADA' },
+            { numero_caja_en_orden: 3, estado_qc: 'CUARENTENA', motivo_cuarentena: 'Bolsa al vacío con micro-pinchadura detectada en QC' }
+        ], { id: 2, usuario: 'Tincho' });
+        await PoolSvc.registrarQcParcialOrden(client, resOrdB.orden.id, [
+            { numero_caja_en_orden: 1, estado_qc: 'APROBADA' },
+            { numero_caja_en_orden: 2, estado_qc: 'APROBADA' }
+        ], { id: 2, usuario: 'Tincho' });
+
+        const red = detectarIpLanYTailscale();
+        const ipMovil = red.lan || red.tailscale || 'localhost';
+        const portLog = Number(process.env.LOGISTICA_PORT || 3005);
         const basePortal = String(process.env.POOL_PORTAL_LAB_URL || 'http://localhost:5173').replace(/\/+$/, '');
-        const baseLog = `http://localhost:${process.env.LOGISTICA_PORT || 3005}`;
+        const baseLog = `http://localhost:${portLog}`;
+        const baseMovil = `http://${ipMovil}:${portLog}`;
+        const codB2bPreview = cli1?.codigo_bunker_cliente || 'CB-0001';
 
         console.log('\n======================================================================');
         console.log('🌰 SEED PILOTO POOL MAYORISTA B2B — LABORATORIO (etiquetas_pruebas)');
         console.log('======================================================================');
-        console.log(`Campaña Activa : ${CODIGO_CAMPANA_ACTIVA} (id=${camp.id}) · Estado: PUBLICADA (7/10 cajas, máx 15)`);
-        console.log(`Productor      : JAHN S.A.S. / Helnut's (Urquiza 2892, Gualeguaychú, Entre Ríos)`);
-        console.log(`Precio Plano   : $18.670/kg ($186.700/caja + IVA 21%) -> Total Final: $225.907/caja`);
-        console.log(`Campaña Sim.   : ${CODIGO_CAMPANA_REVISION} (id=${campSim.id}) · Estado: EN_REVISION_LAMDA (editable)`);
+        console.log(`Campaña 1 (Activa) : ${CODIGO_CAMPANA_ACTIVA} (id=${camp.id}) · PUBLICADA (7/10 cajas, máx 15)`);
+        console.log(`Campaña 2 (Sim.)   : ${CODIGO_CAMPANA_REVISION} (id=${campSim.id}) · EN_REVISION_LAMDA`);
+        console.log(`Campaña 3 (Logíst.): ${CODIGO_CAMPANA_LOGISTICA} (id=${campLog.id}) · EN_DEPOSITO_LAMDA`);
+        console.log(`   -> PM-${resOrdA.orden.id} (${resOrdA.orden.codigo_orden}): 2 aprobadas + 1 cuarentena, LIBERADA (lista p/ rutear en Tab Pool)`);
+        console.log(`   -> PM-${resOrdB.orden.id} (${resOrdB.orden.codigo_orden}): BLOQUEADA sin pago (demuestra candado SQL / baja por falta de pago)`);
+        console.log(`Productor          : JAHN S.A.S. / Helnut's (CUIT mod-11: 30716984520)`);
         console.log('----------------------------------------------------------------------');
-        console.log(`1. Torre de Control LAMDA : ${baseLog}/pages/pool-mayorista.html`);
-        console.log(`2. Portal B2B (Clientes)  : ${basePortal}/`);
-        console.log(`3. Panel Productor Helnut : ${tokProductor.url_portal}`);
-        console.log(`4. Link Transporte Mostto : ${solMostto.acceso_transporte.url_portal}`);
-        console.log(`5. Invitación Prospecto   : ${tokInvitacion.url_portal}`);
-        console.log(`6. Tracking Prospecto LP  : ${resProspecto.tracking.url_portal}`);
+        console.log(`1. Torre de Control PC    : ${baseLog}/pages/pool-mayorista.html`);
+        console.log(`2. Logística (Ruteo PM-*) : ${baseLog}/pages/dashboard.html`);
+        console.log(`3. Cliente B2B Auto-Login : ${baseLog}/portal-lab?lab_tab=pool_mayorista&lab_cliente=${codB2bPreview}`);
+        console.log(`   (o con Vite :5173)     : ${basePortal}/?lab_tab=pool_mayorista&lab_cliente=${codB2bPreview}`);
+        console.log(`4. Celular (IP detectada) : ${baseMovil}/portal-lab?lab_tab=pool_mayorista&lab_cliente=${codB2bPreview}`);
+        console.log(`5. Panel Productor Helnut : ${tokProductor.url_portal}`);
+        console.log(`6. Link Transporte Mostto : ${solMostto.acceso_transporte.url_portal}`);
+        console.log(`7. Invitación Prospecto   : ${tokInvitacion.url_portal}`);
+        console.log(`8. Tracking Prospecto LP  : ${resProspecto.tracking.url_portal}`);
         console.log('======================================================================\n');
     } finally {
         client.release();

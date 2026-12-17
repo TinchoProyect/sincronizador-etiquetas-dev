@@ -53,14 +53,33 @@ function obtenerCondicionIvaPreviewLab() {
   }
 }
 
+function obtenerOverrideClienteLabUrl() {
+  if (typeof window === 'undefined') return null;
+  try {
+    const sp = new URLSearchParams(window.location.search || '');
+    const rawCid = String(sp.get('lab_cliente') || '').trim().toUpperCase();
+    if (!rawCid) return null;
+    const rawNom = String(sp.get('lab_cliente_nombre') || '').trim();
+    return {
+      cliente_id: rawCid,
+      nombre_empresa: rawNom || `Cliente B2B (${rawCid})`,
+      nombre_completo: rawNom || `Vista Directa ${rawCid}`,
+      condicion_iva: sp.get('lab_iva') || null
+    };
+  } catch {
+    return null;
+  }
+}
+
 function crearPerfilVistaLabLocal() {
+  const cliOv = obtenerOverrideClienteLabUrl();
   return {
     id: 'lab-preview',
-    cliente_id: 'LAB-DEMO',
+    cliente_id: cliOv?.cliente_id || 'LAB-DEMO',
     email: 'laboratorio@lamda.local',
-    condicion_iva: obtenerCondicionIvaPreviewLab(),
-    nombre_completo: 'Vista Directa Laboratorio',
-    nombre_empresa: 'Catálogo Mayorista B2B (Laboratorio)',
+    condicion_iva: cliOv?.condicion_iva || obtenerCondicionIvaPreviewLab(),
+    nombre_completo: cliOv?.nombre_completo || 'Vista Directa Laboratorio',
+    nombre_empresa: cliOv?.nombre_empresa || 'Catálogo Mayorista B2B (Laboratorio)',
     rol: 'Dueno',
     permisos: ['ver_stock'],
     ver_stock: true
@@ -135,6 +154,13 @@ export default function App() {
 
   const [currentTab, setCurrentTab] = useState(() => {
     if (typeof window !== 'undefined') {
+      try {
+        const sp = new URLSearchParams(window.location.search || '');
+        const reqTab = String(sp.get('lab_tab') || sp.get('tab') || '').trim().toLowerCase();
+        if (esEntornoLocalLaboratorio() && ['home', 'articulos', 'pool_mayorista', 'pedidos', 'cc', 'pagos_efectivo', 'retiros'].includes(reqTab)) {
+          return reqTab;
+        }
+      } catch {}
       const p = String(window.location.pathname || '').toLowerCase();
       const h = String(window.location.hash || '').toLowerCase();
       if (p.includes('/catalogo') || h.includes('catalogo') || esEntornoLocalLaboratorio()) {
@@ -755,11 +781,16 @@ export default function App() {
     setCurrentTab('articulos');
   };
 
-  const modoVistaLocalSinLogin = !session && !labSessionProfile && esEntornoLocalLaboratorio() && !solicitaLoginExplicitoEnUrl();
-  const effectiveSession = session || (labSessionProfile
+  const labClienteUrlOverride = esEntornoLocalLaboratorio() ? obtenerOverrideClienteLabUrl() : null;
+  const modoVistaLocalSinLogin = !session && (!labSessionProfile || Boolean(labClienteUrlOverride)) && esEntornoLocalLaboratorio() && !solicitaLoginExplicitoEnUrl();
+  const effectiveSession = session || ((!labClienteUrlOverride && labSessionProfile)
     ? { user: { id: labSessionProfile.id || 'lab-otp', email: '' }, isLabOtp: true }
     : (modoVistaLocalSinLogin ? { user: { id: 'lab-preview', email: 'laboratorio@lamda.local' }, isLabPreview: true } : null));
-  const effectiveProfile = session ? profile : (labSessionProfile || (modoVistaLocalSinLogin ? crearPerfilVistaLabLocal() : profile));
+  const effectiveProfile = (session && !labClienteUrlOverride)
+    ? profile
+    : ((!labClienteUrlOverride && labSessionProfile)
+      ? labSessionProfile
+      : (modoVistaLocalSinLogin ? crearPerfilVistaLabLocal() : profile));
 
   // Blindaje de links históricos /?t=... cuando el usuario ya tiene sesión activa
   useEffect(() => {
