@@ -40,7 +40,8 @@ function hashToken(rawToken) {
 
 function resolverPortalBaseUrlPool() {
     if (esModoLaboratorioPool()) {
-        return String(process.env.POOL_PORTAL_LAB_URL || 'http://localhost:5173').replace(/\/+$/, '');
+        const portLog = Number(process.env.LOGISTICA_PORT || process.env.PORT_LOGISTICA || 3005);
+        return String(process.env.POOL_PORTAL_LAB_URL || `http://localhost:${portLog}`).replace(/\/+$/, '');
     }
     return getPortalB2BUrl();
 }

@@ -782,11 +782,13 @@ export default function App() {
   };
 
   const labClienteUrlOverride = esEntornoLocalLaboratorio() ? obtenerOverrideClienteLabUrl() : null;
-  const modoVistaLocalSinLogin = !session && (!labSessionProfile || Boolean(labClienteUrlOverride)) && esEntornoLocalLaboratorio() && !solicitaLoginExplicitoEnUrl();
-  const effectiveSession = session || ((!labClienteUrlOverride && labSessionProfile)
-    ? { user: { id: labSessionProfile.id || 'lab-otp', email: '' }, isLabOtp: true }
-    : (modoVistaLocalSinLogin ? { user: { id: 'lab-preview', email: 'laboratorio@lamda.local' }, isLabPreview: true } : null));
-  const effectiveProfile = (session && !labClienteUrlOverride)
+  const modoVistaLocalSinLogin = (!session || Boolean(labClienteUrlOverride)) && (!labSessionProfile || Boolean(labClienteUrlOverride)) && esEntornoLocalLaboratorio() && !solicitaLoginExplicitoEnUrl();
+  const effectiveSession = (!labClienteUrlOverride && session)
+    ? session
+    : ((!labClienteUrlOverride && labSessionProfile)
+      ? { user: { id: labSessionProfile.id || 'lab-otp', email: '' }, isLabOtp: true }
+      : (modoVistaLocalSinLogin ? { user: { id: 'lab-preview', email: 'laboratorio@lamda.local' }, isLabPreview: true } : null));
+  const effectiveProfile = (!labClienteUrlOverride && session)
     ? profile
     : ((!labClienteUrlOverride && labSessionProfile)
       ? labSessionProfile

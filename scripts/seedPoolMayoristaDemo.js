@@ -586,9 +586,9 @@ async function run() {
         const red = detectarIpLanYTailscale();
         const ipMovil = red.lan || red.tailscale || 'localhost';
         const portLog = Number(process.env.LOGISTICA_PORT || 3005);
-        const basePortal = String(process.env.POOL_PORTAL_LAB_URL || 'http://localhost:5173').replace(/\/+$/, '');
         const baseLog = `http://localhost:${portLog}`;
         const baseMovil = `http://${ipMovil}:${portLog}`;
+        const baseTailscale = red.tailscale ? `http://${red.tailscale}:${portLog}` : null;
         const codB2bPreview = cli1?.codigo_bunker_cliente || 'CB-0001';
 
         console.log('\n======================================================================');
@@ -604,8 +604,10 @@ async function run() {
         console.log(`1. Torre de Control PC    : ${baseLog}/pages/pool-mayorista.html`);
         console.log(`2. Logística (Ruteo PM-*) : ${baseLog}/pages/dashboard.html`);
         console.log(`3. Cliente B2B Auto-Login : ${baseLog}/portal-lab?lab_tab=pool_mayorista&lab_cliente=${codB2bPreview}`);
-        console.log(`   (o con Vite :5173)     : ${basePortal}/?lab_tab=pool_mayorista&lab_cliente=${codB2bPreview}`);
-        console.log(`4. Celular (IP detectada) : ${baseMovil}/portal-lab?lab_tab=pool_mayorista&lab_cliente=${codB2bPreview}`);
+        console.log(`4. Celular Wi-Fi / LAN    : ${baseMovil}/portal-lab?lab_tab=pool_mayorista&lab_cliente=${codB2bPreview}`);
+        if (baseTailscale && baseTailscale !== baseMovil) {
+            console.log(`   Celular Tailscale      : ${baseTailscale}/portal-lab?lab_tab=pool_mayorista&lab_cliente=${codB2bPreview}`);
+        }
         console.log(`5. Panel Productor Helnut : ${tokProductor.url_portal}`);
         console.log(`6. Link Transporte Mostto : ${solMostto.acceso_transporte.url_portal}`);
         console.log(`7. Invitación Prospecto   : ${tokInvitacion.url_portal}`);

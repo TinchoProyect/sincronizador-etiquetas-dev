@@ -298,6 +298,10 @@ function esRutaPublicaAllowlist(reqOrPath) {
             /^\/pool\/(?:productor|transporte|campana|orden)\/[a-z0-9_-]{3,128}$/i.test(reqPathLower) ||
             reqPathLower.startsWith('/assets/') ||
             reqPathLower === '/isotipo_l_lamda.png' ||
+            reqPathLower === '/logo_lamda.png' ||
+            reqPathLower === '/favicon.png' ||
+            reqPathLower === '/apple-touch-icon.png' ||
+            reqPathLower === '/icons.svg' ||
             reqPathLower === '/manifest.webmanifest'
         )
     ) {

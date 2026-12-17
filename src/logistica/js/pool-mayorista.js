@@ -128,14 +128,11 @@ function inicializarEstadoRedLab() {
         labHostSeleccionado = labNetworkInfo.host_recomendado_movil || 'localhost';
     }
     const savedModo = localStorage.getItem('pm_lab_portal_modo');
-    if (savedModo && ['5173', '3005'].includes(savedModo)) {
-        if (savedModo === '5173' && !labNetworkInfo.vite_activo && labNetworkInfo.dist_disponible) {
-            labModoPortalSeleccionado = '3005';
-        } else {
-            labModoPortalSeleccionado = savedModo;
-        }
+    // Por defecto en PC usamos :3005 integrado (window.location.origin); :5173 solo si está explícitamente elegido y activo.
+    if (savedModo === '5173' && labNetworkInfo.vite_activo) {
+        labModoPortalSeleccionado = '5173';
     } else {
-        labModoPortalSeleccionado = labNetworkInfo.vite_activo ? '5173' : (labNetworkInfo.dist_disponible ? '3005' : '5173');
+        labModoPortalSeleccionado = labNetworkInfo.dist_disponible ? '3005' : (labNetworkInfo.vite_activo ? '5173' : '3005');
     }
     const clis = labNetworkInfo.clientes_b2b_preview || [];
     const savedCli = localStorage.getItem('pm_lab_cliente_sel');
@@ -146,25 +143,44 @@ function inicializarEstadoRedLab() {
     }
 }
 
-function obtenerPortalBaseSeleccionado(hostOverride = null) {
+function obtenerBasePortalPc() {
     if (!labNetworkInfo || !labNetworkInfo.es_laboratorio) {
         return window.location.origin;
     }
-    const host = String(hostOverride || labHostSeleccionado || 'localhost').trim();
-    const modo = (labModoPortalSeleccionado === '3005')
-        ? '3005'
-        : (labModoPortalSeleccionado === '5173' ? '5173' : (labNetworkInfo.vite_activo ? '5173' : '3005'));
-    const puerto = modo === '3005' ? (labNetworkInfo.puerto_logistica || 3005) : (labNetworkInfo.puerto_vite || 5173);
-    return `http://${host}:${puerto}`;
+    const usarVite = labModoPortalSeleccionado === '5173' && Boolean(labNetworkInfo.vite_activo);
+    if (usarVite) {
+        const hostPc = window.location.hostname || 'localhost';
+        const puertoVite = labNetworkInfo.puerto_vite || 5173;
+        return `${window.location.protocol || 'http:'}//${hostPc}:${puertoVite}`;
+    }
+    return window.location.origin;
 }
 
-function construirUrlClienteB2bLab(hostOverride = null) {
-    const base = obtenerPortalBaseSeleccionado(hostOverride);
+function obtenerBasePortalQr(hostOverride = null) {
+    const puertoLog = Number(labNetworkInfo?.puerto_logistica || window.location.port || 3005);
+    const host = String(hostOverride || labHostSeleccionado || labNetworkInfo?.host_recomendado_movil || 'localhost').trim();
+    return `http://${host}:${puertoLog}`;
+}
+
+function normalizarOpcionesUrlLab(opciones) {
+    if (typeof opciones === 'string') {
+        return { destino: 'QR', hostOverride: opciones };
+    }
+    return {
+        destino: opciones?.destino === 'QR' ? 'QR' : 'PC',
+        hostOverride: opciones?.hostOverride || null
+    };
+}
+
+function construirUrlClienteB2bLab(opciones = {}) {
+    const { destino, hostOverride } = normalizarOpcionesUrlLab(opciones);
+    const base = destino === 'QR' ? obtenerBasePortalQr(hostOverride) : obtenerBasePortalPc();
     const cliObj = (labNetworkInfo?.clientes_b2b_preview || []).find(c => c.codigo_bunker_cliente === labClienteCodigoSeleccionado);
     const cod = labClienteCodigoSeleccionado || 'CB-0001';
     const nom = cliObj ? (cliObj.razon_social || cliObj.cliente_nombre || cod) : cod;
-    const is3005 = base.endsWith(`:${labNetworkInfo?.puerto_logistica || 3005}`);
-    const prefix = is3005 ? '/portal-lab' : '/';
+    const puertoVite = Number(labNetworkInfo?.puerto_vite || 5173);
+    const isVite = base.endsWith(`:${puertoVite}`);
+    const prefix = isVite ? '/' : '/portal-lab';
     const qp = new URLSearchParams({
         lab_tab: 'pool_mayorista',
         lab_cliente: cod,
@@ -179,8 +195,12 @@ function onLabHostChange(val) {
 }
 
 function onLabModoPortalChange(val) {
-    labModoPortalSeleccionado = val;
-    localStorage.setItem('pm_lab_portal_modo', val);
+    if (val === '5173' && !labNetworkInfo?.vite_activo) {
+        labModoPortalSeleccionado = '3005';
+    } else {
+        labModoPortalSeleccionado = val === '5173' ? '5173' : '3005';
+    }
+    localStorage.setItem('pm_lab_portal_modo', labModoPortalSeleccionado);
     renderBarraLabActores();
 }
 
@@ -199,13 +219,12 @@ function renderBarraLabActores() {
     bar.style.display = 'block';
     const hosts = labNetworkInfo.hosts || [];
     const clis = labNetworkInfo.clientes_b2b_preview || [];
-    const modoActual = (labModoPortalSeleccionado === '3005' || labModoPortalSeleccionado === '5173')
-        ? labModoPortalSeleccionado
-        : (labNetworkInfo.vite_activo ? '5173' : '3005');
+    const modoActual = (labModoPortalSeleccionado === '5173' && labNetworkInfo.vite_activo) ? '5173' : '3005';
+    const puertoLog = labNetworkInfo.puerto_logistica || 3005;
 
     const viteBadge = labNetworkInfo.vite_activo
-        ? `<span class="pm-lab-pill is-ok">⚡ Vite :5173 activo</span>`
-        : `<span class="pm-lab-pill is-warn" title="Podés usar :3005 integrado o levantar Vite con: cd b2b-portal; npm run dev">ℹ️ :5173 apagado · usando ${labNetworkInfo.dist_disponible ? ':3005 integrado' : 'manual (cd b2b-portal; npm run dev)'}</span>`;
+        ? `<span class="pm-lab-pill is-ok">⚡ Vite :5173 activo (PC usando :${modoActual})</span>`
+        : `<span class="pm-lab-pill is-ok" title="Portal B2B embebido directamente en :${puertoLog} sin consolas extra">✅ Portal embebido en :${puertoLog} · Vite :5173 apagado</span>`;
 
     bar.innerHTML = `
         <div class="pm-lab-bar-row" style="margin-bottom:8px;">
@@ -214,13 +233,13 @@ function renderBarraLabActores() {
                 ${viteBadge}
             </div>
             <div class="pm-lab-bar-group" style="font-size:0.78rem;">
-                <label style="font-weight:700; color:#4c1d95;">IP para QR / Celular:</label>
+                <label style="font-weight:700; color:#4c1d95;">IP para QR Celular (:${puertoLog}):</label>
                 <select id="lab-host-select" class="pm-select" style="width:auto; padding:4px 8px; font-size:0.78rem;" onchange="onLabHostChange(this.value)">
                     ${hosts.map(h => `<option value="${esc(h.ip)}" ${h.ip === labHostSeleccionado ? 'selected' : ''}>${esc(h.label)}</option>`).join('')}
                 </select>
-                <select id="lab-modo-portal-select" class="pm-select" style="width:auto; padding:4px 8px; font-size:0.78rem;" onchange="onLabModoPortalChange(this.value)">
-                    ${labNetworkInfo.dist_disponible ? `<option value="3005" ${modoActual === '3005' ? 'selected' : ''}>:${labNetworkInfo.puerto_logistica || 3005} integrado (1 consola)</option>` : ''}
-                    <option value="5173" ${modoActual === '5173' ? 'selected' : ''}>:5173 Vite dev ${labNetworkInfo.vite_activo ? '(online)' : '(offline)'}</option>
+                <select id="lab-modo-portal-select" class="pm-select" style="width:auto; padding:4px 8px; font-size:0.78rem;" onchange="onLabModoPortalChange(this.value)" title="Puerto para abrir vistas desde esta PC">
+                    <option value="3005" ${modoActual === '3005' ? 'selected' : ''}>PC: :${puertoLog} integrado (recomendado)</option>
+                    <option value="5173" ${modoActual === '5173' ? 'selected' : ''} ${labNetworkInfo.vite_activo ? '' : 'disabled'}>PC: :5173 Vite dev ${labNetworkInfo.vite_activo ? '(online)' : '(apagado)'}</option>
                 </select>
             </div>
         </div>
@@ -236,19 +255,42 @@ function renderBarraLabActores() {
                 <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaComoActor('TRANSPORTE_COTIZACION')">🚛 Ver como Transporte</button>
             </div>
             <div class="pm-lab-bar-group">
+                <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaPreviaCelularPc('CLIENTE_B2B')" title="Previsualizar en esta PC con ancho móvil">📱 Vista Celular (390×844)</button>
                 <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" onclick="abrirModalQrCelularLab()">📱 QR Celular (LAN / Tailscale)</button>
             </div>
         </div>
-        ${(!labNetworkInfo.vite_activo && modoActual === '5173') ? `<div style="margin-top:6px; font-size:0.75rem; color:#92400e; background:#fef3c7; padding:5px 8px; border-radius:6px;">⚠️ El servidor Vite (:5173) no está corriendo. Podés cambiar al modo <strong>:3005 integrado</strong> o levantarlo con: <code>cd b2b-portal; npm run dev</code></div>` : ''}
     `;
 }
 
-async function obtenerUrlActorLab(rol, hostOverride = null) {
+async function verificarViteVivoAntesDeAbrirPc() {
+    if (labModoPortalSeleccionado !== '5173') return;
+    try {
+        const res = await apiPool('/lab-network-info');
+        if (res?.data) {
+            labNetworkInfo = res.data;
+        }
+    } catch (_) {
+        if (labNetworkInfo) labNetworkInfo.vite_activo = false;
+    }
+    if (!labNetworkInfo?.vite_activo) {
+        labModoPortalSeleccionado = '3005';
+        localStorage.setItem('pm_lab_portal_modo', '3005');
+        renderBarraLabActores();
+    }
+}
+
+async function obtenerUrlActorLab(rol, opciones = {}) {
+    const opts = normalizarOpcionesUrlLab(opciones);
+    if (opts.destino === 'PC' && labModoPortalSeleccionado === '5173') {
+        await verificarViteVivoAntesDeAbrirPc();
+    }
     if (rol === 'CLIENTE_B2B') {
-        return construirUrlClienteB2bLab(hostOverride);
+        return construirUrlClienteB2bLab(opts);
     }
     const c = detalleActual.campana;
-    const base = obtenerPortalBaseSeleccionado(hostOverride);
+    const base = opts.destino === 'QR'
+        ? obtenerBasePortalQr(opts.hostOverride)
+        : obtenerBasePortalPc();
     const cacheKey = `${c.id}:${rol}`;
     let cached = labTokensCache.get(cacheKey);
     if (!cached) {
@@ -280,16 +322,110 @@ async function obtenerUrlActorLab(rol, hostOverride = null) {
 
 async function abrirVistaComoActor(rol) {
     try {
-        const url = await obtenerUrlActorLab(rol);
+        const url = await obtenerUrlActorLab(rol, { destino: 'PC' });
         window.open(url, '_blank', 'noopener');
     } catch (err) {
         Swal.fire('No se pudo abrir vista de actor', err.message, 'error');
     }
 }
 
+async function abrirVistaPreviaCelularPc(rolInicial = 'CLIENTE_B2B') {
+    if (!detalleActual) return;
+    let overlay = document.getElementById('pm-phone-preview-overlay');
+    if (overlay) overlay.remove();
+
+    const clis = labNetworkInfo?.clientes_b2b_preview || [];
+    overlay = document.createElement('div');
+    overlay.id = 'pm-phone-preview-overlay';
+    overlay.className = 'pm-phone-overlay';
+    overlay.innerHTML = `
+        <div class="pm-phone-toolbar">
+            <div class="pm-lab-bar-group">
+                <strong style="color:#fff; font-size:0.88rem;">📱 Vista Previa Celular (390×844)</strong>
+                <select id="pm-phone-rol" class="pm-select" style="width:auto; padding:5px 8px; font-size:0.8rem;">
+                    <option value="CLIENTE_B2B">🏪 Cliente B2B logueado</option>
+                    <option value="PROSPECTO_INVITACION">🆕 Comercio Prospecto</option>
+                    <option value="PRODUCTOR_CAMPANA">🏭 Productor</option>
+                    <option value="TRANSPORTE_COTIZACION">🚛 Transporte</option>
+                </select>
+                <select id="pm-phone-cli" class="pm-select" style="width:auto; max-width:230px; padding:5px 8px; font-size:0.8rem;">
+                    ${clis.map(c => `<option value="${esc(c.codigo_bunker_cliente)}" ${c.codigo_bunker_cliente === labClienteCodigoSeleccionado ? 'selected' : ''}>${esc(c.codigo_bunker_cliente)} · ${esc(c.razon_social || c.cliente_nombre)}</option>`).join('')}
+                </select>
+            </div>
+            <div class="pm-lab-bar-group">
+                <button type="button" id="pm-phone-reload" class="pm-btn pm-btn-sm">🔄 Recargar</button>
+                <button type="button" id="pm-phone-open-tab" class="pm-btn pm-btn-sm pm-btn-primary">↗ Pestaña nueva</button>
+                <button type="button" id="pm-phone-close" class="pm-btn pm-btn-sm">✕ Cerrar</button>
+            </div>
+        </div>
+        <div class="pm-phone-stage">
+            <div id="pm-phone-bezel" class="pm-phone-bezel">
+                <div class="pm-phone-notch"><span>LAMDA · 390×844 (:3005)</span></div>
+                <iframe id="pm-phone-iframe" class="pm-phone-iframe" title="Vista previa celular Pool Mayorista"></iframe>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const selRol = document.getElementById('pm-phone-rol');
+    const selCli = document.getElementById('pm-phone-cli');
+    const iframe = document.getElementById('pm-phone-iframe');
+    const bezel = document.getElementById('pm-phone-bezel');
+    selRol.value = rolInicial || 'CLIENTE_B2B';
+
+    const ajustarEscala = () => {
+        const altoDisp = Math.max(420, window.innerHeight - 92);
+        const escala = Math.min(1, altoDisp / 872);
+        bezel.style.transform = `scale(${escala.toFixed(3)})`;
+    };
+    ajustarEscala();
+
+    let currentUrl = '';
+    const cargarVista = async () => {
+        const rol = selRol.value;
+        selCli.style.display = rol === 'CLIENTE_B2B' ? 'inline-block' : 'none';
+        try {
+            currentUrl = await obtenerUrlActorLab(rol, { destino: 'PC' });
+            iframe.src = currentUrl;
+        } catch (err) {
+            Swal.fire('Error cargando vista celular', err.message, 'error');
+        }
+    };
+
+    const cerrar = () => {
+        window.removeEventListener('resize', ajustarEscala);
+        window.removeEventListener('keydown', onEsc);
+        overlay.remove();
+    };
+    const onEsc = (e) => {
+        if (e.key === 'Escape') cerrar();
+    };
+
+    window.addEventListener('resize', ajustarEscala);
+    window.addEventListener('keydown', onEsc);
+    overlay.addEventListener('click', (e) => {
+        if (e.target === overlay || e.target.classList.contains('pm-phone-stage')) cerrar();
+    });
+    document.getElementById('pm-phone-close').onclick = cerrar;
+    document.getElementById('pm-phone-reload').onclick = () => cargarVista();
+    document.getElementById('pm-phone-open-tab').onclick = () => {
+        if (currentUrl) window.open(currentUrl, '_blank', 'noopener');
+    };
+    selRol.onchange = cargarVista;
+    selCli.onchange = () => {
+        onLabClienteChange(selCli.value);
+        const barSel = document.getElementById('lab-cliente-select');
+        if (barSel) barSel.value = selCli.value;
+        cargarVista();
+    };
+
+    await cargarVista();
+}
+
 async function abrirModalQrCelularLab() {
     if (!detalleActual || !labNetworkInfo) return;
     const hosts = labNetworkInfo.hosts || [];
+    const puertoLog = labNetworkInfo.puerto_logistica || 3005;
     let rolQr = 'CLIENTE_B2B';
     let hostQr = labHostSeleccionado || labNetworkInfo.host_recomendado_movil || 'localhost';
 
@@ -322,8 +458,8 @@ async function abrirModalQrCelularLab() {
                     <input id="qr-lab-url" type="text" readonly class="pm-input" style="font-size:0.78rem;">
                     <button type="button" class="pm-btn pm-btn-sm" onclick="navigator.clipboard.writeText(document.getElementById('qr-lab-url').value)">📋 Copiar</button>
                 </div>
-                <div style="font-size:0.74rem; color:#64748b; margin-top:6px;">
-                    Asegurate de que el celular esté en la misma red Wi-Fi o conectado por Tailscale. El portal resolverá la API automáticamente hacia <code>${esc(obtenerPortalBaseSeleccionado(hostQr).replace(/:\d+$/, ':3005'))}</code>.
+                <div id="qr-lab-hint" style="font-size:0.74rem; color:#64748b; margin-top:6px;">
+                    Apunta directo a <code>http://${esc(hostQr)}:${puertoLog}</code>. Si la red Wi-Fi está en Perfil Público o el router aísla clientes, cambiá el selector a <strong>Tailscale</strong>.
                 </div>
             </div>
         `,
@@ -333,14 +469,18 @@ async function abrirModalQrCelularLab() {
             const selHost = document.getElementById('qr-lab-host');
             const wrap = document.getElementById('qr-lab-canvas-wrap');
             const urlInput = document.getElementById('qr-lab-url');
+            const hint = document.getElementById('qr-lab-hint');
 
             const renderQr = async () => {
                 rolQr = selRol.value;
                 hostQr = selHost.value;
                 wrap.innerHTML = '<span>Generando QR...</span>';
                 try {
-                    const url = await obtenerUrlActorLab(rolQr, hostQr);
+                    const url = await obtenerUrlActorLab(rolQr, { destino: 'QR', hostOverride: hostQr });
                     urlInput.value = url;
+                    if (hint) {
+                        hint.innerHTML = `Apunta directo a <code>http://${esc(hostQr)}:${puertoLog}</code>. Si la red Wi-Fi está en Perfil Público o el router aísla clientes, cambiá el selector a <strong>Tailscale</strong>.`;
+                    }
                     wrap.innerHTML = '';
                     new QRCode(wrap, {
                         text: url,

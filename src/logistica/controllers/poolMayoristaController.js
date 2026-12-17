@@ -7,7 +7,7 @@
 
 const fs = require('fs');
 const os = require('os');
-const net = require('net');
+const http = require('http');
 const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
@@ -138,20 +138,37 @@ exports.listarClientesBunkerResumen = async (req, res) => {
     }
 };
 
-function sondearPuertoLocalTcp(port, timeoutMs = 350) {
+function sondearViteActivoHttp(port = 5173, timeoutMs = 600) {
     return new Promise((resolve) => {
         let settled = false;
-        const sock = net.createConnection({ host: '127.0.0.1', port: Number(port) });
         const finish = (ok) => {
             if (settled) return;
             settled = true;
-            try { sock.destroy(); } catch (_) {}
-            resolve(ok);
+            resolve(Boolean(ok));
         };
-        sock.setTimeout(timeoutMs);
-        sock.on('connect', () => finish(true));
-        sock.on('timeout', () => finish(false));
-        sock.on('error', () => finish(false));
+        const req = http.get(
+            { host: '127.0.0.1', port: Number(port), path: '/@vite/client' },
+            (res) => {
+                const ct = String(res.headers['content-type'] || '').toLowerCase();
+                let body = '';
+                res.on('data', (chunk) => {
+                    if (body.length < 512) body += chunk.toString('utf8');
+                });
+                res.on('end', () => {
+                    const ok = res.statusCode === 200 && (
+                        ct.includes('javascript') ||
+                        body.includes('vite') ||
+                        body.includes('createHotContext')
+                    );
+                    finish(ok);
+                });
+            }
+        );
+        req.setTimeout(timeoutMs, () => {
+            try { req.destroy(); } catch (_) {}
+            finish(false);
+        });
+        req.on('error', () => finish(false));
     });
 }
 
@@ -202,7 +219,7 @@ exports.obtenerLabNetworkInfo = async (_req, res) => {
         const esLab = esModoLaboratorioPool();
         const hosts = detectarInterfacesRedLocales();
         const hostMovilPref = hosts.find(h => h.tipo === 'LAN') || hosts.find(h => h.tipo === 'TAILSCALE') || hosts[0];
-        const viteActivo = esLab ? await sondearPuertoLocalTcp(5173, 350) : false;
+        const viteActivo = esLab ? await sondearViteActivoHttp(5173, 600) : false;
         const distPath = path.resolve(__dirname, '../../../b2b-portal/dist/index.html');
         const distDisponible = fs.existsSync(distPath);
 

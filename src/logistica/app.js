@@ -384,9 +384,10 @@ const b2bDistDir = path.join(__dirname, '../../b2b-portal/dist');
 const b2bDistIndex = path.join(b2bDistDir, 'index.html');
 if (esModoLabApp && fs.existsSync(b2bDistIndex)) {
     app.use('/assets', express.static(path.join(b2bDistDir, 'assets'), { fallthrough: true }));
-    app.get('/isotipo_L_LAMDA.png', (req, res, next) => {
-        const isoFile = path.join(b2bDistDir, 'isotipo_L_LAMDA.png');
-        if (fs.existsSync(isoFile)) return res.sendFile(isoFile);
+    app.get(['/isotipo_L_LAMDA.png', '/logo_LAMDA.png', '/favicon.png', '/apple-touch-icon.png', '/icons.svg'], (req, res, next) => {
+        const relName = String(req.path || '').replace(/^\/+/, '');
+        const assetFile = path.join(b2bDistDir, relName);
+        if (relName && fs.existsSync(assetFile)) return res.sendFile(assetFile);
         return next();
     });
     const servirPortalLabHtml = (_req, res) => {
