@@ -1710,6 +1710,26 @@ function crearTarjetaProveedor(item, articuloId, kilosUnidadArt, tipoArray, inde
                     </div>
                 </div>
 
+                <!-- BADGE FISCAL PROVEEDOR + COSTO FISCALMENTE EQUIVALENTE (Punto 1 y 3) -->
+                ${item.sugerencia_fiscal_compra ? (() => {
+                    const sf = item.sugerencia_fiscal_compra;
+                    const esInf = sf.tiene_credito_fiscal === false;
+                    const equivKg = Number(item.costo_fiscalmente_equivalente_kg || 0);
+                    const recPct = Number(item.recargo_fiscal_equivalente_pct || 0);
+                    const bgBadge = esInf ? 'rgba(245,158,11,0.16)' : (sf.perfil_proveedor === 'FORMAL_100' ? 'rgba(16,185,129,0.14)' : 'rgba(148,163,184,0.14)');
+                    const bdBadge = esInf ? 'rgba(245,158,11,0.45)' : (sf.perfil_proveedor === 'FORMAL_100' ? 'rgba(16,185,129,0.45)' : 'rgba(148,163,184,0.4)');
+                    const colBadge = esInf ? '#fde68a' : (sf.perfil_proveedor === 'FORMAL_100' ? '#6ee7b7' : '#cbd5e1');
+                    const txtBadge = esInf
+                        ? '⚠️ Informal habitual (0% sin CF)'
+                        : (sf.perfil_proveedor === 'FORMAL_100' ? `✅ Formal habitual (IVA ${sf.alicuota_iva_compra_real}%)` : (sf.perfil_proveedor === 'MIXTO' ? `📄 Mixto (sugiere IVA ${sf.alicuota_iva_compra_real}%)` : '🆕 Sin historial en Motorhome'));
+                    return `
+                        <div data-testid="badge-fiscal-oferta" style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; background:${bgBadge}; border:1px solid ${bdBadge}; border-radius:6px; padding:5px 8px; margin-bottom:10px; font-size:0.72rem; color:${colBadge};">
+                            <span>${txtBadge}</span>
+                            ${esInf && equivKg > 0 ? `<strong style="color:#fbbf24;" title="Costo nominal $${costoKiloFinal.toLocaleString('es-AR',{minimumFractionDigits:2})} + cobertura fiscal paridad ganancia (+${recPct}%)">Equiv. c/CF: $${equivKg.toLocaleString('es-AR',{minimumFractionDigits:2})}/kg</strong>` : ''}
+                        </div>
+                    `;
+                })() : ''}
+
                 <!-- JUSTIFICACIÓN DETERMINISTA -->
                 <div style="background: rgba(15, 23, 42, 0.6); padding: 8px 10px; border-radius: 6px; border-left: 3px solid ${item.conformacion_match === 'MATCH_DIRECTO' ? '#34d399' : (item.conformacion_match === 'GRADO_SUPERIOR' ? '#c084fc' : (item.conformacion_match === 'OFERTA_VENCIDA' ? '#f87171' : (item.conformacion_match === 'REFERENCIA_CRUDO' ? '#fbbf24' : (item.nivel === 'MATCH_EXACTO' ? '#34d399' : (tipoArray === 'CHOFER_IA' ? '#38bdf8' : '#fbbf24')))))}; font-size: 0.78rem; color: #cbd5e1; margin-bottom: 14px;">
                     ${item.justificacion || (item.especificacion ? `🔬 Especificación Técnica: ${item.especificacion} • Alternativa a $${costoKiloFinal.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg.` : (tipoArray === 'CHOFER_IA' ? `🤖 Alternativa de Mercado: ${presentacionStr} a $${costoKiloFinal.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg.` : '🎯 Coincidencia de filtros de búsqueda.'))}
@@ -2136,17 +2156,46 @@ async function confirmarCostoReposicionDesdeIA(
                </div>`)
         : '';
 
+    const itemRefSug = Array.isArray(datosEstadoActualConciliacion?.nivel_1_exacto)
+        ? [...(datosEstadoActualConciliacion.nivel_1_exacto || []), ...(datosEstadoActualConciliacion.capa_habitual || []), ...(datosEstadoActualConciliacion.nivel_2_sugerencias || []), ...(datosEstadoActualConciliacion.capa_chofer_ia || [])]
+            .find(x => String(x?.proveedor_nombre || '') === String(proveedorNombre || '') && String(x?.codigo_proveedor || '') === String(codigoProveedor || ''))
+        : null;
+    const sugFiscalCompra = itemRefSug?.sugerencia_fiscal_compra || {
+        tiene_credito_fiscal: true,
+        alicuota_iva_compra_real: ivaFallbackArt,
+        estado_fiscal_compra: 'ESTIMADO_PROVEEDOR',
+        detalle: `Se asume compra formal (IVA ${ivaFallbackArt}% = IVA venta maestro). Pendiente validar factura.`
+    };
+    const esListaProvSinFactura = origenCompraNorm === 'TABLA_MAESTRA';
+    const bloqueCondicionFiscalCompraHtml = esListaProvSinFactura ? `
+        <div style="margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(56, 189, 248, 0.35); font-size: 0.80rem;">
+            <div style="font-weight: 700; color: #7dd3fc; margin-bottom: 6px;">⚖️ Condición fiscal estimada de esta reposición (sin factura aún):</div>
+            <div style="display: flex; gap: 14px; flex-wrap: wrap;">
+                <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer; color:#e2e8f0;">
+                    <input type="radio" name="rad-cond-fiscal-compra" value="FORMAL" ${sugFiscalCompra.tiene_credito_fiscal !== false ? 'checked' : ''} style="accent-color:#10b981;">
+                    <span>✅ Formal c/Factura A (IVA ${sugFiscalCompra.tiene_credito_fiscal !== false ? (sugFiscalCompra.alicuota_iva_compra_real ?? ivaFallbackArt) : ivaFallbackArt}%)</span>
+                </label>
+                <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer; color:#fde68a;">
+                    <input type="radio" name="rad-cond-fiscal-compra" value="INFORMAL" ${sugFiscalCompra.tiene_credito_fiscal === false ? 'checked' : ''} style="accent-color:#f59e0b;">
+                    <span>⚠️ Informal sin CAE (0% sin CF)</span>
+                </label>
+            </div>
+            <div style="font-size: 0.72rem; color: #94a3b8; margin-top: 5px;">${sugFiscalCompra.detalle || ''} · <strong style="color:#cbd5e1;">El IVA de Venta maestro (${ivaFallbackArt}%) NO se modifica al actualizar desde lista.</strong></div>
+        </div>
+    ` : '';
+
     const result = await Swal.fire({
-        title: esIngrediente ? '¿Confirmar Costo de Reposición del Insumo?' : '¿Confirmar Costo de Reposición e IVA?',
+        title: esIngrediente ? '¿Confirmar Costo de Reposición del Insumo?' : '¿Confirmar Costo de Reposición?',
         html: `
             <div style="text-align: left; font-size: 0.9rem; color: #cbd5e1;">
-                <p>Se actualizará el ${esIngrediente ? 'costo patrón del insumo' : 'costo base e IVA del artículo'} <strong>[${articuloId}] ${artLamda?.descripcion || ''}</strong> en ${esIngrediente ? 'public.ingredientes y lotes de depósito' : 'public.bunker_articulos y listas comerciales'}:</p>
+                <p>Se actualizará el ${esIngrediente ? 'costo patrón del insumo' : 'costo base del artículo'} <strong>[${articuloId}] ${artLamda?.descripcion || ''}</strong> en ${esIngrediente ? 'public.ingredientes y lotes de depósito' : 'public.bunker_articulos y listas comerciales'}:</p>
                 <ul>
                     <li><strong>Proveedor / Origen:</strong> ${proveedorNombre}</li>
                     ${!esIngrediente ? `<li><strong>Nuevo Costo Base (bulto):</strong> $${nuevoCostoBase.toLocaleString('es-AR', {minimumFractionDigits: 2})} / bulto</li>` : ''}
                     <li><strong>Costo Patrón / kg:</strong> $${costoKiloCalculado.toLocaleString('es-AR', {minimumFractionDigits: 2})} / kg</li>
-                    <li><strong>IVA Aplicable:</strong> ${porcentajeIvaFinal}%</li>
+                    <li><strong>IVA Venta Maestro (protegido):</strong> ${ivaFallbackArt}%</li>
                 </ul>
+                ${bloqueCondicionFiscalCompraHtml}
                 ${avisoFraccionPropiaHtml}
                 ${bloqueSyncIngHtml}
                 ${!esIngrediente ? `
@@ -2163,14 +2212,22 @@ async function confirmarCostoReposicionDesdeIA(
         confirmButtonText: 'Sí, Impactar Costo',
         cancelButtonText: 'Cancelar',
         preConfirm: () => {
+            const radCond = document.querySelector('input[name="rad-cond-fiscal-compra"]:checked')?.value || null;
+            const condicionFiscalSel = radCond ? {
+                tiene_credito_fiscal: radCond !== 'INFORMAL',
+                alicuota_iva_compra_real: radCond === 'INFORMAL' ? 0 : (sugFiscalCompra.tiene_credito_fiscal !== false ? (sugFiscalCompra.alicuota_iva_compra_real ?? ivaFallbackArt) : ivaFallbackArt),
+                estado_fiscal_compra: (sugFiscalCompra.origen === 'HISTORIAL_EXACTO_PROVEEDOR_SKU' && ((radCond !== 'INFORMAL') === (sugFiscalCompra.tiene_credito_fiscal !== false)))
+                    ? 'VALIDADO_FACTURA'
+                    : 'DEFINIDO_OPERADOR'
+            } : null;
             if (hayMultiIngModal) {
                 const ids = Array.from(document.querySelectorAll('.chk-sincronizar-ing-multi:checked'))
                     .map(el => parseInt(el.value, 10))
                     .filter(n => Number.isFinite(n) && n > 0);
-                return { sincronizarIngrediente: ids.length > 0, ingredientesTargetIds: ids };
+                return { sincronizarIngrediente: ids.length > 0, ingredientesTargetIds: ids, condicionFiscalSel };
             }
             const chkSync = document.getElementById('chk-sincronizar-ingrediente-modal');
-            return { sincronizarIngrediente: chkSync ? chkSync.checked : true, ingredientesTargetIds: null };
+            return { sincronizarIngrediente: chkSync ? chkSync.checked : true, ingredientesTargetIds: null, condicionFiscalSel };
         }
     });
 
@@ -2178,6 +2235,7 @@ async function confirmarCostoReposicionDesdeIA(
 
     const sincronizarIngrediente = Boolean(result.value?.sincronizarIngrediente);
     const ingredientesTargetIds = Array.isArray(result.value?.ingredientesTargetIds) ? result.value.ingredientesTargetIds : null;
+    const condicionFiscalCompraSel = result.value?.condicionFiscalSel || null;
 
     try {
         Swal.fire({
@@ -2195,7 +2253,10 @@ async function confirmarCostoReposicionDesdeIA(
                 es_ingrediente: esIngrediente,
                 ingrediente_id: cleanIngId,
                 nuevo_costo_base: nuevoCostoBase,
-                porcentaje_iva: porcentajeIvaFinal,
+                porcentaje_iva: esListaProvSinFactura ? ivaFallbackArt : porcentajeIvaFinal,
+                origen_compra: origenCompraNorm,
+                es_lista_proveedor: esListaProvSinFactura,
+                ...(condicionFiscalCompraSel ? { condicion_fiscal_compra: condicionFiscalCompraSel } : {}),
                 proveedor_id: proveedorId,
                 proveedor_nombre: proveedorNombre,
                 codigo_proveedor: codigoProveedor,
@@ -3295,6 +3356,74 @@ window.irAPanelLdnDesdeConciliacion = irAPanelLdnDesdeConciliacion;
 window.confirmarCostoProduccionPropiaModal = confirmarCostoProduccionPropiaModal;
 window.confirmarCostoFraccionadoPropioModal = confirmarCostoFraccionadoPropioModal;
 
+window.abrirModalCoberturaInformal = async function() {
+    const art = datosEstadoActualConciliacion?.articulo_lamda;
+    if (!art) return;
+    const ef = datosEstadoActualConciliacion?.estado_fiscal_articulo || {};
+    const ivaV = Number(ef.alicuota_iva_venta ?? art.porcentaje_iva ?? 21) / 100;
+    const denom = 1 - ivaV - (0.04 * (1 + ivaV));
+    const pctA = Number(((denom > 0.05 ? (ivaV / denom) : ivaV) * 100).toFixed(2));
+    const modoActual = String(ef.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA').toUpperCase();
+    const res = await Swal.fire({
+        title: `🛡️ Cobertura Fiscal Informal — [${art.articulo_id}]`,
+        width: '560px',
+        html: `
+            <div style="text-align:left; font-size:0.85rem; color:#cbd5e1; display:flex; flex-direction:column; gap:10px;">
+                <p style="margin:0;">Configuración manual (<strong>opt-in</strong>) para absorber en el precio neto el IVA/IIBB sin crédito fiscal cuando se compra sin CAE. <strong>No altera <code>costo_base</code> ni <code>costo_patron</code>.</strong></p>
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#f8fafc; font-weight:700;">
+                    <input type="checkbox" id="chk-cob-inf-activa" ${ef.cobertura_fiscal_informal_activa ? 'checked' : ''} style="width:16px; height:16px; accent-color:#f59e0b;">
+                    <span>Activar cobertura fiscal informal para este artículo</span>
+                </label>
+                <div style="background:#0f172a; border:1px solid #334155; border-radius:8px; padding:10px; display:flex; flex-direction:column; gap:8px;">
+                    <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                        <input type="radio" name="rad-cob-inf-modo" value="PARIDAD_GANANCIA" ${modoActual !== 'TASA_FIJA' ? 'checked' : ''}>
+                        <span><strong>Modalidad A — Paridad exacta de Ganancia Real</strong> (+${pctA}% sobre costo, sin margen s/impuesto)</span>
+                    </label>
+                    <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                        <input type="radio" name="rad-cob-inf-modo" value="TASA_FIJA" ${modoActual === 'TASA_FIJA' ? 'checked' : ''}>
+                        <span><strong>Modalidad B — Tasa fija (%):</strong></span>
+                        <input type="number" id="inp-cob-inf-pct" min="0" max="100" step="0.1" value="${Number(ef.cobertura_fiscal_informal_pct || 30)}" style="width:74px; padding:3px 6px; border-radius:4px; border:1px solid #475569; background:#1e293b; color:#f8fafc;">
+                    </label>
+                </div>
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: 'Guardar Configuración',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#d97706',
+        background: '#151e2e',
+        color: '#f3f4f6',
+        preConfirm: () => ({
+            activa: Boolean(document.getElementById('chk-cob-inf-activa')?.checked),
+            modo: document.querySelector('input[name="rad-cob-inf-modo"]:checked')?.value || 'PARIDAD_GANANCIA',
+            tasa_fija_pct: Number(document.getElementById('inp-cob-inf-pct')?.value || 0)
+        })
+    });
+    if (!res.isConfirmed || !res.value) return;
+    const resp = await fetch('/api/produccion/conciliacion/cobertura-informal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            articulo_id: art.articulo_id,
+            es_ingrediente: Boolean(art.es_ingrediente),
+            ingrediente_id: art.ingrediente_id || null,
+            activa: res.value.activa,
+            modo: res.value.modo,
+            tasa_fija_pct: res.value.tasa_fija_pct,
+            confirmacion_explicita: true
+        })
+    });
+    const out = await resp.json();
+    if (!out.success) {
+        Swal.fire({ icon: 'error', title: 'Error', text: out.message || 'No se pudo guardar.' });
+        return;
+    }
+    Swal.fire({ icon: 'success', title: 'Guardado', text: out.message, timer: 2400, showConfirmButton: false });
+    if (typeof window.abrirModuloConciliacionIA === 'function') {
+        window.abrirModuloConciliacionIA(art.articulo_id, null, { tab_inicial: 'FACTURAS_REALES' });
+    }
+};
+
 // =========================================================================
 // CAPA 2 HÍBRIDA: FACTURAS / COMPRAS REALES DESDE MOTORHOME (SOLO LECTURA)
 // =========================================================================
@@ -3323,9 +3452,29 @@ function construirHtmlTabFacturasReales(capaFacturas, art) {
                 </div>
             `;
         } else if (resumen.compra_informal) {
+            const efArt = datosEstadoActualConciliacion?.estado_fiscal_articulo || {};
+            const cobActiva = Boolean(efArt.cobertura_fiscal_informal_activa);
+            const cobModo = String(efArt.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA').toUpperCase();
+            const cobPct = Number(efArt.cobertura_fiscal_informal_pct || 0);
+            const ivaV = Number(resumen.iva_bunker_actual ?? 21) / 100;
+            const iibbV = 0.04;
+            const denomParidad = 1 - ivaV - (iibbV * (1 + ivaV));
+            const pctParidad = Number(((denomParidad > 0.05 ? (ivaV / denomParidad) : ivaV) * 100).toFixed(2));
+            const costoEquiv = Number((Number(resumen.ultima_factura_costo_neto_kg || 0) * (1 + pctParidad / 100)).toFixed(2));
             bannerResumen = `
                 <div data-testid="banner-compra-informal-factura" style="background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.55); border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; font-size: 0.84rem; color: #fde68a; line-height: 1.45;">
-                    ⚠️ <strong>Compra Informal (Sin CAE / Sin Crédito Fiscal):</strong> El último comprobante vinculado (${escHtmlFact(resumen.ultima_factura_proveedor)}, ${escHtmlFact(resumen.ultima_factura_fecha || '-')}) no tiene IVA discriminado recuperable (<strong>0% IVA</strong>). El 100% del monto pagado ($${fmtArFact(resumen.ultima_factura_costo_neto_kg)}/kg) es costo efectivo.
+                    <div>⚠️ <strong>Compra Informal (Sin CAE / Sin Crédito Fiscal):</strong> El último comprobante vinculado (${escHtmlFact(resumen.ultima_factura_proveedor)}, ${escHtmlFact(resumen.ultima_factura_fecha || '-')}) no tiene IVA discriminado recuperable (<strong>0% IVA</strong>). Costo nominal: <strong>$${fmtArFact(resumen.ultima_factura_costo_neto_kg)}/kg</strong> · Costo fiscalmente equivalente (Modalidad A paridad ganancia, +${pctParidad}%): <strong>$${fmtArFact(costoEquiv)}/kg</strong>.</div>
+                    <div data-testid="card-cobertura-fiscal-informal" style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(245,158,11,0.3); display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+                        <div style="font-size:0.78rem; color:#fef3c7;">
+                            🛡️ <strong>Cobertura Fiscal Informal (Opt-in Ola B):</strong>
+                            ${cobActiva
+                                ? `<span style="color:#6ee7b7; font-weight:800;">ACTIVA (${cobModo === 'TASA_FIJA' ? `Modalidad B: +${cobPct}% fijo` : `Modalidad A: Paridad exacta +${pctParidad}%`})</span>`
+                                : `<span style="color:#cbd5e1;">APAGADA (por defecto — sin recargo en precios actuales)</span>`}
+                        </div>
+                        <button type="button" onclick="window.abrirModalCoberturaInformal()" style="background: rgba(245,158,11,0.25); color:#fef08a; border:1px solid rgba(245,158,11,0.55); padding:5px 11px; border-radius:6px; font-size:0.75rem; font-weight:700; cursor:pointer;">
+                            ⚙️ Configurar Cobertura...
+                        </button>
+                    </div>
                 </div>
             `;
         } else if (resumen.mixta_revisar) {

@@ -542,6 +542,8 @@ async function mapearItems(db, detalles, descuentoFraccional = 0, clienteListaId
         let cManoObraUnit = 0;
         let cInsumosUnit = 0;
         let artIdResuelto = detalle.articulo ? String(detalle.articulo).trim() : null;
+        let ivaCompraRealPct = ivaPorcentaje;
+        let compraTieneCreditoFiscal = true;
 
         try {
             const resCosto = await calcularCostoIntegradoArticulo(db, detalle.articulo, clienteListaId);
@@ -556,6 +558,34 @@ async function mapearItems(db, detalles, descuentoFraccional = 0, clienteListaId
             console.error(`⚠️ [PRESUPUESTO-FACTURA] Error calculando costo integrado para item ${detalle.articulo}:`, errCosto.message);
             costoUnit = parseFloat(detalle.costo_unitario_base) || 0;
             cMercaderiaUnit = costoUnit;
+        }
+
+        if (artIdResuelto) {
+            try {
+                const resFisc = await db.query(
+                    `SELECT porcentaje_iva, alicuota_iva_compra_real, compra_tiene_credito_fiscal
+                     FROM public.bunker_articulos
+                     WHERE UPPER(TRIM(articulo_id)) = UPPER(TRIM($1))
+                     LIMIT 1`,
+                    [artIdResuelto]
+                );
+                if (resFisc.rows[0]) {
+                    const rf = resFisc.rows[0];
+                    compraTieneCreditoFiscal = rf.compra_tiene_credito_fiscal !== false;
+                    ivaCompraRealPct = compraTieneCreditoFiscal
+                        ? (rf.alicuota_iva_compra_real !== null && rf.alicuota_iva_compra_real !== undefined
+                            ? parseFloat(rf.alicuota_iva_compra_real)
+                            : (rf.porcentaje_iva !== null && rf.porcentaje_iva !== undefined ? parseFloat(rf.porcentaje_iva) : ivaPorcentaje))
+                        : 0;
+                    // Alerta preventiva de descalce entre alícuota histórica del presupuesto y maestro Búnker
+                    const ivaMaestro = rf.porcentaje_iva !== null && rf.porcentaje_iva !== undefined ? parseFloat(rf.porcentaje_iva) : null;
+                    if (ivaMaestro !== null && Math.abs(ivaMaestro - ivaPorcentaje) >= 0.1) {
+                        console.warn(`⚠️ [ALERTA-IVA-MAESTRO] Presupuesto ítem [${artIdResuelto}] trae IVA ${ivaPorcentaje}% distinto al maestro Búnker (${ivaMaestro}%).`);
+                    }
+                }
+            } catch (_) {
+                // Tolerante si aún no existen columnas nuevas en alguna BD de transición
+            }
         }
 
         const costoTot = Math.round(qty * costoUnit * 100) / 100;
@@ -581,6 +611,8 @@ async function mapearItems(db, detalles, descuentoFraccional = 0, clienteListaId
             costo_mercaderia_total: cMercaderiaTot,
             costo_mano_obra_total: cManoObraTot,
             costo_insumos_total: cInsumosTot,
+            iva_compra_real_pct: ivaCompraRealPct,
+            compra_tiene_credito_fiscal: compraTieneCreditoFiscal,
             es_saldo_ingrediente: detalle.es_saldo_ingrediente === true,
             ingrediente_id_saldo: detalle.ingrediente_id_saldo || null,
             kilos_saldo: detalle.kilos_saldo || null,
@@ -747,11 +779,17 @@ function calcularTotales(items, alicuotaIibb = 4.00) {
     const alicIibb = parseFloat(alicuotaIibb) || 4.00;
     const impIibb = Math.round(impTotal * (alicIibb / 100) * 100) / 100;
 
-    // Diferencia de IVA línea por línea: Máx(0, IVA Venta - IVA Compra al 21% sobre Costo Bulto s/Mano de Obra)
+    // Diferencia de IVA línea por línea: Máx(0, IVA Venta - IVA Compra real según CF y alícuota efectiva)
     const impDifIvaRaw = items.reduce((sum, item) => {
         const ivaVentaItem = parseFloat(item.imp_iva) || 0;
         const costoBultoItem = (parseFloat(item.costo_mercaderia_total) || 0) + (parseFloat(item.costo_insumos_total) || 0);
-        const ivaCompraItem = costoBultoItem * 0.21;
+        const tieneCfItem = item.compra_tiene_credito_fiscal !== false;
+        const alicCompraItem = tieneCfItem
+            ? (item.iva_compra_real_pct !== undefined && item.iva_compra_real_pct !== null && !Number.isNaN(Number(item.iva_compra_real_pct))
+                ? Math.max(0, Number(item.iva_compra_real_pct))
+                : 21)
+            : 0;
+        const ivaCompraItem = costoBultoItem * (alicCompraItem / 100);
         return sum + Math.max(0, ivaVentaItem - ivaCompraItem);
     }, 0);
     const impDifIva = Math.round(impDifIvaRaw * 100) / 100;

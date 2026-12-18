@@ -960,6 +960,66 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": "false"
+      },
+      "alicuota_iva_compra_real": {
+        "ordinal_position": 29,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 5,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "compra_tiene_credito_fiscal": {
+        "ordinal_position": 30,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "true"
+      },
+      "estado_fiscal_compra": {
+        "ordinal_position": 31,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 32,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'SIN_VALIDAR'::character varying"
+      },
+      "cobertura_fiscal_informal_activa": {
+        "ordinal_position": 32,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "cobertura_fiscal_informal_modo": {
+        "ordinal_position": 33,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 24,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'PARIDAD_GANANCIA'::character varying"
+      },
+      "cobertura_fiscal_informal_pct": {
+        "ordinal_position": 34,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 6,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "bunker_articulos_backup_v510": {
@@ -12234,6 +12294,76 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "alicuota_iva_venta": {
+        "ordinal_position": 21,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 5,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "alicuota_iva_compra_real": {
+        "ordinal_position": 22,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 5,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "compra_tiene_credito_fiscal": {
+        "ordinal_position": 23,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "true"
+      },
+      "estado_fiscal_compra": {
+        "ordinal_position": 24,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 32,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'SIN_VALIDAR'::character varying"
+      },
+      "cobertura_fiscal_informal_activa": {
+        "ordinal_position": 25,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "cobertura_fiscal_informal_modo": {
+        "ordinal_position": 26,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 24,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'PARIDAD_GANANCIA'::character varying"
+      },
+      "cobertura_fiscal_informal_pct": {
+        "ordinal_position": 27,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 6,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "ingredientes_ajustes": {
@@ -18232,6 +18362,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "false"
+      },
+      "modo_fijacion_precio": {
+        "ordinal_position": 24,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 24,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'PORCENTAJE'::character varying"
       }
     },
     "nodos_pedidos_avisos_pago": {
@@ -19260,6 +19400,36 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "alicuota_iva_pct": {
+        "ordinal_position": 16,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 5,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "retencion_iva_item": {
+        "ordinal_position": 17,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "retencion_iibb_item": {
+        "ordinal_position": 18,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
         "is_nullable": "YES",
         "column_default": null
       }

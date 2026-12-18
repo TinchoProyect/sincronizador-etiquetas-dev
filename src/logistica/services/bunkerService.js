@@ -1467,11 +1467,7 @@ class BunkerService {
                     const nuevoMargen = parseFloat(item.margen_porcentaje) || 0;
 
                     let ivaAplicado = finalPorcentajeIva;
-                    if (modoIva === 'MEDIO') {
-                        ivaAplicado = finalPorcentajeIva / 2;
-                    } else if (modoIva === 'SIN') {
-                        ivaAplicado = 0;
-                    }
+                    modoIva = 'COMPLETO'; // Punto maestro único: nunca divergir IVA por lista
                     const ivaCoeff = 1 + (ivaAplicado / 100);
 
                     let precioFinal = 0;
@@ -4554,10 +4550,16 @@ class BunkerService {
             const gananciaSinIIBB = gananciaNeta - iibb;
             
             const ivaVenta = precioS_iva * (ivaRate / 100);
-            const ivaCompra = costoBulto * 0.21; // gp_ivaGlobal por defecto es 21%
+            const tieneCfArt = articulo.compra_tiene_credito_fiscal !== false;
+            const ivaCompraAlic = (articulo.alicuota_iva_compra_real !== null && articulo.alicuota_iva_compra_real !== undefined && !isNaN(parseFloat(articulo.alicuota_iva_compra_real)))
+                ? parseFloat(articulo.alicuota_iva_compra_real)
+                : (parseFloat(articulo.porcentaje_iva ?? ivaRate));
+            const ivaCompra = tieneCfArt ? (costoBulto * (Math.max(0, ivaCompraAlic) / 100)) : 0;
             const diferenciaIva = ivaVenta - ivaCompra;
             const diferenciaARendir = Math.max(0, diferenciaIva);
             
+            row.iva_compra_real_pct = tieneCfArt ? ivaCompraAlic : 0;
+            row.compra_tiene_credito_fiscal = tieneCfArt;
             row.costo_operativo = Number((costoOperativo + costoBulto).toFixed(4));
             row.ganancia_real = Number((gananciaSinIIBB - diferenciaARendir).toFixed(4));
         });
@@ -4640,14 +4642,31 @@ class BunkerService {
         try {
             await client.query('BEGIN');
 
-            const { costo_base, margenes, configs, asistente_colaborador_id, asistente_minutos, rendimiento_colaborador_id, rendimiento_tarifa_id, rendimiento_cantidad, tostadero_simulacion, pack_unidades, kilos_unidad } = payload;
+            const { costo_base, porcentaje_iva: porcentajeIvaMaestroPayload, margenes, configs, asistente_colaborador_id, asistente_minutos, rendimiento_colaborador_id, rendimiento_tarifa_id, rendimiento_cantidad, tostadero_simulacion, pack_unidades, kilos_unidad } = payload;
 
-            // Obtener el pack_hijo_codigo y propiedades_dinamicas de este articulo
+            // Obtener el pack_hijo_codigo, porcentaje_iva maestro y propiedades_dinamicas de este articulo
             const resArtInfo = await client.query(
-                `SELECT pack_hijo_codigo, propiedades_dinamicas FROM public.bunker_articulos WHERE articulo_id = $1`,
+                `SELECT pack_hijo_codigo, propiedades_dinamicas, COALESCE(porcentaje_iva, 21.00) AS porcentaje_iva
+                 FROM public.bunker_articulos WHERE articulo_id = $1`,
                 [articulo_id]
             );
             const packHijoCodigo = resArtInfo.rows.length > 0 ? resArtInfo.rows[0].pack_hijo_codigo : null;
+            let ivaMaestroVigente = resArtInfo.rows.length > 0 ? parseFloat(resArtInfo.rows[0].porcentaje_iva) : 21.00;
+            if (!Number.isFinite(ivaMaestroVigente)) ivaMaestroVigente = 21.00;
+            if (porcentajeIvaMaestroPayload !== undefined && porcentajeIvaMaestroPayload !== null && porcentajeIvaMaestroPayload !== '') {
+                const parsedIvaM = parseFloat(porcentajeIvaMaestroPayload);
+                if (Number.isFinite(parsedIvaM) && [0, 10.5, 21, 27].includes(parsedIvaM)) {
+                    ivaMaestroVigente = parsedIvaM;
+                    await client.query(
+                        `UPDATE public.bunker_articulos SET porcentaje_iva = $2, updated_at = CURRENT_TIMESTAMP WHERE articulo_id = $1`,
+                        [articulo_id, ivaMaestroVigente]
+                    );
+                    await client.query(
+                        `UPDATE public.precios_articulos SET iva = $2 WHERE UPPER(TRIM(articulo)) = UPPER(TRIM($1))`,
+                        [articulo_id, ivaMaestroVigente]
+                    );
+                }
+            }
 
             // Actualizar propiedades_dinamicas con el asistente, rendimiento y simulación de tostadero si viene
             if (asistente_colaborador_id !== undefined || asistente_minutos !== undefined || rendimiento_colaborador_id !== undefined || rendimiento_tarifa_id !== undefined || rendimiento_cantidad !== undefined || tostadero_simulacion !== undefined) {
@@ -4779,10 +4798,10 @@ class BunkerService {
                         margen_ganancia || 0,
                         costo_base_sobrescrito !== undefined && costo_base_sobrescrito !== null ? costo_base_sobrescrito : null,
                         costo_tiempo || 0,
-                        iva || 21,
+                        ivaMaestroVigente, // Punto maestro único: nunca desviar IVA por lista
                         precio_final || 0,
                         modo_calculo || 'AUTOMATIC',
-                        modo_iva || 'COMPLETO',
+                        'COMPLETO', // Punto maestro único: modos MEDIO/SIN deshabilitados
                         es_patron === true || es_patron === 'true',
                         fuente_costo_default || null,
                         conf.disponible !== undefined ? (conf.disponible === true || conf.disponible === 'true') : null,
@@ -5053,27 +5072,18 @@ class BunkerService {
                     }
                 }
 
-                const ivaValDefault = art.porcentaje_iva || 21.00;
+                const ivaValDefault = (art.porcentaje_iva !== null && art.porcentaje_iva !== undefined && !isNaN(parseFloat(art.porcentaje_iva)))
+                    ? parseFloat(art.porcentaje_iva)
+                    : 21.00;
                 
-                // Asignar modo_iva: si viene un valor nuevo y no es MANTENER, lo aplicamos; de lo contrario mantenemos el actual
-                const modoIva = (nuevoModoIva && nuevoModoIva !== 'MANTENER') ? nuevoModoIva : (la.modo_iva || 'COMPLETO');
+                // Punto maestro único: siempre COMPLETO y alineado a bunker_articulos.porcentaje_iva
+                const modoIva = 'COMPLETO';
 
                 // Costo Total del Bulto Integrado (Costo Kilo * Factor + Insumos Secundarios)
                 const cBulto = (cBase * factor) + cInsumos;
 
-                // Calcular IVA real aplicado a partir de la alícuota nativa del artículo
-                let ivaAplicado;
-                if (nuevoModoIva === 'MANTENER') {
-                    ivaAplicado = la.iva !== undefined && la.iva !== null ? parseFloat(la.iva) : ivaValDefault;
-                } else {
-                    if (modoIva === 'MEDIO') {
-                        ivaAplicado = ivaValDefault / 2;
-                    } else if (modoIva === 'SIN') {
-                        ivaAplicado = 0;
-                    } else {
-                        ivaAplicado = ivaValDefault;
-                    }
-                }
+                // Calcular IVA real aplicado siempre desde la alícuota maestra del artículo
+                const ivaAplicado = ivaValDefault;
                 const ivaCoeff = 1 + (ivaAplicado / 100);
 
                 // Calcular precio final

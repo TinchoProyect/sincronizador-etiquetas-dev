@@ -1927,8 +1927,28 @@
         <button type="button" class="ldn3-filter-pill" data-subfiltro-fact="IVA" onclick="window.cambiarSubfiltroDescalcesFactura('IVA')">🔴 Descalce IVA (<span id="subcount-fact-iva">0</span>)</button>
         <button type="button" class="ldn3-filter-pill" data-subfiltro-fact="COSTO" onclick="window.cambiarSubfiltroDescalcesFactura('COSTO')">💰 Desvío Costo ≥10% (<span id="subcount-fact-costo">0</span>)</button>
         <button type="button" class="ldn3-filter-pill" data-subfiltro-fact="INFORMAL" onclick="window.cambiarSubfiltroDescalcesFactura('INFORMAL')">⚠️ Informal Sin CAE (<span id="subcount-fact-informal">0</span>)</button>
+        <button type="button" onclick="window.abrirSimulacroOlaAModal && window.abrirSimulacroOlaAModal()" data-testid="btn-simulacro-ola-a" style="background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 6px; padding: 4px 10px; font-size: 0.74rem; font-weight: 700; cursor: pointer;">🧪 Simulacro Ola A (Dry-Run)</button>
         <button type="button" onclick="window.reauditarDescalcesFacturaHeader && window.reauditarDescalcesFacturaHeader()" style="background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 6px; padding: 4px 10px; font-size: 0.74rem; font-weight: 700; cursor: pointer;">🔄 Reauditar</button>
         <button type="button" onclick="window.toggleFiltroDescalcesFactura(false)" style="background: #334155; color: #e2e8f0; border: 1px solid #475569; border-radius: 6px; padding: 4px 10px; font-size: 0.74rem; font-weight: 700; cursor: pointer;">✕ Cerrar</button>
+      </div>
+    </div>
+    <!-- MONITOR DE SALUD FISCAL (4 CONTADORES AUDITABLES — SOLO LECTURA) -->
+    <div id="monitor-salud-fiscal-bar" data-testid="monitor-salud-fiscal-bar" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(175px,1fr)); gap:8px; margin-bottom:10px;">
+      <div style="background:#0f172a; border:1px solid #334155; border-radius:8px; padding:7px 10px; font-size:0.74rem;">
+        <div style="color:#94a3b8;">Internos <code>ba ≠ bla</code></div>
+        <div id="msf-cnt-internos" style="font-size:1.05rem; font-weight:800; color:#f8fafc;">—</div>
+      </div>
+      <div style="background:#0f172a; border:1px solid #334155; border-radius:8px; padding:7px 10px; font-size:0.74rem;">
+        <div style="color:#94a3b8;">Hermanos en conflicto</div>
+        <div id="msf-cnt-hermanos" style="font-size:1.05rem; font-weight:800; color:#f8fafc;">—</div>
+      </div>
+      <div style="background:#0f172a; border:1px solid #334155; border-radius:8px; padding:7px 10px; font-size:0.74rem;">
+        <div style="color:#94a3b8;">Nodos / Legacy / Lotes</div>
+        <div id="msf-cnt-satelites" style="font-size:1.05rem; font-weight:800; color:#f8fafc;">—</div>
+      </div>
+      <div style="background:#0f172a; border:1px solid #334155; border-radius:8px; padding:7px 10px; font-size:0.74rem;">
+        <div style="color:#94a3b8;">Descalces IVA Motorhome</div>
+        <div id="msf-cnt-motorhome" style="font-size:1.05rem; font-weight:800; color:#f8fafc;">—</div>
       </div>
     </div>
     <div id="panel-auditor-descalces-factura-body" style="max-height: 290px; overflow-y: auto; border-top: 1px solid #334155; padding-top: 8px;">
@@ -2935,7 +2955,10 @@
         if (badge) badge.textContent = '?';
       }
     }
-    window.reauditarDescalcesFacturaHeader = () => cargarResumenDescalcesFacturaHeader(true);
+    window.reauditarDescalcesFacturaHeader = () => {
+      cargarResumenDescalcesFacturaHeader(true);
+      if (typeof window.cargarMonitorSaludFiscal === 'function') window.cargarMonitorSaludFiscal(true);
+    };
 
     function renderizarTablaAuditorDescalcesFactura() {
       const body = document.getElementById('panel-auditor-descalces-factura-body');
@@ -3011,8 +3034,88 @@
       } else {
         renderizarTablaAuditorDescalcesFactura();
       }
+      if (next && typeof window.cargarMonitorSaludFiscal === 'function') {
+        window.cargarMonitorSaludFiscal(false);
+      }
       if (typeof window.renderizarArticulosBunkerLDN1 === 'function') {
         window.renderizarArticulosBunkerLDN1();
+      }
+    };
+
+    window.cargarMonitorSaludFiscal = async function(forzar = false) {
+      const pintar = (id, val) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const n = Number(val ?? 0);
+        el.textContent = String(n);
+        el.style.color = n === 0 ? '#34d399' : '#fca5a5';
+      };
+      try {
+        const r = await fetch(`/api/produccion/conciliacion/salud-fiscal${forzar ? '?refresh=true' : ''}`);
+        const data = await r.json();
+        if (!data || !data.success) return;
+        const c = data.contadores || {};
+        pintar('msf-cnt-internos', c.descalces_internos_ba_vs_bla);
+        pintar('msf-cnt-hermanos', c.hermanos_en_conflicto);
+        pintar('msf-cnt-satelites', c.descalces_nodos_y_satelites);
+        pintar('msf-cnt-motorhome', c.descalces_motorhome);
+      } catch (e) {
+        console.warn('Aviso cargando Monitor de Salud Fiscal:', e);
+      }
+    };
+
+    window.abrirSimulacroOlaAModal = async function() {
+      if (typeof Swal === 'undefined') return;
+      Swal.fire({ title: 'Calculando Simulacro Ola A (Solo Lectura)...', allowOutsideClick: false, didOpen: () => Swal.showLoading(), background: '#151e2e', color: '#f3f4f6' });
+      try {
+        const r = await fetch('/api/produccion/conciliacion/saneamiento-ola-a/simular');
+        const d = await r.json();
+        if (!d || !d.success) throw new Error(d?.message || 'Error en simulacro');
+        const ma = d.monitor_antes || {};
+        const md = d.monitor_proyectado_despues || {};
+        const filasListas = (d.por_lista || []).map(l => `
+          <tr style="border-bottom:1px solid #334155;">
+            <td style="padding:4px 6px;">L${l.lista_id} ${escHtmlDescalce(l.nombre)}</td>
+            <td style="padding:4px 6px; text-align:right;">${l.filas_afectadas_activas}</td>
+            <td style="padding:4px 6px; text-align:right;">$${Number(l.suma_final_antes||0).toLocaleString('es-AR',{maximumFractionDigits:0})}</td>
+            <td style="padding:4px 6px; text-align:right; color:#6ee7b7;">$${Number(l.suma_final_despues||0).toLocaleString('es-AR',{maximumFractionDigits:0})}</td>
+            <td style="padding:4px 6px; text-align:right;">${l.variacion_pct_promedio}%</td>
+          </tr>
+        `).join('');
+        await Swal.fire({
+          title: '🧪 Simulacro Ola A (Dry-Run — 0 Cambios Aplicados)',
+          width: '760px',
+          background: '#151e2e',
+          color: '#f3f4f6',
+          confirmButtonText: 'Cerrar Simulacro',
+          confirmButtonColor: '#0284c7',
+          html: `
+            <div style="text-align:left; font-size:0.80rem; color:#cbd5e1; max-height:65vh; overflow-y:auto;">
+              <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-bottom:10px;">
+                <div style="background:#0f172a; border:1px solid #334155; border-radius:6px; padding:6px;">Internos ba≠bla<br><strong>${ma.descalces_internos_ba_vs_bla} → <span style="color:#34d399;">${md.descalces_internos_ba_vs_bla}</span></strong></div>
+                <div style="background:#0f172a; border:1px solid #334155; border-radius:6px; padding:6px;">Hermanos conf.<br><strong>${ma.hermanos_en_conflicto} → <span style="color:#34d399;">${md.hermanos_en_conflicto}</span></strong></div>
+                <div style="background:#0f172a; border:1px solid #334155; border-radius:6px; padding:6px;">Lotes / Legacy<br><strong>${(ma.descalces_lotes||0)+(ma.descalces_legacy_precios||0)} → <span style="color:#34d399;">0</span></strong></div>
+                <div style="background:#0f172a; border:1px solid #334155; border-radius:6px; padding:6px;">IVA Motorhome<br><strong>${ma.descalces_motorhome} → <span style="color:#34d399;">${md.descalces_motorhome}</span></strong></div>
+              </div>
+              <table style="width:100%; border-collapse:collapse; font-size:0.78rem; margin-bottom:10px;">
+                <thead><tr style="border-bottom:1px solid #475569; color:#94a3b8;">
+                  <th style="text-align:left; padding:4px 6px;">Lista</th>
+                  <th style="text-align:right; padding:4px 6px;">Activas</th>
+                  <th style="text-align:right; padding:4px 6px;">Antes</th>
+                  <th style="text-align:right; padding:4px 6px;">Después</th>
+                  <th style="text-align:right; padding:4px 6px;">Var %</th>
+                </tr></thead>
+                <tbody>${filasListas}</tbody>
+              </table>
+              <div style="color:#94a3b8; font-size:0.74rem;">
+                Canal Nodos: <strong>${d.canal_nodos?.skus_afectados || 0}</strong> SKUs · <strong>${d.canal_nodos?.ofertas_publicadas_reales || 0}</strong> ofertas reales (Paraíso/Ágape) · Portal B2B: <strong>${d.portal_b2b_proyectado?.filas_con_cambio_iva || 0}</strong> filas a actualizar.<br>
+                Fuera de Ola A (intactos hasta Ola B): <strong>${d.fuera_de_ola_a?.compras_informales_sin_cambio_precio?.length || 0}</strong> SKUs informales 0% con cobertura apagada.
+              </div>
+            </div>
+          `
+        });
+      } catch (e) {
+        Swal.fire({ icon: 'error', title: 'Error en Simulacro', text: e.message, background: '#151e2e', color: '#f3f4f6' });
       }
     };
 

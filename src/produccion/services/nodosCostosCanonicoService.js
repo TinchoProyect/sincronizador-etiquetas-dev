@@ -164,6 +164,28 @@ function obtenerFactorNetoMargen(ivaPct = 21, iibbPct = 4) {
     return Math.max(0.01, (1 / (1 + iva / 100)) - (iibb / 100));
 }
 
+function desglosarRetencionFiscalExcedente(excedenteBruto, ivaPct = 21, iibbPct = 4) {
+    const iva = normalizarAlicuotaFiscal(ivaPct, 21);
+    const iibb = normalizarAlicuotaFiscal(iibbPct, 4);
+    const excedente = Math.max(0, Number(Number(excedenteBruto || 0).toFixed(2)));
+    const factorNeto = obtenerFactorNetoMargen(iva, iibb);
+    const gananciaNeta = Math.round(excedente * factorNeto);
+    const retencionTotal = Math.max(0, Number((excedente - gananciaNeta).toFixed(2)));
+    const iibbExcedente = Math.min(retencionTotal, Math.round(excedente * (iibb / 100)));
+    const ivaExcedente = Math.max(0, Number((retencionTotal - iibbExcedente).toFixed(2)));
+
+    return {
+        excedente_bruto: excedente,
+        ganancia_neta: gananciaNeta,
+        retencion_fiscal_total: retencionTotal,
+        iva_excedente: ivaExcedente,
+        iibb_excedente: iibbExcedente,
+        alicuota_iva_pct: iva,
+        alicuota_iibb_pct: iibb,
+        factor_neto: factorNeto
+    };
+}
+
 function calcularEscaleraTiendaNodo({
     costoBaseLamda = 0,
     margenPct = 28,
@@ -521,6 +543,131 @@ function dispararCascadaNodosPostCommitAsync(disparador = {}, contexto = {}) {
     }
 }
 
+/**
+ * Calcula la retención fiscal ítem por ítem alineada 1:1 con Factura B ARCA.
+ * En lugar de aplicar `nodos_maestro.alicuota_iva_margen_pct` (21%) fijo a todo el pedido,
+ * cada ítem usa su propia alícuota real (`item.alicuota_iva_pct` de `bunker_articulos.porcentaje_iva`).
+ */
+function calcularRetencionFiscalPorItemsPedido(items = [], {
+    iibbPct = 4,
+    ivaFallbackPct = 21,
+    montoAjusteCredito = 0
+} = {}) {
+    const iibb = normalizarAlicuotaFiscal(iibbPct, 4);
+    const ivaFb = normalizarAlicuotaFiscal(ivaFallbackPct, 21);
+
+    const excedentes = (Array.isArray(items) ? items : []).map(it => {
+        const subVec = Number(it.subtotal_vecino !== undefined ? it.subtotal_vecino : ((Number(it.precio_unitario_vecino || 0)) * (Number(it.cantidad || 0))));
+        const subBase = Number(it.subtotal_base_lamda !== undefined ? it.subtotal_base_lamda : ((Number(it.precio_unitario_base_lamda || 0)) * (Number(it.cantidad || 0))));
+        const excBruto = Math.max(0, Number((subVec - subBase).toFixed(2)));
+        const ivaItem = normalizarAlicuotaFiscal(
+            it.alicuota_iva_pct !== undefined && it.alicuota_iva_pct !== null ? it.alicuota_iva_pct : ivaFb,
+            ivaFb
+        );
+        return { it, excBruto, ivaItem };
+    });
+
+    const totalExcSinAjuste = excedentes.reduce((acc, x) => acc + x.excBruto, 0);
+    const ajuste = Math.max(0, Number(montoAjusteCredito || 0));
+
+    let retIvaTotal = 0;
+    let retIibbTotal = 0;
+    let retFiscalTotal = 0;
+    let ganProductosTotal = 0;
+    let excedenteNetoTotal = 0;
+    let pondIvaNumerador = 0;
+
+    const itemsFiscales = excedentes.map(({ it, excBruto, ivaItem }) => {
+        let excEfectivo = excBruto;
+        if (ajuste > 0 && totalExcSinAjuste > 0 && excBruto > 0) {
+            const proporcion = excBruto / totalExcSinAjuste;
+            excEfectivo = Math.max(0, Number((excBruto - (ajuste * proporcion)).toFixed(2)));
+        }
+        const factorNeto = obtenerFactorNetoMargen(ivaItem, iibb);
+        const ganNeta = Math.round(excEfectivo * factorNeto);
+        const retTotal = Math.max(0, Number((excEfectivo - ganNeta).toFixed(2)));
+        const retIibb = Math.min(retTotal, Math.round(excEfectivo * (iibb / 100)));
+        const retIva = Math.max(0, Number((retTotal - retIibb).toFixed(2)));
+
+        retIvaTotal += retIva;
+        retIibbTotal += retIibb;
+        retFiscalTotal += retTotal;
+        ganProductosTotal += ganNeta;
+        excedenteNetoTotal += excEfectivo;
+        pondIvaNumerador += excEfectivo * ivaItem;
+
+        return {
+            ...it,
+            alicuota_iva_pct: ivaItem,
+            retencion_iva_item: retIva,
+            retencion_iibb_item: retIibb,
+            ganancia_item_gestor: ganNeta
+        };
+    });
+
+    const alicEfectiva = excedenteNetoTotal > 0
+        ? round2(pondIvaNumerador / excedenteNetoTotal)
+        : ivaFb;
+
+    return {
+        items_fiscales: itemsFiscales,
+        excedente_bruto: round2(excedenteNetoTotal),
+        iva_excedente: round2(retIvaTotal),
+        iibb_excedente: round2(retIibbTotal),
+        retencion_fiscal_total: round2(retFiscalTotal),
+        ganancia_neta: Math.round(ganProductosTotal),
+        alicuota_iva_pct: alicEfectiva,
+        alicuota_iibb_pct: iibb
+    };
+}
+
+/**
+ * Recalcula una oferta de nodo respetando estrictamente `modo_fijacion_precio` elegido por el gestor:
+ *   - `PORCENTAJE` (default): mantiene `margen_gestor_pct` exacto y traslada el cambio de base.
+ *   - `PRECIO_FIJO`: mantiene `precio_venta_vecino` (con piso `baseFinal`).
+ *   - `GANANCIA_FIJA`: mantiene `ganancia_unitaria_gestor` neta (con piso `baseFinal`).
+ */
+function recalcularOfertaSegunModoGestor({
+    baseFinal = 0,
+    ofertaPrev = {},
+    ivaArticuloPct = 21,
+    iibbPct = 4
+} = {}) {
+    const base = Math.max(0, Math.round(Number(baseFinal || 0)));
+    const iva = normalizarAlicuotaFiscal(ivaArticuloPct, 21);
+    const iibb = normalizarAlicuotaFiscal(iibbPct, 4);
+    const factorNeto = obtenerFactorNetoMargen(iva, iibb);
+    const modo = String(ofertaPrev.modo_fijacion_precio || 'PORCENTAJE').trim().toUpperCase();
+
+    let precioTienda = base;
+    let margenPct = Math.max(0, round2(Number(ofertaPrev.margen_gestor_pct ?? 28)));
+
+    if (modo === 'PRECIO_FIJO') {
+        precioTienda = Math.max(base, Math.round(Number(ofertaPrev.precio_venta_vecino || base)));
+        margenPct = base > 0 ? round2(((precioTienda - base) / base) * 100) : 0;
+    } else if (modo === 'GANANCIA_FIJA') {
+        const ganDeseada = Math.max(0, Number(ofertaPrev.ganancia_unitaria_gestor || 0));
+        precioTienda = Math.max(base, Math.round(base + (ganDeseada / factorNeto)));
+        margenPct = base > 0 ? round2(((precioTienda - base) / base) * 100) : 0;
+    } else {
+        precioTienda = Math.max(base, Math.round(base * (1 + margenPct / 100)));
+    }
+
+    const excedente = Math.max(0, precioTienda - base);
+    const gananciaNeta = Math.round(excedente * factorNeto);
+    const retencionTotal = Math.max(0, excedente - gananciaNeta);
+
+    return {
+        modo_fijacion_precio: modo,
+        precio_tienda: precioTienda,
+        margen_pct: margenPct,
+        ganancia_neta_nodo: gananciaNeta,
+        retencion_fiscal_unitaria: retencionTotal,
+        alicuota_iva_pct: iva,
+        alicuota_iibb_pct: iibb
+    };
+}
+
 module.exports = {
     round2,
     round4,
@@ -530,7 +677,10 @@ module.exports = {
     normalizarAlicuotaFiscal,
     normalizarModalidadOperativaNodo,
     obtenerFactorNetoMargen,
+    desglosarRetencionFiscalExcedente,
     calcularEscaleraTiendaNodo,
+    calcularRetencionFiscalPorItemsPedido,
+    recalcularOfertaSegunModoGestor,
     resolverTarifaActivaColaborador,
     resolverIncidenciasParametricasNodo,
     calcularCostoYPrecioCanonicoNodo,

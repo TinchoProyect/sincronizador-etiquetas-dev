@@ -74,6 +74,12 @@ async function fetchWithRetry(url, options = {}, retries = 3, delay = 1000) {
 }
 
 async function sincronizarB2BPrecios() {
+  const dbNameGuard = String(process.env.DB_NAME || '').trim().toLowerCase();
+  const flagLabGuard = String(process.env.LAMDA_MODO_LABORATORIO || process.env.MODO_LABORATORIO || '').trim().toLowerCase();
+  if ((dbNameGuard === 'etiquetas_pruebas' || flagLabGuard === 'true' || flagLabGuard === '1') && process.env.ALLOW_B2B_SYNC_TEST_MOCK !== 'true') {
+    console.warn('🛡️ [SYNC-B2B-PRECIOS] Candado de Laboratorio activo: se omite sincronización hacia Supabase B2B productivo.');
+    return { ok: true, omitido_laboratorio: true };
+  }
   if (fs.existsSync(lockFilePath)) {
     const stats = fs.statSync(lockFilePath);
     const mtime = new Date(stats.mtime);
@@ -897,7 +903,9 @@ function enmascararPreciosPayloadB2B({
 } = {}) {
   const esSuspenso = Boolean(enSuspenso) || !(Number(precioBrutoOriginal) > 0);
   const k = Number(kilosUnidad) > 0 ? Number(kilosUnidad) : 1.0;
-  const ivaPorcentaje = Number(realIva) > 0 ? Number(realIva) : 21.0;
+  const ivaPorcentaje = (realIva !== null && realIva !== undefined && realIva !== '' && Number.isFinite(Number(realIva)) && Number(realIva) >= 0)
+    ? Number(realIva)
+    : 21.0;
   if (esSuspenso) {
     return {
       requiere_cotizacion: true,
@@ -910,9 +918,12 @@ function enmascararPreciosPayloadB2B({
     };
   }
   let precioFinalRecalculado = Number(precioBrutoOriginal);
-  if (Number(listaIva) > 0 && Math.abs(Number(listaIva) - Number(realIva)) > 0.01) {
-    const pNetoTmp = precioFinalRecalculado / (1 + (Number(listaIva) / 100));
-    precioFinalRecalculado = Math.round((pNetoTmp * (1 + (Number(realIva) / 100))) * 100) / 100;
+  const listaIvaNum = (listaIva !== null && listaIva !== undefined && listaIva !== '' && Number.isFinite(Number(listaIva)) && Number(listaIva) >= 0)
+    ? Number(listaIva)
+    : ivaPorcentaje;
+  if (Math.abs(listaIvaNum - ivaPorcentaje) > 0.01) {
+    const pNetoTmp = precioFinalRecalculado / (1 + (listaIvaNum / 100));
+    precioFinalRecalculado = Math.round((pNetoTmp * (1 + (ivaPorcentaje / 100))) * 100) / 100;
   }
   const precioKilo = Math.round((precioFinalRecalculado / k) * 100) / 100;
   const precioNeto = Math.round((precioFinalRecalculado / (1 + (ivaPorcentaje / 100))) * 100) / 100;

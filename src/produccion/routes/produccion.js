@@ -208,6 +208,10 @@ router.get('/conciliacion/facturas/descalces-resumen', (req, res) => conciliacio
 router.post('/conciliacion/facturas/vincular-equivalencia', (req, res) => conciliacionCtrl.vincularEquivalenciaFactura(req, res));
 router.delete('/conciliacion/facturas/vincular-equivalencia/:id', (req, res) => conciliacionCtrl.eliminarEquivalenciaFactura(req, res));
 router.post('/conciliacion/facturas/alinear-iva', (req, res) => conciliacionCtrl.alinearIvaDesdeFacturaReal(req, res));
+router.get('/conciliacion/salud-fiscal', (req, res) => conciliacionCtrl.obtenerMonitorSaludFiscal(req, res));
+router.post('/conciliacion/cobertura-informal', (req, res) => conciliacionCtrl.configurarCoberturaInformal(req, res));
+router.get('/conciliacion/saneamiento-ola-a/simular', (req, res) => conciliacionCtrl.simularSaneamientoOlaA(req, res));
+router.post('/conciliacion/saneamiento-ola-a/ejecutar', (req, res) => conciliacionCtrl.ejecutarSaneamientoOlaA(req, res));
 
 // Resumen de recepciones físicas en Supabase aún pendientes de vincular al Búnker
 const recepcionesPendientesService = require('../services/recepcionesPendientesSupabaseService');

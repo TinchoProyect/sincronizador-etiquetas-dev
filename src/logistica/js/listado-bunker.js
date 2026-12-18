@@ -3144,9 +3144,16 @@ window.confirmarIvaNativoManual = function(val) {
 };
 
 window.propagarIvaGlobalBoton = async function() {
-    const list = (typeof gp_listasFinancieras !== 'undefined' && Array.isArray(gp_listasFinancieras)) 
-        ? gp_listasFinancieras[gp_activeTabIdx] 
-        : null;
+    if (typeof Swal !== 'undefined') {
+        await Swal.fire({
+            title: 'Punto Maestro Único de IVA',
+            html: 'La alícuota de IVA es una propiedad legal del artículo y ya está <strong>unificada automáticamente en todas las listas</strong>.<br><br>Para modificarla y propagarla a toda la familia (hermanos, packs, Nodos y Portal B2B), usá la ficha maestra del artículo o <strong>Pizarra → Conciliar IA</strong>.',
+            icon: 'info',
+            confirmButtonColor: '#8e4785',
+            confirmButtonText: 'Entendido'
+        });
+    }
+    return;
 
     const inputEl = document.getElementById('gp-iva-lote-val-calc');
     let targetIva = inputEl ? parseFloat(inputEl.value) : (list ? parseFloat(list.iva) : 21.00);
@@ -3752,31 +3759,33 @@ function selectTab(idx) {
     if (ivaLoteEl) {
         ivaLoteEl.innerText = `${gp_ivaGlobal.toFixed(2)}%`;
     }
+    // Punto Maestro Único: IVA por lista derivado en solo lectura y siempre COMPLETO
+    const ivaMaestroUI = (typeof gp_parentPorcentajeIva === 'number' && !isNaN(gp_parentPorcentajeIva))
+        ? gp_parentPorcentajeIva
+        : parseFloat(list.iva ?? 21.00);
+    list.iva = ivaMaestroUI;
+    list.modo_iva = 'COMPLETO';
+
     const modoIvaSelect = document.getElementById('gp-modo-iva-select');
     if (modoIvaSelect) {
-        modoIvaSelect.value = list.modo_iva || 'COMPLETO';
+        modoIvaSelect.value = 'COMPLETO';
+        modoIvaSelect.disabled = true;
+        modoIvaSelect.title = 'Punto Maestro Único: la alícuota de IVA es común a todas las listas y se gestiona desde Búnker / Pizarra.';
     }
 
-    // Rehidratación visual de Alícuota y Etiqueta de Origen de IVA en UI
+    // Rehidratación visual de Alícuota y Etiqueta de Origen de IVA en UI (solo lectura)
     const inputIvaEl = document.getElementById('gp-iva-lote-val-calc');
-    if (inputIvaEl && list.iva !== undefined && list.iva !== null) {
-        inputIvaEl.value = parseFloat(list.iva).toFixed(2);
+    if (inputIvaEl) {
+        inputIvaEl.value = ivaMaestroUI.toFixed(2);
+        inputIvaEl.readOnly = true;
+        inputIvaEl.disabled = true;
+        inputIvaEl.style.backgroundColor = '#f1f5f9';
+        inputIvaEl.style.cursor = 'not-allowed';
+        inputIvaEl.title = `IVA Maestro del artículo (${ivaMaestroUI.toFixed(2)}% — unificado en todas las listas). Para cambiarlo usá Búnker o Pizarra / Conciliar IA.`;
     }
     const labelEl = document.getElementById('gp-iva-label-text');
     if (labelEl) {
-        if (list.modo_origen_iva === 'LOMASOFT') {
-            labelEl.innerText = "IVA Lomasoft:";
-        } else if (list.modo_origen_iva === 'LOTE') {
-            labelEl.innerText = "IVA Nativo Lote:";
-        } else if (list.modo_origen_iva === 'REPOSICION' || list.modo_origen_iva === 'REPOSICION_BLIND') {
-            labelEl.innerText = "IVA Oferta Proveedor:";
-        } else if (list.modo_origen_iva === 'RECETA') {
-            labelEl.innerText = "IVA Matriz Receta:";
-        } else if (list.modo_origen_iva === 'PACK_HIJO') {
-            labelEl.innerText = "IVA Nativo Hijo:";
-        } else {
-            labelEl.innerText = "IVA Personalizado:";
-        }
+        labelEl.innerText = `IVA Maestro (${ivaMaestroUI.toFixed(2)}% — unificado en todas las listas):`;
     }
 
     // Configurar estado del botón de Artículo Patrón

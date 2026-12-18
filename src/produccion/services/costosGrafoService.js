@@ -71,6 +71,9 @@ function calcularGananciaRealB2B({
     manoObraActiva = true,
     ivaPct = 21,
     porcentajeIvaArticulo = 21,
+    alicuotaIvaCompraReal = null,
+    compraTieneCreditoFiscal = true,
+    fraccionInformalPeso = 0,
     iibbPct = 4
 } = {}) {
     const k = Math.max(0.001, Number(kilos) || 1);
@@ -78,14 +81,19 @@ function calcularGananciaRealB2B({
     const cTiempo = manoObraActiva === false ? 0 : Number(costoTiempo || 0);
     const pFinal = Number(precioFinal || 0);
     const ivaVal = Math.max(0, Number(ivaPct ?? 21));
-    const ivaCompraVal = Math.max(0, Number(porcentajeIvaArticulo ?? 21));
+    const ivaCompraVal = (alicuotaIvaCompraReal !== null && alicuotaIvaCompraReal !== undefined && Number.isFinite(Number(alicuotaIvaCompraReal)))
+        ? Math.max(0, Number(alicuotaIvaCompraReal))
+        : Math.max(0, Number(porcentajeIvaArticulo ?? ivaVal));
     const ivaCoeff = 1 + (ivaVal / 100);
     const precioSinIva = ivaCoeff > 0 ? (pFinal / ivaCoeff) : pFinal;
     const iibb = pFinal * (Number(iibbPct || 4) / 100);
     const gananciaNeta = precioSinIva - cTiempo - cBulto;
     const gananciaSinIibb = gananciaNeta - iibb;
     const ivaVenta = precioSinIva * (ivaVal / 100);
-    const ivaCompra = cBulto * (ivaCompraVal / 100);
+    const fracInformal = Math.min(1, Math.max(0, Number(fraccionInformalPeso || 0)));
+    const ivaCompra = (compraTieneCreditoFiscal === false)
+        ? 0
+        : (cBulto * Math.max(0, 1 - fracInformal) * (ivaCompraVal / 100));
     const diferenciaIvaARendir = Math.max(0, ivaVenta - ivaCompra);
     const gananciaReal = round2(gananciaSinIibb - diferenciaIvaARendir);
     return {
@@ -95,6 +103,8 @@ function calcularGananciaRealB2B({
         iibb: round2(iibb),
         ganancia_neta: round2(gananciaNeta),
         ganancia_sin_iibb: round2(gananciaSinIibb),
+        iva_compra_real: round2(ivaCompra),
+        compra_tiene_credito_fiscal: compraTieneCreditoFiscal !== false,
         diferencia_iva_a_rendir: round2(diferenciaIvaARendir),
         ganancia_real: gananciaReal
     };
@@ -150,12 +160,10 @@ function calcularPrecioB2BLista(listaRow, kilosUnidad, costoBaseKilo, insumosTot
     const ivaArt = opciones.porcentajeIvaArticulo !== undefined && opciones.porcentajeIvaArticulo !== null
         ? Number(opciones.porcentajeIvaArticulo)
         : null;
-    const ivaBase = Number(listaRow.iva ?? ivaArt ?? 21);
-    const modoIva = String(listaRow.modo_iva || 'COMPLETO').trim().toUpperCase();
-    // En BD bunker_lista_articulos.iva guarda la alícuota ya aplicada (art.porcentaje_iva / 2 cuando es MEDIO).
-    const ivaPct = modoIva === 'MEDIO'
-        ? ((ivaArt !== null ? ivaArt : ivaBase) / 2)
-        : (['SIN', 'EXENTO', 'NO'].includes(modoIva) ? 0 : ivaBase);
+    // Punto Maestro Único: prioriza porcentaje_iva del artículo maestro y modo COMPLETO
+    const ivaPct = ivaArt !== null && Number.isFinite(ivaArt)
+        ? ivaArt
+        : Number(listaRow.iva ?? 21);
     const cBaseKg = overrideUsoCostoBase !== null
         ? Number(overrideUsoCostoBase)
         : (listaRow.costo_base_sobrescrito !== null && listaRow.costo_base_sobrescrito !== undefined
@@ -175,7 +183,21 @@ function calcularPrecioB2BLista(listaRow, kilosUnidad, costoBaseKilo, insumosTot
     }
     const mo = listaRow.mano_obra_activa === false ? 0 : Number(listaRow.costo_tiempo || 0);
     const margen = Number(listaRow.margen_ganancia || 0);
-    const neto = baseBulto * (1 + (margen / 100)) + mo;
+    // Cobertura fiscal informal opt-in (0 cuando está apagada por defecto)
+    let coberturaMonto = 0;
+    if (opciones.compraTieneCreditoFiscal === false && opciones.coberturaFiscalInformalActiva === true && baseBulto > 0) {
+        const modoCob = String(opciones.coberturaFiscalInformalModo || 'PARIDAD_GANANCIA').toUpperCase();
+        if (modoCob === 'TASA_FIJA') {
+            coberturaMonto = round2(baseBulto * (Math.max(0, Number(opciones.coberturaFiscalInformalPct || 0)) / 100));
+        } else {
+            const ivaDec = Math.max(0, ivaPct) / 100;
+            const iibbDec = Math.max(0, Number(opciones.iibbPct ?? 4)) / 100;
+            const denom = 1 - ivaDec - (iibbDec * (1 + ivaDec));
+            const factor = denom > 0.05 ? (ivaDec / denom) : ivaDec;
+            coberturaMonto = round2(baseBulto * factor);
+        }
+    }
+    const neto = baseBulto * (1 + (margen / 100)) + coberturaMonto + mo;
     const rawConIva = neto * (1 + (ivaPct / 100));
     const esCanalNodos = String(opciones.canalComercial || '').trim().toUpperCase() === 'NODOS';
     const precioFinal = esCanalNodos ? Math.round(rawConIva) : round2(rawConIva);
@@ -184,6 +206,7 @@ function calcularPrecioB2BLista(listaRow, kilosUnidad, costoBaseKilo, insumosTot
         precio_final: precioFinal,
         cBaseKg,
         ivaPct,
+        cobertura_fiscal_monto: coberturaMonto,
         baseBulto: round2(baseBulto)
     };
 }
@@ -274,7 +297,14 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
                    COALESCE(es_insumo, false) AS es_insumo,
                    COALESCE(rol_ingrediente, 'MATERIA_PRIMA') AS rol_ingrediente,
                    COALESCE(habilitado_solicitud_nodos, true) AS habilitado_solicitud_nodos,
-                   COALESCE(NULLIF(receta_base_kg, 0), 1)::numeric(12,4) AS receta_base_kg
+                   COALESCE(NULLIF(receta_base_kg, 0), 1)::numeric(12,4) AS receta_base_kg,
+                   alicuota_iva_venta,
+                   alicuota_iva_compra_real,
+                   COALESCE(compra_tiene_credito_fiscal, true) AS compra_tiene_credito_fiscal,
+                   COALESCE(estado_fiscal_compra, 'SIN_VALIDAR') AS estado_fiscal_compra,
+                   COALESCE(cobertura_fiscal_informal_activa, false) AS cobertura_fiscal_informal_activa,
+                   COALESCE(cobertura_fiscal_informal_modo, 'PARIDAD_GANANCIA') AS cobertura_fiscal_informal_modo,
+                   cobertura_fiscal_informal_pct
             FROM public.ingredientes
             ORDER BY id ASC
         `),
@@ -305,6 +335,12 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
                    COALESCE(NULLIF(ba.kilos_unidad, 0), 1)::numeric(12,4) AS kilos_unidad,
                    COALESCE(ba.costo_base, 0)::numeric(14,2) AS costo_base,
                    COALESCE(ba.porcentaje_iva, 21)::numeric(6,2) AS porcentaje_iva,
+                   ba.alicuota_iva_compra_real,
+                   COALESCE(ba.compra_tiene_credito_fiscal, true) AS compra_tiene_credito_fiscal,
+                   COALESCE(ba.estado_fiscal_compra, 'SIN_VALIDAR') AS estado_fiscal_compra,
+                   COALESCE(ba.cobertura_fiscal_informal_activa, false) AS cobertura_fiscal_informal_activa,
+                   COALESCE(ba.cobertura_fiscal_informal_modo, 'PARIDAD_GANANCIA') AS cobertura_fiscal_informal_modo,
+                   ba.cobertura_fiscal_informal_pct,
                    COALESCE(ba.es_pack, false) AS es_pack,
                    COALESCE(ba.pack_unidades, 1) AS pack_unidades,
                    ba.pack_hijo_codigo,
@@ -429,6 +465,7 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
                    COALESCE(og.ganancia_unitaria_gestor, 0)::numeric(14,2) AS ganancia_unitaria_gestor,
                    COALESCE(og.publicado_tienda, false) AS publicado_tienda,
                    COALESCE(og.alerta_cambio_costo, false) AS alerta_cambio_costo,
+                   COALESCE(og.modo_fijacion_precio, 'PORCENTAJE') AS modo_fijacion_precio,
                    COALESCE(nm.alicuota_iva_margen_pct, 21)::numeric(6,2) AS alicuota_iva_margen_pct,
                    COALESCE(nm.alicuota_iibb_margen_pct, 4)::numeric(6,2) AS alicuota_iibb_margen_pct,
                    nm.lista_precio_bunker_id,
@@ -2196,7 +2233,11 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                 }
                 : calcularPrecioB2BLista(laForCalc, kilos, baseKiloCalc, insTotal, overrideBaseKg, {
                     porcentajeIvaArticulo: art.porcentaje_iva,
-                    canalComercial: canalLista
+                    canalComercial: canalLista,
+                    compraTieneCreditoFiscal: art.compra_tiene_credito_fiscal,
+                    coberturaFiscalInformalActiva: art.cobertura_fiscal_informal_activa,
+                    coberturaFiscalInformalModo: art.cobertura_fiscal_informal_modo,
+                    coberturaFiscalInformalPct: art.cobertura_fiscal_informal_pct
                 });
             const nuevoSob = canonNodo
                 ? canonNodo.calc.costo_base_sobrescrito_lista8_kg
@@ -2516,12 +2557,42 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                     ? Math.round(precioListaNodoEspecifica)
                     : nuevoBaseFinal;
 
-                const esc2 = calcularEscalon2OfertaGestor(
-                    baseEscalon1Nodo,
-                    ofe.margen_gestor_pct,
-                    ofe.alicuota_iva_margen_pct,
-                    ofe.alicuota_iibb_margen_pct
-                );
+                const ivaArticuloEsc2 = (cat.iva_pct !== null && cat.iva_pct !== undefined && Number.isFinite(Number(cat.iva_pct)))
+                    ? Number(cat.iva_pct)
+                    : ofe.alicuota_iva_margen_pct;
+                const modoFijacionOfe = String(ofe.modo_fijacion_precio || 'PORCENTAJE').toUpperCase();
+                let esc2;
+                if (modoFijacionOfe === 'PRECIO_FIJO') {
+                    const pvvFijo = Math.max(baseEscalon1Nodo, Math.round(Number(ofe.precio_venta_vecino || 0)));
+                    const excFijo = Math.max(0, pvvFijo - baseEscalon1Nodo);
+                    const factorNetoF = Math.max(0.01, (1 / (1 + ivaArticuloEsc2 / 100)) - (Number(ofe.alicuota_iibb_margen_pct || 4) / 100));
+                    const ganFija = Math.round(excFijo * factorNetoF);
+                    esc2 = {
+                        margen_gestor_pct: baseEscalon1Nodo > 0 ? round2(((pvvFijo - baseEscalon1Nodo) / baseEscalon1Nodo) * 100) : 0,
+                        precio_venta_vecino: pvvFijo,
+                        ganancia_unitaria_gestor: ganFija,
+                        retencion_fiscal_unitaria: Math.max(0, excFijo - ganFija)
+                    };
+                } else if (modoFijacionOfe === 'GANANCIA_FIJA') {
+                    const factorNetoG = Math.max(0.01, (1 / (1 + ivaArticuloEsc2 / 100)) - (Number(ofe.alicuota_iibb_margen_pct || 4) / 100));
+                    const ganObj = Math.max(0, Number(ofe.ganancia_unitaria_gestor || 0));
+                    const pvvG = Math.max(baseEscalon1Nodo, Math.round(baseEscalon1Nodo + (ganObj / factorNetoG)));
+                    const excG = Math.max(0, pvvG - baseEscalon1Nodo);
+                    const ganRealG = Math.round(excG * factorNetoG);
+                    esc2 = {
+                        margen_gestor_pct: baseEscalon1Nodo > 0 ? round2(((pvvG - baseEscalon1Nodo) / baseEscalon1Nodo) * 100) : 0,
+                        precio_venta_vecino: pvvG,
+                        ganancia_unitaria_gestor: ganRealG,
+                        retencion_fiscal_unitaria: Math.max(0, excG - ganRealG)
+                    };
+                } else {
+                    esc2 = calcularEscalon2OfertaGestor(
+                        baseEscalon1Nodo,
+                        ofe.margen_gestor_pct,
+                        ivaArticuloEsc2,
+                        ofe.alicuota_iibb_margen_pct
+                    );
+                }
                 const cambioBaseOferta = Math.abs(baseEscalon1Nodo - ofe.precio_base_nodo_snapshot) > 0.009 || cambioCat;
                 const diffOferta = Math.abs(esc2.precio_venta_vecino - ofe.precio_venta_vecino) > 0.009
                     || Math.abs(esc2.ganancia_unitaria_gestor - ofe.ganancia_unitaria_gestor) > 0.009

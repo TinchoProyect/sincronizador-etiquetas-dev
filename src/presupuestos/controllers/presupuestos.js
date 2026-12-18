@@ -1683,9 +1683,9 @@ const obtenerSugerenciasArticulos = async (req, res) => {
           bla.motivo_suspenso AS motivo_suspenso,
           bla.lista_id AS bunker_lista_id,
           blp.nombre AS bunker_lista_nombre,
-          CASE WHEN COALESCE(bla.en_suspenso, false) = true THEN 0 ELSE COALESCE(bla.precio_final / (1 + COALESCE(bla.iva, ba.porcentaje_iva, 21) / 100.0), 0) END AS precio_venta,
+          CASE WHEN COALESCE(bla.en_suspenso, false) = true THEN 0 ELSE COALESCE(bla.precio_final / (1 + COALESCE(ba.porcentaje_iva, bla.iva, 21) / 100.0), 0) END AS precio_venta,
           CASE WHEN COALESCE(bla.en_suspenso, false) = true THEN 0 ELSE COALESCE(bla.precio_final, 0) END AS precio_final,
-          COALESCE(bla.iva, ba.porcentaje_iva, 21) AS iva,
+          COALESCE(ba.porcentaje_iva, bla.iva, 21) AS iva,
           COALESCE(ba.kilos_unidad, src1.kilos_unidad, src2.kilos_unidad, 1.0) AS kilos_unidad,
           ba.familia_id,
           ba.rubro,
@@ -5658,7 +5658,11 @@ const obtenerAuditoriaRentabilidadBunker = async (req, res) => {
             if (costoOperativoUnit > 0) {
                 iibbUnit = pvuConDesc * 0.04;
                 ivaVentaUnit = netoConDesc * (ivaVal / 100);
-                ivaCompraUnit = costoBultoUnit * 0.21;
+                const tieneCf = !finanzasBunker || finanzasBunker.compra_tiene_credito_fiscal !== false;
+                const alicCompra = (finanzasBunker && finanzasBunker.alicuota_iva_compra_real !== null && finanzasBunker.alicuota_iva_compra_real !== undefined)
+                    ? parseFloat(finanzasBunker.alicuota_iva_compra_real)
+                    : (finanzasBunker && finanzasBunker.porcentaje_iva !== null && finanzasBunker.porcentaje_iva !== undefined ? parseFloat(finanzasBunker.porcentaje_iva) : ivaVal);
+                ivaCompraUnit = tieneCf ? (costoBultoUnit * (Math.max(0, alicCompra) / 100)) : 0;
                 diferenciaIvaUnit = Math.max(0, ivaVentaUnit - ivaCompraUnit);
                 gananciaUnitFila = netoConDesc - costoOperativoUnit - iibbUnit - diferenciaIvaUnit;
                 ganFila = gananciaUnitFila * cant;

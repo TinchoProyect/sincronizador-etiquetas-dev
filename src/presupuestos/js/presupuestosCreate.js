@@ -715,7 +715,11 @@ function recalcTotales() {
 
             const iibb = pvuConDesc * 0.04;
             const ivaVenta = netoConDesc * ivaDecimal;
-            const ivaCompra = costoBultoUnit * 0.21;
+            const tieneCfRow = row.dataset.tieneCreditoFiscal !== 'false';
+            const ivaCompraAlic = (row.dataset.ivaCompraReal !== undefined && row.dataset.ivaCompraReal !== '')
+                ? (parseFloat(row.dataset.ivaCompraReal) / 100)
+                : ivaDecimal;
+            const ivaCompra = tieneCfRow ? (costoBultoUnit * Math.max(0, ivaCompraAlic)) : 0;
             const diferenciaIva = Math.max(0, ivaVenta - ivaCompra);
 
             const gananciaUnitFila = netoConDesc - costoOperativoUnit - iibb - diferenciaIva;

@@ -905,6 +905,24 @@ async function cargarMapaRelacionalLocal(pool) {
         addLink(r.sku_receta_mono, ingId);
     }
 
+    // Propagar herencia de ingredientes hacia packs (pack_hijo_codigo) de forma iterativa (packs anidados)
+    for (let pass = 0; pass < 3; pass++) {
+        let addedAny = false;
+        for (const [up, art] of artByUpper.entries()) {
+            const hijoRaw = art.pack_hijo_codigo ? String(art.pack_hijo_codigo).trim().toUpperCase() : '';
+            if (!hijoRaw || hijoRaw === up) continue;
+            const hijoIngs = ingsBySkuUpper.get(hijoRaw);
+            if (!hijoIngs || hijoIngs.size === 0) continue;
+            for (const iid of hijoIngs) {
+                if (!ingsBySkuUpper.has(up) || !ingsBySkuUpper.get(up).has(iid)) {
+                    addLink(up, iid);
+                    addedAny = true;
+                }
+            }
+        }
+        if (!addedAny) break;
+    }
+
     const uuidsByDestUpper = new Map();
     const provCodByDestUpper = new Map();
 
@@ -1293,13 +1311,13 @@ async function calcularResumenDescalcesPizarra(pool, options = {}) {
     let countInformal = 0;
 
     for (const [skuUpper, art] of mapa.artByUpper.entries()) {
-        // Excluir packs e ítems de producción interna (APs / UPs)
-        if (art.pack_hijo_codigo && String(art.pack_hijo_codigo).trim() !== '') continue;
+        // Excluir ítems de producción interna (APs / UPs); incluir packs que heredan ingrediente con factura real
         const famNom = String(art.familia_nombre || '').toLowerCase().trim();
         const descLow = String(art.descripcion || '').toLowerCase().trim();
         if (famNom === 'produccion' || descLow === 'articulo puente' || descLow === 'unidad productiva' || skuUpper.startsWith('PROD')) {
             continue;
         }
+        const esPack = Boolean(art.pack_hijo_codigo && String(art.pack_hijo_codigo).trim() !== '');
 
         const { vinculados } = resolverLineasParaSku(mapa, dataset, {
             articuloId: art.articulo_id,
@@ -1322,7 +1340,7 @@ async function calcularResumenDescalcesPizarra(pool, options = {}) {
             ultimaCompra.tiene_credito_fiscal &&
             Math.abs(ultimaCompra.iva_real - ivaBunker) >= 0.1
         );
-        const diffCostoPct = (netoFactura > 0 && costoKiloBunker > 0)
+        const diffCostoPct = (!esPack && netoFactura > 0 && costoKiloBunker > 0)
             ? Number((((costoKiloBunker - netoFactura) / netoFactura) * 100).toFixed(1))
             : null;
         const esDesvioCosto = diffCostoPct !== null && Math.abs(diffCostoPct) >= 10;
@@ -1378,6 +1396,9 @@ async function calcularResumenDescalcesPizarra(pool, options = {}) {
 }
 
 module.exports = {
+    normalizarNombreProveedor,
+    cargarMapaRelacionalLocal,
+    resolverLineasParaSku,
     asegurarEsquemaFacturaSkuEquivalencias,
     guardarEquivalenciaFacturaSku,
     eliminarEquivalenciaFacturaSku,

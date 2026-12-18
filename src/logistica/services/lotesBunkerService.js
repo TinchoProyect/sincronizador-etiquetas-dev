@@ -119,6 +119,33 @@ class LotesBunkerService {
                 const envioTipo = data.envio_tipo || null;
                 const costoLogisticoEstado = data.costo_logistico_estado || null;
 
+                // Resolver impuesto_iva desde factura real Motorhome o maestro destino (sin clavar 21/0 ciegamente)
+                let ivaLoteFinal = (data.iva !== undefined && data.iva !== null && data.iva !== '' && !isNaN(Number(data.iva)))
+                    ? Number(data.iva)
+                    : null;
+                if (ivaLoteFinal === null && data.lote_id_supabase) {
+                    try {
+                        const factSvc = require('../../produccion/services/facturasProveedoresSupabaseService');
+                        const ds = await factSvc.obtenerDatasetFacturasMotorhome({ forzarRefresco: false });
+                        const fMatch = ds?.byRecepcionItemId?.get(String(data.lote_id_supabase).trim());
+                        if (fMatch && fMatch.iva_real !== null && fMatch.iva_real !== undefined) {
+                            ivaLoteFinal = Number(fMatch.iva_real);
+                        }
+                    } catch (_) {}
+                }
+                if (ivaLoteFinal === null && Array.isArray(data.destinos) && data.destinos.length > 0) {
+                    const dest0 = data.destinos[0];
+                    try {
+                        const gobIva = require('../../produccion/services/gobernanzaIvaService');
+                        ivaLoteFinal = await gobIva.resolverIvaMaestroHeredado(client, {
+                            ingredienteId: dest0.tipo_destino === 'INGREDIENTE_PRODUCCION' ? dest0.destino_id : null,
+                            skuHermano: dest0.tipo_destino === 'ARTICULO_BUNKER' ? dest0.destino_id : null,
+                            fallback: 21
+                        });
+                    } catch (_) {}
+                }
+                if (ivaLoteFinal === null) ivaLoteFinal = 21;
+
                 // Insertar Cabecera (El vínculo matemático enriquecido)
                 const sqlVinculo = `
                     INSERT INTO public.bunker_lotes_vinculos (
@@ -134,7 +161,7 @@ class LotesBunkerService {
                     data.costo_bruto_ingresado,
                     data.costo_kilo_calculado,
                     data.cantidad_total_lote,
-                    data.iva !== undefined ? data.iva : 0,
+                    ivaLoteFinal,
                     data.iibb !== undefined ? data.iibb : 0,
                     data.usuario || 'SISTEMA',
                     loteCodigoCorto,
@@ -319,6 +346,32 @@ class LotesBunkerService {
                     const envioTipo = loteData.envio_tipo || null;
                     const costoLogisticoEstado = loteData.costo_logistico_estado || null;
 
+                    let ivaLoteMasivo = (loteData.iva !== undefined && loteData.iva !== null && loteData.iva !== '' && !isNaN(Number(loteData.iva)))
+                        ? Number(loteData.iva)
+                        : null;
+                    if (ivaLoteMasivo === null && loteData.lote_id_supabase) {
+                        try {
+                            const factSvc = require('../../produccion/services/facturasProveedoresSupabaseService');
+                            const ds = await factSvc.obtenerDatasetFacturasMotorhome({ forzarRefresco: false });
+                            const fMatch = ds?.byRecepcionItemId?.get(String(loteData.lote_id_supabase).trim());
+                            if (fMatch && fMatch.iva_real !== null && fMatch.iva_real !== undefined) {
+                                ivaLoteMasivo = Number(fMatch.iva_real);
+                            }
+                        } catch (_) {}
+                    }
+                    if (ivaLoteMasivo === null && Array.isArray(loteData.destinos) && loteData.destinos.length > 0) {
+                        const dest0 = loteData.destinos[0];
+                        try {
+                            const gobIva = require('../../produccion/services/gobernanzaIvaService');
+                            ivaLoteMasivo = await gobIva.resolverIvaMaestroHeredado(client, {
+                                ingredienteId: dest0.tipo_destino === 'INGREDIENTE_PRODUCCION' ? dest0.destino_id : null,
+                                skuHermano: dest0.tipo_destino === 'ARTICULO_BUNKER' ? dest0.destino_id : null,
+                                fallback: 21
+                            });
+                        } catch (_) {}
+                    }
+                    if (ivaLoteMasivo === null) ivaLoteMasivo = 21;
+
                     // Insertar Cabecera enriquecida
                     const sqlVinculo = `
                         INSERT INTO public.bunker_lotes_vinculos (
@@ -334,7 +387,7 @@ class LotesBunkerService {
                         loteData.costo_bruto_ingresado,
                         loteData.costo_kilo_calculado,
                         loteData.cantidad_total_lote,
-                        loteData.iva !== undefined ? loteData.iva : 0,
+                        ivaLoteMasivo,
                         loteData.iibb !== undefined ? loteData.iibb : 0,
                         loteData.usuario || 'SISTEMA',
                         loteCodigoCorto,

@@ -2,6 +2,7 @@ const pool = require('../config/database');
 const conciliacionArticulosService = require('../services/conciliacionArticulosService');
 const historialPreciosService = require('../services/historialPreciosService');
 const facturasProveedoresSupabaseService = require('../services/facturasProveedoresSupabaseService');
+const gobernanzaIvaService = require('../services/gobernanzaIvaService');
 
 const ALICUOTAS_IVA_VALIDAS = new Set([0, 10.5, 21, 27]);
 
@@ -142,6 +143,76 @@ class ConciliacionController {
                 filtro_manual !== undefined ? filtro_manual : null,
                 { criterio_orden, excluir_cero, forzar_refresco: Boolean(forzar_refresco) }
             );
+            // Enriquecer con perfiles fiscales de proveedores, sugerencia en 3 niveles y costo fiscalmente equivalente
+            try {
+                await gobernanzaIvaService.asegurarEsquemaGobernanzaIva(pool);
+                const [dsMh, mapaLocal] = await Promise.all([
+                    facturasProveedoresSupabaseService.obtenerDatasetFacturasMotorhome({ forzarRefresco: false }),
+                    facturasProveedoresSupabaseService.cargarMapaRelacionalLocal(pool)
+                ]);
+                const perfilesProv = gobernanzaIvaService.construirPerfilesFiscalesProveedores(dsMh);
+                const artLamda = resultado?.articulo_lamda || {};
+                const ivaVentaMaestro = (artLamda.porcentaje_iva !== null && artLamda.porcentaje_iva !== undefined && Number.isFinite(Number(artLamda.porcentaje_iva)))
+                    ? Number(artLamda.porcentaje_iva)
+                    : 21;
+
+                // Metadata fiscal actual del artículo en BD
+                const artDbRow = mapaLocal?.artByUpper?.get(String(artLamda.articulo_id || articulo_id).trim().toUpperCase()) || null;
+                const fisRes = await pool.query(
+                    artLamda.es_ingrediente
+                        ? `SELECT alicuota_iva_venta, alicuota_iva_compra_real, compra_tiene_credito_fiscal, estado_fiscal_compra,
+                                  cobertura_fiscal_informal_activa, cobertura_fiscal_informal_modo, cobertura_fiscal_informal_pct
+                           FROM public.ingredientes WHERE id = $1 LIMIT 1`
+                        : `SELECT porcentaje_iva AS alicuota_iva_venta, alicuota_iva_compra_real, compra_tiene_credito_fiscal, estado_fiscal_compra,
+                                  cobertura_fiscal_informal_activa, cobertura_fiscal_informal_modo, cobertura_fiscal_informal_pct
+                           FROM public.bunker_articulos WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1)) LIMIT 1`,
+                    [artLamda.es_ingrediente ? Number(artLamda.ingrediente_id) : String(artLamda.articulo_id || articulo_id).trim()]
+                );
+                resultado.estado_fiscal_articulo = fisRes.rows[0] || {
+                    alicuota_iva_venta: ivaVentaMaestro,
+                    alicuota_iva_compra_real: null,
+                    compra_tiene_credito_fiscal: true,
+                    estado_fiscal_compra: 'SIN_VALIDAR',
+                    cobertura_fiscal_informal_activa: false,
+                    cobertura_fiscal_informal_modo: 'PARIDAD_GANANCIA',
+                    cobertura_fiscal_informal_pct: null
+                };
+                resultado.perfiles_fiscales_proveedores = perfilesProv;
+
+                const enriquecerOferta = (of) => {
+                    if (!of || typeof of !== 'object') return of;
+                    const sug = gobernanzaIvaService.sugerirCondicionFiscalCompra({
+                        proveedorNombre: of.proveedor_nombre || '',
+                        sku: String(artLamda.articulo_id || articulo_id),
+                        artLamda: artDbRow || artLamda,
+                        datasetMotorhome: dsMh,
+                        mapaLocal,
+                        perfilesProveedores: perfilesProv
+                    });
+                    const equiv = gobernanzaIvaService.calcularCostoFiscalmenteEquivalente({
+                        costoKilo: Number(of.costo_kilo_calculado || 0),
+                        ivaVentaPct: ivaVentaMaestro,
+                        iibbPct: 4,
+                        tieneCreditoFiscal: sug.tiene_credito_fiscal,
+                        modo: resultado.estado_fiscal_articulo.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA',
+                        tasaFijaPct: resultado.estado_fiscal_articulo.cobertura_fiscal_informal_pct
+                    });
+                    return {
+                        ...of,
+                        sugerencia_fiscal_compra: sug,
+                        costo_fiscalmente_equivalente_kg: equiv.costo_equivalente_kg,
+                        recargo_fiscal_equivalente_pct: equiv.recargo_fiscal_pct
+                    };
+                };
+
+                for (const keyArr of ['nivel_1_exacto', 'nivel_2_sugerencias', 'capa_habitual', 'capa_chofer_ia', 'match_exactos', 'candidatos_habitual', 'candidatos_mercado', 'sugerencias_chofer_ia', 'candidatos']) {
+                    if (Array.isArray(resultado[keyArr])) {
+                        resultado[keyArr] = resultado[keyArr].map(enriquecerOferta);
+                    }
+                }
+            } catch (fisErr) {
+                console.warn('⚠️ [CONCILIACION-FISCAL] Aviso enriqueciendo perfiles fiscales:', fisErr.message);
+            }
             return res.json({
                 success: true,
                 data: resultado
@@ -476,7 +547,44 @@ class ConciliacionController {
             const rawIva = req.body.porcentaje_iva !== undefined && req.body.porcentaje_iva !== null
                 ? parseFloat(req.body.porcentaje_iva)
                 : null;
-            const porcentajeIvaVal = (rawIva !== null && Number.isFinite(rawIva)) ? rawIva : null;
+            const esOrigenLista = req.body.origen_compra === 'TABLA_MAESTRA' || req.body.es_lista_proveedor === true;
+            // Punto 1: Actualizar desde lista de proveedor JAMÁS altera el IVA Venta maestro
+            const porcentajeIvaVal = (!esOrigenLista && rawIva !== null && Number.isFinite(rawIva)) ? rawIva : null;
+
+            const condFiscal = (req.body.condicion_fiscal_compra && typeof req.body.condicion_fiscal_compra === 'object')
+                ? req.body.condicion_fiscal_compra
+                : null;
+            if (condFiscal) {
+                await gobernanzaIvaService.asegurarEsquemaGobernanzaIva(client);
+                const cfTiene = condFiscal.tiene_credito_fiscal !== false;
+                const cfAlic = cfTiene && condFiscal.alicuota_iva_compra_real !== undefined && condFiscal.alicuota_iva_compra_real !== null
+                    ? Number(condFiscal.alicuota_iva_compra_real)
+                    : (cfTiene ? null : 0);
+                const cfEstado = gobernanzaIvaService.normalizarEstadoFiscalCompra(condFiscal.estado_fiscal_compra || 'DEFINIDO_OPERADOR');
+                await client.query(
+                    `UPDATE public.bunker_articulos
+                     SET alicuota_iva_compra_real = $1,
+                         compra_tiene_credito_fiscal = $2,
+                         estado_fiscal_compra = $3,
+                         updated_at = NOW()
+                     WHERE TRIM(articulo_id) = $4`,
+                    [cfAlic, cfTiene, cfEstado, String(articulo_id).trim()]
+                );
+                if (req.body.sincronizar_ingrediente === true && Array.isArray(req.body.ingredientes_target_ids) && req.body.ingredientes_target_ids.length > 0) {
+                    const ingTargets = req.body.ingredientes_target_ids.map(x => parseInt(x, 10)).filter(n => Number.isFinite(n) && n > 0);
+                    if (ingTargets.length > 0) {
+                        await client.query(
+                            `UPDATE public.ingredientes
+                             SET alicuota_iva_compra_real = $1,
+                                 compra_tiene_credito_fiscal = $2,
+                                 estado_fiscal_compra = $3,
+                                 updated_at = NOW()
+                             WHERE id = ANY($4::int[])`,
+                            [cfAlic, cfTiene, cfEstado, ingTargets]
+                        );
+                    }
+                }
+            }
 
             // 1. Actualizar el costo_base y porcentaje_iva en public.bunker_articulos
             if (porcentajeIvaVal !== null) {
@@ -1718,24 +1826,20 @@ class ConciliacionController {
         const client = await pool.connect();
         try {
             await client.query('BEGIN');
-            const articulosNodosActualizados = new Set();
-            const cambiosHistorial = [];
-            const actualizados = [];
             const usuarioNombre = req.user ? (req.user.username || req.user.nombre || 'OPERADOR') : (usuario_id ? String(usuario_id) : 'OPERADOR');
 
-            for (const skuItem of skusObjetivo) {
-                const resSku = await aplicarIvaTransactionalASku(client, {
-                    sku: skuItem,
-                    nuevoIva: nuevoIvaNum,
-                    usuario: usuarioNombre,
-                    origenCambio: 'ALINEACION_IVA_FACTURA_REAL',
-                    articulosNodosActualizados,
-                    cambiosHistorial
-                });
-                if (resSku) actualizados.push(resSku);
-            }
+            const propagarFamilia = req.body?.propagar_familia !== false;
+            const transRes = await gobernanzaIvaService.sincronizarIvaMaestroTransversal(client, {
+                articuloId: articulo_id,
+                nuevoIva: nuevoIvaNum,
+                skusAdicionales: Array.isArray(skus_hermanos) ? skus_hermanos : [],
+                propagarFamilia,
+                usuario: usuarioNombre,
+                origenCambio: 'ALINEACION_IVA_FACTURA_REAL',
+                registrarHistorial: true
+            });
 
-            if (actualizados.length === 0) {
+            if (!transRes.actualizados || transRes.actualizados.length === 0) {
                 await client.query('ROLLBACK');
                 return res.status(404).json({
                     success: false,
@@ -1743,42 +1847,20 @@ class ConciliacionController {
                 });
             }
 
-            if (cambiosHistorial.length > 0) {
-                await historialPreciosService.registrarCambiosLote({
-                    client,
-                    cambios: cambiosHistorial,
-                    origen_cambio: 'ALINEACION_IVA_FACTURA_REAL',
-                    usuario: usuarioNombre
-                });
-            }
-
             await client.query('COMMIT');
 
-            try {
-                if (articulosNodosActualizados.size > 0) {
-                    const nodosBarrialesService = require('../services/nodosBarrialesService');
-                    for (const artId of articulosNodosActualizados) {
-                        await nodosBarrialesService.sincronizarCatalogoNodoDesdeBunker(artId);
-                    }
-                }
-            } catch (nodoErr) {
-                console.warn('⚠️ [ALINEAR-IVA] Aviso sincronizando Nodos:', nodoErr.message);
-            }
-
-            try {
-                const combosCompuestosService = require('../services/combosCompuestosService');
-                await combosCompuestosService.recalcularCombosAfectadosPorCambio(pool, {
-                    skusModificados: actualizados.map(a => a.articulo_id)
-                });
-            } catch (comboErr) {
-                console.warn('⚠️ [ALINEAR-IVA] Aviso recalculando combos:', comboErr.message);
-            }
+            const hooks = await gobernanzaIvaService.ejecutarHooksPostCommitIva(pool, {
+                articulosNodosActualizados: transRes.articulos_nodos_actualizados,
+                skusModificados: transRes.skus_modificados
+            });
 
             return res.json({
                 success: true,
                 nuevo_porcentaje_iva: nuevoIvaNum,
-                actualizados,
-                message: `IVA actualizado a ${nuevoIvaNum}% en ${actualizados.length} artículo(s) (${actualizados.map(a => a.articulo_id).join(', ')}).`
+                actualizados: transRes.actualizados,
+                ingrediente_ids_actualizados: transRes.ingrediente_ids_actualizados,
+                hooks,
+                message: `IVA maestro actualizado a ${nuevoIvaNum}% en ${transRes.actualizados.length} artículo(s) (${transRes.actualizados.map(a => a.articulo_id).join(', ')}).`
             });
         } catch (err) {
             try { await client.query('ROLLBACK'); } catch (_) {}
@@ -1789,6 +1871,167 @@ class ConciliacionController {
             });
         } finally {
             client.release();
+        }
+    }
+
+    /**
+     * GET /api/produccion/conciliacion/salud-fiscal
+     * Monitor de Salud Fiscal (4 contadores auditables, 100% solo lectura).
+     */
+    async obtenerMonitorSaludFiscal(req, res) {
+        try {
+            const forzarRefresco = req.query.refresh === 'true' || req.query.refresh === '1';
+            const data = await gobernanzaIvaService.obtenerMonitorSaludFiscal(pool, { forzarRefresco });
+            return res.json({ success: true, ...data });
+        } catch (err) {
+            console.error('❌ Error en obtenerMonitorSaludFiscal:', err);
+            return res.status(500).json({ success: false, message: err.message || 'Error cargando Monitor de Salud Fiscal.' });
+        }
+    }
+
+    /**
+     * POST /api/produccion/conciliacion/cobertura-informal
+     * Configura manualmente (opt-in) la cobertura fiscal informal de un artículo o ingrediente.
+     * Nunca se activa automáticamente.
+     */
+    async configurarCoberturaInformal(req, res) {
+        const {
+            articulo_id,
+            es_ingrediente,
+            ingrediente_id,
+            activa,
+            modo,
+            tasa_fija_pct,
+            confirmacion_explicita,
+            usuario_id
+        } = req.body || {};
+
+        if (confirmacion_explicita !== true) {
+            return res.status(400).json({
+                success: false,
+                message: 'La configuración de cobertura fiscal informal requiere confirmación explícita del operador.'
+            });
+        }
+        const modoNorm = gobernanzaIvaService.normalizarModoCoberturaInformal(modo);
+        const tasaNum = modoNorm === 'TASA_FIJA' ? Math.max(0, Number(tasa_fija_pct || 0)) : null;
+        const activaBool = Boolean(activa);
+        const usuarioNombre = req.user ? (req.user.username || req.user.nombre || 'OPERADOR') : (usuario_id ? String(usuario_id) : 'OPERADOR');
+
+        const client = await pool.connect();
+        try {
+            await client.query('BEGIN');
+            await gobernanzaIvaService.asegurarEsquemaGobernanzaIva(client);
+
+            const nodosSet = new Set();
+            const hist = [];
+            let skusRecalc = [];
+
+            if (es_ingrediente && ingrediente_id) {
+                await client.query(
+                    `UPDATE public.ingredientes
+                     SET cobertura_fiscal_informal_activa = $1,
+                         cobertura_fiscal_informal_modo = $2,
+                         cobertura_fiscal_informal_pct = $3,
+                         updated_at = NOW()
+                     WHERE id = $4`,
+                    [activaBool, modoNorm, tasaNum, Number(ingrediente_id)]
+                );
+            } else if (articulo_id) {
+                const artRes = await client.query(
+                    `UPDATE public.bunker_articulos
+                     SET cobertura_fiscal_informal_activa = $1,
+                         cobertura_fiscal_informal_modo = $2,
+                         cobertura_fiscal_informal_pct = $3,
+                         updated_at = NOW()
+                     WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($4))
+                     RETURNING articulo_id, porcentaje_iva`,
+                    [activaBool, modoNorm, tasaNum, String(articulo_id).trim()]
+                );
+                if (artRes.rows.length === 0) {
+                    await client.query('ROLLBACK');
+                    return res.status(404).json({ success: false, message: `Artículo '${articulo_id}' no encontrado.` });
+                }
+                const row = artRes.rows[0];
+                await gobernanzaIvaService.recalcularListasDeSkuConIvaMaestro(client, {
+                    skuOficial: row.articulo_id,
+                    nuevoIva: Number(row.porcentaje_iva ?? 21),
+                    usuario: usuarioNombre,
+                    origenCambio: activaBool ? 'COBERTURA_INFORMAL_ON' : 'COBERTURA_INFORMAL_OFF',
+                    articulosNodosActualizados: nodosSet,
+                    cambiosHistorial: hist,
+                    soloSiDifiere: false
+                });
+                skusRecalc.push(row.articulo_id);
+            } else {
+                await client.query('ROLLBACK');
+                return res.status(400).json({ success: false, message: 'Debe indicar articulo_id o ingrediente_id.' });
+            }
+
+            if (hist.length > 0) {
+                await historialPreciosService.registrarCambiosLote({
+                    client,
+                    cambios: hist,
+                    origen_cambio: activaBool ? 'COBERTURA_INFORMAL_ON' : 'COBERTURA_INFORMAL_OFF',
+                    usuario: usuarioNombre
+                });
+            }
+            await client.query('COMMIT');
+
+            const hooks = await gobernanzaIvaService.ejecutarHooksPostCommitIva(pool, {
+                articulosNodosActualizados: [...nodosSet],
+                skusModificados: skusRecalc
+            });
+
+            return res.json({
+                success: true,
+                activa: activaBool,
+                modo: modoNorm,
+                tasa_fija_pct: tasaNum,
+                hooks,
+                message: activaBool
+                    ? `Cobertura fiscal informal ACTIVADA (${modoNorm === 'TASA_FIJA' ? `${tasaNum}% fijo` : 'Paridad exacta de Ganancia Real'}).`
+                    : 'Cobertura fiscal informal DESACTIVADA (precios recalculados sin recargo).'
+            });
+        } catch (err) {
+            try { await client.query('ROLLBACK'); } catch (_) {}
+            console.error('❌ Error en configurarCoberturaInformal:', err);
+            return res.status(500).json({ success: false, message: err.message || 'Error configurando cobertura informal.' });
+        } finally {
+            client.release();
+        }
+    }
+
+    /**
+     * GET /api/produccion/conciliacion/saneamiento-ola-a/simular
+     * Simulacro (`dry-run`) 100% solo lectura de la Ola A.
+     */
+    async simularSaneamientoOlaA(req, res) {
+        try {
+            const forzarRefresco = req.query.refresh === 'true' || req.query.refresh === '1';
+            const report = await gobernanzaIvaService.simularSaneamientoOlaA(pool, { forzarRefresco });
+            return res.json({ success: true, ...report });
+        } catch (err) {
+            console.error('❌ Error en simularSaneamientoOlaA:', err);
+            return res.status(500).json({ success: false, message: err.message || 'Error simulando saneamiento Ola A.' });
+        }
+    }
+
+    /**
+     * POST /api/produccion/conciliacion/saneamiento-ola-a/ejecutar
+     * Ejecuta la Ola A determinista con confirmación explícita.
+     */
+    async ejecutarSaneamientoOlaA(req, res) {
+        try {
+            const confirmacion = req.body?.confirmacion_explicita === true;
+            const usuarioNombre = req.user ? (req.user.username || req.user.nombre || 'OPERADOR') : (req.body?.usuario_id ? String(req.body.usuario_id) : 'OPERADOR');
+            const out = await gobernanzaIvaService.ejecutarSaneamientoOlaA(pool, {
+                confirmacionExplicita: confirmacion,
+                usuario: usuarioNombre
+            });
+            return res.json({ success: true, ...out });
+        } catch (err) {
+            console.error('❌ Error en ejecutarSaneamientoOlaA:', err);
+            return res.status(err.statusCode || 500).json({ success: false, message: err.message || 'Error ejecutando saneamiento Ola A.' });
         }
     }
 }
