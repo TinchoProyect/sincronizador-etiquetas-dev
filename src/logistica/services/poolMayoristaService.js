@@ -1023,6 +1023,35 @@ async function crearReservaOrden(db, {
             throw crearErrorHttp(409, 'La fecha de corte de esta ronda ya venció.');
         }
 
+        // Regla de 1 participación activa por comercio/campaña (evita órdenes duplicadas sueltas)
+        const existingRes = bunkerClienteId
+            ? await client.query(
+                `SELECT id, codigo_orden, estado, cantidad_cajas
+                 FROM public.pool_ordenes
+                 WHERE campana_id = $1
+                   AND bunker_cliente_id = $2::integer
+                   AND estado NOT IN ('CANCELADA_POR_CLIENTE', 'CANCELADA_POOL_NO_COMPLETADO', 'CANCELADA_FALTA_DE_PAGO')
+                 ORDER BY id DESC LIMIT 1`,
+                [camp.id, Number(bunkerClienteId)]
+            )
+            : await client.query(
+                `SELECT id, codigo_orden, estado, cantidad_cajas
+                 FROM public.pool_ordenes
+                 WHERE campana_id = $1
+                   AND comprador_cuit = $2
+                   AND estado NOT IN ('CANCELADA_POR_CLIENTE', 'CANCELADA_POOL_NO_COMPLETADO', 'CANCELADA_FALTA_DE_PAGO')
+                 ORDER BY id DESC LIMIT 1`,
+                [camp.id, cuitClean]
+            );
+        if (existingRes.rowCount > 0) {
+            const ex = existingRes.rows[0];
+            throw crearErrorHttp(409, 'Ya registrás una reserva activa en esta compra. Podés modificarla desde tu reserva existente.', {
+                code: 'RESERVA_EXISTENTE',
+                orden_existente_id: Number(ex.id),
+                orden_existente_codigo: ex.codigo_orden
+            });
+        }
+
         const nuevoTotalCajas = Number(camp.cajas_reservadas_activas) + qty;
         if (camp.cupo_maximo_cajas !== null && camp.cupo_maximo_cajas !== undefined && nuevoTotalCajas > Number(camp.cupo_maximo_cajas)) {
             const disponibles = Math.max(0, Number(camp.cupo_maximo_cajas) - Number(camp.cajas_reservadas_activas));
@@ -1228,6 +1257,145 @@ async function cancelarOrdenPorCliente(db, ordenId, actorInfo = {}) {
         });
 
         return { ok: true, cajas_reservadas_activas: nuevoTotal, campana_estado: nuevoEstadoCamp };
+    });
+}
+
+/**
+ * Permite al comercio (B2B o Prospecto vía token) sumar o bajar cajas o actualizar entrega
+ * sobre su participación activa mientras el lote siga abierto (RESERVADA).
+ */
+async function modificarReservaOrden(db, ordenId, {
+    cantidadCajas,
+    domicilioId = undefined,
+    entregaDireccion = undefined,
+    entregaLocalidad = undefined,
+    entregaLatitud = undefined,
+    entregaLongitud = undefined,
+    actorTipo = 'CLIENTE_B2B',
+    actorId = null,
+    actorNombre = 'Cliente'
+} = {}) {
+    const qty = parseInt(cantidadCajas, 10);
+    if (!Number.isInteger(qty) || qty <= 0) {
+        throw crearErrorHttp(400, 'La cantidad de cajas debe ser un entero positivo.');
+    }
+
+    return ejecutarTransaccion(async (client) => {
+        const ordRes = await client.query(`SELECT * FROM public.pool_ordenes WHERE id = $1 FOR UPDATE`, [Number(ordenId)]);
+        if (ordRes.rowCount === 0) throw crearErrorHttp(404, 'Reserva no encontrada.');
+        const ord = ordRes.rows[0];
+
+        if (ord.estado !== 'RESERVADA') {
+            throw crearErrorHttp(409, 'La reserva ya no puede modificarse porque el lote pasó a etapa de pago.');
+        }
+
+        const campRes = await client.query(`SELECT * FROM public.pool_campanas WHERE id = $1 FOR UPDATE`, [ord.campana_id]);
+        if (campRes.rowCount === 0) throw crearErrorHttp(404, 'Campaña no encontrada.');
+        const camp = campRes.rows[0];
+
+        if (!['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA'].includes(camp.estado)) {
+            throw crearErrorHttp(409, `Esta compra grupal ya cerró (${camp.estado}).`);
+        }
+        if (camp.fecha_corte_efectiva && new Date(camp.fecha_corte_efectiva).getTime() <= Date.now()) {
+            throw crearErrorHttp(409, 'La fecha de corte de esta compra grupal ya venció.');
+        }
+
+        const cantAnterior = Number(ord.cantidad_cajas);
+        const delta = qty - cantAnterior;
+        const nuevoTotalCajas = Math.max(0, Number(camp.cajas_reservadas_activas) + delta);
+
+        if (camp.cupo_maximo_cajas !== null && camp.cupo_maximo_cajas !== undefined && nuevoTotalCajas > Number(camp.cupo_maximo_cajas)) {
+            const disponibles = Math.max(0, Number(camp.cupo_maximo_cajas) - Number(camp.cajas_reservadas_activas));
+            throw crearErrorHttp(409, `Cupo máximo alcanzado. Quedan únicamente ${disponibles} caja(s) disponibles para sumar.`, {
+                code: 'CUPO_INSUFICIENTE',
+                disponibles
+            });
+        }
+
+        const kilosTot = round2(qty * Number(camp.peso_neto_caja_kg));
+        const totNeto = round2(qty * Number(ord.precio_plano_unitario_neto));
+        const totFinal = round2(qty * Number(ord.precio_plano_unitario_final));
+
+        const dirFinal = entregaDireccion !== undefined && String(entregaDireccion).trim()
+            ? String(entregaDireccion).trim()
+            : ord.entrega_direccion;
+        const locFinal = entregaLocalidad !== undefined && String(entregaLocalidad).trim()
+            ? String(entregaLocalidad).trim()
+            : ord.entrega_localidad;
+        const domFinal = domicilioId !== undefined
+            ? (domicilioId ? Number(domicilioId) : null)
+            : ord.domicilio_id;
+        const latFinal = entregaLatitud !== undefined ? entregaLatitud : ord.entrega_latitud;
+        const lngFinal = entregaLongitud !== undefined ? entregaLongitud : ord.entrega_longitud;
+
+        const updOrd = await client.query(
+            `UPDATE public.pool_ordenes
+             SET cantidad_cajas = $2,
+                 kilos_totales = $3,
+                 total_neto = $4,
+                 total_final = $5,
+                 domicilio_id = $6,
+                 entrega_direccion = $7,
+                 entrega_localidad = $8,
+                 entrega_latitud = $9,
+                 entrega_longitud = $10,
+                 updated_at = NOW()
+             WHERE id = $1
+             RETURNING *`,
+            [ord.id, qty, kilosTot, totNeto, totFinal, domFinal, dirFinal, locFinal, latFinal, lngFinal]
+        );
+
+        const alcanzoMinimo = nuevoTotalCajas >= Number(camp.cupo_minimo_cajas);
+        const nuevoEstadoCamp = alcanzoMinimo ? 'CUPO_ALCANZADO_ABIERTA' : 'PUBLICADA';
+
+        await client.query(
+            `UPDATE public.pool_campanas
+             SET cajas_reservadas_activas = $2,
+                 estado = $3,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [camp.id, nuevoTotalCajas, nuevoEstadoCamp]
+        );
+
+        await registrarEventoAuditoria(client, {
+            campanaId: camp.id,
+            ordenId: ord.id,
+            actorTipo,
+            actorId: actorId || ord.bunker_cliente_id || ord.prospecto_id || ord.comprador_cuit,
+            actorNombre: actorNombre || ord.comprador_nombre_fantasia || ord.comprador_razon_social,
+            tipoEvento: 'RESERVA_MODIFICADA',
+            entidadAfectada: 'ORDEN',
+            estadoAnterior: ord.estado,
+            estadoNuevo: ord.estado,
+            visibleCliente: true,
+            tituloVisibleCliente: `Reserva actualizada: ${cantAnterior} → ${qty} caja(s)`,
+            payload: {
+                cantidad_anterior: cantAnterior,
+                cantidad_nueva: qty,
+                total_final_anterior: Number(ord.total_final),
+                total_final_nuevo: totFinal,
+                cajas_pool_acumuladas: nuevoTotalCajas
+            }
+        });
+
+        if (nuevoEstadoCamp !== camp.estado) {
+            await registrarEventoAuditoria(client, {
+                campanaId: camp.id,
+                actorTipo: 'SISTEMA',
+                actorNombre: 'Motor Pool LAMDA',
+                tipoEvento: alcanzoMinimo ? 'CUPO_MINIMO_ALCANZADO' : 'CUPO_MINIMO_REABIERTO',
+                entidadAfectada: 'CAMPANA',
+                estadoAnterior: camp.estado,
+                estadoNuevo: nuevoEstadoCamp,
+                payload: { cajas_reservadas: nuevoTotalCajas, cupo_minimo: camp.cupo_minimo_cajas }
+            });
+        }
+
+        return {
+            orden: updOrd.rows[0],
+            campana_estado: nuevoEstadoCamp,
+            cajas_reservadas_activas: nuevoTotalCajas
+        };
     });
 }
 
@@ -2365,13 +2533,13 @@ async function obtenerTrackingOrdenPorId(db, ordenId) {
     else if (o.estado === 'ENTREGADA' || o.estado === 'ENTREGADA_PARCIAL') pasoActual = 7;
 
     const etapas = [
-        { paso: 1, key: 'RESERVA', titulo: 'Reserva registrada en Pool', completado: pasoActual > 1 || o.estado === 'RESERVADA', activo: pasoActual === 1 },
-        { paso: 2, key: 'COBRO', titulo: 'Pool confirmado — Pago al productor', completado: pasoActual > 2, activo: pasoActual === 2 },
-        { paso: 3, key: 'LIBERADO', titulo: 'Pago validado — Preparando despacho', completado: pasoActual > 3, activo: pasoActual === 3 },
-        { paso: 4, key: 'TRANSITO', titulo: 'En transporte hacia La Plata', completado: pasoActual > 4, activo: pasoActual === 4 },
-        { paso: 5, key: 'DEPOSITO', titulo: 'En depósito LAMDA La Plata (QC)', completado: pasoActual > 5, activo: pasoActual === 5 },
-        { paso: 6, key: 'REPARTO', titulo: 'En reparto local', completado: pasoActual > 6, activo: pasoActual === 6 },
-        { paso: 7, key: 'ENTREGADO', titulo: 'Entregado en local', completado: pasoActual === 7, activo: pasoActual === 7 }
+        { paso: 1, key: 'RESERVA', titulo: 'Reserva registrada en la compra grupal', completado: pasoActual > 1 || o.estado === 'RESERVADA', activo: pasoActual === 1 },
+        { paso: 2, key: 'COBRO', titulo: 'Lote confirmado — Transferencia al productor', completado: pasoActual > 2, activo: pasoActual === 2 },
+        { paso: 3, key: 'LIBERADO', titulo: 'Pago confirmado — Preparando despacho', completado: pasoActual > 3, activo: pasoActual === 3 },
+        { paso: 4, key: 'TRANSITO', titulo: 'En viaje hacia La Plata', completado: pasoActual > 4, activo: pasoActual === 4 },
+        { paso: 5, key: 'DEPOSITO', titulo: 'Recibido en depósito LAMDA (control de calidad)', completado: pasoActual > 5, activo: pasoActual === 5 },
+        { paso: 6, key: 'REPARTO', titulo: 'En reparto hacia tu local', completado: pasoActual > 6, activo: pasoActual === 6 },
+        { paso: 7, key: 'ENTREGADO', titulo: 'Entregado en tu local', completado: pasoActual === 7, activo: pasoActual === 7 }
     ];
 
     return {
@@ -2424,6 +2592,7 @@ async function obtenerTrackingOrdenPorId(db, ordenId) {
             cupo_minimo_cajas: Number(o.cupo_minimo_cajas),
             cupo_maximo_cajas: o.cupo_maximo_cajas ? Number(o.cupo_maximo_cajas) : null,
             cajas_reservadas_activas: Number(o.cajas_reservadas_activas),
+            disponibles_hasta_maximo: o.cupo_maximo_cajas ? Math.max(0, Number(o.cupo_maximo_cajas) - Number(o.cajas_reservadas_activas || 0)) : null,
             fecha_corte_efectiva: o.fecha_corte_efectiva,
             productor_marca: o.productor_marca
         },
@@ -2498,6 +2667,7 @@ module.exports = {
     guardarConstructorPrecioPlano,
     publicarYCongelarCampana,
     crearReservaOrden,
+    modificarReservaOrden,
     cancelarOrdenPorCliente,
     cerrarRondaACobro,
     prorrogarCampana,

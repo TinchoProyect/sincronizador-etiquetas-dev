@@ -21,6 +21,7 @@ router.get('/b2b/campanas', ctrl.listarCampanasB2B);
 router.get('/b2b/campanas/:slug', ctrl.obtenerCampanaB2B);
 router.post('/b2b/campanas/:slug/reservar', ctrl.reservarComoClienteB2B);
 router.get('/b2b/mis-ordenes', ctrl.listarMisOrdenesB2B);
+router.patch('/b2b/ordenes/:codigo/modificar', ctrl.modificarReservaB2B);
 router.post('/b2b/ordenes/:codigo/comprobante', ctrl.subirComprobanteB2B);
 router.post('/b2b/ordenes/:codigo/cancelar', ctrl.cancelarReservaB2B);
 
@@ -30,9 +31,12 @@ router.get('/prospecto/lookup-cuit/:cuit', ctrl.lookupCuitProspecto);
 router.get('/prospecto/geocodificar', ctrl.geocodificarProspecto);
 router.post('/prospecto/otp/solicitar', ctrl.solicitarOtpProspectoHandler);
 router.post('/campana/:slug/reservar-prospecto', ctrl.reservarComoProspecto);
+router.post('/campana/:slug/reenviar-link-reserva', ctrl.reenviarLinkReservaPorCuit);
 
 // 5. Tracking 7 etapas y media protegida
 router.get('/tracking/:token', ctrl.obtenerTrackingPublico);
+router.patch('/tracking/:token/modificar', ctrl.modificarReservaTracking);
+router.post('/tracking/:token/cancelar', ctrl.cancelarReservaTracking);
 router.post('/tracking/:token/comprobante', ctrl.subirComprobanteTracking);
 router.get('/media/:archivoUid', ctrl.servirMediaPoolProtegida);
 

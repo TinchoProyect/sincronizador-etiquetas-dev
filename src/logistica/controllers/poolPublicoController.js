@@ -21,6 +21,7 @@ const {
     obtenerArchivoPoolPorUid
 } = require('../services/poolMediaStorageService');
 const {
+    crearTokenAcceso,
     validarTokenAcceso,
     autenticarClienteB2BDesdeRequest,
     solicitarOtpProspecto,
@@ -506,13 +507,24 @@ exports.listarCampanasB2B = async (req, res) => {
                     p.localidad AS productor_localidad, p.provincia AS productor_provincia
              FROM public.pool_campanas c
              INNER JOIN public.pool_productores p ON p.id = c.productor_id
-             WHERE c.estado IN ('PUBLICADA','CUPO_ALCANZADO_ABIERTA','CONFIRMADA_EN_COBRO','LISTA_PARA_DESPACHO','EN_TRANSITO_ORIGEN','EN_DEPOSITO_LAMDA','EN_REPARTO_LOCAL')
+             WHERE c.estado IN ('PUBLICADA','CUPO_ALCANZADO_ABIERTA')
+               AND (c.fecha_corte_efectiva IS NULL OR c.fecha_corte_efectiva > NOW())
              ORDER BY c.id DESC`
         );
 
         const campanas = [];
         for (const row of r.rows) {
-            await PoolSvc.evaluarVencimientoCorteSiAplica(pool, row.id);
+            const evalRow = await PoolSvc.evaluarVencimientoCorteSiAplica(pool, row.id);
+            const effEstado = evalRow?.estado || row.estado;
+            if (!['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA'].includes(effEstado)) {
+                continue;
+            }
+            if (evalRow) {
+                row.estado = evalRow.estado;
+                if (evalRow.cajas_reservadas_activas !== undefined) {
+                    row.cajas_reservadas_activas = evalRow.cajas_reservadas_activas;
+                }
+            }
             const fotosRes = await pool.query(
                 `SELECT archivo_uid, categoria FROM public.pool_archivos
                  WHERE campana_id = $1 AND activo = TRUE AND categoria IN ('FOTO_LOTE','CERTIFICADO_LOTE')
@@ -556,7 +568,8 @@ exports.obtenerCampanaB2B = async (req, res) => {
         );
         if (r.rowCount === 0) return res.status(404).json({ success: false, error: 'Campaña no encontrada.' });
         const row = r.rows[0];
-        await PoolSvc.evaluarVencimientoCorteSiAplica(pool, row.id);
+        const evalRow = await PoolSvc.evaluarVencimientoCorteSiAplica(pool, row.id);
+        if (evalRow?.estado) row.estado = evalRow.estado;
 
         await PoolSvc.registrarVistaCampana(pool, {
             campanaId: row.id,
@@ -694,6 +707,33 @@ exports.subirComprobanteB2B = [
     }
 ];
 
+exports.modificarReservaB2B = async (req, res) => {
+    try {
+        const { cliente, domicilios } = await autenticarClienteB2BDesdeRequest(pool, req);
+        const ordRes = await pool.query(
+            `SELECT id FROM public.pool_ordenes WHERE codigo_orden = $1 AND bunker_cliente_id = $2 LIMIT 1`,
+            [String(req.params.codigo || '').trim(), cliente.id]
+        );
+        if (ordRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Reserva no encontrada.' });
+        const b = req.body || {};
+        const domElegido = b.domicilio_id ? (domicilios.find(d => Number(d.id) === Number(b.domicilio_id)) || null) : null;
+        const data = await PoolSvc.modificarReservaOrden(pool, ordRes.rows[0].id, {
+            cantidadCajas: b.cantidad_cajas,
+            domicilioId: b.domicilio_id !== undefined ? (domElegido?.id || null) : undefined,
+            entregaDireccion: b.entrega_direccion !== undefined ? String(b.entrega_direccion || '').trim() : (domElegido?.direccion || undefined),
+            entregaLocalidad: domElegido?.localidad || (b.entrega_localidad || undefined),
+            entregaLatitud: domElegido?.latitud,
+            entregaLongitud: domElegido?.longitud,
+            actorTipo: 'CLIENTE_B2B',
+            actorId: cliente.id,
+            actorNombre: cliente.cliente_nombre
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
 exports.cancelarReservaB2B = async (req, res) => {
     try {
         const { cliente } = await autenticarClienteB2BDesdeRequest(pool, req);
@@ -731,7 +771,8 @@ exports.obtenerCampanaProspectoPublico = async (req, res) => {
         );
         if (r.rowCount === 0) return res.status(404).json({ success: false, error: 'Campaña no encontrada.' });
         const row = r.rows[0];
-        await PoolSvc.evaluarVencimientoCorteSiAplica(pool, row.id);
+        const evalRow = await PoolSvc.evaluarVencimientoCorteSiAplica(pool, row.id);
+        if (evalRow?.estado) row.estado = evalRow.estado;
 
         if (!row.snapshot_congelado_at && !['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA', 'CONFIRMADA_EN_COBRO'].includes(row.estado)) {
             return res.status(404).json({ success: false, error: 'Esta campaña todavía no está publicada.' });
@@ -786,6 +827,28 @@ exports.lookupCuitProspecto = async (req, res) => {
             return res.status(400).json({ success: false, error: 'Ingresá un CUIT válido de 11 dígitos.' });
         }
 
+        // Resguardo de privacidad: si viene de una campaña y ese CUIT ya tiene reserva activa,
+        // NO exponer razón social, WhatsApp, dirección, cantidad de cajas ni token.
+        const slug = String(req.query.slug || '').trim();
+        if (slug) {
+            const dupRes = await pool.query(
+                `SELECT o.id
+                 FROM public.pool_ordenes o
+                 INNER JOIN public.pool_campanas c ON c.id = o.campana_id
+                 WHERE c.slug = $1
+                   AND o.comprador_cuit = $2
+                   AND o.estado NOT IN ('CANCELADA_POR_CLIENTE', 'CANCELADA_POOL_NO_COMPLETADO', 'CANCELADA_FALTA_DE_PAGO')
+                 LIMIT 1`,
+                [slug, cuit]
+            );
+            if (dupRes.rowCount > 0) {
+                return res.json({
+                    success: true,
+                    ya_tiene_reserva_activa: true
+                });
+            }
+        }
+
         const b2bRes = await pool.query(
             `SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social, condicion_iva
              FROM public.bunker_clientes
@@ -832,6 +895,83 @@ exports.geocodificarProspecto = async (req, res) => {
         if (dir.length < 5) return res.status(400).json({ success: false, error: 'Dirección muy corta.' });
         const geo = await geocodificarDireccionArgentina(dir, { partido: 'La Plata' }).catch(() => null);
         return res.json({ success: true, data: geo });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.reenviarLinkReservaPorCuit = async (req, res) => {
+    try {
+        const slug = String(req.params.slug || '').trim();
+        const cuit = PoolSvc.limpiarCuit(req.body?.cuit || '');
+        if (cuit.length !== 11) {
+            return res.status(400).json({ success: false, error: 'Ingresá un CUIT válido de 11 dígitos.' });
+        }
+
+        const ordRes = await pool.query(
+            `SELECT o.id, o.campana_id, o.prospecto_id, o.codigo_orden, o.cantidad_cajas,
+                    o.comprador_nombre_fantasia, o.comprador_razon_social, o.contacto_whatsapp
+             FROM public.pool_ordenes o
+             INNER JOIN public.pool_campanas c ON c.id = o.campana_id
+             WHERE c.slug = $1
+               AND o.comprador_cuit = $2
+               AND o.estado NOT IN ('CANCELADA_POR_CLIENTE', 'CANCELADA_POOL_NO_COMPLETADO', 'CANCELADA_FALTA_DE_PAGO')
+             ORDER BY o.id DESC LIMIT 1`,
+            [slug, cuit]
+        );
+        if (ordRes.rowCount === 0) {
+            return res.json({
+                success: true,
+                enviado: false,
+                mensaje: 'No encontramos una reserva activa para ese CUIT en esta compra.'
+            });
+        }
+
+        const ord = ordRes.rows[0];
+        const tok = await crearTokenAcceso(pool, {
+            rol: 'TRACKING_ORDEN',
+            campanaId: ord.campana_id,
+            ordenId: ord.id,
+            prospectoId: ord.prospecto_id || null,
+            destinatarioLabel: ord.comprador_nombre_fantasia || ord.comprador_razon_social,
+            destinatarioContacto: ord.contacto_whatsapp,
+            permisos: ['VER_TRACKING', 'SUBIR_COMPROBANTE'],
+            expiresDays: 90
+        });
+
+        try {
+            const factBase = String(process.env.FACTURACION_API_URL || `http://127.0.0.1:${process.env.FACTURACION_PORT || 3004}`).replace(/\/+$/, '');
+            await fetch(`${factBase}/facturacion/whatsapp/enviar-mensaje`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    destinatarios: ord.contacto_whatsapp,
+                    mensajeTexto: `📦 *Tu enlace privado de seguimiento — Pool Mayorista LAMDA*\nOrden: *${ord.codigo_orden}* (${ord.cantidad_cajas} caja/s)\nConsultá el estado o ajustá tu reserva desde acá:\n👉 ${tok.url_portal}`
+                }),
+                signal: AbortSignal.timeout(4000)
+            }).catch(() => {});
+        } catch (_) {}
+
+        await PoolSvc.registrarEventoAuditoria(pool, {
+            campanaId: ord.campana_id,
+            ordenId: ord.id,
+            actorTipo: 'PROSPECTO',
+            actorId: ord.prospecto_id || cuit,
+            actorNombre: ord.comprador_nombre_fantasia || ord.comprador_razon_social,
+            tipoEvento: 'LINK_TRACKING_REENVIADO',
+            entidadAfectada: 'ORDEN',
+            payload: { metodo: 'SOLICITUD_CUIT_PUBLICA' },
+            ipOrigen: getReqIp(req)
+        }).catch(() => {});
+
+        const digits = String(ord.contacto_whatsapp || '').replace(/\D/g, '');
+        const ultimos4 = digits.length >= 4 ? digits.slice(-4) : '••••';
+        return res.json({
+            success: true,
+            enviado: true,
+            whatsapp_enmascarado: `••••${ultimos4}`,
+            modo_laboratorio: esModoLaboratorioPool()
+        });
     } catch (err) {
         return handleError(res, err);
     }
@@ -921,6 +1061,14 @@ exports.reservarComoProspecto = async (req, res) => {
             }
         });
     } catch (err) {
+        if (err && err.code === 'RESERVA_EXISTENTE') {
+            return res.status(409).json({
+                success: false,
+                ok: false,
+                code: 'RESERVA_EXISTENTE',
+                error: 'Este CUIT ya registra una reserva activa en esta compra. Podés solicitar el reenvío de tu enlace privado al WhatsApp registrado.'
+            });
+        }
         return handleError(res, err);
     }
 };
@@ -933,6 +1081,36 @@ exports.obtenerTrackingPublico = async (req, res) => {
     try {
         const tok = await validarTokenAcceso(pool, req.params.token, 'TRACKING_ORDEN');
         const data = await PoolSvc.obtenerTrackingOrdenPorId(pool, tok.orden_id);
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.modificarReservaTracking = async (req, res) => {
+    try {
+        const tok = await validarTokenAcceso(pool, req.params.token, 'TRACKING_ORDEN');
+        const b = req.body || {};
+        const data = await PoolSvc.modificarReservaOrden(pool, tok.orden_id, {
+            cantidadCajas: b.cantidad_cajas,
+            entregaDireccion: b.entrega_direccion,
+            entregaLocalidad: b.entrega_localidad,
+            actorTipo: 'PROSPECTO',
+            actorNombre: tok.destinatario_label || 'Comprador'
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.cancelarReservaTracking = async (req, res) => {
+    try {
+        const tok = await validarTokenAcceso(pool, req.params.token, 'TRACKING_ORDEN');
+        const data = await PoolSvc.cancelarOrdenPorCliente(pool, tok.orden_id, {
+            actorTipo: 'PROSPECTO',
+            actorNombre: tok.destinatario_label || 'Comprador'
+        });
         return res.json({ success: true, data });
     } catch (err) {
         return handleError(res, err);

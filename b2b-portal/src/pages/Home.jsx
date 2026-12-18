@@ -449,10 +449,10 @@ export default function Home({ setCurrentTab, profile, tramitesAlerts = { pedido
               </div>
               <div style={{ textAlign: 'left' }}>
                 <span style={{ fontWeight: '800', fontSize: '0.94rem', color: '#f8fafc', display: 'block' }}>
-                  Pool Mayorista B2B
+                  Pool Mayorista
                 </span>
                 <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
-                  Compras directas a origen consolidadas en La Plata
+                  Compras directas a productor · entrega LAMDA
                 </span>
               </div>
             </div>

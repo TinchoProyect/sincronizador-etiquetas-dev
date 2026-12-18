@@ -2,9 +2,9 @@ import React from 'react';
 import { formatArs } from '../utils/poolApi';
 
 /**
- * Exhibición obligatoria de Precio Plano puesto en La Plata:
+ * Exhibición comercial clara del precio puesto en el local del comprador:
  * - Valor principal: Precio Neto por kg y por caja + IVA (alícuota explícita)
- * - Debajo: Total Final (IVA incl.) por caja = monto exacto a transferir al productor.
+ * - Debajo: Total Final (IVA incl.) por caja a transferir al productor.
  */
 export default function PoolPrecioPlanoCard({ precioPlano, compact = false }) {
   if (!precioPlano) return null;
@@ -18,7 +18,7 @@ export default function PoolPrecioPlanoCard({ precioPlano, compact = false }) {
       padding: compact ? '0.75rem 0.9rem' : '1rem 1.15rem'
     }}>
       <div style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: '#c4b5fd' }}>
-        Precio Plano puesto en tu local (La Plata)
+        Precio puesto en tu local (flete incluido)
       </div>
 
       <div style={{ fontSize: compact ? '1.05rem' : '1.22rem', fontWeight: 800, color: '#f8fafc', marginTop: '0.25rem' }}>
@@ -38,7 +38,7 @@ export default function PoolPrecioPlanoCard({ precioPlano, compact = false }) {
         gap: '0.4rem'
       }}>
         <span style={{ fontSize: '0.82rem', color: '#94a3b8' }}>
-          Total Final (IVA incl.) por caja a transferir:
+          Total final a transferir al productor (IVA incl.):
         </span>
         <span style={{ fontSize: compact ? '1.08rem' : '1.25rem', fontWeight: 900, color: '#6ee7b7' }}>
           {formatArs(precioPlano.final_caja)}

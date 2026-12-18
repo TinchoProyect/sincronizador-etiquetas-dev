@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { supabase } from '../supabaseClient';
+import { supabase, isSupabaseOfflineLab } from '../supabaseClient';
 import Swal from 'sweetalert2';
 import { fetchPoliticaB2B, evaluarPoliticaB2B, tienePoliticaVolumenActivaB2B, formatearAvancePoliticaB2B } from '../utils/politicasB2B';
 import { registrarAccesoTelemetria } from '../utils/telemetria';
+import { fetchPoolB2B } from '../utils/poolApi';
+import { esOrdenActivaPool, ordenRequiereAccionCliente } from '../utils/poolUiHelper';
+import PoolTrackingStepper from '../components/PoolTrackingStepper';
 import { 
   ClipboardList, 
   Clock, 
@@ -29,7 +32,8 @@ import {
   Eye,
   Send,
   Check,
-  X
+  X,
+  Layers
 } from 'lucide-react';
 
 export default function Pedidos({ profile, cart = [], addToCart, removeFromCart, clearCart, setCurrentTab }) {
@@ -126,9 +130,33 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
   const [activeDelegaciones, setActiveDelegaciones] = useState([]);
   const [viewingPrepedido, setViewingPrepedido] = useState(null);
 
+  const esModoSinSupabaseLab = isSupabaseOfflineLab || profile?.cliente_id === 'LAB-DEMO' || profile?.id === 'lab-preview';
+  const [pedidosSubTab, setPedidosSubTab] = useState('lamda');
+  const [poolOrdenes, setPoolOrdenes] = useState([]);
+  const [poolLoading, setPoolLoading] = useState(false);
+  const [poolError, setPoolError] = useState('');
+  const [poolCanceladasAbiertas, setPoolCanceladasAbiertas] = useState(false);
+
+  const fetchPoolOrdenes = async () => {
+    if (!profile?.cliente_id) return;
+    try {
+      setPoolLoading(true);
+      setPoolError('');
+      const res = await fetchPoolB2B('/b2b/mis-ordenes', profile);
+      setPoolOrdenes(res.data || []);
+    } catch (err) {
+      setPoolError(err.message || 'No se pudieron cargar tus reservas de Pool Mayorista.');
+    } finally {
+      setPoolLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (profile?.cliente_id) {
-      if (profile.cliente_id === 'LAB-DEMO') {
+      fetchPoolOrdenes();
+      if (esModoSinSupabaseLab) {
+        setPedidos([]);
+        setError(null);
         setLoading(false);
         return;
       }
@@ -140,7 +168,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
 
   // Auto-reparar ítems del carrito con precio en 0 (ej: pre-pedidos antiguos cargados en el carrito)
   useEffect(() => {
-    if (!profile?.cliente_id || profile.cliente_id === 'LAB-DEMO' || !Array.isArray(cart) || cart.length === 0) return;
+    if (!profile?.cliente_id || esModoSinSupabaseLab || !Array.isArray(cart) || cart.length === 0) return;
 
     const zeroPriceItems = cart.filter(it => !it.precio_unitario || parseFloat(it.precio_unitario) <= 0);
     if (zeroPriceItems.length === 0) return;
@@ -190,6 +218,12 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
   }, [cart, profile]);
 
   const fetchPedidos = async () => {
+    if (esModoSinSupabaseLab) {
+      setPedidos([]);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -484,27 +518,57 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
     { label: 'Entregado', sublabel: 'Circuito finalizado', icon: CheckCircle2 }
   ];
 
-  if (loading) {
-    return (
-      <div className="spinner-container">
-        <Loader2 className="spinner" />
-        <p style={{ color: 'var(--text-secondary)' }}>Cargando su historial de pedidos...</p>
-      </div>
-    );
-  }
+  const handlePoolModificarReserva = async (orden, payload) => {
+    await fetchPoolB2B(`/b2b/ordenes/${encodeURIComponent(orden.codigo_orden)}/modificar`, profile, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    await fetchPoolOrdenes();
+    Swal.fire({
+      toast: true,
+      position: 'top-end',
+      icon: 'success',
+      title: `Reserva actualizada a ${payload.cantidad_cajas} caja(s)`,
+      showConfirmButton: false,
+      timer: 2600,
+      background: 'hsl(222, 47%, 11%)',
+      color: '#f8fafc'
+    });
+  };
 
-  if (error) {
-    return (
-      <div className="empty-state" style={{ borderColor: 'var(--danger)' }}>
-        <AlertCircle size={48} style={{ color: 'var(--danger)' }} />
-        <p className="empty-state-title">Ocurrió un error al obtener los pedidos</p>
-        <p style={{ color: 'var(--text-secondary)' }}>{error}</p>
-        <button onClick={fetchPedidos} className="filter-btn" style={{ marginTop: '1rem' }}>
-          Reintentar Carga
-        </button>
-      </div>
-    );
-  }
+  const handlePoolUploadComprobante = async (codigoOrden, { file, referencia }) => {
+    const fd = new FormData();
+    fd.append('archivo', file);
+    if (referencia) fd.append('referencia', referencia);
+    await fetchPoolB2B(`/b2b/ordenes/${encodeURIComponent(codigoOrden)}/comprobante`, profile, {
+      method: 'POST',
+      body: fd
+    });
+    await fetchPoolOrdenes();
+  };
+
+  const handlePoolCancelarReserva = async (orden) => {
+    const conf = await Swal.fire({
+      title: `¿Cancelar reserva ${orden.codigo_orden}?`,
+      text: 'Las cajas volverán al cupo disponible de la compra grupal y no tenés ningún cargo.',
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonText: 'Sí, cancelar reserva',
+      cancelButtonText: 'Volver',
+      background: 'hsl(222, 47%, 11%)',
+      color: '#f8fafc'
+    });
+    if (!conf.isConfirmed) return;
+    await fetchPoolB2B(`/b2b/ordenes/${encodeURIComponent(orden.codigo_orden)}/cancelar`, profile, {
+      method: 'POST'
+    });
+    await fetchPoolOrdenes();
+  };
+
+  const poolActivas = useMemo(() => (poolOrdenes || []).filter(tr => esOrdenActivaPool(tr.orden)), [poolOrdenes]);
+  const poolCanceladas = useMemo(() => (poolOrdenes || []).filter(tr => !esOrdenActivaPool(tr.orden)), [poolOrdenes]);
+  const poolAccionesPendientes = useMemo(() => poolActivas.filter(tr => ordenRequiereAccionCliente(tr.orden)), [poolActivas]);
 
   const cartTotal = cart.reduce((acc, item) => acc + item.subtotal, 0);
 
@@ -1242,7 +1306,100 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
 
   return (
     <div className="pedidos-container">
-      {/* BANNER DE PRE-PEDIDOS PENDIENTES DE MOSTRADOR */}
+      {/* Sub-pestañas: Pedidos habituales a LAMDA vs Pool Mayorista */}
+      <div style={{
+        display: 'flex',
+        flexWrap: 'wrap',
+        gap: '0.55rem',
+        marginBottom: '1.15rem',
+        borderBottom: '1px solid var(--border-glass)',
+        paddingBottom: '0.85rem'
+      }}>
+        <button
+          type="button"
+          onClick={() => setPedidosSubTab('lamda')}
+          style={{
+            padding: '0.6rem 1rem',
+            borderRadius: '10px',
+            border: pedidosSubTab === 'lamda' ? '1px solid #38bdf8' : '1px solid var(--border-glass)',
+            background: pedidosSubTab === 'lamda' ? 'rgba(56,189,248,0.16)' : 'var(--bg-card)',
+            color: '#f8fafc',
+            fontWeight: 700,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.45rem'
+          }}
+        >
+          <ClipboardList size={16} />
+          <span>Pedidos a LAMDA</span>
+          {(pedidos.filter(p => !['entregado', 'cancelado'].includes(String(p.estado || '').toLowerCase())).length > 0 || cart.length > 0) && (
+            <span style={{
+              background: 'rgba(56,189,248,0.25)',
+              color: '#bae6fd',
+              fontSize: '0.72rem',
+              fontWeight: 800,
+              padding: '1px 7px',
+              borderRadius: '999px'
+            }}>
+              {cart.length > 0 ? 'Borrador' : pedidos.filter(p => !['entregado', 'cancelado'].includes(String(p.estado || '').toLowerCase())).length}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setPedidosSubTab('pool')}
+          style={{
+            padding: '0.6rem 1rem',
+            borderRadius: '10px',
+            border: pedidosSubTab === 'pool' ? '1px solid #a78bfa' : '1px solid var(--border-glass)',
+            background: pedidosSubTab === 'pool' ? 'rgba(124,58,237,0.22)' : 'var(--bg-card)',
+            color: '#f8fafc',
+            fontWeight: 700,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.45rem'
+          }}
+        >
+          <Layers size={16} style={{ color: '#c4b5fd' }} />
+          <span>Pool Mayorista</span>
+          {poolActivas.length > 0 && (
+            <span style={{
+              background: poolAccionesPendientes.length > 0 ? '#f59e0b' : 'rgba(167,139,250,0.28)',
+              color: poolAccionesPendientes.length > 0 ? '#0f172a' : '#e9d5ff',
+              fontSize: '0.72rem',
+              fontWeight: 900,
+              padding: '1px 7px',
+              borderRadius: '999px'
+            }}>
+              {poolAccionesPendientes.length > 0
+                ? `${poolAccionesPendientes.length} a pagar`
+                : poolActivas.length}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {pedidosSubTab === 'lamda' && (
+        loading ? (
+          <div className="spinner-container">
+            <Loader2 className="spinner" />
+            <p style={{ color: 'var(--text-secondary)' }}>Cargando su historial de pedidos...</p>
+          </div>
+        ) : error ? (
+          <div className="empty-state" style={{ borderColor: 'var(--danger)' }}>
+            <AlertCircle size={48} style={{ color: 'var(--danger)' }} />
+            <p className="empty-state-title">Ocurrió un error al obtener los pedidos</p>
+            <p style={{ color: 'var(--text-secondary)' }}>{error}</p>
+            <button onClick={fetchPedidos} className="filter-btn" style={{ marginTop: '1rem' }}>
+              Reintentar Carga
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* BANNER DE PRE-PEDIDOS PENDIENTES DE MOSTRADOR */}
       {prepedidosPendientes.length > 0 && (
         <div style={{
           background: 'linear-gradient(135deg, rgba(124, 58, 237, 0.18) 0%, rgba(15, 23, 42, 0.9) 100%)',
@@ -2249,10 +2406,30 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
           {pedidos.length === 0 ? (
             <div className="empty-state">
               <FileText size={48} style={{ color: 'var(--text-muted)' }} />
-              <p className="empty-state-title">No hay pedidos registrados</p>
-              <p style={{ color: 'var(--text-secondary)', maxWidth: '400px' }}>
-                Aún no has realizado pedidos desde el portal. Cuando confirmes un carrito de compras, podrás seguir su estado desde aquí.
+              <p className="empty-state-title">
+                {esModoSinSupabaseLab ? 'Historial de catálogo no disponible en modo local' : 'No hay pedidos registrados'}
               </p>
+              <p style={{ color: 'var(--text-secondary)', maxWidth: '460px' }}>
+                {esModoSinSupabaseLab
+                  ? 'En este entorno de Laboratorio los pedidos del catálogo habitual están desconectados. Podés ver y gestionar tus compras colectivas en la pestaña Pool Mayorista.'
+                  : 'Aún no has realizado pedidos desde el portal. Cuando confirmes un carrito de compras, podrás seguir su estado desde aquí.'}
+              </p>
+              {poolActivas.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPedidosSubTab('pool')}
+                  className="filter-btn"
+                  style={{
+                    marginTop: '1rem',
+                    background: 'linear-gradient(90deg, #7c3aed, #2563eb)',
+                    border: 'none',
+                    color: '#fff',
+                    fontWeight: 700
+                  }}
+                >
+                  Ver mis reservas de Pool Mayorista ({poolActivas.length})
+                </button>
+              )}
             </div>
           ) : (
             <>
@@ -2885,6 +3062,134 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
                   </div>
                 );
               })}
+            </div>
+          )}
+        </div>
+      )}
+          </>
+        )
+      )}
+
+      {pedidosSubTab === 'pool' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+          <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+            <div>
+              <h1 className="page-title">Pool Mayorista · Mis Reservas</h1>
+              <p style={{ color: 'var(--text-secondary)', marginTop: '0.25rem' }}>
+                Compras directas a productor · entrega LAMDA
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
+              {typeof setCurrentTab === 'function' && (
+                <button
+                  type="button"
+                  onClick={() => setCurrentTab('pool_mayorista')}
+                  className="filter-btn"
+                  style={{
+                    background: 'linear-gradient(135deg, #7c3aed 0%, #2563eb 100%)',
+                    color: 'white',
+                    border: 'none',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.4rem'
+                  }}
+                >
+                  <Layers size={15} /> Ver ofertas abiertas
+                </button>
+              )}
+              <button type="button" onClick={fetchPoolOrdenes} className="filter-btn">
+                Actualizar
+              </button>
+            </div>
+          </div>
+
+          {poolLoading && (
+            <div className="spinner-container">
+              <Loader2 className="spinner" />
+              <p style={{ color: 'var(--text-secondary)' }}>Cargando tus reservas de Pool Mayorista...</p>
+            </div>
+          )}
+
+          {!poolLoading && poolError && (
+            <div className="empty-state" style={{ borderColor: 'var(--danger)' }}>
+              <AlertCircle size={40} style={{ color: 'var(--danger)' }} />
+              <p className="empty-state-title">{poolError}</p>
+              <button type="button" onClick={fetchPoolOrdenes} className="filter-btn" style={{ marginTop: '0.75rem' }}>
+                Reintentar
+              </button>
+            </div>
+          )}
+
+          {!poolLoading && !poolError && poolActivas.length === 0 && (
+            <div className="empty-state">
+              <Layers size={44} style={{ color: '#a78bfa' }} />
+              <p className="empty-state-title">Todavía no tenés reservas activas en Pool Mayorista</p>
+              <p style={{ color: 'var(--text-secondary)', maxWidth: '440px' }}>
+                Explorá las ofertas directas de origen para reservar cajas sin transferir por adelantado.
+              </p>
+              {typeof setCurrentTab === 'function' && (
+                <button
+                  type="button"
+                  onClick={() => setCurrentTab('pool_mayorista')}
+                  className="filter-btn"
+                  style={{
+                    marginTop: '0.9rem',
+                    background: 'linear-gradient(90deg, #7c3aed, #2563eb)',
+                    border: 'none',
+                    color: '#fff',
+                    fontWeight: 700
+                  }}
+                >
+                  Ir a Pool Mayorista
+                </button>
+              )}
+            </div>
+          )}
+
+          {!poolLoading && !poolError && poolActivas.map((tr) => (
+            <PoolTrackingStepper
+              key={tr.orden.id}
+              trackingData={tr}
+              onModificarReserva={handlePoolModificarReserva}
+              onUploadComprobante={(payload) => handlePoolUploadComprobante(tr.orden.codigo_orden, payload)}
+              onCancelarReserva={handlePoolCancelarReserva}
+            />
+          ))}
+
+          {!poolLoading && !poolError && poolCanceladas.length > 0 && (
+            <div style={{
+              background: 'rgba(255,255,255,0.02)',
+              border: '1px solid var(--border-glass)',
+              borderRadius: '14px',
+              padding: '0.85rem 1rem'
+            }}>
+              <button
+                type="button"
+                onClick={() => setPoolCanceladasAbiertas(v => !v)}
+                style={{
+                  width: '100%',
+                  background: 'none',
+                  border: 'none',
+                  color: '#94a3b8',
+                  fontWeight: 700,
+                  fontSize: '0.86rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  cursor: 'pointer',
+                  padding: 0
+                }}
+              >
+                <span>Reservas canceladas ({poolCanceladas.length})</span>
+                {poolCanceladasAbiertas ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+              </button>
+              {poolCanceladasAbiertas && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem', marginTop: '0.85rem' }}>
+                  {poolCanceladas.map((tr) => (
+                    <PoolTrackingStepper key={tr.orden.id} trackingData={tr} />
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

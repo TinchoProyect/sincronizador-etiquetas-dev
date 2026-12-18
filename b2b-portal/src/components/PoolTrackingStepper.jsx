@@ -1,20 +1,39 @@
-import React, { useState } from 'react';
-import { CheckCircle2, Clock, Copy, Upload, AlertTriangle, Truck, PackageCheck, ShieldCheck } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { CheckCircle2, Clock, Copy, Upload, AlertTriangle, PackageCheck, ShieldCheck, PencilLine } from 'lucide-react';
 import { formatArs, resolvePoolMediaUrl } from '../utils/poolApi';
+import { esOrdenEditablePorCliente, resolverEstadoOrdenComercial, getToneBadgeStyle } from '../utils/poolUiHelper';
 
-export default function PoolTrackingStepper({ trackingData, onUploadComprobante, onCancelarReserva }) {
+export default function PoolTrackingStepper({ trackingData, onUploadComprobante, onCancelarReserva, onModificarReserva }) {
   const [referencia, setReferencia] = useState('');
   const [file, setFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
+  const [editOpen, setEditOpen] = useState(false);
+  const [editCajas, setEditCajas] = useState(1);
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const ordenQty = Number(trackingData?.orden?.cantidad_cajas || 1);
+  useEffect(() => {
+    setEditCajas(ordenQty);
+  }, [ordenQty]);
+
   if (!trackingData) return null;
   const { orden, campana, pago_productor, envio_troncal, etapas = [], timeline = [] } = trackingData;
 
   const isCancelada = String(orden.estado || '').startsWith('CANCELADA');
   const puedeSubirComprobante = ['PENDIENTE_PAGO', 'COMPROBANTE_EN_REVISION'].includes(orden.estado);
-  const puedeCancelar = orden.estado === 'RESERVADA' && typeof onCancelarReserva === 'function';
+  const editable = esOrdenEditablePorCliente(orden, campana);
+  const puedeModificar = editable && typeof onModificarReserva === 'function';
+  const puedeCancelar = editable && typeof onCancelarReserva === 'function';
+  const estadoComercial = resolverEstadoOrdenComercial(orden);
+  const badgeStyle = getToneBadgeStyle(estadoComercial.tone);
+
+  const pesoCajaKg = Number(campana?.peso_neto_caja_kg || (orden.kilos_totales && orden.cantidad_cajas ? (orden.kilos_totales / orden.cantidad_cajas) : 10));
+  const maxEditable = (campana?.disponibles_hasta_maximo !== null && campana?.disponibles_hasta_maximo !== undefined)
+    ? Math.max(1, Number(orden.cantidad_cajas) + Number(campana.disponibles_hasta_maximo))
+    : 99;
 
   const copyText = (val, key) => {
     if (!val) return;
@@ -42,6 +61,20 @@ export default function PoolTrackingStepper({ trackingData, onUploadComprobante,
     }
   };
 
+  const handleGuardarEdicion = async () => {
+    if (!puedeModificar) return;
+    try {
+      setErrorMsg('');
+      setSavingEdit(true);
+      await onModificarReserva(orden, { cantidad_cajas: Number(editCajas) });
+      setEditOpen(false);
+    } catch (err) {
+      setErrorMsg(err.message || 'No se pudo actualizar la reserva');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   return (
     <div style={{
       background: 'var(--bg-card)',
@@ -55,11 +88,16 @@ export default function PoolTrackingStepper({ trackingData, onUploadComprobante,
       {/* Cabecera Orden */}
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '0.75rem', borderBottom: '1px solid var(--border-glass)', paddingBottom: '0.8rem' }}>
         <div>
-          <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', fontWeight: 700 }}>
-            {campana.codigo} · {campana.productor_marca}
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem', marginBottom: '4px' }}>
+            <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)', fontWeight: 700 }}>
+              {campana.productor_marca} · {orden.codigo_orden}
+            </span>
+            <span style={{ ...badgeStyle, fontSize: '0.72rem', fontWeight: 800, padding: '2px 8px', borderRadius: '999px' }}>
+              {estadoComercial.label}
+            </span>
           </div>
           <h3 style={{ margin: '2px 0', fontSize: '1.08rem', color: 'var(--text-primary)' }}>
-            Orden {orden.codigo_orden} — {campana.producto_nombre}
+            {campana.producto_nombre}
           </h3>
           <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
             {orden.cantidad_cajas} caja(s) ({orden.kilos_totales} kg) · Entrega: {orden.entrega_direccion} ({orden.entrega_localidad})
@@ -74,8 +112,8 @@ export default function PoolTrackingStepper({ trackingData, onUploadComprobante,
 
       {/* Cancelada */}
       {isCancelada && (
-        <div style={{ background: 'rgba(239,68,68,0.14)', border: '1px solid rgba(239,68,68,0.4)', borderRadius: '10px', padding: '0.85rem', color: '#fca5a5', fontSize: '0.86rem' }}>
-          <strong>Reserva cancelada ({orden.estado}).</strong> No tenés ningún pago pendiente ni cargo asociado.
+        <div style={{ background: 'rgba(148,163,184,0.12)', border: '1px solid rgba(148,163,184,0.32)', borderRadius: '10px', padding: '0.85rem', color: '#cbd5e1', fontSize: '0.86rem' }}>
+          <strong>{estadoComercial.label}.</strong> No tenés ningún pago pendiente ni cargo asociado.
         </div>
       )}
 
@@ -131,7 +169,7 @@ export default function PoolTrackingStepper({ trackingData, onUploadComprobante,
                   </div>
                   {st.paso === 1 && st.activo && (
                     <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                      Pool actual: {campana.cajas_reservadas_activas} de {campana.cupo_minimo_cajas} cajas mínimas. Todavía no debés transferir dinero.
+                      Lote actual: {campana.cajas_reservadas_activas} de {campana.cupo_minimo_cajas} cajas para confirmar. Todavía no debés transferir dinero.
                     </div>
                   )}
                   {st.paso === 4 && envio_troncal && st.activo && (
@@ -230,25 +268,126 @@ export default function PoolTrackingStepper({ trackingData, onUploadComprobante,
         </div>
       )}
 
-      {/* Acciones / Timeline */}
-      {puedeCancelar && (
-        <div>
-          <button
-            type="button"
-            onClick={() => onCancelarReserva(orden)}
-            style={{
-              background: 'rgba(239,68,68,0.12)',
-              border: '1px solid rgba(239,68,68,0.35)',
-              color: '#fca5a5',
-              borderRadius: '8px',
-              padding: '0.5rem 0.85rem',
-              fontSize: '0.8rem',
-              fontWeight: 700,
-              cursor: 'pointer'
-            }}
-          >
-            Cancelar reserva antes del cierre del pool
-          </button>
+      {/* Gestión de reserva abierta (modificar cantidad o cancelar) */}
+      {(puedeModificar || puedeCancelar) && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.7rem', paddingTop: '0.25rem' }}>
+          {editOpen && puedeModificar && (
+            <div style={{
+              background: 'rgba(124,58,237,0.12)',
+              border: '1px solid rgba(167,139,250,0.4)',
+              borderRadius: '12px',
+              padding: '0.85rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.65rem'
+            }}>
+              <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#e9d5ff' }}>
+                Ajustá tu cantidad de cajas (máximo disponible: {maxEditable})
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.8rem' }}>
+                <button
+                  type="button"
+                  onClick={() => setEditCajas(q => Math.max(1, q - 1))}
+                  style={{ width: '40px', height: '40px', borderRadius: '10px', border: '1px solid var(--border-glass)', background: '#0f172a', color: '#fff', fontSize: '1.25rem', cursor: 'pointer' }}
+                >
+                  -
+                </button>
+                <div style={{ flex: 1, textAlign: 'center', fontWeight: 900, fontSize: '1.15rem' }}>
+                  {editCajas} caja(s) <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#cbd5e1' }}>({Math.round(editCajas * pesoCajaKg)} kg)</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditCajas(q => Math.min(maxEditable, q + 1))}
+                  style={{ width: '40px', height: '40px', borderRadius: '10px', border: '1px solid var(--border-glass)', background: '#0f172a', color: '#fff', fontSize: '1.25rem', cursor: 'pointer' }}
+                >
+                  +
+                </button>
+              </div>
+              <div style={{ fontSize: '0.8rem', color: '#cbd5e1', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.4rem' }}>
+                <span>Nuevo Neto: <strong>{formatArs(editCajas * Number(orden.precio_plano_unitario_neto))}</strong> + IVA {Number(orden.alicuota_iva)}%</span>
+                <span style={{ color: '#6ee7b7', fontWeight: 800 }}>Total Final: {formatArs(editCajas * Number(orden.precio_plano_unitario_final))}</span>
+              </div>
+              {errorMsg && <div style={{ color: '#fca5a5', fontSize: '0.8rem' }}>{errorMsg}</div>}
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  disabled={savingEdit || Number(editCajas) === Number(orden.cantidad_cajas)}
+                  onClick={handleGuardarEdicion}
+                  style={{
+                    background: 'linear-gradient(90deg, #7c3aed, #10b981)',
+                    border: 'none',
+                    color: '#fff',
+                    borderRadius: '8px',
+                    padding: '0.55rem 0.95rem',
+                    fontSize: '0.82rem',
+                    fontWeight: 800,
+                    cursor: (savingEdit || Number(editCajas) === Number(orden.cantidad_cajas)) ? 'not-allowed' : 'pointer',
+                    opacity: (savingEdit || Number(editCajas) === Number(orden.cantidad_cajas)) ? 0.6 : 1
+                  }}
+                >
+                  {savingEdit ? 'Guardando...' : 'Guardar cambio'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setEditOpen(false); setEditCajas(Number(orden.cantidad_cajas)); setErrorMsg(''); }}
+                  style={{
+                    background: 'rgba(255,255,255,0.06)',
+                    border: '1px solid var(--border-glass)',
+                    color: '#cbd5e1',
+                    borderRadius: '8px',
+                    padding: '0.55rem 0.85rem',
+                    fontSize: '0.8rem',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Cerrar
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center' }}>
+            {puedeModificar && !editOpen && (
+              <button
+                type="button"
+                onClick={() => { setEditCajas(Number(orden.cantidad_cajas)); setEditOpen(true); }}
+                style={{
+                  background: 'rgba(124,58,237,0.18)',
+                  border: '1px solid rgba(167,139,250,0.45)',
+                  color: '#e9d5ff',
+                  borderRadius: '8px',
+                  padding: '0.5rem 0.9rem',
+                  fontSize: '0.8rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.35rem'
+                }}
+              >
+                <PencilLine size={14} /> Modificar cantidad
+              </button>
+            )}
+            {puedeCancelar && (
+              <button
+                type="button"
+                onClick={() => onCancelarReserva(orden)}
+                style={{
+                  background: 'rgba(239,68,68,0.12)',
+                  border: '1px solid rgba(239,68,68,0.35)',
+                  color: '#fca5a5',
+                  borderRadius: '8px',
+                  padding: '0.5rem 0.85rem',
+                  fontSize: '0.8rem',
+                  fontWeight: 700,
+                  cursor: 'pointer'
+                }}
+              >
+                Cancelar reserva
+              </button>
+            )}
+          </div>
         </div>
       )}
 

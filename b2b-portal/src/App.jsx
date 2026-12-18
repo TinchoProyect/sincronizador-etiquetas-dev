@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
-import { supabase } from './supabaseClient';
+import { supabase, isSupabaseOfflineLab } from './supabaseClient';
+import { fetchPoolB2B } from './utils/poolApi';
+import { esOrdenActivaPool, ordenRequiereAccionCliente } from './utils/poolUiHelper';
 import { sincronizarDirectorioCloud } from './utils/clientesB2B';
 import { registrarAccesoTelemetria } from './utils/telemetria';
 import Sidebar from './components/Sidebar';
@@ -228,49 +230,63 @@ export default function App() {
     pedidosActivosCount: 0,
     pedidosStandbyCount: 0,
     pedidosArchivadosCount: 0,
-    prepedidosPendientesCount: 0
+    prepedidosPendientesCount: 0,
+    poolAccionPendienteCount: 0
   });
 
   const fetchTramitesAlerts = async () => {
-    if (!profile?.cliente_id || profile.cliente_id === 'LAB-DEMO') return;
+    if (!profile?.cliente_id) return;
+    const sinSupabaseLab = isSupabaseOfflineLab || profile.cliente_id === 'LAB-DEMO' || profile.id === 'lab-preview';
     try {
-      // 1. Pedidos no entregados ni cancelados (separando Standby / Archivados de En Trámite)
-      const { data: pData } = await supabase
-        .from('clientes_b2b_pedidos_cabecera')
-        .select('id, estado, sync_mensaje, observaciones')
-        .eq('cliente_id', profile.cliente_id)
-        .not('estado', 'in', '("Cancelado","CANCELLED","Eliminado","Entregado")');
-
       let activosConfirmados = 0;
       let standbyCount = 0;
       let archivadosCount = 0;
-      for (const p of (pData || [])) {
-        const est = String(p.estado || '').trim().toLowerCase();
-        const syncMsg = String(p.sync_mensaje || '').toUpperCase();
-        const obs = String(p.observaciones || '');
-        const isArch = est === 'archivado' || syncMsg.includes('[ARCHIVADO_PORTAL]') || obs.includes('[Archivado por cliente]');
-        const isStb = !isArch && (est === 'standby' || est === 'sin confirmar' || syncMsg.includes('[STANDBY_PORTAL]'));
-        if (isArch) {
-          archivadosCount += 1;
-        } else if (isStb) {
-          standbyCount += 1;
-        } else {
-          activosConfirmados += 1;
+      let prepedidosCount = 0;
+
+      if (!sinSupabaseLab) {
+        const { data: pData } = await supabase
+          .from('clientes_b2b_pedidos_cabecera')
+          .select('id, estado, sync_mensaje, observaciones')
+          .eq('cliente_id', profile.cliente_id)
+          .not('estado', 'in', '("Cancelado","CANCELLED","Eliminado","Entregado")');
+
+        for (const p of (pData || [])) {
+          const est = String(p.estado || '').trim().toLowerCase();
+          const syncMsg = String(p.sync_mensaje || '').toUpperCase();
+          const obs = String(p.observaciones || '');
+          const isArch = est === 'archivado' || syncMsg.includes('[ARCHIVADO_PORTAL]') || obs.includes('[Archivado por cliente]');
+          const isStb = !isArch && (est === 'standby' || est === 'sin confirmar' || syncMsg.includes('[STANDBY_PORTAL]'));
+          if (isArch) {
+            archivadosCount += 1;
+          } else if (isStb) {
+            standbyCount += 1;
+          } else {
+            activosConfirmados += 1;
+          }
         }
+
+        const { data: prepData } = await supabase
+          .from('clientes_b2b_prepedidos')
+          .select('id')
+          .eq('cliente_id', profile.cliente_id)
+          .eq('estado', 'pendiente_revision');
+        prepedidosCount = prepData ? prepData.length : 0;
       }
 
-      // 2. Pre-pedidos de colaborador pendientes
-      const { data: prepData } = await supabase
-        .from('clientes_b2b_prepedidos')
-        .select('id')
-        .eq('cliente_id', profile.cliente_id)
-        .eq('estado', 'pendiente_revision');
+      let poolPendientes = 0;
+      if (profile.cliente_id !== 'LAB-DEMO') {
+        try {
+          const rPool = await fetchPoolB2B('/b2b/mis-ordenes', profile);
+          poolPendientes = (rPool.data || []).filter(tr => esOrdenActivaPool(tr.orden) && ordenRequiereAccionCliente(tr.orden)).length;
+        } catch (_) {}
+      }
 
       setTramitesAlerts({
         pedidosActivosCount: activosConfirmados,
         pedidosStandbyCount: standbyCount,
         pedidosArchivadosCount: archivadosCount,
-        prepedidosPendientesCount: prepData ? prepData.length : 0
+        prepedidosPendientesCount: prepedidosCount,
+        poolAccionPendienteCount: poolPendientes
       });
     } catch (e) {
       console.warn('Advertencia al consultar alertas de trámites:', e);
@@ -285,7 +301,7 @@ export default function App() {
     }
   }, [profile?.cliente_id, currentTab]);
 
-  const totalAlerts = tramitesAlerts.pedidosActivosCount + tramitesAlerts.pedidosStandbyCount + tramitesAlerts.prepedidosPendientesCount + (cart.length > 0 ? 1 : 0);
+  const totalAlerts = tramitesAlerts.pedidosActivosCount + tramitesAlerts.pedidosStandbyCount + tramitesAlerts.prepedidosPendientesCount + tramitesAlerts.poolAccionPendienteCount + (cart.length > 0 ? 1 : 0);
 
   // Diagnostic timer for cold start + Precarga de directorio de clientes Cloud
   useEffect(() => {
