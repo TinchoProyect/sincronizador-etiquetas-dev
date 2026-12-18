@@ -40,6 +40,18 @@ const {
     despacharWhatsAppMarcaBlancaNodoLocal
 } = require('../services/nodosLocalesHelper');
 const {
+    esIdPoolOrden,
+    parsearIdPoolOrden,
+    obtenerPoolOrdenesPorRuta,
+    obtenerDetallesItemsPoolOrden,
+    marcarPoolOrdenesEnCamino,
+    revertirPoolOrdenesAAsignado,
+    liberarPoolOrdenesNoEntregadasDeRuta,
+    confirmarEntregaPoolOrden,
+    registrarIncidenciaAusentePoolOrden
+} = require('../services/poolEntregasHelper');
+const { guardarArchivoPool } = require('../services/poolMediaStorageService');
+const {
     geocodificarDireccionArgentina
 } = require('../services/geocoderArService');
 const {
@@ -907,6 +919,9 @@ router.get('/ruta-activa', async (req, res) => {
         const nodosLocales = await obtenerNodosLocalesPorRuta(req.db, ruta.id, { incluirEstructuraMovil: true });
         console.log(`[MOVIL] ✅ Entregas Nodos Locales en ruta encontradas: ${nodosLocales.length}`);
 
+        const poolOrdenes = await obtenerPoolOrdenesPorRuta(req.db, ruta.id, { incluirEstructuraMovil: true });
+        console.log(`[MOVIL] ✅ Entregas Pool Mayorista en ruta encontradas: ${poolOrdenes.length}`);
+
         res.json({
             success: true,
             data: {
@@ -915,7 +930,8 @@ router.get('/ruta-activa', async (req, res) => {
                 retiros: retirosMantenimiento,
                 sobres: sobresEfectivo,
                 visitas_preventa: visitasPreventa,
-                nodos_locales: nodosLocales
+                nodos_locales: nodosLocales,
+                pool_ordenes: poolOrdenes
             }
         });
 
@@ -947,6 +963,15 @@ router.get('/pedidos/:id/detalles', async (req, res) => {
             return res.json({
                 success: true,
                 data: itemsNl
+            });
+        }
+
+        if (esIdPoolOrden(rawId)) {
+            const pmId = parsearIdPoolOrden(rawId);
+            const itemsPm = await obtenerDetallesItemsPoolOrden(req.db, pmId);
+            return res.json({
+                success: true,
+                data: itemsPm
             });
         }
 
@@ -1695,6 +1720,24 @@ router.post('/entregas/incidencia', async (req, res) => {
             });
         }
 
+        if (esIdPoolOrden(id_presupuesto)) {
+            const pmId = parsearIdPoolOrden(id_presupuesto);
+            await client.query('BEGIN');
+            const infoIncPm = await registrarIncidenciaAusentePoolOrden(client, {
+                ordenId: pmId,
+                motivo,
+                choferUsuarioId: req.user?.id || null
+            });
+            await client.query('COMMIT');
+            return res.json({
+                success: true,
+                id_presupuesto,
+                estado_logistico: infoIncPm.estado_logistico_lamda,
+                devuelto_al_pool: true,
+                message: 'Visita Pool Mayorista no concretada registrada. La orden volvió al Pool de Logística.'
+            });
+        }
+
         await client.query('BEGIN');
 
         // 1. Obtener información del presupuesto y el cliente
@@ -1919,13 +1962,85 @@ router.post('/entregas/confirmar', async (req, res) => {
             entregado_a_tercero,
             tercero_vinculo,
             tercero_referencia_lugar,
-            tercero_telefono
+            tercero_telefono,
+            cajas_entregadas_ahora,
+            cajas_a_entregar
         } = req.body;
         const esTerceroConfirm = entregado_a_tercero === true || entregado_a_tercero === 'true';
         const receptorConfirmNorm = receptor_nombre ? String(receptor_nombre).trim() : '';
         const terceroRefConfirmNorm = tercero_referencia_lugar ? String(tercero_referencia_lugar).trim() : '';
         const terceroTelConfirmNorm = tercero_telefono ? String(tercero_telefono).trim() : '';
         const terceroVinculoConfirmNorm = tercero_vinculo ? String(tercero_vinculo).trim() : '';
+
+        if (esIdPoolOrden(id_presupuesto)) {
+            const pmId = parsearIdPoolOrden(id_presupuesto);
+            const ordInfoRes = await req.db.query(
+                `SELECT id, campana_id FROM public.pool_ordenes WHERE id = $1::bigint LIMIT 1`,
+                [pmId]
+            );
+            if (ordInfoRes.rowCount === 0) {
+                return res.status(404).json({ success: false, error: 'Orden de Pool Mayorista no encontrada' });
+            }
+            const campanaIdPm = Number(ordInfoRes.rows[0].campana_id);
+
+            let fotoEntregaArchivoId = null;
+            let fotoEntregaUrl = null;
+            if (foto_entrega && typeof foto_entrega === 'string') {
+                const base64Clean = foto_entrega.replace(/^data:image\/[a-z0-9+.-]+;base64,/i, '').trim();
+                if (base64Clean) {
+                    const imgBuf = Buffer.from(base64Clean, 'base64');
+                    const savedArch = await guardarArchivoPool({
+                        db: req.db,
+                        file: { buffer: imgBuf, originalname: `entrega_pm_${pmId}.jpg` },
+                        categoria: 'FOTO_ENTREGA_LOCAL',
+                        campanaId: campanaIdPm,
+                        ordenId: pmId,
+                        actorTipo: 'LAMDA_CHOFER',
+                        actorLabel: req.user?.usuario || 'Chofer Móvil'
+                    });
+                    fotoEntregaArchivoId = savedArch.id;
+                    fotoEntregaUrl = `/api/public/pool/media/${savedArch.archivo_uid}`;
+                }
+            }
+
+            const clientPm = await req.db.connect();
+            let ordenActPm = null;
+            try {
+                await clientPm.query('BEGIN');
+                ordenActPm = await confirmarEntregaPoolOrden(clientPm, {
+                    ordenId: pmId,
+                    cajasEntregadasAhora: cajas_entregadas_ahora ?? cajas_a_entregar ?? null,
+                    receptorNombre: receptorConfirmNorm || receptor_nombre,
+                    receptorDni: receptor_dni,
+                    observaciones,
+                    latitud,
+                    longitud,
+                    fotoEntregaArchivoId,
+                    fotoEntregaUrl,
+                    choferUsuarioId: req.user?.id || null
+                });
+                await clientPm.query('COMMIT');
+            } catch (errPm) {
+                await clientPm.query('ROLLBACK');
+                const status = errPm.statusCode || 500;
+                return res.status(status).json({ success: false, error: errPm.message });
+            } finally {
+                clientPm.release();
+            }
+
+            return res.json({
+                success: true,
+                id_presupuesto,
+                estado_logistico: ordenActPm.estado_logistico_lamda,
+                estado_orden: ordenActPm.estado,
+                cajas_entregadas: Number(ordenActPm.cajas_entregadas || 0),
+                cajas_aprobadas_qc: Number(ordenActPm.cajas_aprobadas_qc || 0),
+                cajas_cuarentena_qc: Number(ordenActPm.cajas_cuarentena_qc || 0),
+                hito_tracking_actual: 7,
+                foto_entrega_url: ordenActPm.foto_entrega_url || fotoEntregaUrl || null,
+                message: 'Entrega Pool Mayorista confirmada y sincronizada con tracking del cliente.'
+            });
+        }
 
         if (esIdNodoLocal(id_presupuesto)) {
             const nlId = parsearIdNodoLocal(id_presupuesto);
@@ -2970,8 +3085,9 @@ router.post('/rutas/finalizar', async (req, res) => {
                 RETURNING id, codigo_sobre, cliente_id, monto_declarado
             `, [ruta.id]);
 
-            // 2h. Paradas NL- (Nodos Locales) aún no entregadas al cerrar ruta: devolver limpias al Pool sin perder estado ni duplicar débito
+            // 2h. Paradas NL- (Nodos Locales) y PM- (Pool Mayorista) aún no entregadas al cerrar ruta
             await liberarNodosLocalesNoEntregadosDeRuta(client, ruta.id);
+            await liberarPoolOrdenesNoEntregadasDeRuta(client, ruta.id);
 
             // 3. Actualizar estado de ruta y calcular duración neta
             await client.query(
@@ -3485,7 +3601,29 @@ router.get('/rutas/:id/detalle-completo', validarTokenMovil, async (req, res) =>
             }))
         }));
 
-        ruta.entregas = [...entregasPresupuestos, ...entregasTratamientos, ...entregasSobres, ...entregasVisitas, ...entregasNodosLocales]
+        // 7. Obtener Entregas Pool Mayorista (PM-) de la ruta para auditoría de historial
+        const pmHistRows = await obtenerPoolOrdenesPorRuta(req.db, id, { incluirEstructuraMovil: false });
+        const entregasPool = pmHistRows.map(pm => ({
+            id: pm.id,
+            codigo_orden: pm.codigo_orden,
+            productor_marca: pm.productor_marca,
+            estado: 'Pool Mayorista',
+            estado_logistico: pm.estado_logistico,
+            cliente_nombre: `${pm.productor_marca} — ${pm.cliente_nombre}`,
+            total_monto: pm.total,
+            orden_entrega: pm.orden_entrega,
+            es_pool_mayorista: true,
+            cajas_aprobadas_qc: pm.cajas_aprobadas_qc,
+            cajas_cuarentena_qc: pm.cajas_cuarentena_qc,
+            cajas_entregadas: pm.cajas_entregadas,
+            foto_entrega_url: pm.foto_entrega_url || null,
+            articulos: (pm.articulos || []).map(it => ({
+                cantidad: it.cantidad,
+                articulo: it.descripcion || it.articulo
+            }))
+        }));
+
+        ruta.entregas = [...entregasPresupuestos, ...entregasTratamientos, ...entregasSobres, ...entregasVisitas, ...entregasNodosLocales, ...entregasPool]
             .sort((a, b) => (a.orden_entrega ?? 999) - (b.orden_entrega ?? 999));
 
         res.json({ success: true, data: ruta });
@@ -3558,6 +3696,14 @@ router.put('/rutas/:id/reordenar', validarTokenMovil, async (req, res) => {
                         await client.query(
                             `UPDATE public.nodos_pedidos_vecinos SET orden_entrega_lamda = $1, updated_at = NOW() WHERE id = $2 AND id_ruta_lamda = $3`,
                             [i + 1, idNl, id]
+                        );
+                    }
+                } else if (esIdPoolOrden(item)) {
+                    const idPm = parsearIdPoolOrden(item);
+                    if (idPm) {
+                        await client.query(
+                            `UPDATE public.pool_ordenes SET orden_entrega_lamda = $1, updated_at = NOW() WHERE id = $2 AND id_ruta_lamda = $3`,
+                            [i + 1, idPm, id]
                         );
                     }
                 } else {
@@ -3710,6 +3856,7 @@ router.put('/rutas/:id/estado', validarTokenMovil, async (req, res) => {
             await marcarNodosLocalesEnCamino(req.db, id, {
                 ventanasPorPedidoMap: persistRes.ventanasPorPedidoNodoMap
             });
+            await marcarPoolOrdenesEnCamino(req.db, id, req.user?.id || null);
 
             // Despachar notificaciones asíncronas en background si fueron requeridas
             if (notificar_clientes === true && Array.isArray(clientes_ids) && clientes_ids.length > 0) {
@@ -3733,6 +3880,7 @@ router.put('/rutas/:id/estado', validarTokenMovil, async (req, res) => {
             await req.db.query(`UPDATE rutas SET estado = $1 WHERE id = $2`, [estado, id]);
             if (estado === 'ARMANDO') {
                 await revertirNodosLocalesAAsignado(req.db, id);
+                await revertirPoolOrdenesAAsignado(req.db, id);
             }
         }
         res.json({ 
@@ -3864,6 +4012,28 @@ router.delete('/rutas/:id/pedidos/:presupuestoId', validarTokenMovil, async (req
                        AND COALESCE(estado_operativo, '') NOT IN ('ENTREGADO', 'ENTREGADO_VECINO', 'ANULADO')
                  )`,
                 [idNl]
+            );
+        } else if (esIdPoolOrden(presupuestoId)) {
+            const idPm = parsearIdPoolOrden(presupuestoId);
+            const checkPm = await req.db.query(
+                `SELECT codigo_orden, cajas_entregadas, cajas_aprobadas_qc FROM public.pool_ordenes WHERE id = $1::bigint AND id_ruta_lamda = $2::int`,
+                [idPm, id]
+            );
+            if (checkPm.rows.length > 0 && Number(checkPm.rows[0].cajas_entregadas || 0) >= Number(checkPm.rows[0].cajas_aprobadas_qc || 0)) {
+                return res.status(400).json({
+                    success: false,
+                    error: `Imposible desvincular: la orden ${checkPm.rows[0].codigo_orden} ya completó la entrega de sus cajas aprobadas.`
+                });
+            }
+            await req.db.query(
+                `UPDATE public.pool_ordenes
+                 SET id_ruta_lamda = NULL,
+                     orden_entrega_lamda = 999,
+                     estado_logistico_lamda = CASE WHEN cajas_entregadas > 0 THEN 'ENTREGADO_PARCIAL' ELSE 'PENDIENTE_ASIGNAR' END,
+                     estado = CASE WHEN cajas_entregadas > 0 THEN 'ENTREGADA_PARCIAL' ELSE 'EN_DEPOSITO_LAMDA' END,
+                     updated_at = NOW()
+                 WHERE id = $1::bigint AND id_ruta_lamda = $2::int`,
+                [idPm, id]
             );
         } else {
             const check = await req.db.query(

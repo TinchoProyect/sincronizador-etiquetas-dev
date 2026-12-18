@@ -376,6 +376,36 @@ async function cargarRutaActiva(rutaIdForzada = null) {
                 state.entregas = [...state.entregas, ...nodosAdaptados];
             }
 
+            // POOL MAYORISTA B2B: Mezclar Entregas Locales de Pool (PM-)
+            if (result.data.pool_ordenes && result.data.pool_ordenes.length > 0) {
+                const poolAdaptadas = result.data.pool_ordenes.map(pm => ({
+                    id_presupuesto: pm.id || `PM-${pm.pool_orden_id}`,
+                    es_pool_mayorista: true,
+                    pool_orden_id: pm.pool_orden_id,
+                    codigo_orden: pm.codigo_orden,
+                    campana_codigo: pm.campana_codigo,
+                    campana_titulo: pm.campana_titulo,
+                    productor_marca: pm.productor_marca,
+                    producto_nombre: pm.producto_nombre,
+                    cajas_reservadas: pm.cajas_reservadas,
+                    cajas_aprobadas_qc: pm.cajas_aprobadas_qc,
+                    cajas_cuarentena_qc: pm.cajas_cuarentena_qc,
+                    cajas_entregadas: pm.cajas_entregadas,
+                    cajas_pendientes_entrega: pm.cajas_pendientes_entrega,
+                    orden_entrega: pm.orden_entrega,
+                    estado: 'Pool Mayorista',
+                    estado_logistico: pm.estado_logistico,
+                    total: Number(pm.total || 0),
+                    foto_entrega_url: pm.foto_entrega_url || null,
+                    receptor_nombre: pm.receptor_nombre || null,
+                    cliente: pm.cliente,
+                    domicilio: pm.domicilio,
+                    pool_meta: pm.pool_meta || {},
+                    items: pm.items || []
+                }));
+                state.entregas = [...state.entregas, ...poolAdaptadas];
+            }
+
             // Consolidar y garantizar ordenamiento estricto
             state.entregas.sort((a, b) => (a.orden_entrega ?? 999) - (b.orden_entrega ?? 999));
 

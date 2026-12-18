@@ -291,13 +291,14 @@ async function asignarPresupuestos(req, res) {
             if (typeof id === 'string' && id.toUpperCase().startsWith('SOB-') && !isNaN(parseInt(id.toUpperCase().replace('SOB-', '')))) return true;
             if (typeof id === 'string' && id.toUpperCase().startsWith('PR-') && !isNaN(parseInt(id.toUpperCase().replace('PR-', '')))) return true;
             if (typeof id === 'string' && /^NL-\d+$/i.test(id.trim())) return true;
+            if (typeof id === 'string' && /^PM-\d+$/i.test(id.trim())) return true;
             return false;
         });
         
         if (!idsValidos) {
             return res.status(400).json({
                 success: false,
-                error: 'Todos los IDs deben ser numéricos, retiros válidos (RT-), sobres válidos (SOB-), contactos válidos (PR-) o entregas de nodo local (NL-)'
+                error: 'Todos los IDs deben ser numéricos, retiros (RT-), sobres (SOB-), contactos (PR-), entregas nodo local (NL-) o Pool Mayorista (PM-)'
             });
         }
         
@@ -328,6 +329,8 @@ async function asignarPresupuestos(req, res) {
             error.message.includes('ya está asignado') ||
             error.message.includes('no tiene domicilio') ||
             error.message.includes('bloqueo de entrega') ||
+            error.message.includes('Candado de seguridad') ||
+            error.message.includes('cajas aprobadas') ||
             error.message.includes('no tiene coordenadas') ||
             error.message.includes('Mesa de Armado') ||
             error.message.includes('no puede asignarse') ||

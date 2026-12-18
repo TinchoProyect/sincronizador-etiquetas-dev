@@ -238,6 +238,16 @@ router.put('/:id/reordenar', async (req, res) => {
                             [i + 1, idNl, id]
                         );
                     }
+                } else if (typeof item === 'string' && /^PM-\d+$/i.test(item.trim())) {
+                    const idPm = parseInt(item.trim().toUpperCase().replace('PM-', ''), 10);
+                    if (!isNaN(idPm)) {
+                        await client.query(
+                            `UPDATE public.pool_ordenes
+                             SET orden_entrega_lamda = $1, updated_at = NOW()
+                             WHERE id = $2 AND id_ruta_lamda = $3`,
+                            [i + 1, idPm, id]
+                        );
+                    }
                 } else {
                     const idPresu = parseInt(item);
                     if (!isNaN(idPresu)) {
@@ -396,6 +406,27 @@ router.delete('/:id/presupuestos/:presupuestoId', async (req, res) => {
                      WHERE pedido_id = $1::int
                        AND COALESCE(estado_envio, '') <> 'ENTREGADO'`,
                     [idNl]
+                );
+            } else if (/^PM-\d+$/i.test(String(presupuestoId).trim())) {
+                const idPm = parseInt(String(presupuestoId).trim().toUpperCase().replace('PM-', ''), 10);
+                const checkPm = await client.query(
+                    `SELECT codigo_orden, cajas_entregadas, cajas_aprobadas_qc, estado
+                     FROM public.pool_ordenes
+                     WHERE id = $1::bigint AND id_ruta_lamda = $2::int`,
+                    [idPm, id]
+                );
+                if (checkPm.rows.length > 0 && Number(checkPm.rows[0].cajas_entregadas || 0) >= Number(checkPm.rows[0].cajas_aprobadas_qc || 0)) {
+                    throw new Error(`No se puede desvincular la orden Pool ${checkPm.rows[0].codigo_orden} porque sus cajas aprobadas ya fueron entregadas.`);
+                }
+                await client.query(
+                    `UPDATE public.pool_ordenes
+                     SET id_ruta_lamda = NULL,
+                         orden_entrega_lamda = 999,
+                         estado_logistico_lamda = CASE WHEN cajas_entregadas > 0 THEN 'ENTREGADO_PARCIAL' ELSE 'PENDIENTE_ASIGNAR' END,
+                         estado = CASE WHEN cajas_entregadas > 0 THEN 'ENTREGADA_PARCIAL' ELSE 'EN_DEPOSITO_LAMDA' END,
+                         updated_at = NOW()
+                     WHERE id = $1::bigint AND id_ruta_lamda = $2::int`,
+                    [idPm, id]
                 );
             } else {
                 const check = await client.query(

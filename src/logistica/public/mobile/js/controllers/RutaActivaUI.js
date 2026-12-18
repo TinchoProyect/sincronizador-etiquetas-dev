@@ -112,7 +112,14 @@ function renderizarEntregas() {
     }
 
     container.innerHTML = routeHeaderHTML + paradas.map((parada, index) => {
-        const esCompletadaTotal = parada.entregas.every(e => ['ENTREGADO', 'RETIRADO', 'RECHAZADO', 'REPROGRAMADO'].includes(e.estado_logistico));
+        const esCompletadaTotal = parada.entregas.every(e => {
+            if (!['ENTREGADO', 'ENTREGADO_PARCIAL', 'RETIRADO', 'RECHAZADO', 'REPROGRAMADO'].includes(e.estado_logistico)) return false;
+            if (e.es_pool_mayorista || /^PM-\d+$/i.test(String(e.id_presupuesto || ''))) {
+                const pendPm = Number(e.cajas_pendientes_entrega ?? Math.max(0, Number(e.cajas_aprobadas_qc || 0) - Number(e.cajas_entregadas || 0)));
+                return pendPm <= 0;
+            }
+            return e.estado_logistico !== 'ENTREGADO_PARCIAL';
+        });
         // Preferir una entrega con dirección válida como cabecera de la parada
         const primerEntrega = parada.entregas.find(e => !(e.es_sobre_efectivo || String(e.id_presupuesto).startsWith('SOB-')) && e.domicilio?.direccion)
             || parada.entregas.find(e => e.domicilio?.direccion)
@@ -124,16 +131,17 @@ function renderizarEntregas() {
         const esSoloSobre = tieneSobre && itemsNoSobre.length === 0;
         const esVisitaPreventaParada = parada.entregas.some(e => e.es_visita_preventa === true || String(e.id_presupuesto).startsWith('PR-') || e.estado === 'Visita Comercial');
         const esNodoLocalParada = parada.entregas.some(e => e.es_nodo_local === true || /^NL-\d+$/i.test(String(e.id_presupuesto || '')));
+        const esPoolMayoristaParada = parada.entregas.some(e => e.es_pool_mayorista === true || /^PM-\d+$/i.test(String(e.id_presupuesto || '')));
 
-        const esOrdenTratamiento = !esSoloSobre && !esVisitaPreventaParada && !esNodoLocalParada && primerEntrega.estado === 'Orden de Tratamiento';
-        const esOrdenRetiro = !esSoloSobre && !esVisitaPreventaParada && !esNodoLocalParada && itemsNoSobre.some(e => esOrdenRetiroComercial(e));
-        const tieneRetiroParada = !esSoloSobre && !esVisitaPreventaParada && !esNodoLocalParada && itemsNoSobre.some(e =>
+        const esOrdenTratamiento = !esSoloSobre && !esVisitaPreventaParada && !esNodoLocalParada && !esPoolMayoristaParada && primerEntrega.estado === 'Orden de Tratamiento';
+        const esOrdenRetiro = !esSoloSobre && !esVisitaPreventaParada && !esNodoLocalParada && !esPoolMayoristaParada && itemsNoSobre.some(e => esOrdenRetiroComercial(e));
+        const tieneRetiroParada = !esSoloSobre && !esVisitaPreventaParada && !esNodoLocalParada && !esPoolMayoristaParada && itemsNoSobre.some(e =>
             esOrdenRetiroComercial(e) || (e.estado === 'Orden de Tratamiento' && e.estado_tratamiento !== 'COMPLETADO')
         );
-        const tieneEntregaTratamientoParada = !esSoloSobre && !esVisitaPreventaParada && !esNodoLocalParada && itemsNoSobre.some(e =>
+        const tieneEntregaTratamientoParada = !esSoloSobre && !esVisitaPreventaParada && !esNodoLocalParada && !esPoolMayoristaParada && itemsNoSobre.some(e =>
             e.estado === 'Orden de Tratamiento' && e.estado_tratamiento === 'COMPLETADO'
         );
-        const tieneEntregaVentaParada = !esSoloSobre && !esVisitaPreventaParada && !esNodoLocalParada && itemsNoSobre.some(e =>
+        const tieneEntregaVentaParada = !esSoloSobre && !esVisitaPreventaParada && !esNodoLocalParada && !esPoolMayoristaParada && itemsNoSobre.some(e =>
             !esOrdenRetiroComercial(e) && e.estado !== 'Orden de Tratamiento'
         );
         const esSoloRetiro = tieneRetiroParada && !tieneEntregaVentaParada && !tieneEntregaTratamientoParada;
@@ -142,9 +150,17 @@ function renderizarEntregas() {
         const esRetiro = esSoloRetiro;
 
         const claseCard = esCompletadaTotal ? 'entrega-card completada' : 'entrega-card';
-        const pendientes = parada.entregas.filter(e => !['ENTREGADO', 'RETIRADO', 'RECHAZADO', 'REPROGRAMADO'].includes(e.estado_logistico)).length;
+        const pendientes = parada.entregas.filter(e => {
+            if (e.es_pool_mayorista || /^PM-\d+$/i.test(String(e.id_presupuesto || ''))) {
+                const pendPm = Number(e.cajas_pendientes_entrega ?? Math.max(0, Number(e.cajas_aprobadas_qc || 0) - Number(e.cajas_entregadas || 0)));
+                return pendPm > 0;
+            }
+            return !['ENTREGADO', 'RETIRADO', 'RECHAZADO', 'REPROGRAMADO'].includes(e.estado_logistico);
+        }).length;
         const estiloBorde = !esCompletadaTotal
-            ? (esNodoLocalParada
+            ? (esPoolMayoristaParada
+                ? 'border-left: 5px solid #4f46e5; background: #eef2ff;'
+                : (esNodoLocalParada
                 ? 'border-left: 5px solid #059669; background: #ecfdf5;'
                 : (esVisitaPreventaParada
                 ? 'border-left: 5px solid #ea580c; background: #fff7ed;'
@@ -154,7 +170,7 @@ function renderizarEntregas() {
                         ? 'border-left: 5px solid #ea580c;'
                         : (esRetiro
                             ? 'border-left: 5px solid #d35400;'
-                            : (tieneSobre ? 'border-left: 5px solid #7c3aed;' : ''))))))
+                            : (tieneSobre ? 'border-left: 5px solid #7c3aed;' : '')))))))
             : '';
 
         let headerBadgeHTML = esCompletadaTotal 
@@ -180,7 +196,65 @@ function renderizarEntregas() {
             const esSobreItem = entrega.es_sobre_efectivo === true || String(entrega.id_presupuesto).startsWith('SOB-') || entrega.estado === 'Sobre de Efectivo';
             const esVisitaItem = entrega.es_visita_preventa === true || String(entrega.id_presupuesto).startsWith('PR-') || entrega.estado === 'Visita Comercial';
             const esNodoLocalItem = entrega.es_nodo_local === true || /^NL-\d+$/i.test(String(entrega.id_presupuesto || ''));
-            const completado = ['ENTREGADO', 'RETIRADO', 'RECHAZADO', 'REPROGRAMADO'].includes(entrega.estado_logistico);
+            const esPoolItem = entrega.es_pool_mayorista === true || /^PM-\d+$/i.test(String(entrega.id_presupuesto || ''));
+            const completado = esPoolItem
+                ? Number(entrega.cajas_pendientes_entrega ?? Math.max(0, Number(entrega.cajas_aprobadas_qc || 0) - Number(entrega.cajas_entregadas || 0))) <= 0
+                : ['ENTREGADO', 'RETIRADO', 'RECHAZADO', 'REPROGRAMADO'].includes(entrega.estado_logistico);
+
+            if (esPoolItem) {
+                const enPausaPm = Boolean(state.ruta && state.ruta.en_pausa);
+                const cajasPendPm = Number(entrega.cajas_pendientes_entrega ?? Math.max(0, Number(entrega.cajas_aprobadas_qc || 0) - Number(entrega.cajas_entregadas || 0)));
+                const cajasCuarPm = Number(entrega.cajas_cuarentena_qc || 0);
+                const disablePmBtn = completado || enPausaPm;
+                const txtPmBtn = completado
+                    ? (entrega.estado_logistico === 'ENTREGADO_PARCIAL' ? '✓ Entrega Parcial OK' : '✓ Entregado')
+                    : (enPausaPm ? 'Pausado' : `✅ Entregar (${cajasPendPm} caja${cajasPendPm === 1 ? '' : 's'})`);
+                const bgPmBtn = completado ? '#dcfce7' : (enPausaPm ? '#cbd5e1' : '#4f46e5');
+                const colPmBtn = completado ? '#166534' : (enPausaPm ? '#94a3b8' : 'white');
+                const rotList = Array.isArray(entrega.pool_meta?.rotulos_aprobados) ? entrega.pool_meta.rotulos_aprobados : [];
+
+                return `
+                    <div class="pedido-item" style="display: flex; flex-direction: column; padding: 0.75rem 0.65rem; margin-top: 0.35rem; border-radius: 8px; background: #ffffff; border: 1px solid #c7d2fe; gap: 7px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
+                            <div style="font-weight: 800; color: #3730a3; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                <span>🤝 Pool · ${entrega.codigo_orden || entrega.id_presupuesto}</span>
+                                <span style="font-size:0.72rem; background:#e0e7ff; color:#3730a3; padding:2px 6px; border-radius:4px;">${entrega.productor_marca || ''}</span>
+                            </div>
+                            <span style="font-size: 0.72rem; font-weight: 800; padding: 2px 7px; border-radius: 4px; background: ${completado ? '#dcfce7' : '#e0e7ff'}; color: ${completado ? '#166534' : '#3730a3'};">
+                                ${entrega.estado_logistico}
+                            </span>
+                        </div>
+                        <div style="font-size: 0.84rem; color: #1e293b; font-weight: 700;">
+                            📦 ${entrega.producto_nombre || ''} · Aprobadas QC: <strong>${entrega.cajas_aprobadas_qc || 0}</strong> · Entregadas: <strong>${entrega.cajas_entregadas || 0}</strong>
+                        </div>
+                        ${rotList.length > 0 ? `<div style="font-size:0.74rem; color:#475569;">🏷️ Rótulos: <code>${rotList.join(', ')}</code></div>` : ''}
+                        ${cajasCuarPm > 0 ? `<div style="font-size:0.78rem; font-weight:800; color:#92400e; background:#fef3c7; border:1px solid #f59e0b; padding:4px 8px; border-radius:6px;">⚠️ Atención: ${cajasCuarPm} caja(s) retenida(s) en cuarentena QC. Entregar únicamente las ${cajasPendPm} aprobadas.</div>` : ''}
+                        ${entrega.foto_entrega_url ? `<div style="font-size:0.76rem;"><a href="${entrega.foto_entrega_url}" target="_blank" style="color:#4f46e5; font-weight:700;">📷 Ver foto de entrega</a></div>` : ''}
+                        ${entrega.cliente?.telefono ? `<div style="font-size: 0.82rem; font-weight: 700;"><a href="tel:${entrega.cliente.telefono}" style="color: #0284c7; text-decoration: none;">📞 Llamar: ${entrega.cliente.telefono}</a></div>` : ''}
+                        <div style="display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-top: 4px;">
+                            ${!completado ? `
+                            <button class="btn-confirmar-sm"
+                                    onclick="window.quitarPedido('${entrega.id_presupuesto}')"
+                                    style="padding: 0.5rem; font-weight: bold; border-radius: 0.5rem; background: #fee2e2; color: #dc2626; border: 1px solid #fca5a5;">
+                                ❌ Quitar
+                            </button>
+                            <button class="btn-confirmar-sm"
+                                    onclick="window.registrarIncidencia('${entrega.id_presupuesto}', false)"
+                                    ${enPausaPm ? 'disabled' : ''}
+                                    style="padding: 0.5rem 0.7rem; font-weight: bold; border-radius: 0.5rem; background: #ffedd5; color: #ea580c; border: 1px solid #fed7aa;">
+                                ⚠️ No Entregado
+                            </button>
+                            ` : ''}
+                            <button class="btn-confirmar-sm"
+                                    onclick="confirmarEntrega('${entrega.id_presupuesto}', 'pool_mayorista')"
+                                    ${disablePmBtn ? 'disabled' : ''}
+                                    style="padding: 0.5rem 1rem; font-weight: bold; border-radius: 0.5rem; background: ${bgPmBtn}; color: ${colPmBtn}; border: none; min-width: 155px;">
+                                ${txtPmBtn}
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }
 
             if (esNodoLocalItem) {
                 const enPausaNl = Boolean(state.ruta && state.ruta.en_pausa);
@@ -619,6 +693,16 @@ function agruparEntregasEnParadas(entregas) {
     entregas.forEach(entrega => {
         if (entrega.es_nodo_local === true || /^NL-\d+$/i.test(String(entrega.id_presupuesto || ''))) {
             const key = `NL_${entrega.pedido_nodo_id || String(entrega.id_presupuesto).replace(/^NL-/i, '')}`;
+            if (!mapaParadas.has(key)) {
+                const nuevaParada = { key, entregas: [] };
+                paradas.push(nuevaParada);
+                mapaParadas.set(key, nuevaParada);
+            }
+            mapaParadas.get(key).entregas.push(entrega);
+            return;
+        }
+        if (entrega.es_pool_mayorista === true || /^PM-\d+$/i.test(String(entrega.id_presupuesto || ''))) {
+            const key = `PM_${entrega.pool_orden_id || String(entrega.id_presupuesto).replace(/^PM-/i, '')}`;
             if (!mapaParadas.has(key)) {
                 const nuevaParada = { key, entregas: [] };
                 paradas.push(nuevaParada);
@@ -1169,7 +1253,7 @@ window.moverParada = async (paradaKey, direccion) => {
     // Guardar vía backend silencioso
     const nuevoOrdenIds = state.entregas.map(e => {
         const val = String(e.id_presupuesto);
-        return (val.startsWith('RT-') || val.startsWith('SOB-') || val.startsWith('PR-') || /^NL-\d+$/i.test(val)) ? val : parseInt(val);
+        return (val.startsWith('RT-') || val.startsWith('SOB-') || val.startsWith('PR-') || /^NL-\d+$/i.test(val) || /^PM-\d+$/i.test(val)) ? val : parseInt(val);
     });
     try {
         await fetch(`${API_BASE_URL}/api/logistica/movil/rutas/${state.ruta.id}/reordenar`, {
@@ -1442,11 +1526,139 @@ async function confirmarEntregaNodoLocalUi(presupuestoId) {
     }
 }
 
+async function confirmarEntregaPoolMayoristaUi(presupuestoId) {
+    const listaEntregas = (typeof state !== 'undefined' && Array.isArray(state?.entregas)) ? state.entregas : (window.state?.entregas || []);
+    const entregaData = listaEntregas.find(e => String(e.id_presupuesto) === String(presupuestoId));
+    const nombreComercio = entregaData?.cliente?.nombre || 'Cliente Pool';
+    const marcaProd = entregaData?.productor_marca || 'Pool Mayorista';
+    const codOrden = entregaData?.codigo_orden || presupuestoId;
+    const pendientes = Math.max(1, Number(entregaData?.cajas_pendientes_entrega ?? (Number(entregaData?.cajas_aprobadas_qc || 1) - Number(entregaData?.cajas_entregadas || 0))));
+    const cuar = Number(entregaData?.cajas_cuarentena_qc || 0);
+    const escSwalPm = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    let pmFotoBase64 = null;
+
+    const { value: formRes, isConfirmed } = await Swal.fire({
+        title: `🤝 Confirmar Entrega ${escSwalPm(codOrden)}`,
+        html: `
+            <div style="text-align:left; font-size:0.9rem; color:#334155;">
+                <div style="background:#eef2ff; border:1px solid #c7d2fe; color:#3730a3; padding:8px 10px; border-radius:6px; margin-bottom:10px; font-weight:700;">
+                    🏭 ${escSwalPm(marcaProd)} · 🏪 ${escSwalPm(nombreComercio)}
+                </div>
+                ${cuar > 0 ? `<div style="background:#fef3c7; border:1px solid #f59e0b; color:#92400e; padding:7px 9px; border-radius:6px; margin-bottom:10px; font-size:0.8rem; font-weight:700;">⚠️ ${cuar} caja(s) retenida(s) en cuarentena QC. Entregar hasta ${pendientes} caja(s) aprobadas.</div>` : ''}
+                <label style="display:block; font-weight:700; margin-bottom:4px;">Cajas a entregar ahora (máx. ${pendientes}) *</label>
+                <input id="pm-cajas-entregar" type="number" min="1" max="${pendientes}" value="${pendientes}" style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:6px; margin-bottom:10px; box-sizing:border-box; font-weight:800;">
+                <label style="display:block; font-weight:700; margin-bottom:4px;">Nombre de quien recibe *</label>
+                <input id="pm-receptor-nombre" type="text" value="${escSwalPm(nombreComercio)}" style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:6px; margin-bottom:10px; box-sizing:border-box;">
+                <label style="display:block; font-weight:700; margin-bottom:4px;">DNI (opcional)</label>
+                <input id="pm-receptor-dni" type="text" placeholder="Ej: 30123456" style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:6px; margin-bottom:10px; box-sizing:border-box;">
+                <div style="margin-bottom:10px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:8px; padding:8px 10px;">
+                    <input type="file" id="pm-input-foto-entrega" accept="image/*" capture="environment" style="display:none;">
+                    <button type="button" id="pm-btn-foto-entrega" style="background:#ffffff; border:1px solid #94a3b8; color:#334155; padding:6px 10px; border-radius:6px; font-weight:700; font-size:0.8rem; cursor:pointer;">
+                        📷 Foto de entrega (opcional)
+                    </button>
+                    <span id="pm-status-foto-entrega" style="font-size:0.76rem; font-weight:700; color:#64748b;">Sin foto</span>
+                </div>
+                <label style="display:block; font-weight:700; margin-bottom:4px;">Observaciones (opcional)</label>
+                <textarea id="pm-receptor-obs" rows="2" placeholder="Ej: Cajas íntegras en mostrador..." style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:6px; box-sizing:border-box; resize:none;"></textarea>
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: '✅ Confirmar Entrega Pool',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#4f46e5',
+        didOpen: () => {
+            const btnFoto = document.getElementById('pm-btn-foto-entrega');
+            const inputFoto = document.getElementById('pm-input-foto-entrega');
+            const statusFoto = document.getElementById('pm-status-foto-entrega');
+            btnFoto?.addEventListener('click', () => inputFoto?.click());
+            inputFoto?.addEventListener('change', async (e) => {
+                const file = e.target?.files?.[0];
+                if (!file) return;
+                btnFoto.disabled = true;
+                btnFoto.textContent = '⏳ Procesando...';
+                try {
+                    pmFotoBase64 = await procesarImagen(file, 1000, 'color');
+                    if (statusFoto) {
+                        statusFoto.textContent = '✅ Foto lista';
+                        statusFoto.style.color = '#059669';
+                    }
+                    btnFoto.textContent = '🔄 Cambiar foto';
+                } catch (errFoto) {
+                    Swal.showValidationMessage(`Error procesando foto: ${errFoto.message}`);
+                    btnFoto.textContent = '📷 Foto de entrega (opcional)';
+                } finally {
+                    btnFoto.disabled = false;
+                }
+            });
+        },
+        preConfirm: () => {
+            const cajas = parseInt(document.getElementById('pm-cajas-entregar')?.value || '0', 10);
+            const receptorNombre = document.getElementById('pm-receptor-nombre')?.value.trim();
+            if (!Number.isInteger(cajas) || cajas < 1 || cajas > pendientes) {
+                Swal.showValidationMessage(`Indicá entre 1 y ${pendientes} cajas.`);
+                return false;
+            }
+            if (!receptorNombre) {
+                Swal.showValidationMessage('Ingresá el nombre de quien recibe.');
+                return false;
+            }
+            return {
+                cajas_entregadas_ahora: cajas,
+                receptor_nombre: receptorNombre,
+                receptor_dni: document.getElementById('pm-receptor-dni')?.value.trim() || null,
+                observaciones: document.getElementById('pm-receptor-obs')?.value.trim() || null,
+                foto_entrega: pmFotoBase64 || null
+            };
+        }
+    });
+
+    if (!isConfirmed || !formRes) return;
+
+    let latitud = null;
+    let longitud = null;
+    if (navigator.geolocation) {
+        await new Promise(resolve => {
+            navigator.geolocation.getCurrentPosition(
+                pos => { latitud = pos.coords.latitude; longitud = pos.coords.longitude; resolve(); },
+                () => resolve(),
+                { timeout: 1500, enableHighAccuracy: true }
+            );
+        });
+    }
+
+    Swal.fire({ title: 'Registrando entrega Pool...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/logistica/movil/entregas/confirmar`, {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${state.sesion.token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                id_presupuesto: presupuestoId,
+                tipo_confirmacion: 'detallada',
+                ...formRes,
+                latitud,
+                longitud
+            })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || 'Error al confirmar entrega Pool');
+        Swal.fire('✅ Entrega Pool Confirmada', `${data.cajas_entregadas}/${data.cajas_aprobadas_qc} cajas aprobadas entregadas.`, 'success');
+        if (typeof window.cargarRutaActiva === 'function') await window.cargarRutaActiva();
+    } catch (err) {
+        Swal.fire('Error', err.message, 'error');
+    }
+}
+
 function confirmarEntrega(presupuestoId, tipoPedido = 'entrega') {
     console.log('[ENTREGA] Confirmar', tipoPedido, 'de presupuesto:', presupuestoId);
 
     if (/^NL-\d+$/i.test(String(presupuestoId || ''))) {
         confirmarEntregaNodoLocalUi(presupuestoId);
+        return;
+    }
+
+    if (/^PM-\d+$/i.test(String(presupuestoId || ''))) {
+        confirmarEntregaPoolMayoristaUi(presupuestoId);
         return;
     }
 
@@ -3377,6 +3589,9 @@ async function onScanSuccess(decodedText, decodedResult) {
                 if (isConfirmNl) return;
             }
             return confirmarEntregaNodoLocalUi(foundEntrega.id_presupuesto);
+        }
+        if (foundEntrega.es_pool_mayorista === true || /^PM-\d+$/i.test(String(foundEntrega.id_presupuesto || ''))) {
+            return confirmarEntregaPoolMayoristaUi(foundEntrega.id_presupuesto);
         }
         const esRetiroScan = String(foundEntrega.id_presupuesto || '').toUpperCase().startsWith('RT-') || foundEntrega.estado === 'Orden de Tratamiento' || esOrdenRetiroComercial(foundEntrega);
         if (foundEntrega.estado_logistico === 'ENTREGADO' || foundEntrega.estado_logistico === 'RECHAZADO' || foundEntrega.estado_logistico === 'PENDIENTE_CLIENTE') {

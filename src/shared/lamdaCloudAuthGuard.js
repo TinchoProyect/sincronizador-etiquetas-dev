@@ -268,6 +268,48 @@ function esRutaPublicaAllowlist(reqOrPath) {
         return true;
     }
 
+    // 3A-quater. Pool Mayorista B2B: Endpoints públicos multi-actor (Transporte, Productor, B2B JWT, Prospecto, Tracking y Media)
+    if (
+        (reqMethod === 'GET' && /^\/api\/public\/pool\/transporte\/[a-z0-9_-]{16,128}$/i.test(reqPathLower)) ||
+        (reqMethod === 'POST' && /^\/api\/public\/pool\/transporte\/[a-z0-9_-]{16,128}\/(?:cotizar|despacho)$/i.test(reqPathLower)) ||
+        (reqMethod === 'GET' && /^\/api\/public\/pool\/productor\/[a-z0-9_-]{16,128}$/i.test(reqPathLower)) ||
+        (reqMethod === 'PUT' && /^\/api\/public\/pool\/productor\/[a-z0-9_-]{16,128}\/ficha$/i.test(reqPathLower)) ||
+        (reqMethod === 'POST' && /^\/api\/public\/pool\/productor\/[a-z0-9_-]{16,128}\/(?:fotos|entregar-transporte|ordenes\/\d+\/validar-pago)$/i.test(reqPathLower)) ||
+        (reqMethod === 'GET' && /^\/api\/public\/pool\/b2b\/(?:campanas(?:\/[a-z0-9-]+)?|mis-ordenes)$/i.test(reqPathLower)) ||
+        (reqMethod === 'POST' && /^\/api\/public\/pool\/b2b\/(?:campanas\/[a-z0-9-]+\/reservar|ordenes\/[a-z0-9-]+\/(?:comprobante|cancelar))$/i.test(reqPathLower)) ||
+        (reqMethod === 'PATCH' && /^\/api\/public\/pool\/b2b\/ordenes\/[a-z0-9-]+\/modificar$/i.test(reqPathLower)) ||
+        (reqMethod === 'GET' && /^\/api\/public\/pool\/campana\/[a-z0-9-]+$/i.test(reqPathLower)) ||
+        (reqMethod === 'GET' && /^\/api\/public\/pool\/prospecto\/(?:lookup-cuit\/[0-9-]{8,15}|geocodificar)$/i.test(reqPathLower)) ||
+        (reqMethod === 'POST' && reqPathLower === '/api/public/pool/prospecto/otp/solicitar') ||
+        (reqMethod === 'POST' && /^\/api\/public\/pool\/campana\/[a-z0-9-]+\/(?:reservar-prospecto|reenviar-link-reserva)$/i.test(reqPathLower)) ||
+        (reqMethod === 'GET' && /^\/api\/public\/pool\/tracking\/[a-z0-9_-]{16,128}$/i.test(reqPathLower)) ||
+        (reqMethod === 'PATCH' && /^\/api\/public\/pool\/tracking\/[a-z0-9_-]{16,128}\/modificar$/i.test(reqPathLower)) ||
+        (reqMethod === 'POST' && /^\/api\/public\/pool\/tracking\/[a-z0-9_-]{16,128}\/(?:comprobante|cancelar)$/i.test(reqPathLower)) ||
+        (reqMethod === 'GET' && /^\/api\/public\/pool\/media\/pm_[a-f0-9]{16,32}$/i.test(reqPathLower))
+    ) {
+        return true;
+    }
+
+    // 3A-quinquies. SOLO en Modo Laboratorio: portal B2B compilado embebido en :3005 (/portal-lab, /pool/*, /assets/*)
+    if (
+        esModoLaboratorioAuth() &&
+        (reqMethod === 'GET' || reqMethod === 'HEAD') &&
+        (
+            reqPathLower === '/portal-lab' ||
+            reqPathLower.startsWith('/portal-lab/') ||
+            /^\/pool\/(?:productor|transporte|campana|orden)\/[a-z0-9_-]{3,128}$/i.test(reqPathLower) ||
+            reqPathLower.startsWith('/assets/') ||
+            reqPathLower === '/isotipo_l_lamda.png' ||
+            reqPathLower === '/logo_lamda.png' ||
+            reqPathLower === '/favicon.png' ||
+            reqPathLower === '/apple-touch-icon.png' ||
+            reqPathLower === '/icons.svg' ||
+            reqPathLower === '/manifest.webmanifest'
+        )
+    ) {
+        return true;
+    }
+
     // 3B. Prefijos públicos autorizados de sistema/login y manifiestos/íconos PWA de Nodos (sin cookies)
     if (
         (reqMethod === 'GET' || reqMethod === 'HEAD') &&

@@ -377,9 +377,16 @@ const crearBorrador = async (datos) => {
             const snapshotInicialJson = (datos.receptor_snapshot_json && typeof datos.receptor_snapshot_json === 'object')
                 ? JSON.stringify(datos.receptor_snapshot_json)
                 : null;
+            const fechaEmisionVal = datos.fecha_emision || fechaActual();
+            const esConceptoConServicios = Number(datos.concepto) === 2 || Number(datos.concepto) === 3;
+            const fchServDesdeVal = datos.fch_serv_desde || (esConceptoConServicios ? fechaEmisionVal : null);
+            const fchServHastaVal = datos.fch_serv_hasta || (esConceptoConServicios ? fechaEmisionVal : null);
+            const fchVtoPagoVal = datos.fch_vto_pago || (esConceptoConServicios ? fechaEmisionVal : null);
+
             const queryCabecera = `
                 INSERT INTO factura_facturas (
                     tipo_cbte, pto_vta, cbte_nro, concepto, fecha_emision,
+                    fch_serv_desde, fch_serv_hasta, fch_vto_pago,
                     cliente_id, doc_tipo, doc_nro, condicion_iva_id,
                     moneda, mon_cotiz,
                     imp_neto, imp_iva, imp_trib, imp_total,
@@ -392,11 +399,11 @@ const crearBorrador = async (datos) => {
                     emitida_en, created_at, updated_at
                 ) VALUES (
                     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-                    $11, $12, $13, $14, $15, $16, $17, $18,
-                    $19, $20, $21, $22,
-                    $23, $24, $25, $26, $27, $28, $29, $30, $31, $32,
-                    $33::jsonb,
-                    $34, $35, $36
+                    $11, $12, $13, $14, $15, $16, $17, $18, $19,
+                    $20, $21, $22, $23,
+                    $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35,
+                    $36::jsonb,
+                    $37, $38, $39
                 )
                 RETURNING *
             `;
@@ -406,7 +413,10 @@ const crearBorrador = async (datos) => {
                 datos.pto_vta,
                 cbteNro,
                 datos.concepto,
-                datos.fecha_emision || fechaActual(),
+                fechaEmisionVal,
+                fchServDesdeVal,
+                fchServHastaVal,
+                fchVtoPagoVal,
                 cliente.cliente_id || null,
                 cliente.doc_tipo || null,
                 cliente.doc_nro || null,
@@ -421,23 +431,23 @@ const crearBorrador = async (datos) => {
                 datos.requiere_afip !== false, // Por defecto true
                 datos.serie_interna || null,
                 datos.presupuesto_id || null,
-                datos.factura_asociada_id || null, // $20
-                stockDescontado, // $21
-                descDecimal, // $22
-                totales.costo_estimado_total, // $23
-                totales.alicuota_iibb, // $24
-                totales.imp_iibb, // $25
-                totales.imp_dif_iva, // $26
-                totales.costo_mercaderia_total, // $27
-                totales.costo_mano_obra_total, // $28
-                totales.costo_insumos_total, // $29
-                totales.ganancia_sin_iibb_total, // $30
-                totales.ganancia_real_total, // $31
-                true, // $32 (foto_capturada)
-                snapshotInicialJson, // $33
-                paraBD(), // $34
-                paraBD(), // $35
-                paraBD() // $36
+                datos.factura_asociada_id || null,
+                stockDescontado,
+                descDecimal,
+                totales.costo_estimado_total,
+                totales.alicuota_iibb,
+                totales.imp_iibb,
+                totales.imp_dif_iva,
+                totales.costo_mercaderia_total,
+                totales.costo_mano_obra_total,
+                totales.costo_insumos_total,
+                totales.ganancia_sin_iibb_total,
+                totales.ganancia_real_total,
+                true,
+                snapshotInicialJson,
+                paraBD(),
+                paraBD(),
+                paraBD()
             ]);
 
             const facturaCreada = resultadoCabecera.rows[0];

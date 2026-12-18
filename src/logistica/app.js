@@ -112,11 +112,12 @@ const corsOptions = {
         }
     },
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Lamda-Physical-Station', 'X-Lamda-Physical-Token', 'X-Lamda-Print-Token', 'X-Nodo-Gestor-Token', 'X-Nodo-Context-Slug', 'X-Portal-Token', 'X-Visitor-Id'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Lamda-Physical-Station', 'X-Lamda-Physical-Token', 'X-Lamda-Print-Token', 'X-Nodo-Gestor-Token', 'X-Nodo-Context-Slug', 'X-Portal-Token', 'X-Visitor-Id', 'X-Pool-Token', 'X-Lab-Cliente-Codigo'],
     credentials: true
 };
 
 app.use(cors(corsOptions));
+app.options('/api/public/pool/*', cors(corsOptions));
 console.log('[LOGISTICA] ✅ CORS configurado');
 
 // CUIDADO: El Middleware json() debe ir DESPUÉS de los Proxys
@@ -342,6 +343,36 @@ app.use('/pages', express.static(path.join(staticPath, 'pages')));
 app.use('/js', express.static(path.join(staticPath, 'js')));
 app.use('/css', express.static(path.join(staticPath, 'css')));
 app.use('/img', express.static(path.join(staticPath, 'img')));
+
+// 🧪 SOLO en Modo Laboratorio: servir el build compilado de b2b-portal (/portal-lab y /pool/*) desde :3005
+// para poder probar vistas de Cliente B2B, Prospecto, Productor y Transporte tanto en PC como en celular
+// sin requerir consola adicional en :5173. En Producción (etiquetas) este bloque no se activa.
+const esModoLabApp = String(process.env.LAMDA_MODO_LABORATORIO || process.env.MODO_LABORATORIO || '').toLowerCase() === 'true'
+    || String(process.env.DB_NAME || '').trim().toLowerCase() === 'etiquetas_pruebas';
+const b2bDistDir = path.join(__dirname, '../../b2b-portal/dist');
+const b2bDistIndex = path.join(b2bDistDir, 'index.html');
+if (esModoLabApp && fs.existsSync(b2bDistIndex)) {
+    app.use('/assets', express.static(path.join(b2bDistDir, 'assets'), { fallthrough: true }));
+    app.get(['/isotipo_L_LAMDA.png', '/logo_LAMDA.png', '/favicon.png', '/apple-touch-icon.png', '/icons.svg'], (req, res, next) => {
+        const relName = String(req.path || '').replace(/^\/+/, '');
+        const assetFile = path.join(b2bDistDir, relName);
+        if (relName && fs.existsSync(assetFile)) return res.sendFile(assetFile);
+        return next();
+    });
+    const servirPortalLabHtml = (_req, res) => {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.sendFile(b2bDistIndex);
+    };
+    app.get([
+        '/portal-lab',
+        '/portal-lab/*',
+        '/pool/productor/:token',
+        '/pool/transporte/:token',
+        '/pool/campana/:slug',
+        '/pool/orden/:token'
+    ], servirPortalLabHtml);
+    console.log('[LOGISTICA] 🧪 Portal B2B Laboratorio embebido disponible en /portal-lab y /pool/* (:3005)');
+}
 app.get(['/mobile', '/mobile/', '/mobile/index.html'], (req, res, next) => {
     const isLab = String(process.env.MODO_LABORATORIO).toLowerCase() === 'true' || process.env.DB_NAME === 'etiquetas_pruebas';
     if (!isLab) return next();
@@ -702,6 +733,11 @@ console.log('[LOGISTICA] ✅ Rutas de Pagos en Efectivo montadas en /api/logisti
 app.use('/api/logistica/b2b-fotos-lotes', require('./routes/b2bFotosLotes'));
 console.log('[LOGISTICA] ✅ Rutas de Fotos de Partidas B2B montadas en /api/logistica/b2b-fotos-lotes');
 
+// Rutas del Módulo Pool Mayorista B2B (Torre de Control interna + Endpoints públicos multi-actor)
+app.use('/api/logistica/pool', require('./routes/poolMayorista'));
+app.use('/api/public/pool', require('./routes/poolPublico'));
+console.log('[LOGISTICA] ✅ Rutas de Pool Mayorista B2B montadas en /api/logistica/pool y /api/public/pool');
+
 
 // Ruta de health check
 app.get('/health', (req, res) => {
@@ -828,6 +864,9 @@ const server = app.listen(PORT, '0.0.0.0', () => {
             const { asegurarSyncNoProducidoPorLambda } = require('../shared/syncNoProducidoHelper');
             const resSyncNoProd = await asegurarSyncNoProducidoPorLambda(logisticaDbPool);
             console.log('[LOGISTICA] ✅ Sincronización no_producido_por_lambda verificada:', JSON.stringify(resSyncNoProd));
+            const { asegurarEsquemaPoolMayorista } = require('./services/poolSchemaService');
+            const resPoolSchema = await asegurarEsquemaPoolMayorista(logisticaDbPool);
+            console.log('[LOGISTICA] ✅ Esquema Pool Mayorista B2B verificado:', JSON.stringify(resPoolSchema));
         } catch (err) {
             console.warn('[LOGISTICA] ⚠️ Aviso asegurando tablas/jerarquía inicial Búnker:', err.message);
         }

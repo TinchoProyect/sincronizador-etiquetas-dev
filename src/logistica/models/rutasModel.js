@@ -12,6 +12,15 @@ const {
     revertirNodosLocalesAAsignado,
     liberarNodosLocalesNoEntregadosDeRuta
 } = require('../services/nodosLocalesHelper');
+const {
+    esIdPoolOrden,
+    parsearIdPoolOrden,
+    obtenerPoolOrdenesPorRuta,
+    asignarPoolOrdenesARuta,
+    marcarPoolOrdenesEnCamino,
+    revertirPoolOrdenesAAsignado,
+    liberarPoolOrdenesNoEntregadasDeRuta
+} = require('../services/poolEntregasHelper');
 
 class RutasModel {
 
@@ -50,12 +59,14 @@ class RutasModel {
                 (SELECT COUNT(*) FROM ordenes_tratamiento t WHERE t.id_ruta = r.id) +
                 (SELECT COUNT(*) FROM public.factura_pagos_efectivo s WHERE s.id_ruta = r.id) +
                 (SELECT COUNT(*) FROM public.bunker_prospectos pr WHERE pr.id_ruta = r.id AND pr.activo = true) +
-                (SELECT COUNT(*) FROM public.nodos_pedidos_vecinos nl WHERE nl.id_ruta_lamda = r.id AND COALESCE(nl.es_simulacion, false) = false AND COALESCE(nl.estado_operativo, '') <> 'ANULADO') as cantidad_presupuestos,
+                (SELECT COUNT(*) FROM public.nodos_pedidos_vecinos nl WHERE nl.id_ruta_lamda = r.id AND COALESCE(nl.es_simulacion, false) = false AND COALESCE(nl.estado_operativo, '') <> 'ANULADO') +
+                (SELECT COUNT(*) FROM public.pool_ordenes pm WHERE pm.id_ruta_lamda = r.id) as cantidad_presupuestos,
                 (SELECT COUNT(*) FROM presupuestos p WHERE p.id_ruta = r.id AND p.estado_logistico IN ('ENTREGADO', 'RETIRADO')) +
                 (SELECT COUNT(*) FROM ordenes_tratamiento t WHERE t.id_ruta = r.id AND t.estado_logistico IN ('ENTREGADO', 'RETIRADO')) +
                 (SELECT COUNT(*) FROM public.factura_pagos_efectivo s WHERE s.id_ruta = r.id AND s.estado IN ('EN_TRANSITO', 'RECIBIDO_LOCAL', 'ACREDITADO')) +
                 (SELECT COUNT(*) FROM public.bunker_prospectos pr WHERE pr.id_ruta = r.id AND pr.activo = true AND pr.estado_ruta IN ('VISITADO', 'NO_ENCONTRADO', 'NO_CONCRETADA')) +
-                (SELECT COUNT(*) FROM public.nodos_pedidos_vecinos nl WHERE nl.id_ruta_lamda = r.id AND COALESCE(nl.es_simulacion, false) = false AND nl.estado_entrega_lamda = 'ENTREGADO') as presupuestos_entregados
+                (SELECT COUNT(*) FROM public.nodos_pedidos_vecinos nl WHERE nl.id_ruta_lamda = r.id AND COALESCE(nl.es_simulacion, false) = false AND nl.estado_entrega_lamda = 'ENTREGADO') +
+                (SELECT COUNT(*) FROM public.pool_ordenes pm WHERE pm.id_ruta_lamda = r.id AND pm.estado_logistico_lamda IN ('ENTREGADO', 'ENTREGADO_PARCIAL')) as presupuestos_entregados
             FROM rutas r
             LEFT JOIN usuarios u ON r.id_chofer = u.id
             LEFT JOIN public.logistica_rutas_maestras rm ON rm.id = r.ruta_maestra_id
@@ -423,9 +434,10 @@ class RutasModel {
         `;
         const resultadoProspectos = await pool.query(queryProspectos, [id]);
         const resultadoNodosLocales = await obtenerNodosLocalesPorRuta(pool, id, { incluirEstructuraMovil: false });
+        const resultadoPoolOrdenes = await obtenerPoolOrdenesPorRuta(pool, id, { incluirEstructuraMovil: false });
 
         // Sort them together in memory by their synchronized orden_entrega
-        const presupuestosHibridos = [...resultadoPresupuestos.rows, ...resultadoTratamientos.rows, ...resultadoSobres.rows, ...resultadoProspectos.rows, ...resultadoNodosLocales];
+        const presupuestosHibridos = [...resultadoPresupuestos.rows, ...resultadoTratamientos.rows, ...resultadoSobres.rows, ...resultadoProspectos.rows, ...resultadoNodosLocales, ...resultadoPoolOrdenes];
         presupuestosHibridos.sort((a, b) => {
             const ordenA = a.orden_entrega ?? 999;
             const ordenB = b.orden_entrega ?? 999;
@@ -574,11 +586,17 @@ class RutasModel {
                 throw new Error('Solo se pueden asignar presupuestos a rutas en estado ARMANDO');
             }
 
-            const idsNormales = ids_presupuestos.filter(id => Number.isInteger(id) || (!String(id).toUpperCase().startsWith('RT-') && !String(id).toUpperCase().startsWith('SOB-') && !String(id).toUpperCase().startsWith('PR-') && !esIdNodoLocal(id))).map(id => parseInt(id));
+            const idsNormales = ids_presupuestos.filter(id => Number.isInteger(id) || (!String(id).toUpperCase().startsWith('RT-') && !String(id).toUpperCase().startsWith('SOB-') && !String(id).toUpperCase().startsWith('PR-') && !esIdNodoLocal(id) && !esIdPoolOrden(id))).map(id => parseInt(id));
             const idsRetiros = ids_presupuestos.filter(id => String(id).toUpperCase().startsWith('RT-')).map(id => parseInt(String(id).toUpperCase().replace('RT-', '')));
             const idsSobres = ids_presupuestos.filter(id => String(id).toUpperCase().startsWith('SOB-')).map(id => parseInt(String(id).toUpperCase().replace('SOB-', '')));
             const idsProspectos = ids_presupuestos.filter(id => String(id).toUpperCase().startsWith('PR-')).map(id => parseInt(String(id).toUpperCase().replace('PR-', '')));
             const idsNodosLocales = ids_presupuestos.filter(id => esIdNodoLocal(id)).map(id => parsearIdNodoLocal(id)).filter(Boolean);
+            const idsPoolOrdenes = ids_presupuestos.filter(id => esIdPoolOrden(id)).map(id => parsearIdPoolOrden(id)).filter(Boolean);
+
+            // Pool Mayorista B2B (PM-<orden_id>): respeta candado SQL liberado_para_despacho = TRUE y cajas_aprobadas_qc > cajas_entregadas
+            if (idsPoolOrdenes.length > 0) {
+                await asignarPoolOrdenesARuta(client, id_ruta, idsPoolOrdenes, usuario_id);
+            }
 
             // FASE 4 RUTAS MAESTRAS: Asignar paradas NL- (Nodos Locales)
             if (idsNodosLocales.length > 0) {
@@ -847,10 +865,13 @@ class RutasModel {
             const resultado = await client.query(query, [nuevoEstado, id]);
             if (nuevoEstado === 'EN_CAMINO') {
                 await marcarNodosLocalesEnCamino(client, id, opciones);
+                await marcarPoolOrdenesEnCamino(client, id, opciones?.usuario_id || null);
             } else if (nuevoEstado === 'ARMANDO') {
                 await revertirNodosLocalesAAsignado(client, id);
+                await revertirPoolOrdenesAAsignado(client, id);
             } else if (nuevoEstado === 'FINALIZADA') {
                 await liberarNodosLocalesNoEntregadosDeRuta(client, id);
+                await liberarPoolOrdenesNoEntregadasDeRuta(client, id);
             }
             await client.query('COMMIT');
             return resultado.rows[0];
@@ -953,8 +974,9 @@ class RutasModel {
                 [id]
             );
 
-            // 2e. Restaurar paradas NL- (Nodos Locales) no entregadas de vuelta al Pool
+            // 2e. Restaurar paradas NL- (Nodos Locales) y PM- (Pool Mayorista) no entregadas de vuelta al Pool
             await liberarNodosLocalesNoEntregadosDeRuta(client, id);
+            await liberarPoolOrdenesNoEntregadasDeRuta(client, id);
 
             // 3. Eliminar la ruta
             const deleteQuery = await client.query(

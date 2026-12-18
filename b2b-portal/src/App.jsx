@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
-import { supabase } from './supabaseClient';
+import { supabase, isSupabaseOfflineLab } from './supabaseClient';
+import { fetchPoolB2B } from './utils/poolApi';
+import { esOrdenActivaPool, ordenRequiereAccionCliente } from './utils/poolUiHelper';
 import { sincronizarDirectorioCloud } from './utils/clientesB2B';
 import { registrarAccesoTelemetria } from './utils/telemetria';
 import Sidebar from './components/Sidebar';
@@ -8,7 +10,7 @@ import ActivarCuenta from './pages/ActivarCuenta';
 import Home from './pages/Home';
 import Articulos from './pages/Articulos';
 import Pedidos from './pages/Pedidos';
-import { Loader2, Menu, Home as HomeIcon, BookOpen, ClipboardList, Receipt, Truck, Banknote, Settings, MessageSquare, LogOut, Smartphone, Wrench } from 'lucide-react';
+import { Loader2, Menu, Home as HomeIcon, BookOpen, ClipboardList, Receipt, Truck, Banknote, Settings, MessageSquare, LogOut, Smartphone, Wrench, Layers } from 'lucide-react';
 import Swal from 'sweetalert2';
 import VincularDispositivoModal from './components/VincularDispositivoModal';
 
@@ -21,6 +23,10 @@ const CheckinPublico = lazy(() => import('./pages/CheckinPublico'));
 const EnsobradoPublico = lazy(() => import('./pages/EnsobradoPublico'));
 const PrePedidoPublico = lazy(() => import('./pages/PrePedidoPublico'));
 const ServiciosColaborador = lazy(() => import('./pages/ServiciosColaborador'));
+const PoolMayoristaB2B = lazy(() => import('./pages/PoolMayoristaB2B'));
+const PoolProspectoPublico = lazy(() => import('./pages/PoolProspectoPublico'));
+const PoolProductorPublico = lazy(() => import('./pages/PoolProductorPublico'));
+const PoolTransportePublico = lazy(() => import('./pages/PoolTransportePublico'));
 
 function esEntornoLocalLaboratorio() {
   if (typeof window === 'undefined') return false;
@@ -49,14 +55,33 @@ function obtenerCondicionIvaPreviewLab() {
   }
 }
 
+function obtenerOverrideClienteLabUrl() {
+  if (typeof window === 'undefined') return null;
+  try {
+    const sp = new URLSearchParams(window.location.search || '');
+    const rawCid = String(sp.get('lab_cliente') || '').trim().toUpperCase();
+    if (!rawCid) return null;
+    const rawNom = String(sp.get('lab_cliente_nombre') || '').trim();
+    return {
+      cliente_id: rawCid,
+      nombre_empresa: rawNom || `Cliente B2B (${rawCid})`,
+      nombre_completo: rawNom || `Vista Directa ${rawCid}`,
+      condicion_iva: sp.get('lab_iva') || null
+    };
+  } catch {
+    return null;
+  }
+}
+
 function crearPerfilVistaLabLocal() {
+  const cliOv = obtenerOverrideClienteLabUrl();
   return {
     id: 'lab-preview',
-    cliente_id: 'LAB-DEMO',
+    cliente_id: cliOv?.cliente_id || 'LAB-DEMO',
     email: 'laboratorio@lamda.local',
-    condicion_iva: obtenerCondicionIvaPreviewLab(),
-    nombre_completo: 'Vista Directa Laboratorio',
-    nombre_empresa: 'Catálogo Mayorista B2B (Laboratorio)',
+    condicion_iva: cliOv?.condicion_iva || obtenerCondicionIvaPreviewLab(),
+    nombre_completo: cliOv?.nombre_completo || 'Vista Directa Laboratorio',
+    nombre_empresa: cliOv?.nombre_empresa || 'Catálogo Mayorista B2B (Laboratorio)',
     rol: 'Dueno',
     permisos: ['ver_stock'],
     ver_stock: true
@@ -131,6 +156,13 @@ export default function App() {
 
   const [currentTab, setCurrentTab] = useState(() => {
     if (typeof window !== 'undefined') {
+      try {
+        const sp = new URLSearchParams(window.location.search || '');
+        const reqTab = String(sp.get('lab_tab') || sp.get('tab') || '').trim().toLowerCase();
+        if (esEntornoLocalLaboratorio() && ['home', 'articulos', 'pool_mayorista', 'pedidos', 'cc', 'pagos_efectivo', 'retiros'].includes(reqTab)) {
+          return reqTab;
+        }
+      } catch {}
       const p = String(window.location.pathname || '').toLowerCase();
       const h = String(window.location.hash || '').toLowerCase();
       if (p.includes('/catalogo') || h.includes('catalogo') || esEntornoLocalLaboratorio()) {
@@ -198,49 +230,63 @@ export default function App() {
     pedidosActivosCount: 0,
     pedidosStandbyCount: 0,
     pedidosArchivadosCount: 0,
-    prepedidosPendientesCount: 0
+    prepedidosPendientesCount: 0,
+    poolAccionPendienteCount: 0
   });
 
   const fetchTramitesAlerts = async () => {
-    if (!profile?.cliente_id || profile.cliente_id === 'LAB-DEMO') return;
+    if (!profile?.cliente_id) return;
+    const sinSupabaseLab = isSupabaseOfflineLab || profile.cliente_id === 'LAB-DEMO' || profile.id === 'lab-preview';
     try {
-      // 1. Pedidos no entregados ni cancelados (separando Standby / Archivados de En Trámite)
-      const { data: pData } = await supabase
-        .from('clientes_b2b_pedidos_cabecera')
-        .select('id, estado, sync_mensaje, observaciones')
-        .eq('cliente_id', profile.cliente_id)
-        .not('estado', 'in', '("Cancelado","CANCELLED","Eliminado","Entregado")');
-
       let activosConfirmados = 0;
       let standbyCount = 0;
       let archivadosCount = 0;
-      for (const p of (pData || [])) {
-        const est = String(p.estado || '').trim().toLowerCase();
-        const syncMsg = String(p.sync_mensaje || '').toUpperCase();
-        const obs = String(p.observaciones || '');
-        const isArch = est === 'archivado' || syncMsg.includes('[ARCHIVADO_PORTAL]') || obs.includes('[Archivado por cliente]');
-        const isStb = !isArch && (est === 'standby' || est === 'sin confirmar' || syncMsg.includes('[STANDBY_PORTAL]'));
-        if (isArch) {
-          archivadosCount += 1;
-        } else if (isStb) {
-          standbyCount += 1;
-        } else {
-          activosConfirmados += 1;
+      let prepedidosCount = 0;
+
+      if (!sinSupabaseLab) {
+        const { data: pData } = await supabase
+          .from('clientes_b2b_pedidos_cabecera')
+          .select('id, estado, sync_mensaje, observaciones')
+          .eq('cliente_id', profile.cliente_id)
+          .not('estado', 'in', '("Cancelado","CANCELLED","Eliminado","Entregado")');
+
+        for (const p of (pData || [])) {
+          const est = String(p.estado || '').trim().toLowerCase();
+          const syncMsg = String(p.sync_mensaje || '').toUpperCase();
+          const obs = String(p.observaciones || '');
+          const isArch = est === 'archivado' || syncMsg.includes('[ARCHIVADO_PORTAL]') || obs.includes('[Archivado por cliente]');
+          const isStb = !isArch && (est === 'standby' || est === 'sin confirmar' || syncMsg.includes('[STANDBY_PORTAL]'));
+          if (isArch) {
+            archivadosCount += 1;
+          } else if (isStb) {
+            standbyCount += 1;
+          } else {
+            activosConfirmados += 1;
+          }
         }
+
+        const { data: prepData } = await supabase
+          .from('clientes_b2b_prepedidos')
+          .select('id')
+          .eq('cliente_id', profile.cliente_id)
+          .eq('estado', 'pendiente_revision');
+        prepedidosCount = prepData ? prepData.length : 0;
       }
 
-      // 2. Pre-pedidos de colaborador pendientes
-      const { data: prepData } = await supabase
-        .from('clientes_b2b_prepedidos')
-        .select('id')
-        .eq('cliente_id', profile.cliente_id)
-        .eq('estado', 'pendiente_revision');
+      let poolPendientes = 0;
+      if (profile.cliente_id !== 'LAB-DEMO') {
+        try {
+          const rPool = await fetchPoolB2B('/b2b/mis-ordenes', profile);
+          poolPendientes = (rPool.data || []).filter(tr => esOrdenActivaPool(tr.orden) && ordenRequiereAccionCliente(tr.orden)).length;
+        } catch (_) {}
+      }
 
       setTramitesAlerts({
         pedidosActivosCount: activosConfirmados,
         pedidosStandbyCount: standbyCount,
         pedidosArchivadosCount: archivadosCount,
-        prepedidosPendientesCount: prepData ? prepData.length : 0
+        prepedidosPendientesCount: prepedidosCount,
+        poolAccionPendienteCount: poolPendientes
       });
     } catch (e) {
       console.warn('Advertencia al consultar alertas de trámites:', e);
@@ -255,7 +301,7 @@ export default function App() {
     }
   }, [profile?.cliente_id, currentTab]);
 
-  const totalAlerts = tramitesAlerts.pedidosActivosCount + tramitesAlerts.pedidosStandbyCount + tramitesAlerts.prepedidosPendientesCount + (cart.length > 0 ? 1 : 0);
+  const totalAlerts = tramitesAlerts.pedidosActivosCount + tramitesAlerts.pedidosStandbyCount + tramitesAlerts.prepedidosPendientesCount + tramitesAlerts.poolAccionPendienteCount + (cart.length > 0 ? 1 : 0);
 
   // Diagnostic timer for cold start + Precarga de directorio de clientes Cloud
   useEffect(() => {
@@ -751,11 +797,18 @@ export default function App() {
     setCurrentTab('articulos');
   };
 
-  const modoVistaLocalSinLogin = !session && !labSessionProfile && esEntornoLocalLaboratorio() && !solicitaLoginExplicitoEnUrl();
-  const effectiveSession = session || (labSessionProfile
-    ? { user: { id: labSessionProfile.id || 'lab-otp', email: '' }, isLabOtp: true }
-    : (modoVistaLocalSinLogin ? { user: { id: 'lab-preview', email: 'laboratorio@lamda.local' }, isLabPreview: true } : null));
-  const effectiveProfile = session ? profile : (labSessionProfile || (modoVistaLocalSinLogin ? crearPerfilVistaLabLocal() : profile));
+  const labClienteUrlOverride = esEntornoLocalLaboratorio() ? obtenerOverrideClienteLabUrl() : null;
+  const modoVistaLocalSinLogin = (!session || Boolean(labClienteUrlOverride)) && (!labSessionProfile || Boolean(labClienteUrlOverride)) && esEntornoLocalLaboratorio() && !solicitaLoginExplicitoEnUrl();
+  const effectiveSession = (!labClienteUrlOverride && session)
+    ? session
+    : ((!labClienteUrlOverride && labSessionProfile)
+      ? { user: { id: labSessionProfile.id || 'lab-otp', email: '' }, isLabOtp: true }
+      : (modoVistaLocalSinLogin ? { user: { id: 'lab-preview', email: 'laboratorio@lamda.local' }, isLabPreview: true } : null));
+  const effectiveProfile = (!labClienteUrlOverride && session)
+    ? profile
+    : ((!labClienteUrlOverride && labSessionProfile)
+      ? labSessionProfile
+      : (modoVistaLocalSinLogin ? crearPerfilVistaLabLocal() : profile));
 
   // Blindaje de links históricos /?t=... cuando el usuario ya tiene sesión activa
   useEffect(() => {
@@ -837,6 +890,29 @@ export default function App() {
     );
   }
 
+  const fullPoolRouteStr = `${currentPathname} ${currentHash} ${path}`;
+  if (/\/pool\/transporte\//i.test(fullPoolRouteStr)) {
+    return (
+      <Suspense fallback={<div className="spinner-container" style={{ minHeight: '100vh', width: '100vw' }}><Loader2 className="spinner" /></div>}>
+        <PoolTransportePublico path={currentHash || currentPathname || path} />
+      </Suspense>
+    );
+  }
+  if (/\/pool\/productor\//i.test(fullPoolRouteStr)) {
+    return (
+      <Suspense fallback={<div className="spinner-container" style={{ minHeight: '100vh', width: '100vw' }}><Loader2 className="spinner" /></div>}>
+        <PoolProductorPublico path={currentHash || currentPathname || path} />
+      </Suspense>
+    );
+  }
+  if (/\/pool\/(?:campana|orden)\//i.test(fullPoolRouteStr)) {
+    return (
+      <Suspense fallback={<div className="spinner-container" style={{ minHeight: '100vh', width: '100vw' }}><Loader2 className="spinner" /></div>}>
+        <PoolProspectoPublico path={currentHash || currentPathname || path} />
+      </Suspense>
+    );
+  }
+
   if (loadingSession) {
     return (
       <div className="spinner-container" style={{ minHeight: '100vh', width: '100vw' }}>
@@ -898,7 +974,7 @@ export default function App() {
               </button>
             )}
             <span>
-              {currentTab === 'articulos' ? 'Artículos' : (currentTab === 'pedidos' ? 'Mi Pedido' : (currentTab === 'cc' ? 'Cta. Corriente' : (currentTab === 'retiros' ? 'Devoluciones' : '')))}
+              {currentTab === 'articulos' ? 'Artículos' : (currentTab === 'pool_mayorista' ? 'Pool Mayorista' : (currentTab === 'pedidos' ? 'Mi Pedido' : (currentTab === 'cc' ? 'Cta. Corriente' : (currentTab === 'retiros' ? 'Devoluciones' : ''))))}
             </span>
           </span>
 
@@ -950,6 +1026,13 @@ export default function App() {
                 >
                   <BookOpen size={14} />
                   <span>Artículos</span>
+                </button>
+                <button 
+                  onClick={() => { setCurrentTab('pool_mayorista'); setMobileMenuOpen(false); }} 
+                  className={`mobile-menu-item ${currentTab === 'pool_mayorista' ? 'active' : ''}`}
+                >
+                  <Layers size={14} />
+                  <span>Pool Mayorista</span>
                 </button>
                 <button 
                   onClick={() => { setCurrentTab('pedidos'); setMobileMenuOpen(false); }} 
@@ -1103,6 +1186,11 @@ export default function App() {
             <ServiciosColaborador 
               profile={effectiveProfile} 
               setCurrentTab={setCurrentTab}
+            />
+          )}
+          {currentTab === 'pool_mayorista' && (
+            <PoolMayoristaB2B 
+              profile={effectiveProfile} 
             />
           )}
         </Suspense>
