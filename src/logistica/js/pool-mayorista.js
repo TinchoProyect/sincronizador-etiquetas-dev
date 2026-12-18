@@ -254,7 +254,7 @@ function renderBarraLabActores() {
                 </select>
                 <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" onclick="abrirVistaComoActor('CLIENTE_B2B')">🏪 Ver como Cliente B2B</button>
                 <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaComoActor('PROSPECTO_INVITACION')">🆕 Ver como Prospecto</button>
-                <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaComoActor('PRODUCTOR_CAMPANA')">🏭 Ver como Productor</button>
+                <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaComoActor('PRODUCTOR_PORTAL')">🏭 Ver Portal Productor</button>
                 <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaComoActor('TRANSPORTE_COTIZACION')">🚛 Ver como Transporte</button>
             </div>
             <div class="pm-lab-bar-group">
@@ -294,6 +294,22 @@ async function obtenerUrlActorLab(rol, opciones = {}) {
     const base = opts.destino === 'QR'
         ? obtenerBasePortalQr(opts.hostOverride)
         : obtenerBasePortalPc();
+
+    if (rol === 'PRODUCTOR_PORTAL') {
+        const cacheKeyProd = `PROD:${c.productor_id}`;
+        let cachedProd = labTokensCache.get(cacheKeyProd);
+        if (!cachedProd) {
+            const res = await apiPool(`/productores/${c.productor_id}/portal-token`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            });
+            cachedProd = { token: res.data.token.token };
+            labTokensCache.set(cacheKeyProd, cachedProd);
+        }
+        return `${base}/pool/productor/${cachedProd.token}`;
+    }
+
     const cacheKey = `${c.id}:${rol}`;
     let cached = labTokensCache.get(cacheKey);
     if (!cached) {
@@ -510,10 +526,9 @@ function renderCabeceraKpis() {
         `Productor: <strong>${esc(c.productor_marca)}</strong> (${esc(c.productor_razon_social)}) · ${esc(c.origen_texto || '')} · Envase: ${esc(c.tipo_envase)}`;
 
     const resv = Number(c.cajas_reservadas_activas || 0);
-    const min = Number(c.cupo_minimo_cajas || 1);
-    const max = c.cupo_maximo_cajas ? Number(c.cupo_maximo_cajas) : null;
-    const pct = Math.min(100, Math.round((resv / min) * 100));
-    document.getElementById('kpi-cupo').textContent = `${resv} / ${min} cajas${max ? ` (máx ${max})` : ''}`;
+    const totalViaje = Number(c.cupo_maximo_cajas || c.cupo_minimo_cajas || 1);
+    const pct = Math.min(100, Math.round((resv / totalViaje) * 100));
+    document.getElementById('kpi-cupo').textContent = `${resv} / ${totalViaje} cajas`;
     document.getElementById('kpi-cupo-bar').style.width = `${pct}%`;
 
     if (c.precio_anticipado_final_caja) {
@@ -527,14 +542,17 @@ function renderCabeceraKpis() {
         document.getElementById('kpi-precio-sub').textContent = 'Configurá precios / Paso 3';
     }
 
-    const corteTxt = c.fecha_corte_efectiva ? new Date(c.fecha_corte_efectiva).toLocaleDateString('es-AR') : '-';
+    const llegadaTxt = (c.fecha_llegada_estimada || c.fecha_corte_efectiva)
+        ? new Date(c.fecha_llegada_estimada || c.fecha_corte_efectiva).toLocaleDateString('es-AR')
+        : '-';
     const ordenesAct = (detalleActual.ordenes || []).filter(o => !o.estado.startsWith('CANCELADA'));
     const libCount = ordenesAct.filter(o => o.liberado_para_despacho).length;
     const revCount = ordenesAct.filter(o => o.estado === 'COMPROBANTE_EN_REVISION').length;
-    document.getElementById('kpi-corte').textContent = `Corte ${corteTxt}`;
-    document.getElementById('kpi-pagos-sub').textContent = `${libCount}/${ordenesAct.length} liberadas · ${revCount} en revisión`;
+    document.getElementById('kpi-corte').textContent = `Arribo ${llegadaTxt}`;
+    document.getElementById('kpi-pagos-sub').textContent = `${libCount}/${ordenesAct.length} acreditadas · ${revCount} en revisión`;
 
-    document.getElementById('kpi-snapshot').textContent = c.snapshot_congelado_at ? '🔒 Congelado' : '🔓 Editable';
+    const nivLabel = c.nivel_confianza_cobro === 'NIVEL_2_INMEDIATO' ? 'Nivel 2 · Directo' : 'Nivel 1 · Contra guía';
+    document.getElementById('kpi-snapshot').textContent = c.snapshot_congelado_at ? `🔒 ${nivLabel}` : '🔓 Borrador';
     const vistasNoRes = (detalleActual.vistas_radar || []).filter(v => !v.reservo).length;
     document.getElementById('kpi-radar-sub').textContent = `${vistasNoRes} interesados mirando`;
 
@@ -641,7 +659,8 @@ function renderTabPublicacion() {
             </div>
             ${fotos.length > 0 ? `<div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">${fotos.map(f => `<img src="${esc(f.url_publica)}" alt="Lote" style="width:76px;height:56px;object-fit:cover;border-radius:6px;border:1px solid var(--border);">`).join('')}</div>` : ''}
             <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
-                <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" onclick="generarYEnviarLinkActor('PRODUCTOR_CAMPANA')">📲 Enviar Link Productor</button>
+                <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" onclick="enviarOabrirAccesoProductor(${c.productor_id}, true)">📲 Enviar Portal Productor</button>
+                <button type="button" class="pm-btn pm-btn-sm" onclick="enviarOabrirAccesoProductor(${c.productor_id}, false)">👁️ Abrir Portal Productor</button>
                 <button type="button" class="pm-btn pm-btn-sm" ${congelada ? 'disabled' : ''} onclick="abrirModalEditarFichaAsistida()">✏️ Editar Ficha Asistida</button>
                 <button type="button" class="pm-btn pm-btn-sm" ${congelada ? 'disabled' : ''} onclick="subirFotoAdminModal()">📷 Subir Foto Lote</button>
             </div>
@@ -679,12 +698,31 @@ function renderTabPublicacion() {
             </div>
         </div>
 
-        <!-- PASO 3: CONSTRUCTOR PRECIO PLANO -->
+        <!-- PASO 3: ESTRUCTURA DE 3 ESCALONES -->
         <div class="pm-step-card ${stepClass(3, paso3Ok)}">
             <div class="pm-step-head">
-                <div class="pm-step-title"><span class="pm-step-num">3</span> Constructor de Precio Plano La Plata</div>
+                <div class="pm-step-title"><span class="pm-step-num">3</span> Estructura de 3 Escalones La Plata</div>
                 ${!paso2Ok && !congelada ? '<span class="pm-step-lock-msg">Completá el paso anterior</span>' : (paso3Ok ? '<span class="pm-badge pm-badge-ok">Configurado</span>' : '')}
             </div>
+            ${c.precio_anticipado_final_caja ? `
+                <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:10px; font-size:0.8rem;">
+                    <div style="background:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:8px;">
+                        <div style="color:var(--muted); font-weight:700;">1. Anticipado 100%</div>
+                        <div style="font-size:0.98rem; font-weight:800; color:#047857;">${fmtArs(c.precio_anticipado_final_caja)}</div>
+                        <div style="font-size:0.72rem; color:var(--muted);">Prod neto: ${fmtArs(c.precio_prod_anticipado_neto)} · Com: ${fmtArs(c.comision_anticipado_neta_caja)}</div>
+                    </div>
+                    <div style="background:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:8px;">
+                        <div style="color:var(--muted); font-weight:700;">2. Reserva Seña ${Number(c.porcentaje_sena || 30)}%</div>
+                        <div style="font-size:0.98rem; font-weight:800;">${fmtArs(c.precio_sena_final_caja)}</div>
+                        <div style="font-size:0.72rem; color:var(--muted);">Prod neto: ${fmtArs(c.precio_prod_sena_neto)} · Com: ${fmtArs(c.comision_sena_neta_caja)}</div>
+                    </div>
+                    <div style="background:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:8px;">
+                        <div style="color:var(--muted); font-weight:700;">3. Pago al Arribo</div>
+                        <div style="font-size:0.98rem; font-weight:800;">${fmtArs(c.precio_arribo_final_caja)}</div>
+                        <div style="font-size:0.72rem; color:var(--muted);">Prod neto: ${fmtArs(c.precio_prod_arribo_neto)} · Com: ${fmtArs(c.comision_arribo_neta_caja)}</div>
+                    </div>
+                </div>
+            ` : ''}
             <form id="form-constructor-pp" onsubmit="guardarPrecioPlanoSubmit(event)">
                 <div class="pm-form-grid">
                     <div class="pm-field">
@@ -719,7 +757,7 @@ function renderTabPublicacion() {
                         <input type="number" step="0.01" id="pp-com-valor" class="pm-input" value="${Number(c.comision_valor || 8)}" ${(!paso2Ok || congelada) ? 'disabled' : ''} oninput="recalcularPreviewPrecioPlano()">
                     </div>
                     <div class="pm-field">
-                        <label>Cupo Mínimo / Máximo (cajas)</label>
+                        <label>Cupo Comprometido del Viaje (Mín / Total cajas)</label>
                         <div style="display:flex; gap:6px;">
                             <input type="number" min="1" id="pp-cupo-min" class="pm-input" value="${Number(c.cupo_minimo_cajas || 10)}" ${(!paso2Ok || congelada) ? 'disabled' : ''} oninput="recalcularPreviewPrecioPlano()">
                             <input type="number" min="1" id="pp-cupo-max" class="pm-input" value="${c.cupo_maximo_cajas || ''}" placeholder="Máx" ${(!paso2Ok || congelada) ? 'disabled' : ''} oninput="recalcularPreviewPrecioPlano()">
@@ -732,7 +770,7 @@ function renderTabPublicacion() {
                 <div class="pm-precio-preview" id="pp-preview-box"></div>
 
                 <div style="margin-top:10px; display:flex; gap:8px;">
-                    <button type="submit" class="pm-btn pm-btn-primary" ${(!paso2Ok || congelada) ? 'disabled' : ''}>💾 Guardar Precio Plano</button>
+                    <button type="submit" class="pm-btn pm-btn-primary" ${(!paso2Ok || congelada) ? 'disabled' : ''}>💾 Guardar Precios La Plata</button>
                 </div>
             </form>
         </div>
@@ -806,7 +844,7 @@ async function guardarPrecioPlanoSubmit(e) {
                 cupo_maximo_cajas: document.getElementById('pp-cupo-max').value ? Number(document.getElementById('pp-cupo-max').value) : null
             })
         });
-        Swal.fire({ icon: 'success', title: 'Precio Plano guardado', timer: 1600, showConfirmButton: false });
+        Swal.fire({ icon: 'success', title: 'Precios guardados', timer: 1600, showConfirmButton: false });
         await seleccionarCampana(campanaActivaId);
     } catch (err) {
         Swal.fire('Error', err.message, 'error');
@@ -1925,8 +1963,8 @@ async function abrirModalNuevaCampana() {
             <input id="nc-tit" class="swal2-input" placeholder="Título comercial">
             <input id="nc-prod-nom" class="swal2-input" placeholder="Producto (ej: Nuez Pecán Pelada)">
             <input id="nc-env" class="swal2-input" value="Caja lisa 10 kg netos (2x5 kg al vacío)">
-            <input id="nc-min" type="number" class="swal2-input" value="10" placeholder="Cupo mínimo cajas">
-            <input id="nc-max" type="number" class="swal2-input" value="15" placeholder="Cupo máximo cajas">
+            <input id="nc-min" type="number" class="swal2-input" value="1" placeholder="Mínimo inicial (1 en V2)">
+            <input id="nc-max" type="number" class="swal2-input" value="20" placeholder="Total cajas comprometidas del viaje">
         `,
         showCancelButton: true,
         preConfirm: () => ({
@@ -1952,11 +1990,88 @@ async function abrirModalNuevaCampana() {
 // V2 HANDLERS: ACUERDO MARCO, PORTAL PRODUCTOR, KILL-SWITCH, AMPLIACION, REMANENTE, MODERACION
 // ---------------------------------------------------------------------------
 
-async function abrirModalAcuerdoMarco() {
+async function abrirModalProductoresYAccesos() {
+    if (productoresList.length === 0) {
+        return Swal.fire('Sin productores', 'Primero cargá un productor con + Productor.', 'info');
+    }
+    const rowsHtml = productoresList.map(p => {
+        const nivelTxt = p.nivel_confianza_cobro === 'NIVEL_2_INMEDIATO' ? 'Nivel 2 · Inmediato' : 'Nivel 1 · Contra guía';
+        const autoTxt = p.puede_publicar_autonomo !== false ? 'Autónomo' : 'Con revisión';
+        return `
+            <tr>
+                <td>
+                    <strong>${esc(p.nombre_marca)}</strong>
+                    <div style="font-size:0.72rem; color:#64748b;">${esc(p.razon_social)} · CUIT ${esc(p.cuit)}</div>
+                </td>
+                <td style="font-size:0.76rem;">
+                    <div><strong>${nivelTxt}</strong></div>
+                    <div style="color:#64748b;">Com. ${Number(p.comision_default_porcentaje ?? 8)}% · ${autoTxt}</div>
+                </td>
+                <td>
+                    <div style="display:flex; gap:5px; flex-wrap:wrap;">
+                        <button type="button" class="pm-btn pm-btn-sm" onclick="Swal.close(); abrirModalEditarAcuerdoProductor(${p.id});">⚙️ Acuerdo Marco</button>
+                        <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" onclick="Swal.close(); enviarOabrirAccesoProductor(${p.id}, true);">📲 Enviar Acceso</button>
+                        <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" onclick="enviarOabrirAccesoProductor(${p.id}, false);">👁️ Abrir Portal</button>
+                    </div>
+                </td>
+            </tr>
+        `;
+    }).join('');
+
+    await Swal.fire({
+        title: '🏭 Productores y Accesos Independientes',
+        width: 820,
+        html: `
+            <p style="font-size:0.8rem; color:#64748b; text-align:left; margin-top:0;">
+                Cada productor opera en su <b>Portal Multi-Viaje aislado</b> (<code>/pool/productor/...</code>), completamente independiente del portal B2B de clientes.
+            </p>
+            <div style="max-height:380px; overflow-y:auto; text-align:left;">
+                <table class="pm-table" style="width:100%;">
+                    <thead><tr><th>Productor</th><th>Acuerdo Marco</th><th>Portal Independiente</th></tr></thead>
+                    <tbody>${rowsHtml}</tbody>
+                </table>
+            </div>
+        `,
+        showConfirmButton: true,
+        confirmButtonText: 'Cerrar'
+    });
+}
+
+async function enviarOabrirAccesoProductor(productorId, abrirModalEnvio = true) {
+    try {
+        const res = await apiPool(`/productores/${productorId}/portal-token`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+        });
+        const tok = res.data?.token;
+        const p = res.data?.productor || productoresList.find(x => Number(x.id) === Number(productorId)) || {};
+        if (!tok?.url_portal) throw new Error('No se pudo generar el enlace del productor.');
+
+        if (!abrirModalEnvio) {
+            window.open(tok.url_portal, '_blank', 'noopener');
+            return;
+        }
+        await abrirModalOmnicanalPool({
+            titulo: `Portal Único del Productor · ${p.nombre_marca || ''}`,
+            urlEnlace: tok.url_portal,
+            qrDataUrl: tok.qr_data_url,
+            waDefault: p.telefono_whatsapp || '',
+            emailDefault: p.email || '',
+            asuntoDefault: `Acceso a tu Portal de Productor — Pool Mayorista LAMDA`,
+            mensajeDefault: `Hola ${p.contacto_nombre || p.nombre_marca || ''}, desde este enlace único e independiente podés publicar envíos, responder consultas y acreditar transferencias:\n${tok.url_portal}`,
+            contextoActor: 'PRODUCTOR'
+        });
+    } catch (err) {
+        Swal.fire('Error', err.message, 'error');
+    }
+}
+
+async function abrirModalEditarAcuerdoProductor(productorId = null) {
     if (productoresList.length === 0) {
         return Swal.fire('Sin productores', 'Primero cargá un productor.', 'info');
     }
-    const selProd = productoresList.find(p => Number(p.id) === Number(detalleActual?.campana?.productor_id)) || productoresList[0];
+    const selProd = productoresList.find(p => Number(p.id) === Number(productorId || detalleActual?.campana?.productor_id)) || productoresList[0];
     const prodOpts = productoresList.map(p => `<option value="${p.id}" ${Number(p.id) === Number(selProd.id) ? 'selected' : ''}>${esc(p.nombre_marca)} (${esc(p.cuit)})</option>`).join('');
 
     const swalRes = await Swal.fire({

@@ -15,14 +15,14 @@
             <button type="button" class="pm-btn" onclick="window.location.href='/pages/dashboard.html'">← Logística</button>
             <div>
                 <h1>🤝 Torre de Control · Pool Mayorista B2B</h1>
-                <div class="pm-subtitle">Facilitador comercial · Snapshot inmutable · Candado de despacho · Auditoría 360°</div>
+                <div class="pm-subtitle">Cartelera de salidas confirmadas · 3 escalones · Monitoreo por excepción · Remanentes</div>
             </div>
         </div>
         <div class="pm-header-right">
-            <button type="button" class="pm-btn" onclick="abrirModalAcuerdoMarco()">⚙️ Acuerdos Marco</button>
-            <button type="button" class="pm-btn" onclick="abrirModalNuevoProductor()">🏭 + Productor</button>
+            <button type="button" class="pm-btn pm-btn-primary" onclick="abrirModalProductoresYAccesos()">🏭 Productores y Accesos</button>
+            <button type="button" class="pm-btn" onclick="abrirModalNuevoProductor()">+ Productor</button>
             <button type="button" class="pm-btn" onclick="abrirModalNuevoTransporte()">🚛 + Transporte</button>
-            <button type="button" class="pm-btn pm-btn-primary" onclick="abrirModalNuevaCampana()">+ Nueva Campaña Pool</button>
+            <button type="button" class="pm-btn" onclick="abrirModalNuevaCampana()">+ Nuevo Envío</button>
             <button type="button" class="pm-btn" onclick="recargarTodo()" title="Actualizar">🔄</button>
         </div>
     </header>
@@ -30,11 +30,11 @@
     <section class="pm-toolbar">
         <div class="pm-card">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                <label for="select-campana" style="font-size:0.78rem; font-weight:800; color:var(--muted); text-transform:uppercase;">Campaña Activa</label>
+                <label for="select-campana" style="font-size:0.78rem; font-weight:800; color:var(--muted); text-transform:uppercase;">Envío Activo</label>
                 <span id="badge-estado-campana" class="pm-badge pm-badge-info">-</span>
             </div>
             <select id="select-campana" class="pm-select" onchange="seleccionarCampana(this.value)">
-                <option value="">Cargando campañas...</option>
+                <option value="">Cargando envíos...</option>
             </select>
             <div id="campana-meta-sub" style="font-size:0.78rem; color:var(--muted); margin-top:8px;"></div>
         </div>
@@ -42,22 +42,22 @@
         <div class="pm-card">
             <div class="pm-kpis" id="kpis-grid">
                 <div class="pm-kpi">
-                    <div class="pm-kpi-label">Cupo Reservado</div>
+                    <div class="pm-kpi-label">Vendidas / Cupo del Viaje</div>
                     <div class="pm-kpi-val" id="kpi-cupo">-</div>
                     <div class="pm-progress-bar"><div class="pm-progress-fill" id="kpi-cupo-bar" style="width:0%"></div></div>
                 </div>
                 <div class="pm-kpi">
-                    <div class="pm-kpi-label">Precio Plano La Plata</div>
+                    <div class="pm-kpi-label">3 Escalones La Plata</div>
                     <div class="pm-kpi-val" id="kpi-precio">-</div>
                     <div class="pm-kpi-sub" id="kpi-precio-sub">-</div>
                 </div>
                 <div class="pm-kpi">
-                    <div class="pm-kpi-label">Corte / Estado Pago</div>
+                    <div class="pm-kpi-label">Salida / Arribo Est.</div>
                     <div class="pm-kpi-val" id="kpi-corte">-</div>
                     <div class="pm-kpi-sub" id="kpi-pagos-sub">-</div>
                 </div>
                 <div class="pm-kpi">
-                    <div class="pm-kpi-label">Snapshot / Candado</div>
+                    <div class="pm-kpi-label">Resguardo / Radar</div>
                     <div class="pm-kpi-val" id="kpi-snapshot">-</div>
                     <div class="pm-kpi-sub" id="kpi-radar-sub">-</div>
                 </div>
@@ -69,7 +69,7 @@
     <div id="pm-alerts" class="pm-alerts"></div>
 
     <nav class="pm-tabs" role="tablist">
-        <button type="button" class="pm-tab-btn active" data-tab="publicacion" onclick="cambiarTabPool('publicacion')">1. Publicación y Precio Plano</button>
+        <button type="button" class="pm-tab-btn active" data-tab="publicacion" onclick="cambiarTabPool('publicacion')">1. Envío, 3 Escalones y Flete</button>
         <button type="button" class="pm-tab-btn" data-tab="ordenes" onclick="cambiarTabPool('ordenes')">2. Órdenes, Pagos y Candado</button>
         <button type="button" class="pm-tab-btn" data-tab="deposito" onclick="cambiarTabPool('deposito')">3. Recepción Galpón, QC y Zebra</button>
         <button type="button" class="pm-tab-btn" data-tab="liquidacion" onclick="cambiarTabPool('liquidacion')">4. Liquidación y Flete Real</button>

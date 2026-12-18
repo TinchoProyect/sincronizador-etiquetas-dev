@@ -55,23 +55,43 @@ function validarEntornoLaboratorioEstricto() {
     }
 }
 
-async function generarImagenDemoLoteBuffer(marca, titulo, subtitulo, colorA = '#3b2314', colorB = '#5c3a21') {
+async function generarImagenDemoLoteBuffer(tipo = 'pecan') {
+    const isPasas = tipo === 'pasas';
+    const c1 = isPasas ? '#2e1042' : '#4a2511';
+    const c2 = isPasas ? '#581c87' : '#78350f';
+    const accent = isPasas ? '#c084fc' : '#f59e0b';
     const svg = `
-    <svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540">
+    <svg xmlns="http://www.w3.org/2000/svg" width="960" height="480" viewBox="0 0 960 480">
       <defs>
         <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="${colorA}"/>
-          <stop offset="60%" stop-color="${colorB}"/>
+          <stop offset="0%" stop-color="${c1}"/>
+          <stop offset="55%" stop-color="${c2}"/>
           <stop offset="100%" stop-color="#0f172a"/>
         </linearGradient>
+        <radialGradient id="glow" cx="50%" cy="50%" r="55%">
+          <stop offset="0%" stop-color="${accent}" stop-opacity="0.32"/>
+          <stop offset="100%" stop-color="${accent}" stop-opacity="0"/>
+        </radialGradient>
       </defs>
-      <rect width="960" height="540" fill="url(#bg)"/>
-      <rect x="44" y="44" width="872" height="452" rx="22" fill="rgba(15,23,42,0.58)" stroke="#10b981" stroke-width="3"/>
-      <text x="86" y="150" font-family="sans-serif" font-size="24" font-weight="800" fill="#fbbf24">${marca}</text>
-      <text x="86" y="230" font-family="sans-serif" font-size="44" font-weight="800" fill="#f8fafc">${titulo}</text>
-      <text x="86" y="290" font-family="sans-serif" font-size="25" fill="#cbd5e1">${subtitulo}</text>
-      <rect x="86" y="346" width="520" height="68" rx="12" fill="rgba(16,185,129,0.2)" stroke="#10b981" stroke-width="2"/>
-      <text x="112" y="388" font-family="sans-serif" font-size="22" font-weight="700" fill="#6ee7b7">Salida confirmada · Venta directa a La Plata</text>
+      <rect width="960" height="480" fill="url(#bg)"/>
+      <circle cx="480" cy="240" r="240" fill="url(#glow)"/>
+      <g opacity="0.24" stroke="${accent}" stroke-width="2" fill="none">
+        <circle cx="480" cy="240" r="140"/>
+        <circle cx="480" cy="240" r="195" stroke-dasharray="10 10"/>
+      </g>
+      <g transform="translate(480 240)">
+        ${isPasas ? `
+          <circle cx="-38" cy="-34" r="34" fill="#6b21a8" stroke="#d8b4fe" stroke-width="2"/>
+          <circle cx="28" cy="-30" r="34" fill="#581c87" stroke="#d8b4fe" stroke-width="2"/>
+          <circle cx="-6" cy="22" r="36" fill="#7e22ce" stroke="#d8b4fe" stroke-width="2"/>
+          <circle cx="44" cy="30" r="32" fill="#4c1d95" stroke="#d8b4fe" stroke-width="2"/>
+          <circle cx="-48" cy="34" r="30" fill="#5b21b6" stroke="#d8b4fe" stroke-width="2"/>
+        ` : `
+          <ellipse cx="-26" cy="0" rx="44" ry="74" transform="rotate(-14 -26 0)" fill="#92400e" stroke="#fcd34d" stroke-width="2.5"/>
+          <ellipse cx="26" cy="0" rx="44" ry="74" transform="rotate(14 26 0)" fill="#b45309" stroke="#fcd34d" stroke-width="2.5"/>
+          <path d="M-26,-52 C-14,-20 -14,20 -26,52 M26,-52 C14,-20 14,20 26,52" stroke="#fde68a" stroke-width="3" fill="none" stroke-linecap="round"/>
+        `}
+      </g>
     </svg>`;
     return sharp(Buffer.from(svg)).webp({ quality: 88 }).toBuffer();
 }
@@ -273,17 +293,17 @@ async function run() {
         const cli1 = cliRows.rows[0] || null;
         const cli2 = cliRows.rows[1] || cli1;
 
-        const fotoPecan = await generarImagenDemoLoteBuffer("HELNUT'S · GUALEGUAYCHÚ", 'Nuez Pecán Mariposa', 'Caja 10 kg (2×5 kg al vacío) · Cosecha 2026');
-        const fotoPasas = await generarImagenDemoLoteBuffer('FINCA DEL VALLE · SAN JUAN', 'Pasas de Uva Flame s/semilla', 'Caja 10 kg · Calidad Exportación', '#31102f', '#581c87');
+        const fotoPecan = await generarImagenDemoLoteBuffer('pecan');
+        const fotoPasas = await generarImagenDemoLoteBuffer('pasas');
         const wavAudio = generarWavSilencioDemoBuffer(1);
 
         // ====================================================================
         // VIAJE 1: Helnut's Pecán Mariposa 10 kg — PUBLICADA_PREVENTA (NIVEL_2)
         // ====================================================================
         const camp1 = await PoolV2.crearBorradorViajeProductor(client, helnuts.id, {
-            titulo_comercial: "Nuez Pecán Mariposa Extra Light — Salida Confirmada Helnut's",
-            producto_nombre: 'Nuez Pecán Pelada Mariposa Extra Light',
-            calibre_categoria: 'Mariposa Grande · Cosecha 2026',
+            titulo_comercial: "Nuez Pecán Pelada Mariposa (Mitades) — Salida Helnut's",
+            producto_nombre: 'Nuez Pecán Pelada Mariposa (Mitades)',
+            calibre_categoria: 'Mitades enteras · Cosecha 2026',
             tipo_envase: 'Caja lisa 10 kg (2 × 5 kg al vacío)',
             peso_neto_caja_kg: 10,
             cupo_maximo_cajas: 15,
@@ -346,7 +366,7 @@ async function run() {
             campanaId: camp1.id,
             autorTipo: 'PRODUCTOR',
             autorLabel: "Bruno Jahn · Helnut's Pecan",
-            textoRespuesta: 'Viene arriba del 90% mariposa entera extra light, secado a baja temperatura y envasada al vacío de a 5 kg para que conserve aroma.',
+            textoRespuesta: 'Viene arriba del 90% mariposa (mitades enteras), secado controlado a baja temperatura y envasada al vacío de a 5 kg para que conserve aroma y crocancia.',
             mediaArchivosIds: [audioIntro.id]
         });
         await PoolV2.fijarConsultaProductor(client, { campanaId: camp1.id, consultaId: q1.id, fijada: true });
@@ -396,8 +416,8 @@ async function run() {
         // VIAJE 3: Helnut's Nuez Pecán Partida — EN_DEPOSITO_LAMDA (6 vendidas + 4 sobrante)
         // ====================================================================
         const camp3 = await PoolV2.crearBorradorViajeProductor(client, helnuts.id, {
-            titulo_comercial: "Nuez Pecán Partida Helnut's — En Depósito La Plata (con Sobrante)",
-            producto_nombre: 'Nuez Pecán Pelada Partida (Cuartos)',
+            titulo_comercial: "Nuez Pecán Pelada Partida (Pedazos) — Depósito La Plata",
+            producto_nombre: 'Nuez Pecán Pelada Partida (Pedazos)',
             tipo_envase: 'Caja lisa 10 kg al vacío',
             peso_neto_caja_kg: 10,
             cupo_maximo_cajas: 10,

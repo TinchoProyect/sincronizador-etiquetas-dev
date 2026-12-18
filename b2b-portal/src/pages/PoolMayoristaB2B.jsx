@@ -156,11 +156,17 @@ export default function PoolMayoristaB2B({ profile }) {
   const enviarConsultaB2B = async (camp, texto) => {
     try {
       setEnviandoConsulta(true);
-      await fetchPoolB2B(`/b2b/campanas/${camp.slug}/consultas`, profile, {
+      const r = await fetchPoolB2B(`/b2b/campanas/${camp.slug}/consultas`, profile, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pregunta_texto: texto })
       });
+      if (r?.data && modalCampana && Number(modalCampana.id) === Number(camp.id)) {
+        setModalCampana(prev => prev ? ({
+          ...prev,
+          consultas: [r.data, ...(prev.consultas || [])]
+        }) : prev);
+      }
       await cargarTodo();
       return true;
     } catch (err) {
@@ -299,112 +305,54 @@ export default function PoolMayoristaB2B({ profile }) {
   };
 
   return (
-    <div style={{ maxWidth: '1180px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.85rem' }}>
+    <div className="pmv2-shell">
+      {/* Encabezado austero */}
+      <div className="pmv2-header">
         <div>
-          <h1 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-            <Layers size={24} style={{ color: '#a78bfa' }} /> Pool Mayorista
+          <h1 className="pmv2-title">
+            <Layers size={22} style={{ color: '#6ee7b7' }} /> Pool Mayorista
           </h1>
-          <p style={{ margin: '0.2rem 0 0', fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
-            Compras directas a productor · entrega LAMDA
-          </p>
+          <p className="pmv2-sub">Salidas directas de productor con arribo programado</p>
         </div>
 
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="pmv2-nav">
           <button
             type="button"
             onClick={() => setSubTab('campanas')}
-            style={{
-              padding: '0.55rem 0.95rem',
-              borderRadius: '10px',
-              border: subTab === 'campanas' ? '1px solid #a78bfa' : '1px solid var(--border-glass)',
-              background: subTab === 'campanas' ? 'rgba(124,58,237,0.22)' : 'var(--bg-card)',
-              color: '#f8fafc',
-              fontWeight: 700,
-              cursor: 'pointer'
-            }}
+            className={`pmv2-tab-btn ${subTab === 'campanas' ? 'is-active' : ''}`}
           >
-            Ofertas Abiertas ({campanasAbiertas.length})
+            Salidas Abiertas ({campanasAbiertas.length})
           </button>
           <button
             type="button"
             onClick={() => setSubTab('ordenes')}
-            style={{
-              padding: '0.55rem 0.95rem',
-              borderRadius: '10px',
-              border: subTab === 'ordenes' ? '1px solid #10b981' : '1px solid var(--border-glass)',
-              background: subTab === 'ordenes' ? 'rgba(16,185,129,0.2)' : 'var(--bg-card)',
-              color: '#f8fafc',
-              fontWeight: 700,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.45rem'
-            }}
+            className={`pmv2-tab-btn ${subTab === 'ordenes' ? 'is-active' : ''}`}
           >
-            <span>Mis Reservas ({ordenesActivas.length})</span>
+            <span>Mis Compras ({ordenesActivas.length})</span>
             {accionPendienteCount > 0 && (
-              <span style={{
-                background: '#f59e0b',
-                color: '#0f172a',
-                fontSize: '0.7rem',
-                fontWeight: 900,
-                padding: '1px 6px',
-                borderRadius: '999px'
-              }}>
-                {accionPendienteCount} a pagar
-              </span>
+              <span className="pmv2-badge-count">{accionPendienteCount} a pagar</span>
             )}
           </button>
           <button
             type="button"
             onClick={() => setMostrarGuia(v => !v)}
-            title="Cómo funciona Pool Mayorista"
-            style={{
-              background: 'var(--bg-card)',
-              border: '1px solid var(--border-glass)',
-              color: '#c4b5fd',
-              borderRadius: '10px',
-              padding: '0.55rem 0.75rem',
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.35rem',
-              fontSize: '0.8rem',
-              fontWeight: 700
-            }}
+            className="pmv2-tab-btn"
           >
-            <HelpCircle size={15} /> ¿Cómo funciona?
+            <HelpCircle size={14} /> ¿Cómo funciona?
           </button>
-          <button type="button" onClick={cargarTodo} title="Actualizar" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-glass)', color: '#cbd5e1', borderRadius: '10px', padding: '0.55rem', cursor: 'pointer' }}>
-            <RefreshCw size={16} />
+          <button type="button" onClick={cargarTodo} title="Actualizar" className="pmv2-tab-btn">
+            <RefreshCw size={15} />
           </button>
         </div>
       </div>
 
-      {/* Guía rápida 3 pasos en lenguaje comercial */}
+      {/* Guía opcional (cerrada por defecto) */}
       {mostrarGuia && (
-        <div style={{
-          background: 'rgba(124, 58, 237, 0.08)',
-          border: '1px solid rgba(167, 139, 250, 0.28)',
-          borderRadius: '14px',
-          padding: '0.85rem 1rem',
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-          gap: '0.75rem'
-        }}>
-          <div style={{ fontSize: '0.8rem', color: '#e2e8f0' }}>
-            <strong style={{ color: '#c4b5fd', display: 'block', marginBottom: '2px' }}>1. Reservás tus cajas</strong>
-            Elegís cantidad sin transferir nada ahora. Podés sumar, bajar o cancelar mientras la compra esté abierta.
-          </div>
-          <div style={{ fontSize: '0.8rem', color: '#e2e8f0' }}>
-            <strong style={{ color: '#6ee7b7', display: 'block', marginBottom: '2px' }}>2. Pagás directo al productor</strong>
-            Al alcanzarse el cupo mínimo, se habilitan los datos bancarios del productor (te factura directo a tu CUIT).
-          </div>
-          <div style={{ fontSize: '0.8rem', color: '#e2e8f0' }}>
-            <strong style={{ color: '#93c5fd', display: 'block', marginBottom: '2px' }}>3. Entrega LAMDA en tu local</strong>
-            Recibimos el lote en depósito La Plata, controlamos calidad y te lo llevamos en tu reparto (flete incluido).
+        <div className="pmv2-acc-panel" style={{ borderRadius: '14px', background: 'rgba(15,23,42,0.6)', border: '1px solid rgba(255,255,255,0.09)' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.75rem', fontSize: '0.8rem', color: '#cbd5e1' }}>
+            <div><strong style={{ color: '#6ee7b7', display: 'block' }}>1. Elegís salida y escalón</strong>Anticipado (mejor precio), Seña o Pago al arribo según tu flujo.</div>
+            <div><strong style={{ color: '#6ee7b7', display: 'block' }}>2. Pagás directo al productor</strong>Te factura directo a tu CUIT sin doble carga ni intermediación financiera.</div>
+            <div><strong style={{ color: '#6ee7b7', display: 'block' }}>3. Entrega LAMDA en La Plata</strong>Recibimos, controlamos calidad y entregamos en tu local.</div>
           </div>
         </div>
       )}
@@ -412,7 +360,7 @@ export default function PoolMayoristaB2B({ profile }) {
       {loading && (
         <div className="spinner-container" style={{ minHeight: '220px' }}>
           <Loader2 className="spinner" />
-          <p style={{ color: 'var(--text-secondary)' }}>Cargando ofertas de Pool Mayorista...</p>
+          <p style={{ color: 'var(--text-secondary)' }}>Cargando salidas confirmadas...</p>
         </div>
       )}
 
@@ -422,11 +370,12 @@ export default function PoolMayoristaB2B({ profile }) {
         </div>
       )}
 
+      {/* NIVEL 1: CARTELERA AUSTERA (5 datos por tarjeta, 0 escalones largos ni acordeones) */}
       {!loading && !errorMsg && subTab === 'campanas' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: '1.1rem' }}>
+        <div className="pmv2-grid">
           {campanasAbiertas.length === 0 && (
-            <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-glass)', borderRadius: '14px', padding: '2rem', color: 'var(--text-secondary)' }}>
-              No hay compras grupales abiertas en este momento. Podés revisar el seguimiento de tus compras anteriores en <strong>Mis Reservas</strong>.
+            <div className="pmv2-card" style={{ padding: '1.8rem', color: 'var(--text-secondary)' }}>
+              No hay salidas abiertas en este momento. Podés ver tus operaciones en <strong>Mis Compras</strong>.
             </div>
           )}
 
@@ -438,162 +387,81 @@ export default function PoolMayoristaB2B({ profile }) {
             const ordActiva = trActiva?.orden || null;
             const ordEditable = ordActiva ? esOrdenEditablePorCliente(ordActiva, c) : false;
 
+            const escHabilitados = (c.escalones || []).filter(e => e.habilitado);
+            const mejorEsc = escHabilitados[0] || c.escalones?.[0] || null;
+            const precioAnclaCaja = mejorEsc ? Number(mejorEsc.final_caja) : Number(c.precio_plano?.final_caja || 0);
+            const precioAnclaKg = mejorEsc ? Number(mejorEsc.final_kg) : Number(c.precio_plano?.final_kg || 0);
+            const fechaArribo = c.fecha_llegada_estimada
+              ? new Date(c.fecha_llegada_estimada).toLocaleDateString('es-AR', { day: '2-digit', month: 'short' })
+              : 'A confirmar';
+
             return (
-              <div key={c.id} style={{
-                background: 'var(--bg-card)',
-                border: ordActiva ? '1px solid rgba(16,185,129,0.45)' : '1px solid var(--border-glass)',
-                borderRadius: '16px',
-                overflow: 'hidden',
-                display: 'flex',
-                flexDirection: 'column'
-              }}>
+              <div key={c.id} className={`pmv2-card ${ordActiva ? 'is-participating' : ''}`}>
                 {fotoUrl && (
-                  <img src={fotoUrl} alt={c.producto_nombre} style={{ width: '100%', height: '185px', objectFit: 'cover', display: 'block' }} />
+                  <img src={fotoUrl} alt={c.producto_nombre} className="pmv2-card-cover" />
                 )}
-                <div style={{ padding: '1.05rem', display: 'flex', flexDirection: 'column', gap: '0.75rem', flex: 1 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: '0.74rem', fontWeight: 800, color: '#fbbf24', textTransform: 'uppercase' }}>
-                      {c.productor?.nombre_marca} · {c.origen_texto}
+                <div className="pmv2-card-body">
+                  <div className="pmv2-meta-row">
+                    <span className="pmv2-producer-label">
+                      {c.productor?.nombre_marca}{c.origen_texto ? ` · ${c.origen_texto}` : ''}
                     </span>
-                    <span style={{ ...badgeStyle, fontSize: '0.72rem', fontWeight: 800, padding: '2px 9px', borderRadius: '999px' }}>
+                    <span style={badgeStyle} className="pmv2-status-pill">
                       {vis.badgeTexto}
                     </span>
                   </div>
 
-                  <div>
-                    <h3 style={{ margin: 0, fontSize: '1.12rem', fontWeight: 800, color: '#f8fafc' }}>{c.titulo_comercial}</h3>
-                    <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>
-                      {c.tipo_envase} · Arribo est. La Plata:{' '}
-                      <strong style={{ color: '#e2e8f0' }}>
-                        {c.fecha_llegada_estimada ? new Date(c.fecha_llegada_estimada).toLocaleDateString('es-AR', { day: '2-digit', month: 'short' }) : 'A confirmar'}
-                      </strong>
-                      {c.disponibles_hasta_maximo !== null && (
-                        <> · Quedan <strong style={{ color: '#6ee7b7' }}>{c.disponibles_hasta_maximo}</strong> cajas</>
-                      )}
-                    </div>
+                  <h3 className="pmv2-card-title">{c.producto_nombre}</h3>
+
+                  <div className="pmv2-card-logistics">
+                    {c.tipo_envase} · Llega est. <strong style={{ color: '#f8fafc' }}>{fechaArribo}</strong>
+                    {c.disponibles_hasta_maximo !== null && (
+                      <> · Quedan <strong style={{ color: '#6ee7b7' }}>{c.disponibles_hasta_maximo}</strong> cajas</>
+                    )}
                   </div>
 
-                  {/* Decisión principal austera: SOLO los 3 precios finales */}
-                  <PoolEscalonesPrecioSelector
-                    escalones={c.escalones || []}
-                    selectedModalidad={getDefaultTierForCampana(c)}
-                    onSelect={(key) => setSelectedTierMap(prev => ({ ...prev, [c.id]: key }))}
-                    pesoCajaKg={c.peso_neto_caja_kg}
-                  />
-
-                  {/* Acordeones replegados por defecto (Cero Boeing 777) */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-                    <PoolMediaAcordeon
-                      fotos={c.fotos || []}
-                      videos={c.videos || []}
-                      audios={c.audios || []}
-                      certificados={c.certificados || []}
-                    />
-                    <PoolConsultasAcordeon
-                      consultas={c.consultas || []}
-                      submitting={enviandoConsulta}
-                      onEnviarPregunta={(txt) => enviarConsultaB2B(c, txt)}
-                    />
-                    <details style={{ borderRadius: '10px', border: '1px solid rgba(255,255,255,0.1)', background: 'rgba(15,23,42,0.45)', padding: '0.55rem 0.75rem' }}>
-                      <summary style={{ fontSize: '0.78rem', fontWeight: 700, color: '#cbd5e1', cursor: 'pointer' }}>
-                        📋 Ficha técnica y condiciones del envío
-                      </summary>
-                      <div style={{ marginTop: '0.5rem', fontSize: '0.76rem', color: '#94a3b8', display: 'grid', gap: '0.25rem' }}>
-                        <div>Producto: {c.producto_nombre} · {c.calibre_categoria || 'Estándar'} · Cosecha {c.cosecha || 'Actual'}</div>
-                        <div>Estiba / condiciones: {c.condiciones_estiba || 'Carga seca alimentaria'}</div>
-                        <div>Resguardo de cobro: {c.nivel_confianza_cobro === 'NIVEL_2_INMEDIATO' ? 'Productor verificado (cobro directo)' : 'Protección Nivel 1: pagás recién al emitirse la guía de carga.'}</div>
-                      </div>
-                    </details>
+                  <div className="pmv2-anchor-price">
+                    <span className="pmv2-anchor-label">
+                      {c.escalones?.some(e => e.key === 'PAGO_ANTICIPADO_TOTAL' && e.habilitado) ? 'Desde (Anticipado)' : 'Desde'}
+                    </span>
+                    <span className="pmv2-anchor-val">{formatArs(precioAnclaKg)} / kg</span>
+                    <span className="pmv2-anchor-sub">
+                      {formatArs(precioAnclaCaja)} por caja ({c.peso_neto_caja_kg} kg) · IVA inc.
+                    </span>
                   </div>
 
                   {ordActiva && (
                     <div style={{
-                      background: 'rgba(16,185,129,0.12)',
-                      border: '1px solid rgba(16,185,129,0.38)',
-                      borderRadius: '10px',
-                      padding: '0.65rem 0.8rem',
-                      fontSize: '0.82rem',
-                      color: '#d1fae5'
+                      background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.3)',
+                      borderRadius: '10px', padding: '0.55rem 0.75rem', fontSize: '0.78rem', color: '#d1fae5'
                     }}>
-                      <div style={{ fontWeight: 800, display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                        <CheckCircle2 size={15} style={{ color: '#34d399' }} />
-                        Tu reserva activa: {ordActiva.cantidad_cajas} caja(s) ({ordActiva.kilos_totales} kg)
-                      </div>
-                      <div style={{ fontSize: '0.76rem', color: '#a7f3d0', marginTop: '2px' }}>
-                        Total final: {formatArs(ordActiva.total_final)} · {ordActiva.codigo_orden}
-                      </div>
+                      <strong style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                        <CheckCircle2 size={14} style={{ color: '#34d399' }} />
+                        Ya participás: {ordActiva.cantidad_cajas} caja(s) ({formatArs(ordActiva.total_final)})
+                      </strong>
                     </div>
                   )}
 
-                  <div style={{ marginTop: 'auto', paddingTop: '0.25rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                  <div style={{ marginTop: 'auto', paddingTop: '0.2rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
                     {ordActiva ? (
                       <>
+                        <button type="button" onClick={() => setSubTab('ordenes')} className="pmv2-cta-secondary">
+                          <Eye size={14} /> Ver seguimiento ({ordActiva.codigo_orden})
+                        </button>
                         {ordEditable && (
-                          <button
-                            type="button"
-                            onClick={() => abrirModalReserva(c, trActiva)}
-                            style={{
-                              width: '100%',
-                              padding: '0.72rem 1rem',
-                              borderRadius: '10px',
-                              border: 'none',
-                              background: 'linear-gradient(90deg, #7c3aed, #2563eb)',
-                              color: '#fff',
-                              fontWeight: 800,
-                              cursor: 'pointer',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: '0.45rem'
-                            }}
-                          >
-                            <PencilLine size={16} /> Modificar mi reserva
+                          <button type="button" onClick={() => abrirModalReserva(c, trActiva)} className="pmv2-tab-btn" style={{ justifyContent: 'center' }}>
+                            <PencilLine size={14} /> Editar cantidad o ver detalles
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => setSubTab('ordenes')}
-                          style={{
-                            width: '100%',
-                            padding: '0.6rem 0.9rem',
-                            borderRadius: '10px',
-                            border: '1px solid rgba(16,185,129,0.4)',
-                            background: 'rgba(16,185,129,0.1)',
-                            color: '#6ee7b7',
-                            fontWeight: 700,
-                            fontSize: '0.84rem',
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: '0.4rem'
-                          }}
-                        >
-                          <Eye size={15} /> Ver seguimiento
-                        </button>
                       </>
                     ) : (
                       <button
                         type="button"
                         disabled={!vis.puedeReservar}
                         onClick={() => abrirModalReserva(c)}
-                        style={{
-                          width: '100%',
-                          padding: '0.72rem 1rem',
-                          borderRadius: '10px',
-                          border: 'none',
-                          background: vis.puedeReservar ? 'linear-gradient(90deg, #7c3aed, #2563eb)' : 'rgba(255,255,255,0.08)',
-                          color: '#fff',
-                          fontWeight: 800,
-                          cursor: vis.puedeReservar ? 'pointer' : 'not-allowed',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: '0.45rem'
-                        }}
+                        className="pmv2-cta-btn"
                       >
-                        <Package size={16} />
-                        {vis.ctaLabel}
+                        <Package size={15} />
+                        {vis.puedeReservar ? 'Ver oferta y precios' : vis.ctaLabel}
                         {vis.puedeReservar && <ArrowRight size={15} />}
                       </button>
                     )}
@@ -661,143 +529,163 @@ export default function PoolMayoristaB2B({ profile }) {
         </div>
       )}
 
-      {/* Modal de Reserva / Edición de Participación */}
+      {/* NIVEL 2: DETALLE DE OFERTA, 3 ESCALONES, COMPRA Y ACORDEONES CERRADOS */}
       {modalCampana && (
-        <div style={{
-          position: 'fixed', inset: 0, background: 'rgba(2,6,23,0.78)', backdropFilter: 'blur(6px)',
-          zIndex: 1200, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem'
-        }}>
-          <form onSubmit={handleGuardarModal} style={{
-            background: 'hsl(222, 47%, 10%)', border: '1px solid rgba(167,139,250,0.4)',
-            borderRadius: '16px', maxWidth: '480px', width: '100%', padding: '1.25rem',
-            display: 'flex', flexDirection: 'column', gap: '0.85rem'
-          }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ margin: 0, fontSize: '1.1rem' }}>
-                {ordenEditando ? `Modificar reserva · ${modalCampana.productor?.nombre_marca}` : `Reservar · ${modalCampana.productor?.nombre_marca}`}
-              </h3>
-              <button type="button" onClick={() => { setModalCampana(null); setOrdenEditando(null); }} style={{ background: 'none', border: 'none', color: '#94a3b8', fontSize: '1.25rem', cursor: 'pointer' }}>✕</button>
-            </div>
-            <div style={{ fontSize: '0.84rem', color: '#cbd5e1' }}>
-              <strong>{clienteB2B?.razon_social || profile?.nombre_empresa}</strong> · Caja de {modalCampana.peso_neto_caja_kg} kg
-            </div>
-            {!clienteB2B?.cuit && !ordenEditando && (
+        <div className="pmv2-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) { setModalCampana(null); setOrdenEditando(null); } }}>
+          <div className="pmv2-modal-card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem' }}>
               <div>
-                <label style={{ fontSize: '0.78rem', color: '#94a3b8', display: 'block', marginBottom: '4px' }}>CUIT para facturación directa del productor (11 dígitos)</label>
+                <div className="pmv2-producer-label">
+                  {modalCampana.productor?.nombre_marca}{modalCampana.origen_texto ? ` · ${modalCampana.origen_texto}` : ''}
+                </div>
+                <h3 style={{ margin: '2px 0 0', fontSize: '1.14rem', fontWeight: 800, color: '#f8fafc' }}>
+                  {modalCampana.producto_nombre}
+                </h3>
+                <div style={{ fontSize: '0.79rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                  {modalCampana.tipo_envase} · Llega est.{' '}
+                  {modalCampana.fecha_llegada_estimada
+                    ? new Date(modalCampana.fecha_llegada_estimada).toLocaleDateString('es-AR', { day: '2-digit', month: 'short' })
+                    : 'A confirmar'}
+                  {modalCampana.disponibles_hasta_maximo !== null && ` · Quedan ${modalCampana.disponibles_hasta_maximo} cajas`}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setModalCampana(null); setOrdenEditando(null); }}
+                style={{ background: 'rgba(255,255,255,0.06)', border: 'none', borderRadius: '8px', color: '#cbd5e1', width: '32px', height: '32px', fontSize: '1.05rem', cursor: 'pointer', flexShrink: 0 }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleGuardarModal} style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
+              {!ordenEditando && modalCampana.escalones && (
+                <PoolEscalonesPrecioSelector
+                  escalones={modalCampana.escalones}
+                  selectedModalidad={modalidadElegida}
+                  onSelect={setModalidadElegida}
+                  pesoCajaKg={modalCampana.peso_neto_caja_kg}
+                />
+              )}
+
+              {!clienteB2B?.cuit && !ordenEditando && (
+                <div>
+                  <label style={{ fontSize: '0.76rem', color: '#94a3b8', display: 'block', marginBottom: '4px' }}>CUIT para facturación directa del productor</label>
+                  <input
+                    type="text"
+                    required
+                    value={cuitInput}
+                    onChange={(e) => setCuitInput(e.target.value)}
+                    placeholder="Ej: 30717164799"
+                    className="pmv2-input"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label style={{ fontSize: '0.76rem', color: '#94a3b8', display: 'block', marginBottom: '4px' }}>
+                  Cantidad de cajas ({modalCampana.peso_neto_caja_kg} kg c/u · máx. {maxCajasModal})
+                </label>
+                <div className="pmv2-qty-row">
+                  <button type="button" onClick={() => setCantidadCajas(q => Math.max(1, Number(q) - 1))} className="pmv2-qty-btn">-</button>
+                  <input
+                    type="number"
+                    min="1"
+                    max={maxCajasModal}
+                    required
+                    value={cantidadCajas}
+                    onChange={(e) => setCantidadCajas(Math.min(maxCajasModal, Math.max(1, parseInt(e.target.value || '1', 10))))}
+                    className="pmv2-input"
+                    style={{ textAlign: 'center', fontWeight: 800, fontSize: '1rem' }}
+                  />
+                  <button type="button" onClick={() => setCantidadCajas(q => Math.min(maxCajasModal, Number(q) + 1))} className="pmv2-qty-btn">+</button>
+                </div>
+              </div>
+
+              {domicilios.length > 0 && (
+                <div>
+                  <label style={{ fontSize: '0.76rem', color: '#94a3b8', display: 'block', marginBottom: '4px' }}>Domicilio de entrega en La Plata</label>
+                  <select
+                    value={domicilioId}
+                    onChange={(e) => {
+                      setDomicilioId(e.target.value);
+                      const found = domicilios.find(d => String(d.id) === e.target.value);
+                      if (found) setDireccionManual(found.direccion);
+                    }}
+                    className="pmv2-input"
+                  >
+                    {domicilios.map(d => (
+                      <option key={d.id} value={d.id}>{d.alias ? `${d.alias} — ` : ''}{d.direccion} ({d.localidad})</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label style={{ fontSize: '0.76rem', color: '#94a3b8', display: 'block', marginBottom: '4px' }}>Dirección exacta de entrega</label>
                 <input
                   type="text"
                   required
-                  value={cuitInput}
-                  onChange={(e) => setCuitInput(e.target.value)}
-                  placeholder="Ej: 30717164799"
-                  style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.16)', background: '#0f172a', color: '#fff' }}
+                  value={direccionManual}
+                  onChange={(e) => setDireccionManual(e.target.value)}
+                  placeholder="Calle, altura y entre calles"
+                  className="pmv2-input"
                 />
               </div>
-            )}
-            <div>
-              <label style={{ fontSize: '0.78rem', color: '#94a3b8', display: 'block', marginBottom: '4px' }}>
-                Cantidad de cajas ({modalCampana.peso_neto_caja_kg} kg c/u · máx. {maxCajasModal})
-              </label>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                <button
-                  type="button"
-                  onClick={() => setCantidadCajas(q => Math.max(1, Number(q) - 1))}
-                  style={{ width: '42px', height: '42px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.16)', background: '#0f172a', color: '#fff', fontSize: '1.25rem', cursor: 'pointer' }}
-                >
-                  -
-                </button>
-                <input
-                  type="number"
-                  min="1"
-                  max={maxCajasModal}
-                  required
-                  value={cantidadCajas}
-                  onChange={(e) => setCantidadCajas(Math.min(maxCajasModal, Math.max(1, parseInt(e.target.value || '1', 10))))}
-                  style={{ flex: 1, padding: '0.6rem', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.16)', background: '#0f172a', color: '#fff', fontSize: '1rem', fontWeight: 700, textAlign: 'center' }}
-                />
-                <button
-                  type="button"
-                  onClick={() => setCantidadCajas(q => Math.min(maxCajasModal, Number(q) + 1))}
-                  style={{ width: '42px', height: '42px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.16)', background: '#0f172a', color: '#fff', fontSize: '1.25rem', cursor: 'pointer' }}
-                >
-                  +
-                </button>
-              </div>
-            </div>
-            {domicilios.length > 0 && (
-              <div>
-                <label style={{ fontSize: '0.78rem', color: '#94a3b8', display: 'block', marginBottom: '4px' }}>Domicilio de entrega en La Plata</label>
-                <select
-                  value={domicilioId}
-                  onChange={(e) => {
-                    setDomicilioId(e.target.value);
-                    const found = domicilios.find(d => String(d.id) === e.target.value);
-                    if (found) setDireccionManual(found.direccion);
-                  }}
-                  style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.16)', background: '#0f172a', color: '#fff' }}
-                >
-                  {domicilios.map(d => (
-                    <option key={d.id} value={d.id}>{d.alias ? `${d.alias} — ` : ''}{d.direccion} ({d.localidad})</option>
-                  ))}
-                </select>
-              </div>
-            )}
-            <div>
-              <label style={{ fontSize: '0.78rem', color: '#94a3b8', display: 'block', marginBottom: '4px' }}>Dirección exacta de entrega</label>
-              <input
-                type="text"
-                required
-                value={direccionManual}
-                onChange={(e) => setDireccionManual(e.target.value)}
-                placeholder="Calle, altura y entre calles en La Plata"
-                style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.16)', background: '#0f172a', color: '#fff' }}
-              />
-            </div>
-            {!ordenEditando && modalCampana.escalones && (
-              <PoolEscalonesPrecioSelector
-                escalones={modalCampana.escalones}
-                selectedModalidad={modalidadElegida}
-                onSelect={setModalidadElegida}
-                pesoCajaKg={modalCampana.peso_neto_caja_kg}
-              />
-            )}
-            {(() => {
-              const escSel = (modalCampana.escalones || []).find(e => e.key === modalidadElegida) || { final_caja: modalCampana.precio_plano.final_caja };
-              const totCalc = Number(cantidadCajas) * Number(escSel.final_caja || modalCampana.precio_plano.final_caja);
-              return (
-                <div style={{ background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.3)', borderRadius: '10px', padding: '0.75rem', fontSize: '0.84rem' }}>
-                  <div>Total por {cantidadCajas} caja(s) (IVA {modalCampana.precio_plano.alicuota_iva}% incl.):</div>
-                  <div style={{ color: '#6ee7b7', fontWeight: 900, fontSize: '1.05rem', marginTop: '2px' }}>
-                    {formatArs(totCalc)}
+
+              {(() => {
+                const escSel = (modalCampana.escalones || []).find(e => e.key === modalidadElegida) || { final_caja: modalCampana.precio_plano?.final_caja || 0 };
+                const totCalc = Number(cantidadCajas) * Number(escSel.final_caja || 0);
+                return (
+                  <div className="pmv2-anchor-price">
+                    <span className="pmv2-anchor-label">Total ({cantidadCajas} caja/s · IVA inc.)</span>
+                    <span className="pmv2-anchor-val">{formatArs(totCalc)}</span>
                   </div>
-                </div>
-              );
-            })()}
-            <button type="submit" disabled={submitting} style={{
-              background: 'linear-gradient(90deg, #7c3aed, #10b981)', border: 'none', borderRadius: '10px',
-              padding: '0.8rem', color: '#fff', fontWeight: 800, cursor: 'pointer'
-            }}>
-              {submitting ? 'Guardando...' : (ordenEditando ? 'Guardar cambios en mi reserva' : 'Confirmar participación')}
-            </button>
-            {ordenEditando && (
-              <button
-                type="button"
-                onClick={() => handleCancelarReserva(ordenEditando)}
-                style={{
-                  background: 'rgba(239,68,68,0.12)',
-                  border: '1px solid rgba(239,68,68,0.35)',
-                  borderRadius: '10px',
-                  padding: '0.6rem',
-                  color: '#fca5a5',
-                  fontWeight: 700,
-                  fontSize: '0.82rem',
-                  cursor: 'pointer'
-                }}
-              >
-                Cancelar mi reserva
+                );
+              })()}
+
+              <button type="submit" disabled={submitting} className="pmv2-cta-btn">
+                {submitting ? 'Confirmando...' : (ordenEditando ? 'Guardar cambios en mi reserva' : 'Confirmar compra')}
               </button>
-            )}
-          </form>
+
+              {ordenEditando && (
+                <button
+                  type="button"
+                  onClick={() => handleCancelarReserva(ordenEditando)}
+                  className="pmv2-tab-btn"
+                  style={{ justifyContent: 'center', borderColor: 'rgba(239,68,68,0.4)', color: '#fca5a5' }}
+                >
+                  Cancelar mi reserva
+                </button>
+              )}
+            </form>
+
+            {/* Información secundaria estrictamente replegada por defecto */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', paddingTop: '0.25rem', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+              <PoolMediaAcordeon
+                fotos={modalCampana.fotos || []}
+                videos={modalCampana.videos || []}
+                audios={modalCampana.audios || []}
+                certificados={modalCampana.certificados || []}
+              />
+              <PoolConsultasAcordeon
+                consultas={modalCampana.consultas || []}
+                submitting={enviandoConsulta}
+                onEnviarPregunta={(txt) => enviarConsultaB2B(modalCampana, txt)}
+              />
+              <details className="pmv2-acc">
+                <summary className="pmv2-acc-btn" style={{ listStyle: 'none' }}>
+                  <span>📋 Ficha técnica, plazos y resguardo</span>
+                  <ChevronDown size={15} />
+                </summary>
+                <div className="pmv2-acc-panel" style={{ fontSize: '0.77rem', color: '#94a3b8' }}>
+                  <div>Producto: <strong style={{ color: '#e2e8f0' }}>{modalCampana.producto_nombre}</strong> · {modalCampana.calibre_categoria || 'Estándar'} · {modalCampana.cosecha || 'Nueva cosecha'}</div>
+                  <div>Estiba: {modalCampana.condiciones_estiba || 'Carga seca alimentaria'}</div>
+                  <div>Resguardo: {modalCampana.nivel_confianza_cobro === 'NIVEL_2_INMEDIATO' ? 'Productor verificado (habilitación inmediata de transferencia)' : 'Protección Nivel 1: pagás recién cuando el transporte confirme carga y guía.'}</div>
+                </div>
+              </details>
+            </div>
+          </div>
         </div>
       )}
     </div>

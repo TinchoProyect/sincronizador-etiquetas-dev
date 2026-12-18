@@ -327,9 +327,9 @@ export default function PoolProspectoPublico({ path }) {
               </span>
             </div>
             <div>
-              <h1 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 900 }}>{c.titulo_comercial}</h1>
-              <div style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
-                {c.tipo_envase} · Llega a La Plata:{' '}
+              <h1 style={{ margin: 0, fontSize: '1.22rem', fontWeight: 900 }}>{c.producto_nombre}</h1>
+              <div style={{ fontSize: '0.83rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                {c.tipo_envase} · Llega est. La Plata:{' '}
                 <strong style={{ color: '#e2e8f0' }}>
                   {c.fecha_llegada_estimada ? new Date(c.fecha_llegada_estimada).toLocaleDateString('es-AR', { day: '2-digit', month: 'short' }) : 'A confirmar'}
                 </strong>
@@ -357,11 +357,11 @@ export default function PoolProspectoPublico({ path }) {
               submitting={enviandoConsulta}
               onEnviarPregunta={enviarConsultaPublica}
             />
-            <details style={{ borderRadius: '10px', border: '1px solid rgba(255,255,255,0.1)', background: 'rgba(15,23,42,0.45)', padding: '0.6rem 0.75rem' }}>
-              <summary style={{ fontSize: '0.78rem', fontWeight: 700, color: '#cbd5e1', cursor: 'pointer' }}>
-                📋 Ficha técnica y condiciones del envío
+            <details className="pmv2-acc">
+              <summary className="pmv2-acc-btn" style={{ listStyle: 'none' }}>
+                <span>📋 Ficha técnica y condiciones del envío</span>
               </summary>
-              <div style={{ marginTop: '0.5rem', fontSize: '0.76rem', color: '#94a3b8', display: 'grid', gap: '0.25rem' }}>
+              <div className="pmv2-acc-panel" style={{ fontSize: '0.77rem', color: '#94a3b8' }}>
                 <div>{c.calibre_categoria || c.producto_nombre} · Cosecha {c.cosecha || 'Actual'}</div>
                 <div>Estiba: {c.condiciones_estiba || 'Carga seca alimentaria'}</div>
                 <div>Pagás directo al productor · Entrega en tu local con logística LAMDA.</div>
