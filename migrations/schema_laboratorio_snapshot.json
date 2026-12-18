@@ -1,6 +1,6 @@
 {
-  "tableCount": 221,
-  "uniqueIndexCount": 350,
+  "tableCount": 223,
+  "uniqueIndexCount": 353,
   "tables": {
     "abrir_caja_aprendizaje": {
       "codigo_caja": {
@@ -25724,6 +25724,68 @@
         "column_default": "false"
       }
     },
+    "pool_configuracion": {
+      "id": {
+        "ordinal_position": 1,
+        "data_type": "smallint",
+        "udt_name": "int2",
+        "character_maximum_length": null,
+        "numeric_precision": 16,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "1"
+      },
+      "modo_operacion": {
+        "ordinal_position": 2,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'PROXIMAMENTE'::text"
+      },
+      "updated_at": {
+        "ordinal_position": 3,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      },
+      "updated_by_usuario_id": {
+        "ordinal_position": 4,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "updated_by_nombre": {
+        "ordinal_position": 5,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "nota_cambio": {
+        "ordinal_position": 6,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      }
+    },
     "pool_consulta_respuestas": {
       "id": {
         "ordinal_position": 1,
@@ -26655,6 +26717,158 @@
       },
       "updated_at": {
         "ordinal_position": 28,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      }
+    },
+    "pool_interes_clientes": {
+      "id": {
+        "ordinal_position": 1,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "nextval('pool_interes_clientes_id_seq'::regclass)"
+      },
+      "bunker_cliente_id": {
+        "ordinal_position": 2,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "codigo_bunker_cliente": {
+        "ordinal_position": 3,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "razon_social": {
+        "ordinal_position": 4,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "email_usuario_portal": {
+        "ordinal_position": 5,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "cantidad_visitas": {
+        "ordinal_position": 6,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "1"
+      },
+      "primera_vista_at": {
+        "ordinal_position": 7,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      },
+      "ultima_vista_at": {
+        "ordinal_position": 8,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      },
+      "voto": {
+        "ordinal_position": 9,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "voto_at": {
+        "ordinal_position": 10,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "voto_updated_at": {
+        "ordinal_position": 11,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "origen_dispositivo": {
+        "ordinal_position": 12,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "ultimo_user_agent": {
+        "ordinal_position": 13,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "created_at": {
+        "ordinal_position": 14,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      },
+      "updated_at": {
+        "ordinal_position": 15,
         "data_type": "timestamp with time zone",
         "udt_name": "timestamptz",
         "character_maximum_length": null,
@@ -37074,6 +37288,19 @@
       "sig": "pool_campanas::(slug)[pred=]"
     },
     {
+      "table_name": "pool_configuracion",
+      "index_name": "pool_configuracion_pkey",
+      "is_primary": true,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX pool_configuracion_pkey ON public.pool_configuracion USING btree (id)",
+      "index_predicate": "",
+      "key_columns": [
+        "id"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_configuracion::(id)[pred=]"
+    },
+    {
       "table_name": "pool_consulta_respuestas",
       "index_name": "pool_consulta_respuestas_pkey",
       "is_primary": true,
@@ -37150,6 +37377,32 @@
       ],
       "has_expression_key": false,
       "sig": "pool_flete_cotizaciones::(id)[pred=]"
+    },
+    {
+      "table_name": "pool_interes_clientes",
+      "index_name": "pool_interes_clientes_bunker_cliente_id_key",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX pool_interes_clientes_bunker_cliente_id_key ON public.pool_interes_clientes USING btree (bunker_cliente_id)",
+      "index_predicate": "",
+      "key_columns": [
+        "bunker_cliente_id"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_interes_clientes::(bunker_cliente_id)[pred=]"
+    },
+    {
+      "table_name": "pool_interes_clientes",
+      "index_name": "pool_interes_clientes_pkey",
+      "is_primary": true,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX pool_interes_clientes_pkey ON public.pool_interes_clientes USING btree (id)",
+      "index_predicate": "",
+      "key_columns": [
+        "id"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_interes_clientes::(id)[pred=]"
     },
     {
       "table_name": "pool_liquidaciones",

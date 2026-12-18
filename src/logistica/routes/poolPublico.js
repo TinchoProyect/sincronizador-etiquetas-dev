@@ -4,6 +4,14 @@ const express = require('express');
 const router = express.Router();
 const ctrl = require('../controllers/poolPublicoController');
 
+// 0. Estado del módulo e Interés B2B (siempre habilitado incluso en modo PROXIMAMENTE)
+router.get('/b2b/estado-modulo', ctrl.obtenerEstadoModuloB2B);
+router.post('/b2b/interes', ctrl.registrarInteresB2B);
+
+// Cerrojo estricto: cuando pool_configuracion.modo_operacion = 'PROXIMAMENTE',
+// bloquea todas las rutas operativas y públicas de abajo (HTTP 403 POOL_MODO_PROXIMAMENTE).
+router.use(ctrl.middlewareBloqueoModoProximamente);
+
 // 1. Transporte / Expreso
 router.get('/transporte/:token', ctrl.obtenerVistaTransporte);
 router.post('/transporte/:token/cotizar', ctrl.enviarCotizacionTransporte);

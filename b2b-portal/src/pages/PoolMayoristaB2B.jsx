@@ -11,7 +11,9 @@ import {
   ChevronDown,
   ChevronUp,
   PencilLine,
-  Eye
+  Eye,
+  ThumbsUp,
+  ThumbsDown
 } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { fetchPoolB2B, formatArs, formatTiempoRestante, resolvePoolMediaUrl } from '../utils/poolApi';
@@ -27,9 +29,13 @@ import PoolMediaAcordeon from '../components/PoolMediaAcordeon';
 import PoolConsultasAcordeon from '../components/PoolConsultasAcordeon';
 import PoolTrackingStepper from '../components/PoolTrackingStepper';
 
-export default function PoolMayoristaB2B({ profile }) {
+export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, onModoOperacionChange }) {
   const [subTab, setSubTab] = useState('campanas');
   const [loading, setLoading] = useState(true);
+  const [estadoModulo, setEstadoModulo] = useState(null);
+  const [miInteres, setMiInteres] = useState(null);
+  const [votandoInteres, setVotandoInteres] = useState(false);
+  const [errorVotoInteres, setErrorVotoInteres] = useState('');
   const [campanas, setCampanas] = useState([]);
   const [misOrdenes, setMisOrdenes] = useState([]);
   const [clienteB2B, setClienteB2B] = useState(null);
@@ -51,10 +57,41 @@ export default function PoolMayoristaB2B({ profile }) {
   const [cantidadCajas, setCantidadCajas] = useState(1);
   const [submitting, setSubmitting] = useState(false);
 
+  const esPreviewProximamenteLab = useMemo(() => {
+    try {
+      const h = String(window.location.hostname || '').toLowerCase();
+      const esLab = h === 'localhost' || h === '127.0.0.1' || h.startsWith('192.168.') || h.startsWith('10.') || h.startsWith('100.');
+      if (!esLab) return false;
+      return new URLSearchParams(window.location.search || '').get('pool_preview') === 'proximamente';
+    } catch {
+      return false;
+    }
+  }, []);
+
   const cargarTodo = async () => {
     try {
       setLoading(true);
       setErrorMsg('');
+
+      const rEstado = await fetchPoolB2B('/b2b/estado-modulo?registrar_visita=1', profile);
+      const dataEstado = rEstado?.data || {};
+      setEstadoModulo(dataEstado);
+      setMiInteres(dataEstado.mi_interes || null);
+      if (typeof onModoOperacionChange === 'function' && dataEstado.modo_operacion) {
+        onModoOperacionChange(dataEstado.modo_operacion);
+      }
+
+      const modoReal = esPreviewProximamenteLab
+        ? 'PROXIMAMENTE'
+        : (dataEstado.modo_operacion || poolModoOperacion || 'PROXIMAMENTE');
+
+      if (modoReal !== 'ACTIVO') {
+        setCampanas([]);
+        setMisOrdenes([]);
+        setClienteB2B(dataEstado.cliente || null);
+        return;
+      }
+
       const [rCamp, rOrd] = await Promise.all([
         fetchPoolB2B('/b2b/campanas', profile),
         fetchPoolB2B('/b2b/mis-ordenes', profile)
@@ -67,6 +104,25 @@ export default function PoolMayoristaB2B({ profile }) {
       setErrorMsg(err.message || 'No se pudo cargar Pool Mayorista.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleVotarInteres = async (voto) => {
+    try {
+      setVotandoInteres(true);
+      setErrorVotoInteres('');
+      const res = await fetchPoolB2B('/b2b/interes', profile, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ voto })
+      });
+      if (res?.data?.mi_interes) {
+        setMiInteres(res.data.mi_interes);
+      }
+    } catch (err) {
+      setErrorVotoInteres(err.message || 'No pudimos registrar tu respuesta. Reintentá en unos segundos.');
+    } finally {
+      setVotandoInteres(false);
     }
   };
 
@@ -303,6 +359,82 @@ export default function PoolMayoristaB2B({ profile }) {
     setOrdenEditando(null);
     await cargarTodo();
   };
+
+  const mostrarPantallaProximamente = !loading && !errorMsg && (
+    esPreviewProximamenteLab ||
+    poolModoOperacion === 'PROXIMAMENTE' ||
+    estadoModulo?.modo_operacion === 'PROXIMAMENTE'
+  );
+
+  if (loading && !estadoModulo) {
+    return (
+      <div className="pmv2-shell">
+        <div className="spinner-container" style={{ minHeight: '240px' }}>
+          <Loader2 className="spinner" />
+          <p style={{ color: 'var(--text-secondary)' }}>Cargando Pool Mayorista...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (mostrarPantallaProximamente) {
+    const votoActual = miInteres?.voto || null;
+    return (
+      <div className="pmv2-shell">
+        <div className="pmv2-soon-wrap">
+          <div className="pmv2-soon-card">
+            <span className="pmv2-soon-pill">Próximamente</span>
+            <h1 className="pmv2-soon-title">
+              <Layers size={22} style={{ color: '#c4b5fd', flexShrink: 0 }} />
+              <span>Pool Mayorista Directo</span>
+            </h1>
+            <p className="pmv2-soon-desc">
+              Preventas directas de productores seleccionados con entrega programada en depósito LAMDA y precios diferenciales por compra anticipada.
+            </p>
+            <div className="pmv2-soon-divider" />
+            <p className="pmv2-soon-question">
+              ¿Te gustaría sumarte cuando habilitemos los primeros viajes?
+            </p>
+            <div className="pmv2-soon-actions">
+              <button
+                type="button"
+                disabled={votandoInteres}
+                onClick={() => handleVotarInteres('INTERESADO')}
+                className={`pmv2-soon-btn ${votoActual === 'INTERESADO' ? 'is-active-yes' : ''}`}
+              >
+                {votandoInteres && votoActual !== 'NO_INTERESADO' ? <Loader2 size={16} className="spinner" /> : <ThumbsUp size={16} />}
+                <span>Me resulta interesante</span>
+              </button>
+              <button
+                type="button"
+                disabled={votandoInteres}
+                onClick={() => handleVotarInteres('NO_INTERESADO')}
+                className={`pmv2-soon-btn ${votoActual === 'NO_INTERESADO' ? 'is-active-no' : ''}`}
+              >
+                <ThumbsDown size={16} />
+                <span>No me interesa</span>
+              </button>
+            </div>
+            {errorVotoInteres && (
+              <div className="pmv2-soon-error">{errorVotoInteres}</div>
+            )}
+            {votoActual === 'INTERESADO' && !errorVotoInteres && (
+              <div className="pmv2-soon-feedback is-yes">
+                <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+                <span>Gracias, registramos tu interés. Te avisaremos apenas abramos el primer viaje.</span>
+              </div>
+            )}
+            {votoActual === 'NO_INTERESADO' && !errorVotoInteres && (
+              <div className="pmv2-soon-feedback is-no">
+                <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+                <span>Gracias por tu respuesta. La registramos.</span>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="pmv2-shell">

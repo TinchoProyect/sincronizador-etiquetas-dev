@@ -22,6 +22,7 @@ const PoolSvc = require('../services/poolMayoristaService');
 const PoolV2 = require('../services/poolMayoristaV2Service');
 const PoolBridge = require('../services/poolProveedoresBridgeService');
 const PoolLiqSvc = require('../services/poolLiquidacionService');
+const PoolModo = require('../services/poolModoService');
 
 const uploadTempDisk = multer({
     storage: multer.diskStorage({
@@ -274,6 +275,43 @@ exports.simularTresEscalones = async (req, res) => {
         return res.json({ success: true, data });
     } catch (err) {
         return handleError(res, err, 'POOL-SIMULAR-V2');
+    }
+};
+
+exports.obtenerConfiguracionModo = async (_req, res) => {
+    try {
+        const data = await PoolModo.obtenerConfiguracionModoPool(pool);
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-MODO-GET');
+    }
+};
+
+exports.actualizarConfiguracionModo = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const u = getActorUsuario(req);
+        const data = await PoolModo.actualizarModoOperacionPool(pool, {
+            modoOperacion: b.modo_operacion,
+            usuarioId: u.id,
+            usuarioNombre: u.usuario,
+            nota: b.nota || ''
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-MODO-PUT');
+    }
+};
+
+exports.obtenerTermometroInteres = async (req, res) => {
+    try {
+        const data = await PoolModo.obtenerTermometroInteres(pool, {
+            filtro: req.query.filtro || 'TODOS',
+            busqueda: req.query.q || ''
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-TERMOMETRO');
     }
 };
 
@@ -1274,5 +1312,42 @@ exports.simularTresEscalones = async (req, res) => {
         return res.json({ success: true, data });
     } catch (err) {
         return handleError(res, err, 'POOL-SIMULAR-V2');
+    }
+};
+
+exports.obtenerConfiguracionModo = async (_req, res) => {
+    try {
+        const data = await PoolModo.obtenerConfiguracionModoPool(pool);
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-MODO-GET');
+    }
+};
+
+exports.actualizarConfiguracionModo = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const u = getActorUsuario(req);
+        const data = await PoolModo.actualizarModoOperacionPool(pool, {
+            modoOperacion: b.modo_operacion,
+            usuarioId: u.id,
+            usuarioNombre: u.usuario,
+            nota: b.nota || ''
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-MODO-PUT');
+    }
+};
+
+exports.obtenerTermometroInteres = async (req, res) => {
+    try {
+        const data = await PoolModo.obtenerTermometroInteres(pool, {
+            filtro: req.query.filtro || 'TODOS',
+            busqueda: req.query.q || ''
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-TERMOMETRO');
     }
 };

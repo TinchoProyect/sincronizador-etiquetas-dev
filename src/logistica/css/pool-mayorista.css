@@ -418,3 +418,46 @@ body {
     background: #0b1120;
     flex: 1;
 }
+
+.pm-modo-banner {
+    border-radius: 12px;
+    padding: 12px 16px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+}
+.pm-modo-banner.is-proximamente {
+    background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+    border-color: #f59e0b;
+}
+.pm-modo-banner.is-activo {
+    background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%);
+    border-color: #10b981;
+}
+.pm-interes-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+.pm-interes-filtros {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.pm-btn-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+@media (max-width: 900px) {
+    #interes-kpis-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+}

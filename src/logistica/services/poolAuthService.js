@@ -217,6 +217,7 @@ async function autenticarClienteB2BDesdeRequest(db, req) {
              FROM public.bunker_clientes bc
              WHERE UPPER(bc.codigo_bunker_cliente) = $1
                 OR bc.id::text = $1
+                OR bc.lomas_soft_id::text = $1
              LIMIT 1`,
             [codigoCliente]
         );

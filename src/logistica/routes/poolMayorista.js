@@ -5,6 +5,9 @@ const router = express.Router();
 const ctrl = require('../controllers/poolMayoristaController');
 
 // Maestros y auxiliares
+router.get('/configuracion', ctrl.obtenerConfiguracionModo);
+router.put('/configuracion/modo', ctrl.actualizarConfiguracionModo);
+router.get('/termometro-interes', ctrl.obtenerTermometroInteres);
 router.get('/productores', ctrl.listarProductores);
 router.post('/productores', ctrl.crearProductor);
 router.patch('/productores/:productorId/acuerdo-marco', ctrl.actualizarAcuerdoMarco);

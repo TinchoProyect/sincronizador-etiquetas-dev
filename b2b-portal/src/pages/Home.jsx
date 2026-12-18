@@ -5,7 +5,7 @@ import InfoComercialModal from '../components/InfoComercialModal';
 import { fetchInfoComercialCliente } from '../utils/infoComercialB2B';
 import { registrarAccesoTelemetria } from '../utils/telemetria';
 
-export default function Home({ setCurrentTab, profile, tramitesAlerts = { pedidosActivosCount: 0, prepedidosPendientesCount: 0 }, cart = [], totalAlerts = 0, onOpenVincularModal }) {
+export default function Home({ setCurrentTab, profile, tramitesAlerts = { pedidosActivosCount: 0, prepedidosPendientesCount: 0 }, cart = [], totalAlerts = 0, onOpenVincularModal, poolModoOperacion = 'ACTIVO' }) {
   const [showPwaModal, setShowPwaModal] = useState(false);
   const [isIos, setIsIos] = useState(false);
   const [isDesktop, setIsDesktop] = useState(false);
@@ -452,20 +452,23 @@ export default function Home({ setCurrentTab, profile, tramitesAlerts = { pedido
                   Pool Mayorista
                 </span>
                 <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
-                  Compras directas a productor · entrega LAMDA
+                  {poolModoOperacion === 'PROXIMAMENTE'
+                    ? 'Preventas directas de productores · entrega LAMDA'
+                    : 'Compras directas a productor · entrega LAMDA'}
                 </span>
               </div>
             </div>
             <div style={{
-              background: 'rgba(124, 58, 237, 0.28)',
-              color: '#e9d5ff',
+              background: poolModoOperacion === 'PROXIMAMENTE' ? 'rgba(245, 158, 11, 0.18)' : 'rgba(124, 58, 237, 0.28)',
+              border: poolModoOperacion === 'PROXIMAMENTE' ? '1px solid rgba(251, 191, 36, 0.45)' : 'none',
+              color: poolModoOperacion === 'PROXIMAMENTE' ? '#fde68a' : '#e9d5ff',
               fontWeight: 800,
               fontSize: '0.74rem',
               padding: '0.35rem 0.65rem',
               borderRadius: '8px',
               whiteSpace: 'nowrap'
             }}>
-              Explorar ➔
+              {poolModoOperacion === 'PROXIMAMENTE' ? 'Próximamente' : 'Explorar ➔'}
             </div>
           </div>
 

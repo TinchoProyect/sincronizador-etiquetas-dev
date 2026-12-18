@@ -234,6 +234,18 @@ export default function App() {
     poolAccionPendienteCount: 0
   });
 
+  const poolPreviewProximamente = (() => {
+    try {
+      if (!esEntornoLocalLaboratorio() || typeof window === 'undefined') return false;
+      const sp = new URLSearchParams(window.location.search || '');
+      return sp.get('pool_preview') === 'proximamente';
+    } catch {
+      return false;
+    }
+  })();
+  const [poolModoOperacion, setPoolModoOperacion] = useState(null);
+  const poolModoEfectivo = poolPreviewProximamente ? 'PROXIMAMENTE' : (poolModoOperacion || 'PROXIMAMENTE');
+
   const fetchTramitesAlerts = async () => {
     if (!profile?.cliente_id) return;
     const sinSupabaseLab = isSupabaseOfflineLab || profile.cliente_id === 'LAB-DEMO' || profile.id === 'lab-preview';
@@ -274,7 +286,7 @@ export default function App() {
       }
 
       let poolPendientes = 0;
-      if (profile.cliente_id !== 'LAB-DEMO') {
+      if (poolModoEfectivo === 'ACTIVO' && profile.cliente_id !== 'LAB-DEMO') {
         try {
           const rPool = await fetchPoolB2B('/b2b/mis-ordenes', profile);
           poolPendientes = (rPool.data || []).filter(tr => esOrdenActivaPool(tr.orden) && ordenRequiereAccionCliente(tr.orden)).length;
@@ -299,7 +311,7 @@ export default function App() {
       const interval = setInterval(fetchTramitesAlerts, 20000);
       return () => clearInterval(interval);
     }
-  }, [profile?.cliente_id, currentTab]);
+  }, [profile?.cliente_id, currentTab, poolModoEfectivo]);
 
   const totalAlerts = tramitesAlerts.pedidosActivosCount + tramitesAlerts.pedidosStandbyCount + tramitesAlerts.prepedidosPendientesCount + tramitesAlerts.poolAccionPendienteCount + (cart.length > 0 ? 1 : 0);
 
@@ -810,6 +822,26 @@ export default function App() {
       ? labSessionProfile
       : (modoVistaLocalSinLogin ? crearPerfilVistaLabLocal() : profile));
 
+  // Consultar modo operativo del módulo Pool Mayorista ("PROXIMAMENTE" | "ACTIVO") sin registrar visita en Home
+  useEffect(() => {
+    let cancelado = false;
+    const pStr = `${window.location.pathname || ''} ${window.location.hash || ''}`;
+    if (/\/pool\/(transporte|productor|campana|orden)\//i.test(pStr) || /\/ensobrado\//i.test(pStr)) {
+      return undefined;
+    }
+    if (!effectiveProfile?.cliente_id) return undefined;
+    fetchPoolB2B('/b2b/estado-modulo', effectiveProfile)
+      .then((res) => {
+        if (!cancelado && res?.data?.modo_operacion) {
+          setPoolModoOperacion(res.data.modo_operacion);
+        }
+      })
+      .catch(() => {
+        if (!cancelado) setPoolModoOperacion(prev => prev || 'PROXIMAMENTE');
+      });
+    return () => { cancelado = true; };
+  }, [effectiveProfile?.cliente_id, currentTab]);
+
   // Blindaje de links históricos /?t=... cuando el usuario ya tiene sesión activa
   useEffect(() => {
     if (!effectiveSession) return;
@@ -1138,6 +1170,7 @@ export default function App() {
               cart={cart}
               totalAlerts={totalAlerts}
               onOpenVincularModal={() => setShowVincularModal(true)}
+              poolModoOperacion={poolModoEfectivo}
             />
           )}
           {currentTab === 'articulos' && (
@@ -1161,6 +1194,7 @@ export default function App() {
               removeFromCart={removeFromCart}
               clearCart={clearCart}
               setCurrentTab={setCurrentTab}
+              poolModoOperacion={poolModoEfectivo}
             />
           )}
           {currentTab === 'cc' && (
@@ -1190,7 +1224,9 @@ export default function App() {
           )}
           {currentTab === 'pool_mayorista' && (
             <PoolMayoristaB2B 
-              profile={effectiveProfile} 
+              profile={effectiveProfile}
+              poolModoOperacion={poolModoEfectivo}
+              onModoOperacionChange={(m) => { if (m) setPoolModoOperacion(m); }}
             />
           )}
         </Suspense>

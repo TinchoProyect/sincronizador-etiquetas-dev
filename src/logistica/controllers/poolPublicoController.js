@@ -30,6 +30,7 @@ const {
 } = require('../services/poolAuthService');
 const PoolSvc = require('../services/poolMayoristaService');
 const PoolV2 = require('../services/poolMayoristaV2Service');
+const PoolModo = require('../services/poolModoService');
 
 async function resolverTokenProductor(rawToken) {
     const tok = await validarTokenAcceso(pool, rawToken, ['PRODUCTOR_PORTAL', 'PRODUCTOR_CAMPANA']);
@@ -1508,6 +1509,85 @@ exports.crearConsultaProspectoPublico = async (req, res) => {
             preguntaTexto: b.pregunta_texto || ''
         });
         return res.status(201).json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+// ---------------------------------------------------------------------------
+// 6. MODO OPERACIÓN ("PROXIMAMENTE" | "ACTIVO") Y TERMÓMETRO DE INTERÉS B2B
+// ---------------------------------------------------------------------------
+
+exports.middlewareBloqueoModoProximamente = async (req, res, next) => {
+    try {
+        const cfg = await PoolModo.obtenerConfiguracionModoPool(pool);
+        if (cfg.es_proximamente) {
+            return res.status(403).json({
+                success: false,
+                ok: false,
+                code: 'POOL_MODO_PROXIMAMENTE',
+                modo_operacion: cfg.modo_operacion,
+                error: 'Pool Mayorista se encuentra actualmente en modo Próximamente.'
+            });
+        }
+        return next();
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.obtenerEstadoModuloB2B = async (req, res) => {
+    try {
+        const { user, cliente } = await autenticarClienteB2BDesdeRequest(pool, req);
+        const cfg = await PoolModo.obtenerConfiguracionModoPool(pool);
+        const registrarVisita = req.query.registrar_visita === '1' || req.query.registrar_visita === 'true';
+
+        const miInteres = registrarVisita
+            ? await PoolModo.registrarVisitaInteresCliente(pool, {
+                cliente,
+                user,
+                userAgent: req.headers['user-agent'] || ''
+            })
+            : await PoolModo.obtenerInteresCliente(pool, cliente.id);
+
+        return res.json({
+            success: true,
+            data: {
+                modo_operacion: cfg.modo_operacion,
+                es_proximamente: cfg.es_proximamente,
+                es_laboratorio: cfg.es_laboratorio,
+                cliente: {
+                    id: Number(cliente.id),
+                    codigo_bunker_cliente: cliente.codigo_bunker_cliente,
+                    razon_social: cliente.razon_social || cliente.cliente_nombre
+                },
+                mi_interes: miInteres
+            }
+        });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.registrarInteresB2B = async (req, res) => {
+    try {
+        const { user, cliente } = await autenticarClienteB2BDesdeRequest(pool, req);
+        const voto = req.body?.voto;
+        const miInteres = await PoolModo.registrarVotoInteresCliente(pool, {
+            cliente,
+            user,
+            voto,
+            userAgent: req.headers['user-agent'] || ''
+        });
+        const cfg = await PoolModo.obtenerConfiguracionModoPool(pool);
+        return res.json({
+            success: true,
+            data: {
+                modo_operacion: cfg.modo_operacion,
+                es_proximamente: cfg.es_proximamente,
+                mi_interes: miInteres
+            }
+        });
     } catch (err) {
         return handleError(res, err);
     }

@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Torre de Control — Pool Mayorista B2B | LAMDA</title>
     <link rel="icon" type="image/x-icon" href="../favicon.ico?v=2">
-    <link rel="stylesheet" href="../css/pool-mayorista.css?v=2">
+    <link rel="stylesheet" href="../css/pool-mayorista.css?v=3">
 </head>
 <body>
 <div class="pm-shell">
@@ -74,6 +74,7 @@
         <button type="button" class="pm-tab-btn" data-tab="deposito" onclick="cambiarTabPool('deposito')">3. Recepción Galpón, QC y Zebra</button>
         <button type="button" class="pm-tab-btn" data-tab="liquidacion" onclick="cambiarTabPool('liquidacion')">4. Liquidación y Flete Real</button>
         <button type="button" class="pm-tab-btn" data-tab="auditoria" onclick="cambiarTabPool('auditoria')">5. Auditoría 360° y Radar</button>
+        <button type="button" class="pm-tab-btn" data-tab="interes" onclick="cambiarTabPool('interes')">📊 Termómetro de Interés</button>
     </nav>
 
     <!-- TAB 1: PUBLICACION Y CONSTRUCTOR -->
@@ -179,10 +180,39 @@
             </div>
         </div>
     </section>
+
+    <!-- TAB 6: TERMÓMETRO DE INTERÉS B2B Y MODO OPERATIVO -->
+    <section id="tab-interes" class="pm-tab-panel">
+        <div id="interes-modo-banner" style="margin-bottom:14px;"></div>
+
+        <div class="pm-card" style="margin-bottom:14px;">
+            <div class="pm-kpis" id="interes-kpis-grid" style="grid-template-columns:repeat(4, minmax(0, 1fr));"></div>
+        </div>
+
+        <div class="pm-card">
+            <div class="pm-interes-toolbar">
+                <div>
+                    <h3 style="margin:0;">Registro de Visitas y Respuestas B2B</h3>
+                    <div style="font-size:0.78rem; color:var(--muted);">Cada cliente único que ingresa a Pool Mayorista en el portal queda auditado acá (haya votado o solo mirado).</div>
+                </div>
+                <div class="pm-interes-filtros">
+                    <div class="pm-btn-group" id="interes-filtros-group">
+                        <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" data-filtro="TODOS" onclick="setFiltroInteres('TODOS')">Todos</button>
+                        <button type="button" class="pm-btn pm-btn-sm" data-filtro="INTERESADO" onclick="setFiltroInteres('INTERESADO')">👍 Interesados</button>
+                        <button type="button" class="pm-btn pm-btn-sm" data-filtro="NO_INTERESADO" onclick="setFiltroInteres('NO_INTERESADO')">👎 No interesados</button>
+                        <button type="button" class="pm-btn pm-btn-sm" data-filtro="SIN_VOTAR" onclick="setFiltroInteres('SIN_VOTAR')">👀 Sin votar</button>
+                    </div>
+                    <input type="search" id="interes-busqueda-input" class="pm-input" style="width:220px; padding:6px 10px; font-size:0.82rem;" placeholder="Buscar cliente o código..." oninput="onBuscarInteres(this.value)">
+                    <button type="button" class="pm-btn pm-btn-sm" onclick="cargarTermometroInteres()">🔄 Actualizar</button>
+                </div>
+            </div>
+            <div class="pm-table-wrap" id="interes-tabla-wrap" style="margin-top:10px;"></div>
+        </div>
+    </section>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-<script src="../js/pool-mayorista.js?v=2"></script>
+<script src="../js/pool-mayorista.js?v=3"></script>
 </body>
 </html>

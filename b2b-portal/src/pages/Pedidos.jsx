@@ -36,7 +36,7 @@ import {
   Layers
 } from 'lucide-react';
 
-export default function Pedidos({ profile, cart = [], addToCart, removeFromCart, clearCart, setCurrentTab }) {
+export default function Pedidos({ profile, cart = [], addToCart, removeFromCart, clearCart, setCurrentTab, poolModoOperacion = 'ACTIVO' }) {
   const [pedidos, setPedidos] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -138,7 +138,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
   const [poolCanceladasAbiertas, setPoolCanceladasAbiertas] = useState(false);
 
   const fetchPoolOrdenes = async () => {
-    if (!profile?.cliente_id) return;
+    if (!profile?.cliente_id || poolModoOperacion !== 'ACTIVO') return;
     try {
       setPoolLoading(true);
       setPoolError('');
@@ -152,8 +152,18 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
   };
 
   useEffect(() => {
+    if (poolModoOperacion !== 'ACTIVO' && pedidosSubTab === 'pool') {
+      setPedidosSubTab('lamda');
+    }
+  }, [poolModoOperacion, pedidosSubTab]);
+
+  useEffect(() => {
     if (profile?.cliente_id) {
-      fetchPoolOrdenes();
+      if (poolModoOperacion === 'ACTIVO') {
+        fetchPoolOrdenes();
+      } else {
+        setPoolOrdenes([]);
+      }
       if (esModoSinSupabaseLab) {
         setPedidos([]);
         setError(null);
@@ -164,7 +174,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
       fetchPrepedidos();
       fetchDelegaciones();
     }
-  }, [profile]);
+  }, [profile, poolModoOperacion]);
 
   // Auto-reparar ítems del carrito con precio en 0 (ej: pre-pedidos antiguos cargados en el carrito)
   useEffect(() => {
@@ -1348,39 +1358,41 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
           )}
         </button>
 
-        <button
-          type="button"
-          onClick={() => setPedidosSubTab('pool')}
-          style={{
-            padding: '0.6rem 1rem',
-            borderRadius: '10px',
-            border: pedidosSubTab === 'pool' ? '1px solid #a78bfa' : '1px solid var(--border-glass)',
-            background: pedidosSubTab === 'pool' ? 'rgba(124,58,237,0.22)' : 'var(--bg-card)',
-            color: '#f8fafc',
-            fontWeight: 700,
-            cursor: 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '0.45rem'
-          }}
-        >
-          <Layers size={16} style={{ color: '#c4b5fd' }} />
-          <span>Pool Mayorista</span>
-          {poolActivas.length > 0 && (
-            <span style={{
-              background: poolAccionesPendientes.length > 0 ? '#f59e0b' : 'rgba(167,139,250,0.28)',
-              color: poolAccionesPendientes.length > 0 ? '#0f172a' : '#e9d5ff',
-              fontSize: '0.72rem',
-              fontWeight: 900,
-              padding: '1px 7px',
-              borderRadius: '999px'
-            }}>
-              {poolAccionesPendientes.length > 0
-                ? `${poolAccionesPendientes.length} a pagar`
-                : poolActivas.length}
-            </span>
-          )}
-        </button>
+        {poolModoOperacion === 'ACTIVO' && (
+          <button
+            type="button"
+            onClick={() => setPedidosSubTab('pool')}
+            style={{
+              padding: '0.6rem 1rem',
+              borderRadius: '10px',
+              border: pedidosSubTab === 'pool' ? '1px solid #a78bfa' : '1px solid var(--border-glass)',
+              background: pedidosSubTab === 'pool' ? 'rgba(124,58,237,0.22)' : 'var(--bg-card)',
+              color: '#f8fafc',
+              fontWeight: 700,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.45rem'
+            }}
+          >
+            <Layers size={16} style={{ color: '#c4b5fd' }} />
+            <span>Pool Mayorista</span>
+            {poolActivas.length > 0 && (
+              <span style={{
+                background: poolAccionesPendientes.length > 0 ? '#f59e0b' : 'rgba(167,139,250,0.28)',
+                color: poolAccionesPendientes.length > 0 ? '#0f172a' : '#e9d5ff',
+                fontSize: '0.72rem',
+                fontWeight: 900,
+                padding: '1px 7px',
+                borderRadius: '999px'
+              }}>
+                {poolAccionesPendientes.length > 0
+                  ? `${poolAccionesPendientes.length} a pagar`
+                  : poolActivas.length}
+              </span>
+            )}
+          </button>
+        )}
       </div>
 
       {pedidosSubTab === 'lamda' && (
@@ -3071,7 +3083,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
         )
       )}
 
-      {pedidosSubTab === 'pool' && (
+      {poolModoOperacion === 'ACTIVO' && pedidosSubTab === 'pool' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
           <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
             <div>

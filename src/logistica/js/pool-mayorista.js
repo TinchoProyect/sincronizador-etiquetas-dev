@@ -11,6 +11,11 @@ let labHostSeleccionado = 'localhost';
 let labModoPortalSeleccionado = 'AUTO'; // '5173' | '3005' | 'AUTO'
 let labClienteCodigoSeleccionado = '';
 let alertasMonitoreoGlobal = [];
+let configModoPool = null;
+let termometroInteresData = null;
+let filtroInteresActivo = 'TODOS';
+let busquedaInteres = '';
+let tabAutoSeleccionadaAlInicio = false;
 const labTokensCache = new Map(); // `${campId}:${rol}` -> { token, cotizacion_id }
 
 const fmtArs = (n) => {
@@ -40,23 +45,34 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 async function recargarTodo() {
     try {
-        const [rCamp, rProd, rTr, rLabNet, rAlertas] = await Promise.all([
+        const [rCamp, rProd, rTr, rLabNet, rAlertas, rCfg, rTerm] = await Promise.all([
             apiPool('/campanas'),
             apiPool('/productores'),
             apiPool('/transportistas'),
             apiPool('/lab-network-info').catch(() => ({ data: null })),
-            apiPool('/monitoreo/alertas').catch(() => ({ data: [] }))
+            apiPool('/monitoreo/alertas').catch(() => ({ data: [] })),
+            apiPool('/configuracion').catch(() => ({ data: null })),
+            cargarTermometroInteresDataOnly().catch(() => null)
         ]);
         campanasList = rCamp.data || [];
         productoresList = rProd.data || [];
         transportistasList = rTr.data || [];
         labNetworkInfo = rLabNet?.data || null;
         alertasMonitoreoGlobal = rAlertas?.data || [];
+        configModoPool = rCfg?.data || null;
+        if (rTerm) termometroInteresData = rTerm;
         inicializarEstadoRedLab();
 
         const sel = document.getElementById('select-campana');
         if (campanasList.length === 0) {
-            sel.innerHTML = `<option value="">Sin campañas cargadas — Creá una o corré el seed</option>`;
+            sel.innerHTML = `<option value="">Sin envíos cargados todavía</option>`;
+            detalleActual = null;
+            renderBarraLabActores();
+            renderTabTermometroInteres();
+            if (!tabAutoSeleccionadaAlInicio && configModoPool?.es_proximamente) {
+                tabAutoSeleccionadaAlInicio = true;
+                cambiarTabPool('interes');
+            }
             return;
         }
 
@@ -69,6 +85,11 @@ async function recargarTodo() {
         ).join('');
 
         await seleccionarCampana(campanaActivaId);
+        renderTabTermometroInteres();
+        if (!tabAutoSeleccionadaAlInicio && configModoPool?.es_proximamente && !labNetworkInfo?.es_laboratorio) {
+            tabAutoSeleccionadaAlInicio = true;
+            cambiarTabPool('interes');
+        }
     } catch (err) {
         Swal.fire('Error cargando Pool Mayorista', err.message, 'error');
     }
@@ -176,7 +197,10 @@ function normalizarOpcionesUrlLab(opciones) {
 }
 
 function construirUrlClienteB2bLab(opciones = {}) {
-    const { destino, hostOverride } = normalizarOpcionesUrlLab(opciones);
+    const { destino, hostOverride, previewProximamente } = {
+        ...normalizarOpcionesUrlLab(opciones),
+        previewProximamente: Boolean(opciones?.previewProximamente)
+    };
     const base = destino === 'QR' ? obtenerBasePortalQr(hostOverride) : obtenerBasePortalPc();
     const cliObj = (labNetworkInfo?.clientes_b2b_preview || []).find(c => c.codigo_bunker_cliente === labClienteCodigoSeleccionado);
     const cod = labClienteCodigoSeleccionado || 'CB-0001';
@@ -189,6 +213,9 @@ function construirUrlClienteB2bLab(opciones = {}) {
         lab_cliente: cod,
         lab_cliente_nombre: nom
     });
+    if (previewProximamente) {
+        qp.set('pool_preview', 'proximamente');
+    }
     return `${base}${prefix}?${qp.toString()}`;
 }
 
@@ -215,7 +242,7 @@ function onLabClienteChange(val) {
 function renderBarraLabActores() {
     const bar = document.getElementById('pm-lab-actor-bar');
     if (!bar) return;
-    if (!labNetworkInfo || !labNetworkInfo.es_laboratorio || !detalleActual) {
+    if (!labNetworkInfo || !labNetworkInfo.es_laboratorio) {
         bar.style.display = 'none';
         return;
     }
@@ -224,6 +251,11 @@ function renderBarraLabActores() {
     const clis = labNetworkInfo.clientes_b2b_preview || [];
     const modoActual = (labModoPortalSeleccionado === '5173' && labNetworkInfo.vite_activo) ? '5173' : '3005';
     const puertoLog = labNetworkInfo.puerto_logistica || 3005;
+    const hayCampana = Boolean(detalleActual?.campana?.id);
+    const esProx = Boolean(configModoPool?.es_proximamente);
+    const modoLabel = esProx ? '🟡 Modo Portal: PRÓXIMAMENTE' : '🟢 Modo Portal: ACTIVO';
+    const modoTarget = esProx ? 'ACTIVO' : 'PROXIMAMENTE';
+    const modoBtnTexto = esProx ? '🟢 Pasar Lab a ACTIVO' : '🟡 Pasar Lab a PRÓXIMAMENTE';
 
     const viteBadge = labNetworkInfo.vite_activo
         ? `<span class="pm-lab-pill is-ok">⚡ Vite :5173 activo (PC usando :${modoActual})</span>`
@@ -234,6 +266,8 @@ function renderBarraLabActores() {
             <div class="pm-lab-bar-group">
                 <span class="pm-lab-pill">🧪 Ver como Actor (Laboratorio)</span>
                 ${viteBadge}
+                <span class="pm-lab-pill ${esProx ? 'is-warn' : 'is-ok'}">${modoLabel}</span>
+                <button type="button" class="pm-btn pm-btn-sm ${esProx ? 'pm-btn-ok' : 'pm-btn-warn'}" onclick="cambiarModoOperacionPool('${modoTarget}')">${modoBtnTexto}</button>
             </div>
             <div class="pm-lab-bar-group" style="font-size:0.78rem;">
                 <label style="font-weight:700; color:#4c1d95;">IP para QR Celular (:${puertoLog}):</label>
@@ -253,13 +287,14 @@ function renderBarraLabActores() {
                     ${clis.map(c => `<option value="${esc(c.codigo_bunker_cliente)}" ${c.codigo_bunker_cliente === labClienteCodigoSeleccionado ? 'selected' : ''}>${esc(c.codigo_bunker_cliente)} · ${esc(c.razon_social || c.cliente_nombre)}${c.participo_pool ? ' ★' : ''}</option>`).join('')}
                 </select>
                 <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" onclick="abrirVistaComoActor('CLIENTE_B2B')">🏪 Ver como Cliente B2B</button>
-                <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaComoActor('PROSPECTO_INVITACION')">🆕 Ver como Prospecto</button>
-                <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaComoActor('PRODUCTOR_PORTAL')">🏭 Ver Portal Productor</button>
-                <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaComoActor('TRANSPORTE_COTIZACION')">🚛 Ver como Transporte</button>
+                <button type="button" class="pm-btn pm-btn-sm pm-btn-warn" onclick="abrirVistaComoActor('CLIENTE_B2B_PROXIMAMENTE')" title="Previsualiza la pantalla Próximamente y permite votar con el cliente seleccionado">🟡 Preview "Próximamente"</button>
+                <button type="button" class="pm-btn pm-btn-sm" ${hayCampana ? '' : 'disabled'} onclick="abrirVistaComoActor('PROSPECTO_INVITACION')">🆕 Ver como Prospecto</button>
+                <button type="button" class="pm-btn pm-btn-sm" ${hayCampana ? '' : 'disabled'} onclick="abrirVistaComoActor('PRODUCTOR_PORTAL')">🏭 Ver Portal Productor</button>
+                <button type="button" class="pm-btn pm-btn-sm" ${hayCampana ? '' : 'disabled'} onclick="abrirVistaComoActor('TRANSPORTE_COTIZACION')">🚛 Ver como Transporte</button>
             </div>
             <div class="pm-lab-bar-group">
                 <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaPreviaCelularPc('CLIENTE_B2B')" title="Previsualizar en esta PC con ancho móvil">📱 Vista Celular (390×844)</button>
-                <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" onclick="abrirModalQrCelularLab()">📱 QR Celular (LAN / Tailscale)</button>
+                <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" ${hayCampana ? '' : 'disabled'} onclick="abrirModalQrCelularLab()">📱 QR Celular (LAN / Tailscale)</button>
             </div>
         </div>
     `;
@@ -290,7 +325,11 @@ async function obtenerUrlActorLab(rol, opciones = {}) {
     if (rol === 'CLIENTE_B2B') {
         return construirUrlClienteB2bLab(opts);
     }
-    const c = detalleActual.campana;
+    if (rol === 'CLIENTE_B2B_PROXIMAMENTE') {
+        return construirUrlClienteB2bLab({ ...opts, previewProximamente: true });
+    }
+    const c = detalleActual?.campana;
+    if (!c) throw new Error('Seleccioná una campaña para abrir esta vista.');
     const base = opts.destino === 'QR'
         ? obtenerBasePortalQr(opts.hostOverride)
         : obtenerBasePortalPc();
@@ -349,10 +388,11 @@ async function abrirVistaComoActor(rol) {
 }
 
 async function abrirVistaPreviaCelularPc(rolInicial = 'CLIENTE_B2B') {
-    if (!detalleActual) return;
+    if (!detalleActual && rolInicial !== 'CLIENTE_B2B' && rolInicial !== 'CLIENTE_B2B_PROXIMAMENTE') return;
     let overlay = document.getElementById('pm-phone-preview-overlay');
     if (overlay) overlay.remove();
 
+    const hayCampana = Boolean(detalleActual?.campana?.id);
     const clis = labNetworkInfo?.clientes_b2b_preview || [];
     overlay = document.createElement('div');
     overlay.id = 'pm-phone-preview-overlay';
@@ -363,9 +403,12 @@ async function abrirVistaPreviaCelularPc(rolInicial = 'CLIENTE_B2B') {
                 <strong style="color:#fff; font-size:0.88rem;">📱 Vista Previa Celular (390×844)</strong>
                 <select id="pm-phone-rol" class="pm-select" style="width:auto; padding:5px 8px; font-size:0.8rem;">
                     <option value="CLIENTE_B2B">🏪 Cliente B2B logueado</option>
-                    <option value="PROSPECTO_INVITACION">🆕 Comercio Prospecto</option>
-                    <option value="PRODUCTOR_CAMPANA">🏭 Productor</option>
-                    <option value="TRANSPORTE_COTIZACION">🚛 Transporte</option>
+                    <option value="CLIENTE_B2B_PROXIMAMENTE">🟡 Cliente B2B · Preview "Próximamente"</option>
+                    ${hayCampana ? `
+                        <option value="PROSPECTO_INVITACION">🆕 Comercio Prospecto</option>
+                        <option value="PRODUCTOR_PORTAL">🏭 Productor</option>
+                        <option value="TRANSPORTE_COTIZACION">🚛 Transporte</option>
+                    ` : ''}
                 </select>
                 <select id="pm-phone-cli" class="pm-select" style="width:auto; max-width:230px; padding:5px 8px; font-size:0.8rem;">
                     ${clis.map(c => `<option value="${esc(c.codigo_bunker_cliente)}" ${c.codigo_bunker_cliente === labClienteCodigoSeleccionado ? 'selected' : ''}>${esc(c.codigo_bunker_cliente)} · ${esc(c.razon_social || c.cliente_nombre)}</option>`).join('')}
@@ -402,7 +445,7 @@ async function abrirVistaPreviaCelularPc(rolInicial = 'CLIENTE_B2B') {
     let currentUrl = '';
     const cargarVista = async () => {
         const rol = selRol.value;
-        selCli.style.display = rol === 'CLIENTE_B2B' ? 'inline-block' : 'none';
+        selCli.style.display = (rol === 'CLIENTE_B2B' || rol === 'CLIENTE_B2B_PROXIMAMENTE') ? 'inline-block' : 'none';
         try {
             currentUrl = await obtenerUrlActorLab(rol, { destino: 'PC' });
             iframe.src = currentUrl;
@@ -2302,4 +2345,249 @@ async function responderConsultaLamda(consultaId) {
     } catch (err) {
         Swal.fire('Error', err.message, 'error');
     }
+}
+
+// ---------------------------------------------------------------------------
+// 6. TERMÓMETRO DE INTERÉS Y MODO OPERATIVO (PROXIMAMENTE | ACTIVO)
+// ---------------------------------------------------------------------------
+
+async function cargarTermometroInteresDataOnly() {
+    const qp = new URLSearchParams();
+    if (filtroInteresActivo && filtroInteresActivo !== 'TODOS') qp.set('filtro', filtroInteresActivo);
+    if (busquedaInteres) qp.set('q', busquedaInteres);
+    const res = await apiPool(`/termometro-interes?${qp.toString()}`);
+    termometroInteresData = res.data || null;
+    if (termometroInteresData?.configuracion) {
+        configModoPool = termometroInteresData.configuracion;
+    }
+    return termometroInteresData;
+}
+
+async function cargarTermometroInteres() {
+    try {
+        await cargarTermometroInteresDataOnly();
+        renderBarraLabActores();
+        renderTabTermometroInteres();
+    } catch (err) {
+        Swal.fire('Error cargando Termómetro de Interés', err.message, 'error');
+    }
+}
+
+function setFiltroInteres(filtro) {
+    filtroInteresActivo = filtro || 'TODOS';
+    document.querySelectorAll('#interes-filtros-group button[data-filtro]').forEach(btn => {
+        const activo = btn.dataset.filtro === filtroInteresActivo;
+        btn.classList.toggle('pm-btn-primary', activo);
+    });
+    cargarTermometroInteres();
+}
+
+let timerBusquedaInteres = null;
+function onBuscarInteres(val) {
+    busquedaInteres = String(val || '').trim();
+    if (timerBusquedaInteres) clearTimeout(timerBusquedaInteres);
+    timerBusquedaInteres = setTimeout(() => {
+        cargarTermometroInteres();
+    }, 220);
+}
+
+async function cambiarModoOperacionPool(nuevoModo) {
+    const modoNorm = String(nuevoModo || '').toUpperCase();
+    if (!['PROXIMAMENTE', 'ACTIVO'].includes(modoNorm)) return;
+    const esLab = Boolean(configModoPool?.es_laboratorio ?? labNetworkInfo?.es_laboratorio);
+
+    if (!esLab && modoNorm === 'ACTIVO') {
+        const confProd = await Swal.fire({
+            icon: 'warning',
+            title: '¿Activar Pool Mayorista en Producción?',
+            html: 'Los clientes B2B dejarán de ver la pantalla <strong>"Próximamente"</strong> y se habilitarán las rutas operativas y publicaciones activas.<br><br>Escribí <code>ACTIVAR</code> para confirmar.',
+            input: 'text',
+            inputPlaceholder: 'Escribí ACTIVAR',
+            showCancelButton: true,
+            confirmButtonText: 'Confirmar activación',
+            cancelButtonText: 'Cancelar',
+            preConfirm: (val) => {
+                if (String(val || '').trim().toUpperCase() !== 'ACTIVAR') {
+                    Swal.showValidationMessage('Debés escribir exactamente ACTIVAR');
+                    return false;
+                }
+                return true;
+            }
+        });
+        if (!confProd.isConfirmed) return;
+    } else {
+        const titulo = modoNorm === 'PROXIMAMENTE'
+            ? '¿Cambiar Pool Mayorista a modo "Próximamente"?'
+            : '¿Cambiar Pool Mayorista a modo "ACTIVO"?';
+        const texto = modoNorm === 'PROXIMAMENTE'
+            ? 'El Portal B2B mostrará la pantalla "Próximamente" con los 2 botones de interés y bloqueará las rutas operativas/públicas.'
+            : 'Se habilita la cartelera completa y los endpoints de todos los actores.';
+        const conf = await Swal.fire({
+            icon: 'question',
+            title: titulo,
+            text: texto,
+            showCancelButton: true,
+            confirmButtonText: modoNorm === 'PROXIMAMENTE' ? 'Sí, poner en Próximamente' : 'Sí, poner en ACTIVO',
+            cancelButtonText: 'Cancelar'
+        });
+        if (!conf.isConfirmed) return;
+    }
+
+    try {
+        const res = await apiPool('/configuracion/modo', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                modo_operacion: modoNorm,
+                nota: `Cambio manual desde Torre de Control (${esLab ? 'Laboratorio' : 'Producción'})`
+            })
+        });
+        configModoPool = res.data;
+        await cargarTermometroInteres();
+        Swal.fire({
+            toast: true,
+            position: 'top-end',
+            icon: 'success',
+            title: `Modo actualizado a ${modoNorm}`,
+            showConfirmButton: false,
+            timer: 2600
+        });
+    } catch (err) {
+        Swal.fire('No se pudo cambiar el modo', err.message, 'error');
+    }
+}
+
+function fmtFechaCorta(iso) {
+    if (!iso) return '—';
+    try {
+        return new Date(iso).toLocaleString('es-AR', {
+            day: '2-digit',
+            month: '2-digit',
+            year: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit'
+        });
+    } catch (_) {
+        return String(iso);
+    }
+}
+
+function badgeVotoInteres(voto) {
+    if (voto === 'INTERESADO') {
+        return '<span class="pm-badge pm-badge-ok">👍 Me resulta interesante</span>';
+    }
+    if (voto === 'NO_INTERESADO') {
+        return '<span class="pm-badge pm-badge-danger">👎 No me interesa</span>';
+    }
+    return '<span class="pm-badge pm-badge-warn">👀 Miró sin votar</span>';
+}
+
+function renderTabTermometroInteres() {
+    const bannerEl = document.getElementById('interes-modo-banner');
+    const kpisEl = document.getElementById('interes-kpis-grid');
+    const tablaEl = document.getElementById('interes-tabla-wrap');
+    if (!bannerEl || !kpisEl || !tablaEl) return;
+
+    const cfg = termometroInteresData?.configuracion || configModoPool || { modo_operacion: 'ACTIVO', es_proximamente: false };
+    const esProx = Boolean(cfg.es_proximamente);
+    const k = termometroInteresData?.kpis || {
+        total_visitantes: 0,
+        total_interesados: 0,
+        pct_interesados: 0,
+        total_no_interesados: 0,
+        pct_no_interesados: 0,
+        total_sin_votar: 0,
+        pct_sin_votar: 0,
+        total_visitas_acumuladas: 0
+    };
+    const clientes = termometroInteresData?.clientes || [];
+
+    bannerEl.innerHTML = `
+        <div class="pm-modo-banner ${esProx ? 'is-proximamente' : 'is-activo'}">
+            <div>
+                <div style="font-weight:800; font-size:0.95rem; color:#0f172a;">
+                    ${esProx
+                        ? '🟡 MODO PRÓXIMAMENTE ACTIVO · Captura de Interés B2B'
+                        : '🟢 MODO OPERATIVO ACTIVO · Circuito Multi-Actor Habilitado'}
+                </div>
+                <div style="font-size:0.8rem; color:#334155; margin-top:3px;">
+                    ${esProx
+                        ? 'Los clientes ven la pantalla austera "Próximamente" con los 2 botones de interés. Todas las rutas públicas/operativas están bloqueadas.'
+                        : 'Los clientes ven la cartelera completa y operan reservas normalmente. En Producción iniciará bloqueado en PRÓXIMAMENTE.'}
+                    ${cfg.updated_at ? ` · Último cambio: ${esc(fmtFechaCorta(cfg.updated_at))} (${esc(cfg.updated_by_nombre || 'Sistema')})` : ''}
+                </div>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                ${esProx
+                    ? `<button type="button" class="pm-btn pm-btn-ok" onclick="cambiarModoOperacionPool('ACTIVO')">🟢 Activar Pool Mayorista</button>`
+                    : `<button type="button" class="pm-btn pm-btn-warn" onclick="cambiarModoOperacionPool('PROXIMAMENTE')">🟡 Cambiar a Modo Próximamente</button>`}
+            </div>
+        </div>
+    `;
+
+    kpisEl.innerHTML = `
+        <div class="pm-kpi">
+            <div class="pm-kpi-label">Clientes únicos que entraron</div>
+            <div class="pm-kpi-val">${k.total_visitantes}</div>
+            <div class="pm-kpi-sub">${k.total_visitas_acumuladas} ingreso(s) totales</div>
+        </div>
+        <div class="pm-kpi">
+            <div class="pm-kpi-label">👍 Interesados</div>
+            <div class="pm-kpi-val" style="color:var(--ok);">${k.total_interesados}</div>
+            <div class="pm-kpi-sub">${k.pct_interesados}% de los visitantes</div>
+        </div>
+        <div class="pm-kpi">
+            <div class="pm-kpi-label">👎 No interesados</div>
+            <div class="pm-kpi-val" style="color:var(--danger);">${k.total_no_interesados}</div>
+            <div class="pm-kpi-sub">${k.pct_no_interesados}% de los visitantes</div>
+        </div>
+        <div class="pm-kpi">
+            <div class="pm-kpi-label">👀 Miraron sin votar</div>
+            <div class="pm-kpi-val" style="color:var(--warn);">${k.total_sin_votar}</div>
+            <div class="pm-kpi-sub">${k.pct_sin_votar}% pendiente de voto</div>
+        </div>
+    `;
+
+    if (clientes.length === 0) {
+        tablaEl.innerHTML = `
+            <div style="padding:26px; text-align:center; color:var(--muted); font-size:0.86rem;">
+                Todavía no hay visitas o respuestas registradas con el filtro actual.
+            </div>
+        `;
+        return;
+    }
+
+    tablaEl.innerHTML = `
+        <table class="pm-table">
+            <thead>
+                <tr>
+                    <th>Código</th>
+                    <th>Cliente / Razón Social</th>
+                    <th>Respuesta</th>
+                    <th style="text-align:center;">Ingresos</th>
+                    <th>Primera visita</th>
+                    <th>Última visita</th>
+                    <th>Fecha voto</th>
+                    <th>Dispositivo</th>
+                </tr>
+            </thead>
+            <tbody>
+                ${clientes.map(c => `
+                    <tr>
+                        <td><strong>${esc(c.codigo_bunker_cliente)}</strong></td>
+                        <td>
+                            <div style="font-weight:700;">${esc(c.razon_social || 'Sin razón social')}</div>
+                            ${c.email_usuario_portal ? `<div style="font-size:0.75rem; color:var(--muted);">${esc(c.email_usuario_portal)}</div>` : ''}
+                        </td>
+                        <td>${badgeVotoInteres(c.voto)}</td>
+                        <td style="text-align:center; font-weight:700;">${Number(c.cantidad_visitas || 1)}</td>
+                        <td style="font-size:0.8rem;">${esc(fmtFechaCorta(c.primera_vista_at))}</td>
+                        <td style="font-size:0.8rem;">${esc(fmtFechaCorta(c.ultima_vista_at))}</td>
+                        <td style="font-size:0.8rem;">${esc(fmtFechaCorta(c.voto_updated_at || c.voto_at))}</td>
+                        <td><span class="pm-badge pm-badge-info">${c.origen_dispositivo === 'MOVIL' ? '📱 Móvil' : (c.origen_dispositivo === 'PC' ? '💻 PC' : '—')}</span></td>
+                    </tr>
+                `).join('')}
+            </tbody>
+        </table>
+    `;
 }
