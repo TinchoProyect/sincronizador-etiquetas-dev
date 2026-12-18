@@ -452,9 +452,7 @@ export default function Home({ setCurrentTab, profile, tramitesAlerts = { pedido
                   Pool Mayorista
                 </span>
                 <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
-                  {poolModoOperacion === 'PROXIMAMENTE'
-                    ? 'Preventas directas de productores · entrega LAMDA'
-                    : 'Compras directas a productor · entrega LAMDA'}
+                  Rentabilidad directa de origen · entrega LAMDA
                 </span>
               </div>
             </div>

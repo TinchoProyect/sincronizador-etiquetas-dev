@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lamda-b2b-v12-universal';
+const CACHE_NAME = 'lamda-b2b-v13-universal';
 const CORE_ASSETS = [
   '/',
   '/index.html',

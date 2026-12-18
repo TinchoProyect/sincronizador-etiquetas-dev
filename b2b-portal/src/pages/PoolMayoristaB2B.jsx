@@ -424,7 +424,7 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
         <div className="pmv2-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
             <h1 className="pmv2-title">
-              <Layers size={22} style={{ color: '#c4b5fd' }} /> Pool Mayorista
+              <Layers size={22} style={{ color: '#c4b5fd' }} /> Pool de Compras Conjuntas
             </h1>
             <span className="pmv2-soon-pill">Próximamente</span>
           </div>
@@ -469,13 +469,12 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
                 className="pmv2-soon-hero-img"
               />
               <div className="pmv2-soon-hero-fade" />
-              <span className="pmv2-soon-pill pmv2-soon-hero-badge">Próximamente</span>
             </div>
 
             <div className="pmv2-soon-body">
-              <h2 className="pmv2-soon-title">Pool Mayorista Directo</h2>
+              <h2 className="pmv2-soon-title">Sumás eficiencia, defendemos tu rentabilidad</h2>
               <p className="pmv2-soon-desc">
-                Preventas directas de productores seleccionados con entrega programada en depósito LAMDA y precios diferenciales por compra anticipada.
+                Armamos volumen conjunto directo con productores seleccionados para que bajes tu costo de mercadería sin perder agilidad ni servicio.
               </p>
 
               {errorMsg ? (
@@ -567,7 +566,7 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
       <div className="pmv2-header">
         <div>
           <h1 className="pmv2-title">
-            <Layers size={22} style={{ color: '#6ee7b7' }} /> Pool Mayorista
+            <Layers size={22} style={{ color: '#6ee7b7' }} /> Pool de Compras Conjuntas
           </h1>
           <p className="pmv2-sub">Salidas directas de productor con arribo programado</p>
         </div>
