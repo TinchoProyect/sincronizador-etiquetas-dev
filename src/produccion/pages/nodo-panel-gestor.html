@@ -3433,8 +3433,10 @@
       combosCotizadosCatalogo: [],
       pedidos: [],
       compradores: [],
-      compradoresResumen: { total_compradores: 0, con_pedido_activo: 0, recurrentes: 0 },
+      compradoresResumen: { total_compradores: 0, con_pedido_activo: 0, recurrentes: 0, verificados: 0, con_ensayos_prueba: 0 },
       compradoresCargados: false,
+      compradoresCargando: false,
+      compradoresError: '',
       compartirKit: null,
       aficheQrDataUrl: '',
       difusionModo: 'tienda',
@@ -4359,11 +4361,23 @@
             GSTATE.compradoresResumen = dataComp.resumen || {
               total_compradores: GSTATE.compradores.length,
               con_pedido_activo: GSTATE.compradores.filter(c => c.tiene_pedido_en_curso).length,
-              recurrentes: GSTATE.compradores.filter(c => c.es_recurrente).length
+              recurrentes: GSTATE.compradores.filter(c => c.es_recurrente).length,
+              verificados: GSTATE.compradores.filter(c => c.cuenta_verificada || c.telefono_verificado_at || c.email_verificado_at).length,
+              con_ensayos_prueba: GSTATE.compradores.filter(c => Number(c.cantidad_pedidos_simulacion || 0) > 0).length
             };
             GSTATE.compradoresCargados = true;
+            GSTATE.compradoresError = '';
+          } else {
+            GSTATE.compradoresCargados = false;
+            GSTATE.compradoresError = dataComp?.error || `No se pudo cargar la lista de clientes (HTTP ${respComp.status}).`;
           }
-        } catch (_) {}
+        } catch (errComp) {
+          GSTATE.compradoresCargados = false;
+          GSTATE.compradoresError = errComp?.message || 'Error leyendo la lista de clientes.';
+        }
+      } else {
+        GSTATE.compradoresCargados = false;
+        GSTATE.compradoresError = 'Error de comunicación al cargar los clientes.';
       }
 
       if (resActSettled.status === 'fulfilled') {
@@ -4745,6 +4759,9 @@
         window.history.pushState({ vista: seccion }, '', `#${seccion}`);
       } catch (_) {}
       renderVistaGestor();
+      if (seccion === 'compradores') {
+        refrescarCompradoresGestor({ silencioso: true }).catch(() => {});
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
@@ -5154,6 +5171,8 @@
       const totClientes = Number(GSTATE.compradoresResumen?.total_compradores || GSTATE.compradores?.length || 0);
       const actClientes = Number(GSTATE.compradoresResumen?.con_pedido_activo || 0);
       const recClientes = Number(GSTATE.compradoresResumen?.recurrentes || 0);
+      const ensayosClientes = Number(GSTATE.compradoresResumen?.con_ensayos_prueba || (GSTATE.compradores || []).filter(c => Number(c.cantidad_pedidos_simulacion || 0) > 0).length);
+      const errClientes = String(GSTATE.compradoresError || '').trim();
 
       let badgePedidos = totalPedidos > 0 ? `${totalPedidos} activa${totalPedidos === 1 ? '' : 's'}` : 'Al día';
       let badgePedidosCls = totalPedidos > 0 ? '' : 'ok';
@@ -5223,13 +5242,17 @@
           id: 'compradores',
           icono: '👥',
           titulo: 'Clientes de mi tienda',
-          badge: `${totClientes}`,
-          badgeCls: actClientes > 0 ? 'ok' : '',
-          meta: totClientes === 0
-            ? 'Se suman con cada compra'
-            : (actClientes > 0
-                ? `${actClientes} con orden activa${recClientes > 0 ? ` · ${recClientes} recurrente${recClientes === 1 ? '' : 's'}` : ''}`
-                : `${totClientes} registrado${totClientes === 1 ? '' : 's'}${recClientes > 0 ? ` · ${recClientes} recurrente${recClientes === 1 ? '' : 's'}` : ''}`),
+          badge: errClientes && totClientes === 0 ? '⚠️' : `${totClientes}`,
+          badgeCls: errClientes && totClientes === 0 ? 'warn' : (actClientes > 0 ? 'ok' : ''),
+          meta: errClientes && totClientes === 0
+            ? 'Error al cargar · tocá para reintentar'
+            : (totClientes === 0
+                ? 'Se suman con cada registro o compra'
+                : (actClientes > 0
+                    ? `${actClientes} con orden activa${recClientes > 0 ? ` · ${recClientes} recurrente${recClientes === 1 ? '' : 's'}` : ''}`
+                    : (Boolean(GSTATE.nodo?.modo_prueba) && ensayosClientes > 0
+                        ? `${totClientes} registrado${totClientes === 1 ? '' : 's'} · ${ensayosClientes} con ensayo 🧪`
+                        : `${totClientes} registrado${totClientes === 1 ? '' : 's'}${recClientes > 0 ? ` · ${recClientes} recurrente${recClientes === 1 ? '' : 's'}` : ''}`))),
           alerta: false
         }
       ];
@@ -13639,26 +13662,39 @@
       filtrarTextoCompradoresGestor('');
     }
 
-    async function refrescarCompradoresGestor() {
+    async function refrescarCompradoresGestor(opciones = {}) {
       if (!GSTATE.nodo?.id) return;
+      const silencioso = Boolean(opciones?.silencioso);
+      GSTATE.compradoresCargando = true;
       try {
         const resp = await fetchGestor(`/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/compradores`, { cache: 'no-store' });
         const data = await leerRespuestaJsonSegura(resp);
         if (!resp.ok || !data.ok) {
-          mostrarAvisoPantallaGestor(data.error || 'No se pudo actualizar la lista de compradores.', 'error');
+          const msgErr = data?.error || `No se pudo actualizar la lista de compradores (HTTP ${resp.status}).`;
+          GSTATE.compradoresError = msgErr;
+          if (!silencioso) mostrarAvisoPantallaGestor(msgErr, 'error');
+          if (GSTATE.vista === 'compradores' || GSTATE.vista === 'inicio') renderVistaGestor();
           return;
         }
         GSTATE.compradores = Array.isArray(data.compradores) ? data.compradores : [];
         GSTATE.compradoresResumen = data.resumen || {
           total_compradores: GSTATE.compradores.length,
           con_pedido_activo: GSTATE.compradores.filter(c => c.tiene_pedido_en_curso).length,
-          recurrentes: GSTATE.compradores.filter(c => c.es_recurrente).length
+          recurrentes: GSTATE.compradores.filter(c => c.es_recurrente).length,
+          verificados: GSTATE.compradores.filter(c => c.cuenta_verificada || c.telefono_verificado_at || c.email_verificado_at).length,
+          con_ensayos_prueba: GSTATE.compradores.filter(c => Number(c.cantidad_pedidos_simulacion || 0) > 0).length
         };
         GSTATE.compradoresCargados = true;
-        renderVistaGestor();
-        mostrarAvisoPantallaGestor('✅ Lista de compradores actualizada.', 'ok');
-      } catch (_) {
-        mostrarAvisoPantallaGestor('Error de comunicación al actualizar compradores.', 'error');
+        GSTATE.compradoresError = '';
+        if (GSTATE.vista === 'compradores' || GSTATE.vista === 'inicio') renderVistaGestor();
+        if (!silencioso) mostrarAvisoPantallaGestor('✅ Lista de compradores actualizada.', 'ok');
+      } catch (err) {
+        const msgErr = err?.message || 'Error de comunicación al actualizar compradores.';
+        GSTATE.compradoresError = msgErr;
+        if (!silencioso) mostrarAvisoPantallaGestor(msgErr, 'error');
+        if (GSTATE.vista === 'compradores' || GSTATE.vista === 'inicio') renderVistaGestor();
+      } finally {
+        GSTATE.compradoresCargando = false;
       }
     }
 
@@ -13822,11 +13858,20 @@
 
     function renderizarListaCompradoresHtml() {
       const filtrados = obtenerCompradoresFiltradosGestor();
+      if (GSTATE.compradoresError && (GSTATE.compradores || []).length === 0) {
+        return `
+          <div class="card" data-testid="compradores-error-card" style="text-align:center; padding:26px 18px; border-color:#fecaca; background:#fef2f2; color:#991b1b;">
+            <div style="font-weight:900; font-size:0.96rem; margin-bottom:6px;">⚠️ No pudimos cargar los clientes</div>
+            <div style="font-size:0.84rem; margin-bottom:12px;">${esc(GSTATE.compradoresError)}</div>
+            <button type="button" class="btn-primary" onclick="refrescarCompradoresGestor()">🔄 Reintentar</button>
+          </div>
+        `;
+      }
       if ((GSTATE.compradores || []).length === 0) {
         return `
           <div class="card" style="text-align:center; padding:28px 20px; color:var(--muted);">
             Todavía no hay compradores registrados en tu tienda.<br>
-            <span style="font-size:0.84rem;">Cuando alguien haga su primer pedido o se registre en tu tienda, aparecerá acá automáticamente.</span>
+            <span style="font-size:0.84rem;">Cuando alguien haga su primer pedido o verifique su cuenta en tu tienda, aparecerá acá automáticamente.</span>
           </div>
         `;
       }
@@ -13838,25 +13883,33 @@
         `;
       }
 
+      const enModoPrueba = Boolean(GSTATE.nodo?.modo_prueba);
       return filtrados.map(c => {
         const up = c.ultimo_pedido || null;
+        const upSim = enModoPrueba ? (c.ultimo_pedido_simulacion || null) : null;
         const metaHito = up ? _obtenerMetaHitoGestor(up) : null;
         const saldo = Number(c.saldo_actual || 0);
         const esRecurrente = Boolean(c.es_recurrente);
         const tieneActivo = Boolean(c.tiene_pedido_en_curso);
         const fechaAlta = formatearFechaCortaComprador(c.created_at);
-        const cantTotales = Number(c.cantidad_pedidos_activos || 0) + Number(c.cantidad_pedidos_entregados || 0);
+        const cantTotales = Number(c.cantidad_pedidos_activos || 0);
+        const cantEntregados = Number(c.cantidad_pedidos_entregados || 0);
+        const cantEnCurso = Math.max(0, cantTotales - cantEntregados);
+        const cantSim = Number(c.cantidad_pedidos_simulacion || 0);
+        const verificado = Boolean(c.cuenta_verificada || c.telefono_verificado_at || c.email_verificado_at);
         const telDisplay = String(c.telefono_whatsapp || '').trim();
 
         return `
-          <div class="card" style="padding:14px 16px;">
+          <div class="card" style="padding:14px 16px;" data-testid="comprador-card-${Number(c.vecino_id)}">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
               <div style="min-width:0; flex:1;">
                 <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                   <strong style="font-size:1rem; color:var(--text);">${esc(c.nombre_completo || 'Comprador')}</strong>
                   ${c.codigo_vecino ? `<span style="font-size:0.72rem; font-weight:800; padding:2px 7px; border-radius:999px; background:var(--bg); border:1px solid var(--border); color:var(--muted);">${esc(c.codigo_vecino)}</span>` : ''}
+                  ${verificado ? `<span style="font-size:0.72rem; font-weight:800; padding:2px 8px; border-radius:999px; background:#ecfdf5; border:1px solid #a7f3d0; color:#047857;">✅ Verificado</span>` : ''}
                   ${tieneActivo ? `<span style="font-size:0.72rem; font-weight:800; padding:2px 8px; border-radius:999px; background:var(--brand-soft); border:1px solid var(--brand-border); color:var(--brand-dark);">🚚 Pedido activo</span>` : ''}
                   ${esRecurrente ? `<span style="font-size:0.72rem; font-weight:800; padding:2px 8px; border-radius:999px; background:var(--ok-soft); border:1px solid rgba(47,111,78,0.28); color:var(--ok);">⭐ Recurrente</span>` : ''}
+                  ${(enModoPrueba && cantSim > 0) ? `<span style="font-size:0.72rem; font-weight:800; padding:2px 8px; border-radius:999px; background:#fef3c7; border:1px solid #fcd34d; color:#92400e;">🧪 ${cantSim} ensayo${cantSim === 1 ? '' : 's'} (Modo Prueba)</span>` : ''}
                 </div>
                 <div style="font-size:0.8rem; color:var(--muted); margin-top:4px; line-height:1.45;">
                   ${telDisplay ? `<span>📱 ${esc(telDisplay)}</span>` : '<span>📱 Sin teléfono</span>'}
@@ -13882,13 +13935,13 @@
 
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap:8px; margin-top:10px;">
               <div style="background:#fffdfb; border:1px solid var(--border); border-radius:10px; padding:8px 10px;">
-                <div style="font-size:0.68rem; font-weight:800; text-transform:uppercase; color:var(--muted);">Total compras</div>
+                <div style="font-size:0.68rem; font-weight:800; text-transform:uppercase; color:var(--muted);">Total compras reales</div>
                 <div style="font-size:0.96rem; font-weight:900; color:var(--text); margin-top:2px;">${fmt(c.total_historico_comprado)}</div>
               </div>
               <div style="background:#fffdfb; border:1px solid var(--border); border-radius:10px; padding:8px 10px;">
-                <div style="font-size:0.68rem; font-weight:800; text-transform:uppercase; color:var(--muted);">Pedidos</div>
+                <div style="font-size:0.68rem; font-weight:800; text-transform:uppercase; color:var(--muted);">Pedidos reales</div>
                 <div style="font-size:0.9rem; font-weight:800; color:var(--text); margin-top:2px;">
-                  ${cantTotales} (${Number(c.cantidad_pedidos_activos || 0)} act · ${Number(c.cantidad_pedidos_entregados || 0)} entr)
+                  ${cantTotales} (${cantEnCurso} en curso · ${cantEntregados} entr)
                 </div>
               </div>
               ${Math.abs(saldo) >= 1 ? `
@@ -13923,9 +13976,21 @@
               </div>
             ` : `
               <div style="margin-top:8px; font-size:0.77rem; color:var(--muted);">
-                Registrado en la tienda sin pedidos cargados aún.
+                ${verificado ? '✅ Cuenta verificada · sin compras reales aún.' : 'Registrado en la tienda sin compras reales aún.'}
               </div>
             `}
+            ${upSim ? `
+              <div style="margin-top:8px; padding:8px 11px; border-radius:10px; background:#fffbeb; border:1px dashed #fcd34d; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:0.77rem; color:#92400e;">
+                <div>
+                  <strong>🧪 Último ensayo ${esc(upSim.codigo_pedido || `#${upSim.id}`)}</strong>
+                  · <strong>${fmt(upSim.total_vecino)}</strong>
+                  <span style="opacity:0.85;">(Modo Prueba — no suma a ventas reales)</span>
+                </div>
+                <span style="padding:2px 7px; border-radius:999px; font-size:0.7rem; font-weight:800; background:#fef3c7; border:1px solid #f59e0b;">
+                  ${esc(upSim.estado_operativo || 'ENSAYO')}
+                </span>
+              </div>
+            ` : ''}
           </div>
         `;
       }).join('');

@@ -6,6 +6,9 @@
   <title>Base de Clientes Finales (Nodos) — Sistema LAMDA</title>
   <script src="/lamda-cloud-runtime.js?v=fase2_otp"></script>
   <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+  <script src="/shared/cobertura-barrial-helper.js?v=cobertura_v4"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <style>
     :root {
       --bg: #f1f5f9;
@@ -260,6 +263,72 @@
       padding: 10px 12px; margin-top: 6px;
       display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
     }
+    .map-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 330px;
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 960px) {
+      .map-layout { grid-template-columns: 1fr; }
+    }
+    .map-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: 0 1px 3px rgba(15,23,42,0.05);
+    }
+    .map-topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 10px 14px;
+      background: #f8fafc;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.8rem;
+    }
+    #clientes-leaflet-map {
+      width: 100%;
+      height: 540px;
+      background: #e2e8f0;
+      z-index: 1;
+    }
+    @media (max-width: 640px) {
+      #clientes-leaflet-map { height: 390px; }
+    }
+    .sin-ubi-list {
+      max-height: 510px;
+      overflow-y: auto;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .sin-ubi-item {
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      border-radius: 8px;
+      padding: 9px 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+      font-size: 0.8rem;
+    }
+    .nodo-sede-pin {
+      background: #0f172a;
+      color: #ffffff;
+      border: 2px solid #ffffff;
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 800;
+      white-space: nowrap;
+      box-shadow: 0 2px 6px rgba(15,23,42,0.35);
+    }
   </style>
 </head>
 <body>
@@ -310,9 +379,15 @@
 
     <section class="toolbar-card">
       <div class="toolbar-row">
-        <div class="mode-switch">
-          <button type="button" id="btn-modo-ficha" class="mode-btn active" onclick="cambiarModo('FICHA_NODO')">📋 Por Ficha de Nodo</button>
-          <button type="button" id="btn-modo-persona" class="mode-btn" onclick="cambiarModo('PERSONA_360')">🧭 Por Persona 360° (Saldos Aislados)</button>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <div class="mode-switch">
+            <button type="button" id="btn-vista-lista" data-testid="btn-vista-lista" class="mode-btn active" onclick="cambiarVista('LISTA')">📋 Lista</button>
+            <button type="button" id="btn-vista-mapa" data-testid="btn-vista-mapa" class="mode-btn" onclick="cambiarVista('MAPA')">🗺️ Mapa de Clientes</button>
+          </div>
+          <div class="mode-switch" id="wrap-modo-listado">
+            <button type="button" id="btn-modo-ficha" class="mode-btn active" onclick="cambiarModo('FICHA_NODO')">📋 Por Ficha de Nodo</button>
+            <button type="button" id="btn-modo-persona" class="mode-btn" onclick="cambiarModo('PERSONA_360')">🧭 Por Persona 360° (Saldos Aislados)</button>
+          </div>
         </div>
         <div style="font-size:0.78rem; color:#64748b; font-weight:600;">
           Los saldos de cada Nodo permanecen estrictamente separados incluso si una persona compró en más de un Nodo.
@@ -356,7 +431,7 @@
       </div>
     </section>
 
-    <section class="table-card">
+    <section class="table-card" id="sec-tabla-clientes">
       <div class="table-wrap">
         <table>
           <thead id="thead-clientes">
@@ -389,6 +464,31 @@
         </div>
       </div>
     </section>
+
+    <section id="sec-mapa-clientes" data-testid="sec-mapa-clientes" style="display:none;">
+      <div class="map-layout">
+        <div class="map-card">
+          <div class="map-topbar">
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+              <strong id="mapa-resumen-texto" data-testid="mapa-resumen-texto">Cargando mapa...</strong>
+              <span style="color:#475569; font-size:0.74rem;">
+                ● Borde oscuro: compra real · ◌ Borde ámbar punteado: verificado / ensayo 🧪 · 🏪 Sede Nodo
+              </span>
+            </div>
+            <button type="button" class="btn-pag" onclick="encuadrarMapaClientes()">🎯 Encuadrar puntos</button>
+          </div>
+          <div id="clientes-leaflet-map"></div>
+        </div>
+        <aside class="map-card">
+          <div class="map-topbar">
+            <strong id="mapa-sin-ubi-titulo" data-testid="mapa-sin-ubi-titulo">📍 Sin ubicación cargada aún (0)</strong>
+          </div>
+          <div id="mapa-sin-ubi-lista" data-testid="mapa-sin-ubi-lista" class="sin-ubi-list">
+            <div style="font-size:0.8rem; color:#64748b;">Cargando...</div>
+          </div>
+        </aside>
+      </div>
+    </section>
   </main>
 
   <div class="drawer-backdrop" id="drawer-ficha" onclick="if(event.target === this) cerrarDrawer()">
@@ -408,6 +508,7 @@
 
   <script>
     const state = {
+      vista: 'LISTA',
       modo: 'FICHA_NODO',
       page: 1,
       limit: 50,
@@ -418,7 +519,11 @@
       estadoFinanciero: 'TODOS',
       sort: 'ultima_compra',
       nodosCatalogo: [],
-      fichaActual: null
+      fichaActual: null,
+      mapaData: null,
+      leafletMap: null,
+      leafletLayerGroup: null,
+      mapaBounds: null
     };
 
     function resolveModuleUrl(localUrl, fallbackPath) {
@@ -455,6 +560,11 @@
       const pathParts = window.location.pathname.replace(/\/+$/, '').split('/').filter(Boolean);
       if (pathParts[0] === 'clientes-nodos' && pathParts[1]) {
         state.nodoSlugUrl = decodeURIComponent(pathParts[1]).toLowerCase();
+      }
+      const vistaParam = String(new URLSearchParams(window.location.search).get('vista') || '').trim().toLowerCase();
+      if (vistaParam === 'mapa') {
+        state.vista = 'MAPA';
+        aplicarEstadoBotonesVista();
       }
       const inp = document.getElementById('inp-search');
       if (inp) {
@@ -594,6 +704,9 @@
         document.getElementById('btn-next').disabled = state.page >= state.totalPages;
 
         renderTabla(json.rows || []);
+        if (state.vista === 'MAPA') {
+          cargarMapaClientes();
+        }
       } catch (err) {
         console.error(err);
         tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:24px; color:#b91c1c;">❌ ${esc(err.message)}</td></tr>`;
@@ -715,7 +828,7 @@
               <div>📱 ${esc(r.telefono_whatsapp || '—')}
                 ${r.telefono_verificado_at ? '<span class="pill-stat" style="background:#dcfce7;color:#166534;margin-left:4px;">✅ WA verificado</span>' : (r.pendiente_verificacion_otp ? '<span class="pill-stat" style="background:#fef3c7;color:#92400e;margin-left:4px;">⏳ Pend. OTP</span>' : '')}
               </div>
-              ${r.email_contacto ? `<div style="font-size:0.76rem; color:#475569;">📧 ${esc(r.email_contacto)}</div>` : ''}
+              ${r.email_contacto ? `<div style="font-size:0.76rem; color:#475569;">📧 ${esc(r.email_contacto)}${r.email_verificado_at ? ' <span class="pill-stat" style="background:#dcfce7;color:#166534;">✅ Email verif.</span>' : ''}</div>` : ''}
               ${r.dni_cuil ? `<div style="font-size:0.75rem; color:#64748b;">DNI/CUIT: ${esc(r.dni_cuil)}</div>` : ''}
             </td>
             <td style="max-width:250px;">
@@ -804,7 +917,10 @@
               </div>
             </div>
             <div><strong>DNI / CUIT:</strong> ${esc(c.dni_cuil || '—')}</div>
-            <div><strong>Email:</strong> ${esc(c.email_contacto || '—')}</div>
+            <div>
+              <strong>Email:</strong> ${esc(c.email_contacto || '—')}
+              ${c.email_verificado_at ? ` <span class="pill-stat" style="background:#dcfce7;color:#166534;">✅ Verificado</span>` : ''}
+            </div>
             <div><strong>Notas:</strong> ${esc(c.notas_entrega || '—')}</div>
           </div>
           ${cambiosTelHist.length > 0 ? `
@@ -1340,6 +1456,242 @@
         });
       } catch (err) {
         Swal.fire({ icon: 'error', title: 'Error', text: err.message });
+      }
+    }
+
+    function aplicarEstadoBotonesVista() {
+      const esMapa = state.vista === 'MAPA';
+      document.getElementById('btn-vista-lista')?.classList.toggle('active', !esMapa);
+      document.getElementById('btn-vista-mapa')?.classList.toggle('active', esMapa);
+      const wrapModo = document.getElementById('wrap-modo-listado');
+      if (wrapModo) wrapModo.style.display = esMapa ? 'none' : 'inline-flex';
+      const secTabla = document.getElementById('sec-tabla-clientes');
+      const secMapa = document.getElementById('sec-mapa-clientes');
+      if (secTabla) secTabla.style.display = esMapa ? 'none' : 'block';
+      if (secMapa) secMapa.style.display = esMapa ? 'block' : 'none';
+    }
+
+    function cambiarVista(nuevaVista) {
+      const target = nuevaVista === 'MAPA' ? 'MAPA' : 'LISTA';
+      if (state.vista === target) return;
+      state.vista = target;
+      aplicarEstadoBotonesVista();
+      try {
+        const u = new URL(window.location.href);
+        if (target === 'MAPA') u.searchParams.set('vista', 'mapa');
+        else u.searchParams.delete('vista');
+        window.history.replaceState({}, '', u.pathname + u.search);
+      } catch (_) {}
+      if (target === 'MAPA') {
+        cargarMapaClientes();
+      }
+    }
+
+    function _asegurarInstanciaMapaClientes() {
+      const canvas = document.getElementById('clientes-leaflet-map');
+      if (!canvas || !window.L) return null;
+      if (!state.leafletMap) {
+        state.leafletMap = window.L.map(canvas, { zoomAnimation: false, fadeAnimation: false }).setView([-34.9205, -57.9536], 12);
+        window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          attribution: '© OpenStreetMap',
+          maxZoom: 19
+        }).addTo(state.leafletMap);
+        state.leafletLayerGroup = window.L.layerGroup().addTo(state.leafletMap);
+      }
+      setTimeout(() => {
+        try { state.leafletMap.invalidateSize(); } catch (_) {}
+      }, 90);
+      return state.leafletMap;
+    }
+
+    function encuadrarMapaClientes() {
+      if (!state.leafletMap) return;
+      try { state.leafletMap.invalidateSize(); } catch (_) {}
+      if (state.mapaBounds && state.mapaBounds.isValid()) {
+        state.leafletMap.fitBounds(state.mapaBounds, { padding: [36, 36], maxZoom: 15, animate: false });
+      } else {
+        state.leafletMap.setView([-34.9205, -57.9536], 12);
+      }
+    }
+
+    async function cargarMapaClientes() {
+      const resEl = document.getElementById('mapa-resumen-texto');
+      const sinTit = document.getElementById('mapa-sin-ubi-titulo');
+      const sinList = document.getElementById('mapa-sin-ubi-lista');
+      if (resEl) resEl.textContent = 'Cargando ubicaciones...';
+      try {
+        const qs = new URLSearchParams({
+          estado_financiero: state.estadoFinanciero
+        });
+        if (state.nodoId) qs.set('nodo_id', state.nodoId);
+        if (state.search) qs.set('search', state.search);
+        const res = await fetch(`/api/produccion/nodos/clientes-finales/mapa?${qs.toString()}`, { cache: 'no-store' });
+        const json = await res.json();
+        if (!res.ok || !json.ok) {
+          throw new Error(json.error || 'No se pudieron cargar las ubicaciones.');
+        }
+        state.mapaData = json;
+        renderizarMapaClientes(json);
+      } catch (err) {
+        if (resEl) resEl.textContent = `❌ ${err.message || 'Error cargando mapa'}`;
+        if (sinTit) sinTit.textContent = '📍 Sin ubicación cargada aún';
+        if (sinList) sinList.innerHTML = `<div style="font-size:0.8rem; color:#b91c1c;">${esc(err.message)}</div>`;
+      }
+    }
+
+    function renderizarMapaClientes(data) {
+      const ubicados = Array.isArray(data?.ubicados) ? data.ubicados : [];
+      const sinUbi = Array.isArray(data?.sin_ubicacion) ? data.sin_ubicacion : [];
+      const nodosGeo = Array.isArray(data?.nodos_geo) ? data.nodos_geo : [];
+
+      const resEl = document.getElementById('mapa-resumen-texto');
+      if (resEl) {
+        resEl.textContent = `📍 ${ubicados.length} en el mapa · ⚠️ ${sinUbi.length} sin ubicación cargada aún`;
+      }
+
+      const sinTit = document.getElementById('mapa-sin-ubi-titulo');
+      if (sinTit) {
+        sinTit.textContent = `📍 Sin ubicación cargada aún (${sinUbi.length})`;
+      }
+      const sinList = document.getElementById('mapa-sin-ubi-lista');
+      if (sinList) {
+        if (sinUbi.length === 0) {
+          sinList.innerHTML = '<div style="font-size:0.82rem; color:#15803d; font-weight:700; padding:8px;">✅ Todos los clientes filtrados ya tienen coordenadas cargadas.</div>';
+        } else {
+          sinList.innerHTML = sinUbi.map(c => {
+            const col = c.nodo_color_primario || '#4f46e5';
+            const verif = Boolean(c.telefono_verificado_at || c.email_verificado_at);
+            return `
+              <div class="sin-ubi-item">
+                <div style="min-width:0; flex:1;">
+                  <div style="font-weight:800; color:#0f172a;">${esc(c.nombre_completo)}</div>
+                  <div style="margin-top:2px;">
+                    <span class="nodo-badge" style="background:${esc(col)}18; color:${esc(col)}; border:1px solid ${esc(col)}40; font-size:0.69rem;">${esc(c.nodo_nombre_marca)}</span>
+                    ${verif ? '<span class="pill-stat" style="background:#dcfce7;color:#166534;font-size:0.67rem;margin-left:3px;">✅ Verif.</span>' : ''}
+                    ${c.pedidos_simulacion > 0 ? `<span class="pill-stat" style="background:#fef3c7;color:#92400e;font-size:0.67rem;margin-left:3px;">🧪 ${c.pedidos_simulacion} sim.</span>` : ''}
+                  </div>
+                  <div style="color:#475569; margin-top:3px;">📱 ${esc(c.telefono_whatsapp || c.email_contacto || 'Sin contacto')}</div>
+                </div>
+                <button type="button" class="btn-ficha" style="padding:5px 9px; font-size:0.74rem;" onclick="abrirFicha(${Number(c.vecino_id)})">Ver ficha</button>
+              </div>
+            `;
+          }).join('');
+        }
+      }
+
+      const map = _asegurarInstanciaMapaClientes();
+      if (!map || !state.leafletLayerGroup) return;
+      state.leafletLayerGroup.clearLayers();
+
+      const boundsPts = [];
+
+      const dibujarZonaMapa = (zona, opts = {}) => {
+        if (!zona) return;
+        const ptsRaw = Array.isArray(zona.poligono) ? zona.poligono
+          : (Array.isArray(zona.poligono_json) ? zona.poligono_json : []);
+        const ring = ptsRaw.map(p => Array.isArray(p)
+          ? [Number(p[0]), Number(p[1])]
+          : [Number(p?.lat), Number(p?.lng)]
+        ).filter(([la, ln]) => Number.isFinite(la) && Number.isFinite(ln));
+
+        let capa = null;
+        const cLat = Number(zona.centro?.lat);
+        const cLng = Number(zona.centro?.lng);
+        const rad = Number(zona.radio_metros);
+        if (zona.tipo === 'RADIO' && Number.isFinite(cLat) && Number.isFinite(cLng) && Number.isFinite(rad) && rad > 0) {
+          capa = window.L.circle([cLat, cLng], { ...opts, radius: rad }).addTo(state.leafletLayerGroup);
+          boundsPts.push([cLat, cLng]);
+        } else if (ring.length >= 3) {
+          capa = window.L.polygon(ring, opts).addTo(state.leafletLayerGroup);
+          ring.forEach(pt => boundsPts.push(pt));
+        } else if (Number.isFinite(cLat) && Number.isFinite(cLng) && Number.isFinite(rad) && rad > 0) {
+          capa = window.L.circle([cLat, cLng], { ...opts, radius: rad }).addTo(state.leafletLayerGroup);
+          boundsPts.push([cLat, cLng]);
+        }
+        if (capa && opts.tooltipLabel) {
+          capa.bindTooltip(opts.tooltipLabel, { sticky: true });
+        }
+      };
+
+      // 1. Zonas de reparto barrial y sedes de Nodos
+      for (const n of nodosGeo) {
+        const cfg = n.config_envio_barrial;
+        const colN = n.color_primario || '#16a34a';
+        if (cfg && (cfg.cobertura_efectiva_activa || cfg.activo)) {
+          if (cfg.zona_base) {
+            dibujarZonaMapa(cfg.zona_base, {
+              color: cfg.zona_base.color || colN,
+              weight: 2,
+              opacity: 0.85,
+              fillColor: cfg.zona_base.color || colN,
+              fillOpacity: 0.12,
+              tooltipLabel: `Zona reparto: ${esc(cfg.zona_base.nombre || n.nombre_marca)}`
+            });
+          }
+          if (cfg.zona_extendida && (cfg.zona_extendida.activa || cfg.zona_extendida.habilitada)) {
+            dibujarZonaMapa(cfg.zona_extendida, {
+              color: '#d97706',
+              weight: 1.8,
+              dashArray: '5,4',
+              fillColor: '#f59e0b',
+              fillOpacity: 0.08,
+              tooltipLabel: `2° Anillo: ${esc(cfg.zona_extendida.nombre || n.nombre_marca)}`
+            });
+          }
+        }
+        if (Number.isFinite(Number(n.lat)) && Number.isFinite(Number(n.lng)) && (Math.abs(n.lat) > 0.0001 || Math.abs(n.lng) > 0.0001)) {
+          const iconSede = window.L.divIcon({
+            className: '',
+            html: `<div class="nodo-sede-pin" style="background:${esc(colN)};">🏪 ${esc(n.nombre_marca)}</div>`,
+            iconSize: [0, 0],
+            iconAnchor: [40, 12]
+          });
+          const mkSede = window.L.marker([Number(n.lat), Number(n.lng)], { icon: iconSede }).addTo(state.leafletLayerGroup);
+          mkSede.bindPopup(`<strong>🏪 ${esc(n.nombre_marca)}</strong><br>${esc(n.direccion_retiro || n.barrio_zona || 'Sede del Nodo')}`);
+          boundsPts.push([Number(n.lat), Number(n.lng)]);
+        }
+      }
+
+      // 2. Pines de clientes geolocalizados
+      for (const c of ubicados) {
+        const col = c.nodo_color_primario || '#4f46e5';
+        const tieneReal = Number(c.pedidos_pagados || 0) + Number(c.pedidos_cortesia || 0) + Number(c.pedidos_pendientes || 0) > 0;
+        const marker = window.L.circleMarker([c.lat, c.lng], {
+          radius: tieneReal ? 8.5 : 7.5,
+          color: tieneReal ? '#0f172a' : '#d97706',
+          weight: tieneReal ? 2 : 2.5,
+          dashArray: tieneReal ? null : '4,3',
+          fillColor: col,
+          fillOpacity: tieneReal ? 0.92 : 0.8
+        }).addTo(state.leafletLayerGroup);
+
+        const badges = [];
+        if (c.telefono_verificado_at) badges.push('<span style="background:#dcfce7;color:#166534;padding:1px 6px;border-radius:999px;font-weight:700;font-size:11px;">✅ WA</span>');
+        if (c.email_verificado_at) badges.push('<span style="background:#dcfce7;color:#166534;padding:1px 6px;border-radius:999px;font-weight:700;font-size:11px;">✅ Email</span>');
+        if (c.pedidos_simulacion > 0) badges.push(`<span style="background:#fef3c7;color:#92400e;padding:1px 6px;border-radius:999px;font-weight:700;font-size:11px;">🧪 ${c.pedidos_simulacion} ensayo(s)</span>`);
+        if (tieneReal) badges.push(`<span style="background:#eff6ff;color:#1d4ed8;padding:1px 6px;border-radius:999px;font-weight:700;font-size:11px;">${c.pedidos_pagados + c.pedidos_cortesia + c.pedidos_pendientes} real(es)</span>`);
+
+        const dirTxt = [c.direccion_legible, c.localidad].filter(Boolean).join(', ');
+        marker.bindTooltip(`${esc(c.nombre_completo)} (${esc(c.nodo_nombre_marca)})`, { direction: 'top', offset: [0, -6] });
+        marker.bindPopup(`
+          <div style="min-width:210px; font-size:12.5px; line-height:1.4;">
+            <div style="font-weight:800; font-size:13.5px; color:#0f172a;">${esc(c.nombre_completo)}</div>
+            <div style="color:#475569; margin-bottom:4px;">🛍️ <strong>${esc(c.nodo_nombre_marca)}</strong> · ${esc(c.codigo_vecino)}</div>
+            ${c.telefono_whatsapp ? `<div>📱 ${esc(c.telefono_whatsapp)}</div>` : ''}
+            ${dirTxt ? `<div>📍 ${esc(dirTxt)}</div>` : ''}
+            ${badges.length > 0 ? `<div style="display:flex; gap:4px; flex-wrap:wrap; margin:6px 0;">${badges.join('')}</div>` : ''}
+            <button type="button" class="btn-ficha" style="margin-top:6px; width:100%;" onclick="abrirFicha(${Number(c.vecino_id)})">Ver ficha completa</button>
+          </div>
+        `);
+        boundsPts.push([c.lat, c.lng]);
+      }
+
+      if (boundsPts.length > 0) {
+        state.mapaBounds = window.L.latLngBounds(boundsPts);
+        setTimeout(() => encuadrarMapaClientes(), 120);
+      } else {
+        state.mapaBounds = null;
+        map.setView([-34.9205, -57.9536], 12);
       }
     }
   </script>

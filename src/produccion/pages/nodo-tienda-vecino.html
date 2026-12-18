@@ -13743,25 +13743,6 @@
         .filter(o => o.es_ruta_local_programada || o.es_reparto_local_lamda || ['ENVIO_LOCAL_PROGRAMADO', 'LOGISTICA_LOCAL_LAMDA'].includes(String(o.proveedor_api || '').toUpperCase()));
 
       if (opcionesLoc.length === 0 || apiRes.fuera_de_zona_local) {
-        if (ev.estado === 'COORDINAR_FUERA_ZONA') {
-          const gestorCoordNom = STATE.nodo?.gestor_nombre || STATE.nodo?.nombre_marca || 'la tienda';
-          return `
-            <div data-testid="chk-barrial-coordinar-fuera-zona" style="margin-top:10px; padding:13px 14px; border-radius:14px; background:#fffbeb; border:1.5px solid #f59e0b; color:#78350f; font-size:0.83rem; line-height:1.45;">
-              <div style="font-weight:900; font-size:0.9rem; color:#92400e; margin-bottom:4px;">
-                📍 Estás fuera de la zona de reparto habitual del barrio — Envío sujeto a coordinación con ${esc(gestorCoordNom)}
-              </div>
-              <div style="font-weight:700; color:#78350f;">
-                Podés enviar tu pedido igual <strong>sin abonar todavía</strong>. Primero coordinás el envío con ${esc(gestorCoordNom)} y recién cuando te apruebe el envío se habilitan los datos para transferir.
-              </div>
-              ${cap.puedeRetiro ? `
-                <button type="button" onclick="cambiarModalidadDesdeFueraZonaCheckout('RETIRO_NODO')"
-                  style="margin-top:8px; padding:7px 11px; border-radius:9px; border:1px solid #d97706; background:#ffffff; color:#92400e; font-family:inherit; font-size:0.78rem; font-weight:800; cursor:pointer;">
-                  Prefiero Retiro sin cargo ($0)
-                </button>
-              ` : ''}
-            </div>
-          `;
-        }
         const waGestor = String(STATE.nodo?.gestor_telefono || '').replace(/\D+/g, '');
         const waLink = waGestor ? `https://wa.me/${waGestor.startsWith('54') ? waGestor : '549' + waGestor}?text=${encodeURIComponent(`Hola! Estoy armando un pedido en ${STATE.nodo?.nombre_marca || 'la tienda'} y quiero consultar por entrega en mi dirección.`)}` : '';
         return `
@@ -13914,14 +13895,18 @@
       } catch (_) {
         if (STATE.checkoutWiz) STATE.checkoutWiz.cotizandoRutaPin = false;
       }
-      const slot = document.getElementById('chk-mapa-ruta-slot');
-      if (slot && w.pasoActualKey === 'mapa') slot.innerHTML = renderBloqueRutaPinMapaCheckout();
-      const slotLib = document.getElementById('chk-libreta-ruta-slot');
-      if (slotLib && w.pasoActualKey === 'mapa') slotLib.innerHTML = renderBloqueRutaPinMapaCheckout();
-      const btnContLib = document.getElementById('chk-btn-continuar');
-      if (btnContLib && w.pasoActualKey === 'mapa') btnContLib.disabled = !validarPasoCheckoutWizard('mapa');
-      actualizarEstadoGpsCheckoutUI();
-      actualizarMotivoFooterPasoCheckout('mapa', false);
+      try {
+        const slot = document.getElementById('chk-mapa-ruta-slot');
+        if (slot && w.pasoActualKey === 'mapa') slot.innerHTML = renderBloqueRutaPinMapaCheckout();
+        const slotLib = document.getElementById('chk-libreta-ruta-slot');
+        if (slotLib && w.pasoActualKey === 'mapa') slotLib.innerHTML = renderBloqueRutaPinMapaCheckout();
+        const btnContLib = document.getElementById('chk-btn-continuar');
+        if (btnContLib && w.pasoActualKey === 'mapa') btnContLib.disabled = !validarPasoCheckoutWizard('mapa');
+        actualizarEstadoGpsCheckoutUI();
+        actualizarMotivoFooterPasoCheckout('mapa', false);
+      } catch (errUi) {
+        console.error('[CheckoutMapa] Error actualizando UI de cobertura:', errUi);
+      }
     }
 
     function obtenerDomiciliosLocalesLibreta() {
@@ -23479,6 +23464,26 @@
           domicilios_libreta: Array.isArray(data.domicilios_libreta) ? data.domicilios_libreta : undefined
         }, STATE.slug);
         cargarLibretaRemotaVecino(STATE.slug, STATE.portalToken).catch(() => {});
+        const pinLatPre = Number(window._savedVecinoLat);
+        const pinLngPre = Number(window._savedVecinoLng);
+        if (Number.isFinite(pinLatPre) && Number.isFinite(pinLngPre) && Math.abs(pinLatPre) > 0.0001 && Math.abs(pinLngPre) > 0.0001) {
+          fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta/domicilios`, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-portal-token': STATE.portalToken
+            },
+            body: JSON.stringify({
+              solo_pin_preliminar: true,
+              latitud: pinLatPre,
+              longitud: pinLngPre,
+              gps_origen: String(window._savedVecinoGpsOrigen || 'VECINO_PIN_MAPA').trim(),
+              direccion_calle: [w.callePostal || w.domicilioCalle, (w.sinNumeroPostal || w.domicilioSinNumero) ? '' : (w.alturaPostal || w.domicilioAltura)].filter(Boolean).join(' ').trim(),
+              localidad_habitual: String(w.localidadPostal || '').trim(),
+              cp_habitual: String(w.cpPostal || '').replace(/\D+/g, '').slice(0, 12)
+            })
+          }).catch(() => {});
+        }
       } else if (data.requiere_nombre && data.registro_token) {
         const nomPayload = String(w.nombre || '').trim();
         const telPayload = String(w.telefono || data.telefono_normalizado || '').trim();

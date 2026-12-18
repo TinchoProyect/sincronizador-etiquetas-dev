@@ -1065,6 +1065,9 @@
               <span>${esFulfillment ? '🚚 Fulfillment 24/7' : (esLocalCard ? `🚐 ${n.comercial.canastos_en_curso} lotes a local` : `🧺 ${n.comercial.canastos_en_curso} canastos`)}</span>
               <span>·</span>
               <span>📡 ${Number(n.comercial.visitantes_reales_7d || 0)} clientes (7d)${Number(n.comercial.visitantes_reales_hoy || 0) > 0 ? ` · ${n.comercial.visitantes_reales_hoy} hoy` : ''}</span>
+              ${(n.modo_prueba && (Number(n.comercial.visitantes_simulacion_7d || 0) > 0 || Number(n.comercial.carritos_simulacion || 0) > 0))
+                ? `<span data-testid="badge-sim-visitas-card-${Number(n.id)}" style="color:#92400e; background:#fef3c7; padding:1px 6px; border-radius:999px;">🧪 ${Number(n.comercial.visitantes_simulacion_7d || 0)} vis. prueba (7d)${Number(n.comercial.visitantes_simulacion_hoy || 0) > 0 ? ` · ${n.comercial.visitantes_simulacion_hoy} hoy` : ''}${Number(n.comercial.carritos_simulacion || 0) > 0 ? ` · 🛒 ${n.comercial.carritos_simulacion}` : ''}</span>`
+                : ''}
               ${(n.modo_prueba || Number(n.pedidos_simulados || 0) > 0 || Number(n.propuestas_simuladas || 0) > 0)
                 ? `<span data-testid="badge-sim-contadores-card-${Number(n.id)}" style="color:#92400e; background:#fef3c7; padding:1px 6px; border-radius:999px;">🧪 ${Number(n.pedidos_simulados || 0)} ped. / ${Number(n.propuestas_simuladas || 0)} prop. sim.</span>`
                 : ''}
@@ -1525,6 +1528,11 @@
                 <div class="kpi-label">${normalizarPerfilCentro(n.perfil_operativo) === 'REDES' ? '📦 Ventas y Envíos' : (normalizarPerfilCentro(n.perfil_operativo) === 'LOCALES' ? '🏪 Pedidos Pick-up Local' : '📦 Pedidos Vecinales')}</div>
                 <div class="kpi-val">${com.pedidos_activos} <span style="font-size:0.84rem; font-weight:700; color:var(--muted);">activos</span></div>
                 <div class="kpi-sub">${com.pedidos_historicos} históricos · ${com.pedidos_hoy} hoy · ${com.vecinos_registrados} ${normalizarPerfilCentro(n.perfil_operativo) === 'VECINOS' ? 'vecinos' : 'clientes'}</div>
+                <div style="margin-top:6px;">
+                  <a href="/clientes-nodos/${encodeURIComponent(n.slug)}?vista=mapa" data-testid="btn-ficha-mapa-clientes" class="btn" style="padding:4px 9px; font-size:0.73rem; display:inline-flex; align-items:center; gap:4px;">
+                    🗺️ Ver mapa de clientes (${Number(com.vecinos_registrados || 0)})
+                  </a>
+                </div>
               </div>
               <div class="kpi-box">
                 <div class="kpi-label">${normalizarPerfilCentro(n.perfil_operativo) === 'REDES' ? '🚚 Modalidad Operativa' : (normalizarPerfilCentro(n.perfil_operativo) === 'LOCALES' ? '🏪 Retiro en Local · Camioneta LAMDA' : '📅 Próximo Corte / Entrega')}</div>

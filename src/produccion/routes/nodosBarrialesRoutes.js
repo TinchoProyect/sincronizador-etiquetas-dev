@@ -6184,6 +6184,19 @@ router.post('/clientes-finales/reintegros/:id/rechazar', bloquearEnHostPublicoTi
     }
 });
 
+router.get('/clientes-finales/mapa', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const data = await nodosService.obtenerMapaClientesFinalesNodos(req.query || {});
+        return res.json(data);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /clientes-finales/mapa:', error);
+        return res.status(error.statusCode || 500).json({ ok: false, error: error.message });
+    }
+});
+
 router.get('/clientes-finales/:vecinoId/ficha', bloquearEnHostPublicoTienda, async (req, res) => {
     try {
         if (esSolicitudPublicaNodos(req)) {

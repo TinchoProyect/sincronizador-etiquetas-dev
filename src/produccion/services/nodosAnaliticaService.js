@@ -1531,7 +1531,10 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             COALESCE(cart_stats.carritos_activos, 0)::int AS carritos_sin_cerrar,
             COALESCE(cart_stats.carritos_activos_admin, 0)::int AS carritos_sin_cerrar_admin,
             COALESCE(sim_stats.pedidos_simulados, 0)::int AS pedidos_simulados,
-            COALESCE(sim_stats.propuestas_simuladas, 0)::int AS propuestas_simuladas
+            COALESCE(sim_stats.propuestas_simuladas, 0)::int AS propuestas_simuladas,
+            COALESCE(sim_stats.visitantes_simulacion_hoy, 0)::int AS visitantes_simulacion_hoy,
+            COALESCE(sim_stats.visitantes_simulacion_7d, 0)::int AS visitantes_simulacion_7d,
+            COALESCE(sim_stats.carritos_simulacion, 0)::int AS carritos_simulacion
         FROM public.nodos_maestro nm
         LEFT JOIN public.bunker_clientes bc_propia ON bc_propia.id = nm.bunker_cliente_id
         LEFT JOIN LATERAL (
@@ -1650,7 +1653,35 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
                 (
                     (SELECT COUNT(*) FROM public.nodos_propuestas_fracciones sf WHERE sf.nodo_solicitante_id = nm.id AND sf.es_simulacion = true)
                     + (SELECT COUNT(*) FROM public.nodos_propuestas_combos sc WHERE sc.nodo_solicitante_id = nm.id AND sc.es_simulacion = true)
-                ) AS propuestas_simuladas
+                ) AS propuestas_simuladas,
+                (
+                    SELECT COUNT(DISTINCT se.visitor_id)
+                    FROM public.nodos_tienda_eventos se
+                    WHERE se.nodo_id = nm.id
+                      AND COALESCE(se.es_simulacion, false) = true
+                      AND se.es_admin_gestor = false
+                      AND se.es_ia_bot = false
+                      AND (se.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires')::date =
+                          (NOW() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date
+                ) AS visitantes_simulacion_hoy,
+                (
+                    SELECT COUNT(DISTINCT se.visitor_id)
+                    FROM public.nodos_tienda_eventos se
+                    WHERE se.nodo_id = nm.id
+                      AND COALESCE(se.es_simulacion, false) = true
+                      AND se.es_admin_gestor = false
+                      AND se.es_ia_bot = false
+                      AND se.created_at >= NOW() - INTERVAL '7 days'
+                ) AS visitantes_simulacion_7d,
+                (
+                    SELECT COUNT(*)
+                    FROM public.nodos_tienda_carritos_activos sc
+                    WHERE sc.nodo_id = nm.id
+                      AND COALESCE(sc.es_simulacion, false) = true
+                      AND COALESCE(sc.es_admin_gestor, false) = false
+                      AND sc.estado IN ('EN_TIENDA', 'ABANDONADO')
+                      AND sc.unidades > 0
+                ) AS carritos_simulacion
         ) sim_stats ON true
         ORDER BY nm.activo DESC, nm.id ASC
     `),
@@ -1844,6 +1875,9 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
                 consultas_stock_7d: Number(r.consultas_stock_7d || 0),
                 carritos_sin_cerrar: Number(r.carritos_sin_cerrar || 0),
                 carritos_sin_cerrar_admin: Number(r.carritos_sin_cerrar_admin || 0),
+                visitantes_simulacion_hoy: Number(r.visitantes_simulacion_hoy || 0),
+                visitantes_simulacion_7d: Number(r.visitantes_simulacion_7d || 0),
+                carritos_simulacion: Number(r.carritos_simulacion || 0),
                 proxima_entrega: proximaEntrega ? {
                     label_completo: proximaEntrega.asignada?.label_completo || '',
                     fecha_entrega_iso: proximaEntrega.asignada?.fecha_entrega_iso || '',

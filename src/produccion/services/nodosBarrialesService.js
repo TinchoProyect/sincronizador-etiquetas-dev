@@ -32957,6 +32957,68 @@ async function actualizarDomiciliosGuardadosVecino(slug, portalToken, payload = 
         throw err;
     }
 
+    if (payload && payload.solo_pin_preliminar === true) {
+        const latNum = Number(payload.latitud);
+        const lngNum = Number(payload.longitud);
+        if (
+            !Number.isFinite(latNum) || !Number.isFinite(lngNum) ||
+            latNum < -90 || latNum > 90 || lngNum < -180 || lngNum > 180 ||
+            (Math.abs(latNum) < 0.0001 && Math.abs(lngNum) < 0.0001)
+        ) {
+            const err = new Error('Coordenadas de ubicación inválidas.');
+            err.statusCode = 400;
+            throw err;
+        }
+        const origenClean = String(payload.gps_origen || 'VECINO_PIN_MAPA').trim().slice(0, 40) || 'VECINO_PIN_MAPA';
+        const dirClean = String(payload.direccion_calle || '').trim().slice(0, 220) || null;
+        const locClean = String(payload.localidad_habitual || '').trim().slice(0, 120) || null;
+        const cpClean = String(payload.cp_habitual || '').trim().slice(0, 20) || null;
+
+        const clientPin = await db.connect();
+        try {
+            await clientPin.query('BEGIN');
+            const vecRes = await clientPin.query(
+                `SELECT nv.id
+                 FROM public.nodos_vecinos nv
+                 JOIN public.nodos_maestro nm ON nm.id = nv.nodo_id
+                 WHERE nv.portal_token = $1
+                   AND ($2 = '' OR LOWER(nm.slug) = LOWER($2) OR LOWER(COALESCE(nm.slug_historico, '')) = LOWER($2))
+                   AND COALESCE(nv.activo, true) = true
+                   AND COALESCE(nm.activo, true) = true
+                 LIMIT 1
+                 FOR UPDATE OF nv`,
+                [cleanToken, cleanSlug]
+            );
+            if (vecRes.rows.length === 0) {
+                const err = new Error('Cuenta vecinal no encontrada para este nodo.');
+                err.statusCode = 404;
+                throw err;
+            }
+            const vecIdPin = Number(vecRes.rows[0].id);
+            const updPin = await clientPin.query(
+                `UPDATE public.nodos_vecinos
+                 SET latitud = $2::numeric,
+                     longitud = $3::numeric,
+                     gps_origen = COALESCE(NULLIF(TRIM(gps_origen), ''), $4::varchar),
+                     gps_updated_at = NOW(),
+                     direccion_calle = COALESCE(NULLIF(TRIM(direccion_calle), ''), $5::varchar),
+                     localidad_habitual = COALESCE(NULLIF(TRIM(localidad_habitual), ''), $6::varchar),
+                     cp_habitual = COALESCE(NULLIF(TRIM(cp_habitual), ''), $7::varchar),
+                     updated_at = NOW()
+                 WHERE id = $1::int
+                   AND (latitud IS NULL OR longitud IS NULL OR (ABS(latitud) < 0.0001 AND ABS(longitud) < 0.0001))`,
+                [vecIdPin, Number(latNum.toFixed(7)), Number(lngNum.toFixed(7)), origenClean, dirClean, locClean, cpClean]
+            );
+            await clientPin.query('COMMIT');
+            return { ok: true, pin_preliminar_guardado: (updPin.rowCount || 0) > 0 };
+        } catch (errPin) {
+            await clientPin.query('ROLLBACK');
+            throw errPin;
+        } finally {
+            clientPin.release();
+        }
+    }
+
     const listaIn = Array.isArray(payload.domicilios_guardados) ? payload.domicilios_guardados : null;
     if (!listaIn) {
         const err = new Error('Lista de domicilios requerida.');
@@ -33161,7 +33223,7 @@ async function obtenerCompradoresRegistradosNodo(nodoId) {
 
     const [nodoRes, vecinosRes, pedidosRes] = await Promise.all([
         db.query(
-            `SELECT id, slug, nombre_marca, perfil_operativo, activo
+            `SELECT id, slug, nombre_marca, perfil_operativo, COALESCE(modo_prueba, false) AS modo_prueba, activo
              FROM public.nodos_maestro
              WHERE id = $1::int
              LIMIT 1`,
@@ -33174,6 +33236,7 @@ async function obtenerCompradoresRegistradosNodo(nodoId) {
                     dni_cuil, email_contacto, cp_habitual, provincia_habitual, localidad_habitual,
                     saldo_actual, COALESCE(saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda,
                     COALESCE(saldo_custodia_gestor, 0)::numeric(14,2) AS saldo_custodia_gestor,
+                    telefono_verificado_at, email_verificado_at, auth_provider, ultimo_acceso_at,
                     created_at, updated_at
              FROM public.nodos_vecinos
              WHERE nodo_id = $1::int
@@ -33187,6 +33250,7 @@ async function obtenerCompradoresRegistradosNodo(nodoId) {
                     fecha_entrega_label, ventana_horaria_label,
                     medio_pago, estado_pago, estado_operativo,
                     COALESCE(es_cortesia, false) AS es_cortesia,
+                    COALESCE(es_simulacion, false) AS es_simulacion,
                     total_vecino, impactado_cta_cte_pago,
                     secuencia_operativa_lamda, tracking_token,
                     hito_tracking_actual, created_at
@@ -33233,13 +33297,16 @@ async function obtenerCompradoresRegistradosNodo(nodoId) {
             ...(telNorm ? (pedidosPorTelNorm.get(telNorm) || []) : [])
         ].sort((a, b) => Number(b.id) - Number(a.id));
 
+        const pedidosReales = pedidosVec.filter(p => !Boolean(p.es_simulacion));
+        const pedidosSim = pedidosVec.filter(p => Boolean(p.es_simulacion));
+
         let cantidadActivos = 0;
         let cantidadEntregados = 0;
         let tienePedidoEnCurso = false;
         let totalHistoricoComprado = 0;
         let totalHistoricoPagado = 0;
 
-        for (const p of pedidosVec) {
+        for (const p of pedidosReales) {
             const anulado = String(p.estado_operativo || '').toUpperCase() === 'ANULADO';
             if (anulado) continue;
 
@@ -33259,34 +33326,41 @@ async function obtenerCompradoresRegistradosNodo(nodoId) {
             }
         }
 
-        const ult = pedidosVec.find(p => String(p.estado_operativo || '').toUpperCase() !== 'ANULADO') || pedidosVec[0] || null;
-        let ultimoPedido = null;
-        if (ult) {
-            const ultAnulado = String(ult.estado_operativo || '').toUpperCase() === 'ANULADO';
-            const ultCortesia = Boolean(ult.es_cortesia) || String(ult.estado_pago || '').toUpperCase() === 'CORTESIA_BONIFICADA';
-            const ultPagado = !ultAnulado && (
-                ultCortesia ||
-                Boolean(ult.impactado_cta_cte_pago) ||
-                ['CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR'].includes(String(ult.estado_pago || '').toUpperCase())
+        const construirResumenPedidoComprador = (ped) => {
+            if (!ped) return null;
+            const pedAnulado = String(ped.estado_operativo || '').toUpperCase() === 'ANULADO';
+            const pedCortesia = Boolean(ped.es_cortesia) || String(ped.estado_pago || '').toUpperCase() === 'CORTESIA_BONIFICADA';
+            const pedPagado = !pedAnulado && (
+                pedCortesia ||
+                Boolean(ped.impactado_cta_cte_pago) ||
+                ['CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR'].includes(String(ped.estado_pago || '').toUpperCase())
             );
-            const ultHito = Number(ult.hito_tracking_actual || resolverHitoDesdeEstadoOperativo(ult.estado_operativo, ult.secuencia_operativa_lamda));
-            ultimoPedido = {
-                id: Number(ult.id),
-                codigo_pedido: ult.codigo_pedido,
-                fecha_entrega_label: ult.fecha_entrega_label || '',
-                ventana_horaria_label: ult.ventana_horaria_label || '',
-                modalidad_entrega: ult.modalidad_entrega || 'RETIRO_NODO',
-                total_vecino: Number(ult.total_vecino || 0),
-                estado_operativo: ult.estado_operativo || 'RECIBIDO',
-                estado_pago: ult.estado_pago || 'PENDIENTE',
-                es_cortesia: ultCortesia,
-                hito_tracking_actual: ultHito,
-                anulado: ultAnulado,
-                pago_confirmado: ultPagado,
-                tracking_token: ult.tracking_token || null,
-                created_at: ult.created_at
+            const pedHito = Number(ped.hito_tracking_actual || resolverHitoDesdeEstadoOperativo(ped.estado_operativo, ped.secuencia_operativa_lamda));
+            return {
+                id: Number(ped.id),
+                codigo_pedido: ped.codigo_pedido,
+                fecha_entrega_label: ped.fecha_entrega_label || '',
+                ventana_horaria_label: ped.ventana_horaria_label || '',
+                modalidad_entrega: ped.modalidad_entrega || 'RETIRO_NODO',
+                total_vecino: Number(ped.total_vecino || 0),
+                estado_operativo: ped.estado_operativo || 'RECIBIDO',
+                estado_pago: ped.estado_pago || 'PENDIENTE',
+                es_cortesia: pedCortesia,
+                es_simulacion: Boolean(ped.es_simulacion),
+                hito_tracking_actual: pedHito,
+                anulado: pedAnulado,
+                pago_confirmado: pedPagado,
+                tracking_token: ped.tracking_token || null,
+                created_at: ped.created_at
             };
-        }
+        };
+
+        const ult = pedidosReales.find(p => String(p.estado_operativo || '').toUpperCase() !== 'ANULADO') || pedidosReales[0] || null;
+        const ultimoPedido = construirResumenPedidoComprador(ult);
+
+        const pedidosSimActivos = pedidosSim.filter(p => String(p.estado_operativo || '').toUpperCase() !== 'ANULADO');
+        const ultSim = pedidosSimActivos[0] || pedidosSim[0] || null;
+        const ultimoPedidoSimulacion = construirResumenPedidoComprador(ultSim);
 
         return {
             vecino_id: vid,
@@ -33305,12 +33379,19 @@ async function obtenerCompradoresRegistradosNodo(nodoId) {
             saldo_actual: Number(Number(v.saldo_actual || 0).toFixed(2)),
             saldo_custodia_lamda: Number(Number(v.saldo_custodia_lamda || 0).toFixed(2)),
             saldo_custodia_gestor: Number(Number(v.saldo_custodia_gestor || 0).toFixed(2)),
+            telefono_verificado_at: v.telefono_verificado_at || null,
+            email_verificado_at: v.email_verificado_at || null,
+            auth_provider: v.auth_provider || null,
+            ultimo_acceso_at: v.ultimo_acceso_at || null,
+            cuenta_verificada: Boolean(v.telefono_verificado_at || v.email_verificado_at),
             cantidad_pedidos_activos: cantidadActivos,
             cantidad_pedidos_entregados: cantidadEntregados,
             tiene_pedido_en_curso: tienePedidoEnCurso,
             es_recurrente: cantidadActivos >= 2,
             total_historico_comprado: Number(totalHistoricoComprado.toFixed(2)),
             total_historico_pagado: Number(totalHistoricoPagado.toFixed(2)),
+            cantidad_pedidos_simulacion: pedidosSimActivos.length,
+            ultimo_pedido_simulacion: ultimoPedidoSimulacion,
             created_at: v.created_at,
             updated_at: v.updated_at,
             ultimo_pedido: ultimoPedido
@@ -33324,20 +33405,34 @@ async function obtenerCompradoresRegistradosNodo(nodoId) {
         const idA = Number(a.ultimo_pedido?.id || 0);
         const idB = Number(b.ultimo_pedido?.id || 0);
         if (idA !== idB) return idB - idA;
+        const tsA = Math.max(
+            a.ultimo_pedido_simulacion?.created_at ? new Date(a.ultimo_pedido_simulacion.created_at).getTime() : 0,
+            a.ultimo_acceso_at ? new Date(a.ultimo_acceso_at).getTime() : 0,
+            a.created_at ? new Date(a.created_at).getTime() : 0
+        );
+        const tsB = Math.max(
+            b.ultimo_pedido_simulacion?.created_at ? new Date(b.ultimo_pedido_simulacion.created_at).getTime() : 0,
+            b.ultimo_acceso_at ? new Date(b.ultimo_acceso_at).getTime() : 0,
+            b.created_at ? new Date(b.created_at).getTime() : 0
+        );
+        if (tsA !== tsB) return tsB - tsA;
         return Number(b.vecino_id) - Number(a.vecino_id);
     });
 
     const resumen = {
         total_compradores: compradores.length,
         con_pedido_activo: compradores.filter(c => c.tiene_pedido_en_curso).length,
-        recurrentes: compradores.filter(c => c.es_recurrente).length
+        recurrentes: compradores.filter(c => c.es_recurrente).length,
+        verificados: compradores.filter(c => c.cuenta_verificada).length,
+        con_ensayos_prueba: compradores.filter(c => c.cantidad_pedidos_simulacion > 0).length
     };
 
     return {
         nodo: {
             id: Number(nodoRes.rows[0].id),
             slug: nodoRes.rows[0].slug,
-            nombre_marca: nodoRes.rows[0].nombre_marca
+            nombre_marca: nodoRes.rows[0].nombre_marca,
+            modo_prueba: Boolean(nodoRes.rows[0].modo_prueba)
         },
         resumen,
         compradores
@@ -33582,7 +33677,7 @@ async function purgarDatosSimulacionNodoTx(client, nid, opciones = {}) {
         ),
         client.query(
             `SELECT id,
-                    (telefono_verificado_at IS NOT NULL) AS verificado,
+                    (telefono_verificado_at IS NOT NULL OR email_verificado_at IS NOT NULL) AS verificado,
                     (
                         COALESCE(saldo_custodia_lamda, 0) > 0.009
                         OR EXISTS (
@@ -34604,31 +34699,17 @@ async function registrarConsultaStockTiendaPublica(slug, payload = {}, reqMeta =
     };
 }
 
-/**
- * Base Dedicada de Clientes Finales de Nodos (/clientes-nodos)
- * Paginación SQL real, búsqueda universal acumulativa (espacios = AND),
- * modos FICHA_NODO y PERSONA_360 con estricto aislamiento contable por Nodo.
- */
-async function listarClientesFinalesNodos(filtros = {}) {
-    await asegurarEsquemaNodosBarriales();
-
+function _construirContextoClientesFinalesNodos(filtros = {}) {
     const incluirSimulacion = filtros.incluir_simulacion === true || String(filtros.incluir_simulacion || '').toLowerCase() === 'true';
     const whereVecinoSimSql = incluirSimulacion
         ? ''
-        : 'AND (COALESCE(v.es_simulacion, false) = false OR v.telefono_verificado_at IS NOT NULL OR COALESCE(v.saldo_custodia_lamda, 0) > 0.009)';
+        : 'AND (COALESCE(v.es_simulacion, false) = false OR v.telefono_verificado_at IS NOT NULL OR v.email_verificado_at IS NOT NULL OR COALESCE(v.saldo_custodia_lamda, 0) > 0.009)';
     const wherePedidoSimSql = incluirSimulacion ? '' : 'AND COALESCE(npv.es_simulacion, false) = false';
 
-    const modo = String(filtros.modo || 'FICHA_NODO').trim().toUpperCase() === 'PERSONA_360'
-        ? 'PERSONA_360'
-        : 'FICHA_NODO';
     const nodoIdNum = filtros.nodo_id && /^\d+$/.test(String(filtros.nodo_id).trim())
         ? parseInt(String(filtros.nodo_id).trim(), 10)
         : null;
     const estadoFin = String(filtros.estado_financiero || 'TODOS').trim().toUpperCase();
-    const sortBy = String(filtros.sort || 'ultima_compra').trim().toLowerCase();
-    const page = Math.max(1, parseInt(filtros.page || 1, 10) || 1);
-    const limit = Math.min(200, Math.max(5, parseInt(filtros.limit || 50, 10) || 50));
-    const offset = (page - 1) * limit;
     const terminosSearch = String(filtros.search || '')
         .trim()
         .toLowerCase()
@@ -34689,6 +34770,7 @@ async function listarClientesFinalesNodos(filtros = {}) {
                 )::numeric(14,2) AS saldo_a_favor_real,
                 COALESCE(v.es_simulacion, false) AS vecino_es_simulacion,
                 v.telefono_verificado_at,
+                v.email_verificado_at,
                 COALESCE(v.pendiente_verificacion_otp, false) AS pendiente_verificacion_otp,
                 v.ultimo_acceso_at,
                 v.created_at,
@@ -34720,7 +34802,19 @@ async function listarClientesFinalesNodos(filtros = {}) {
                 dom.dom_pred_direccion,
                 dom.dom_pred_localidad,
                 dom.dom_pred_franja,
-                COALESCE(dom.domicilios_search_txt, '') AS domicilios_search_txt
+                COALESCE(dom.domicilios_search_txt, '') AS domicilios_search_txt,
+                COALESCE(dom.dom_pred_lat, v.latitud, ped_geo.ped_geo_lat)::double precision AS latitud,
+                COALESCE(dom.dom_pred_lng, v.longitud, ped_geo.ped_geo_lng)::double precision AS longitud,
+                COALESCE(
+                    NULLIF(TRIM(dom.dom_pred_gps_origen), ''),
+                    NULLIF(TRIM(v.gps_origen), ''),
+                    NULLIF(TRIM(ped_geo.ped_geo_gps_origen), '')
+                ) AS gps_origen,
+                COALESCE(
+                    NULLIF(TRIM(dom.dom_pred_direccion), ''),
+                    NULLIF(TRIM(v.direccion_calle), ''),
+                    NULLIF(TRIM(ped_geo.ped_geo_direccion), '')
+                ) AS direccion_mapa_efectiva
             FROM public.nodos_vecinos v
             JOIN public.nodos_maestro nm ON nm.id = v.nodo_id
             LEFT JOIN LATERAL (
@@ -34771,6 +34865,22 @@ async function listarClientesFinalesNodos(filtros = {}) {
             ) ped_sim ON true
             LEFT JOIN LATERAL (
                 SELECT
+                    npv_g.latitud AS ped_geo_lat,
+                    npv_g.longitud AS ped_geo_lng,
+                    npv_g.gps_origen AS ped_geo_gps_origen,
+                    npv_g.direccion_entrega AS ped_geo_direccion
+                FROM public.nodos_pedidos_vecinos npv_g
+                WHERE npv_g.nodo_id = v.nodo_id
+                  AND npv_g.vecino_id = v.id
+                  AND COALESCE(npv_g.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+                  AND npv_g.latitud IS NOT NULL
+                  AND npv_g.longitud IS NOT NULL
+                  AND (ABS(npv_g.latitud) > 0.0001 OR ABS(npv_g.longitud) > 0.0001)
+                ORDER BY COALESCE(npv_g.es_simulacion, false) ASC, npv_g.id DESC
+                LIMIT 1
+            ) ped_geo ON true
+            LEFT JOIN LATERAL (
+                SELECT
                     COALESCE(SUM(
                         CASE
                             WHEN UPPER(COALESCE(m.naturaleza, '')) = 'DEBITO' THEN COALESCE(m.monto, 0)
@@ -34791,6 +34901,9 @@ async function listarClientesFinalesNodos(filtros = {}) {
                     (ARRAY_AGG(TRIM(CONCAT_WS(' ', d.calle, CASE WHEN d.sin_numero THEN 'S/N' ELSE NULLIF(TRIM(d.altura), '') END)) ORDER BY d.es_predeterminado DESC, d.id DESC))[1] AS dom_pred_direccion,
                     (ARRAY_AGG(d.localidad ORDER BY d.es_predeterminado DESC, d.id DESC))[1] AS dom_pred_localidad,
                     (ARRAY_AGG(COALESCE(NULLIF(TRIM(d.franja_horaria_preferida), ''), d.franja_codigo) ORDER BY d.es_predeterminado DESC, d.id DESC))[1] AS dom_pred_franja,
+                    (ARRAY_AGG(d.latitud ORDER BY (d.latitud IS NOT NULL AND d.longitud IS NOT NULL AND (ABS(d.latitud) > 0.0001 OR ABS(d.longitud) > 0.0001)) DESC, d.es_predeterminado DESC, d.id DESC))[1] AS dom_pred_lat,
+                    (ARRAY_AGG(d.longitud ORDER BY (d.latitud IS NOT NULL AND d.longitud IS NOT NULL AND (ABS(d.latitud) > 0.0001 OR ABS(d.longitud) > 0.0001)) DESC, d.es_predeterminado DESC, d.id DESC))[1] AS dom_pred_lng,
+                    (ARRAY_AGG(d.gps_origen ORDER BY (d.latitud IS NOT NULL AND d.longitud IS NOT NULL AND (ABS(d.latitud) > 0.0001 OR ABS(d.longitud) > 0.0001)) DESC, d.es_predeterminado DESC, d.id DESC))[1] AS dom_pred_gps_origen,
                     STRING_AGG(CONCAT_WS(' ', d.alias, d.calle, d.altura, d.localidad, d.referencia), ' ') AS domicilios_search_txt
                 FROM public.nodos_vecinos_domicilios d
                 WHERE d.vecino_id = v.id
@@ -34841,6 +34954,31 @@ async function listarClientesFinalesNodos(filtros = {}) {
             WHERE ${whereClauses.join(' AND ')}
         )
     `;
+
+    return {
+        whereVecinoSimSql,
+        nodoIdNum,
+        params,
+        baseCteSql
+    };
+}
+
+/**
+ * Base Dedicada de Clientes Finales de Nodos (/clientes-nodos)
+ * Paginación SQL real, búsqueda universal acumulativa (espacios = AND),
+ * modos FICHA_NODO y PERSONA_360 con estricto aislamiento contable por Nodo.
+ */
+async function listarClientesFinalesNodos(filtros = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const { whereVecinoSimSql, nodoIdNum, params, baseCteSql } = _construirContextoClientesFinalesNodos(filtros);
+    const modo = String(filtros.modo || 'FICHA_NODO').trim().toUpperCase() === 'PERSONA_360'
+        ? 'PERSONA_360'
+        : 'FICHA_NODO';
+    const sortBy = String(filtros.sort || 'ultima_compra').trim().toLowerCase();
+    const page = Math.max(1, parseInt(filtros.page || 1, 10) || 1);
+    const limit = Math.min(200, Math.max(5, parseInt(filtros.limit || 50, 10) || 50));
+    const offset = (page - 1) * limit;
 
     const kpisPromise = db.query(`
         ${baseCteSql}
@@ -34995,6 +35133,143 @@ async function listarClientesFinalesNodos(filtros = {}) {
 }
 
 /**
+ * Devuelve puntos geolocalizados de Clientes Finales + clientes sin coordenadas + geometría de Nodos para mapa Leaflet.
+ */
+async function obtenerMapaClientesFinalesNodos(filtros = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const { nodoIdNum, params, baseCteSql } = _construirContextoClientesFinalesNodos(filtros);
+
+    const [puntosRes, nodosGeoRes] = await Promise.all([
+        db.query(
+            `${baseCteSql}
+             SELECT
+                 f.vecino_id,
+                 f.codigo_vecino,
+                 f.nombre_completo,
+                 f.telefono_whatsapp,
+                 f.email_contacto,
+                 f.nodo_id,
+                 f.nodo_slug,
+                 f.nodo_nombre_marca,
+                 f.nodo_color_primario,
+                 f.nodo_modo_prueba,
+                 f.latitud,
+                 f.longitud,
+                 f.gps_origen,
+                 f.direccion_mapa_efectiva AS direccion_legible,
+                 COALESCE(NULLIF(TRIM(f.dom_pred_localidad), ''), NULLIF(TRIM(f.localidad_habitual), ''), '') AS localidad,
+                 f.pedidos_pagados,
+                 f.pedidos_cortesia,
+                 f.pedidos_pendientes,
+                 f.pedidos_simulacion,
+                 f.volumen_pvp_confirmado,
+                 f.ultimo_pedido_at,
+                 f.ultimo_pedido_codigo,
+                 f.telefono_verificado_at,
+                 f.email_verificado_at,
+                 f.created_at
+             FROM filtrados f
+             ORDER BY COALESCE(f.ultimo_pedido_at, f.telefono_verificado_at, f.email_verificado_at, f.updated_at, f.created_at) DESC NULLS LAST,
+                      f.vecino_id DESC
+             LIMIT 1000`,
+            params
+        ),
+        db.query(
+            `SELECT id, slug, nombre_marca, COALESCE(color_primario, '#4f46e5') AS color_primario,
+                    perfil_operativo, COALESCE(modo_prueba, false) AS modo_prueba,
+                    latitud::double precision AS latitud, longitud::double precision AS longitud,
+                    barrio_zona, direccion_retiro,
+                    COALESCE(config_envio_barrial, '{}'::jsonb) AS config_envio_barrial
+             FROM public.nodos_maestro
+             WHERE COALESCE(activo, true) = true
+               AND ($1::int IS NULL OR id = $1::int)
+             ORDER BY id ASC`,
+            [nodoIdNum]
+        )
+    ]);
+
+    const ubicados = [];
+    const sinUbicacion = [];
+    const nodosPresentesIds = new Set();
+
+    for (const r of puntosRes.rows) {
+        nodosPresentesIds.add(Number(r.nodo_id));
+        const latNum = r.latitud !== null && r.latitud !== undefined ? Number(r.latitud) : NaN;
+        const lngNum = r.longitud !== null && r.longitud !== undefined ? Number(r.longitud) : NaN;
+        const tieneGps = Number.isFinite(latNum) && Number.isFinite(lngNum) && (Math.abs(latNum) > 0.0001 || Math.abs(lngNum) > 0.0001);
+
+        const item = {
+            vecino_id: Number(r.vecino_id),
+            codigo_vecino: r.codigo_vecino,
+            nombre_completo: r.nombre_completo || 'Cliente',
+            telefono_whatsapp: r.telefono_whatsapp || '',
+            email_contacto: r.email_contacto || '',
+            nodo_id: Number(r.nodo_id),
+            nodo_slug: r.nodo_slug,
+            nodo_nombre_marca: r.nodo_nombre_marca,
+            nodo_color_primario: r.nodo_color_primario || '#4f46e5',
+            nodo_modo_prueba: Boolean(r.nodo_modo_prueba),
+            direccion_legible: r.direccion_legible || '',
+            localidad: r.localidad || '',
+            gps_origen: r.gps_origen || null,
+            pedidos_pagados: Number(r.pedidos_pagados || 0),
+            pedidos_cortesia: Number(r.pedidos_cortesia || 0),
+            pedidos_pendientes: Number(r.pedidos_pendientes || 0),
+            pedidos_simulacion: Number(r.pedidos_simulacion || 0),
+            volumen_pvp_confirmado: Number(r.volumen_pvp_confirmado || 0),
+            ultimo_pedido_codigo: r.ultimo_pedido_codigo || null,
+            telefono_verificado_at: r.telefono_verificado_at || null,
+            email_verificado_at: r.email_verificado_at || null,
+            created_at: r.created_at
+        };
+
+        if (tieneGps) {
+            ubicados.push({
+                ...item,
+                lat: Number(latNum.toFixed(7)),
+                lng: Number(lngNum.toFixed(7))
+            });
+        } else {
+            sinUbicacion.push(item);
+        }
+    }
+
+    const nodosGeo = (nodosGeoRes.rows || [])
+        .filter(n => nodoIdNum || nodosPresentesIds.size === 0 || nodosPresentesIds.has(Number(n.id)))
+        .map(n => {
+            const cfgCob = coberturaBarrialHelper.normalizarConfigEnvioBarrial(n.config_envio_barrial, n);
+            const nLat = n.latitud !== null && n.latitud !== undefined ? Number(n.latitud) : null;
+            const nLng = n.longitud !== null && n.longitud !== undefined ? Number(n.longitud) : null;
+            return {
+                id: Number(n.id),
+                slug: n.slug,
+                nombre_marca: n.nombre_marca,
+                color_primario: n.color_primario || '#4f46e5',
+                perfil_operativo: n.perfil_operativo || 'VECINOS',
+                modo_prueba: Boolean(n.modo_prueba),
+                lat: Number.isFinite(nLat) ? nLat : null,
+                lng: Number.isFinite(nLng) ? nLng : null,
+                barrio_zona: n.barrio_zona || '',
+                direccion_retiro: n.direccion_retiro || '',
+                config_envio_barrial: cfgCob
+            };
+        });
+
+    return {
+        ok: true,
+        resumen: {
+            total_filtrados: puntosRes.rows.length,
+            total_ubicados: ubicados.length,
+            total_sin_ubicacion: sinUbicacion.length
+        },
+        ubicados,
+        sin_ubicacion: sinUbicacion,
+        nodos_geo: nodosGeo
+    };
+}
+
+/**
  * Ficha completa de un Comprador Final de Nodo para /clientes-nodos
  * Conecta directamente a public.nodos_vecinos, public.nodos_vecinos_domicilios,
  * public.nodos_pedidos_vecinos y public.nodos_vecinos_movimientos_cc.
@@ -35030,6 +35305,10 @@ async function obtenerFichaClienteFinalNodo(vecinoId) {
                 COALESCE(v.es_simulacion, false) AS vecino_es_simulacion,
                 COALESCE(v.politica_efectivo, 'HEREDAR_NODO') AS politica_efectivo,
                 v.telefono_verificado_at,
+                v.email_verificado_at,
+                v.latitud,
+                v.longitud,
+                v.gps_origen,
                 COALESCE(v.pendiente_verificacion_otp, false) AS pendiente_verificacion_otp,
                 v.auth_provider,
                 v.portal_token_emitido_at,
@@ -35822,12 +36101,14 @@ module.exports = {
     actualizarRadarRepartoGestor,
     simularAcercamientoRadarRepartoGestor,
     reiniciarEnsayosModoPruebaNodo,
+    purgarDatosSimulacionNodoTx,
     obtenerResumenRadarParaPedidoVecino,
     obtenerDatosQrAccesoNodo,
     obtenerContactosOmnicanalNodo,
     obtenerKitCompartirNodo,
     obtenerCompradoresRegistradosNodo,
     listarClientesFinalesNodos,
+    obtenerMapaClientesFinalesNodos,
     obtenerFichaClienteFinalNodo,
     actualizarDatosAdminClienteFinalNodo,
     listarSolicitudesCambioTelefonoNodos,

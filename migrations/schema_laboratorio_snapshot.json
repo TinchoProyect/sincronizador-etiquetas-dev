@@ -958,7 +958,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       }
     },
@@ -8756,7 +8756,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "tercero_referencia_lugar": {
@@ -11662,7 +11662,7 @@
         "character_maximum_length": null,
         "numeric_precision": 16,
         "numeric_scale": 2,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0.00"
       },
       "total_cuentas_por_cobrar": {
@@ -11672,7 +11672,7 @@
         "character_maximum_length": null,
         "numeric_precision": 16,
         "numeric_scale": 2,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0.00"
       },
       "total_saldos_a_favor_clientes": {
@@ -11682,7 +11682,7 @@
         "character_maximum_length": null,
         "numeric_precision": 16,
         "numeric_scale": 2,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0.00"
       },
       "total_activos_patrimonial": {
@@ -11692,7 +11692,7 @@
         "character_maximum_length": null,
         "numeric_precision": 16,
         "numeric_scale": 2,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0.00"
       },
       "total_activos_financiero": {
@@ -11702,7 +11702,7 @@
         "character_maximum_length": null,
         "numeric_precision": 16,
         "numeric_scale": 2,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0.00"
       },
       "total_pasivos": {
@@ -11712,7 +11712,7 @@
         "character_maximum_length": null,
         "numeric_precision": 16,
         "numeric_scale": 2,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0.00"
       },
       "patrimonio_neto_estimado": {
@@ -11722,7 +11722,7 @@
         "character_maximum_length": null,
         "numeric_precision": 16,
         "numeric_scale": 2,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0.00"
       },
       "resumen_patrimonial_json": {
@@ -11732,7 +11732,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'{}'::jsonb"
       }
     },
@@ -11884,7 +11884,7 @@
         "character_maximum_length": 40,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'MERCADERIA'::character varying"
       }
     },
@@ -15750,7 +15750,7 @@
         "character_maximum_length": 30,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'FRACCIONADO_PLANTA'::character varying"
       },
       "merma_fraccionamiento_pct": {
@@ -15760,7 +15760,7 @@
         "character_maximum_length": null,
         "numeric_precision": 6,
         "numeric_scale": 2,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0.00"
       },
       "merma_personalizada": {
@@ -15770,7 +15770,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "costo_etiqueta_aplicado": {
@@ -15780,7 +15780,7 @@
         "character_maximum_length": null,
         "numeric_precision": 12,
         "numeric_scale": 2,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0.00"
       },
       "segundos_personalizados": {
@@ -15790,7 +15790,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "nombre_vidriera_base": {
@@ -15810,7 +15810,7 @@
         "character_maximum_length": 24,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'AUTO'::character varying"
       }
     },
@@ -16062,7 +16062,7 @@
         "character_maximum_length": null,
         "numeric_precision": 8,
         "numeric_scale": 4,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0"
       }
     },
@@ -16438,7 +16438,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'[]'::jsonb"
       }
     },
@@ -16852,7 +16852,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       }
     },
@@ -17184,7 +17184,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       }
     },
@@ -17786,7 +17786,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "true"
       },
       "gestor_usuario": {
@@ -17816,7 +17816,7 @@
         "character_maximum_length": null,
         "numeric_precision": 32,
         "numeric_scale": 0,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "1"
       },
       "config_empaque": {
@@ -17836,7 +17836,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "modo_prueba_activado_at": {
@@ -17866,7 +17866,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "true"
       },
       "config_envio_barrial": {
@@ -17876,7 +17876,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'{}'::jsonb"
       }
     },
@@ -17998,7 +17998,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       }
     },
@@ -18946,7 +18946,7 @@
         "character_maximum_length": 40,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'MANUAL_TARIFARIO'::character varying"
       },
       "carrier_id_externo": {
@@ -18996,7 +18996,7 @@
         "character_maximum_length": null,
         "numeric_precision": 14,
         "numeric_scale": 2,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0.00"
       },
       "cotizacion_snapshot_json": {
@@ -19006,7 +19006,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'{}'::jsonb"
       },
       "cobertura_fiscal_flete": {
@@ -19016,7 +19016,7 @@
         "character_maximum_length": null,
         "numeric_precision": 12,
         "numeric_scale": 2,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0.00"
       }
     },
@@ -20112,7 +20112,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "domicilio_piso_depto": {
@@ -20172,7 +20172,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "reprogramado_de_fecha_label": {
@@ -20252,7 +20252,7 @@
         "character_maximum_length": null,
         "numeric_precision": 14,
         "numeric_scale": 2,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0"
       },
       "ruta_maestra_id": {
@@ -20652,7 +20652,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "entrega_tercero_json": {
@@ -20682,7 +20682,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "requiere_aprobacion_envio": {
@@ -20692,7 +20692,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "aprobacion_envio_estado": {
@@ -20944,7 +20944,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "publicado_vidriera": {
@@ -20954,7 +20954,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "moderado_por": {
@@ -21156,7 +21156,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "simulacion_cotizacion_json": {
@@ -21460,7 +21460,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "simulacion_cotizacion_json": {
@@ -21876,7 +21876,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       }
     },
@@ -22198,7 +22198,7 @@
         "character_maximum_length": 24,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'CLIENTE'::character varying"
       },
       "es_simulacion": {
@@ -22208,7 +22208,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "entorno_navegador": {
@@ -22500,7 +22500,7 @@
         "character_maximum_length": 24,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'CLIENTE'::character varying"
       },
       "es_simulacion": {
@@ -22510,7 +22510,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "ultimo_entorno_navegador": {
@@ -22822,7 +22822,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "domicilio_piso_depto": {
@@ -22862,7 +22862,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'[]'::jsonb"
       },
       "politica_efectivo": {
@@ -22952,7 +22952,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "telefono_verificado_at": {
@@ -22992,7 +22992,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "email_verificado_at": {
@@ -23658,7 +23658,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       }
     },
@@ -24276,7 +24276,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "motivo_sin_etiqueta": {
@@ -28308,7 +28308,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       }
     },
