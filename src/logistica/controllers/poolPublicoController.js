@@ -1572,11 +1572,14 @@ exports.obtenerEstadoModuloB2B = async (req, res) => {
 exports.registrarInteresB2B = async (req, res) => {
     try {
         const { user, cliente } = await autenticarClienteB2BDesdeRequest(pool, req);
-        const voto = req.body?.voto;
+        const body = req.body || {};
+        const voto = body.voto || 'INTERESADO';
+        const tieneComentario = Object.prototype.hasOwnProperty.call(body, 'comentario');
         const miInteres = await PoolModo.registrarVotoInteresCliente(pool, {
             cliente,
             user,
             voto,
+            comentario: tieneComentario ? body.comentario : undefined,
             userAgent: req.headers['user-agent'] || ''
         });
         const cfg = await PoolModo.obtenerConfiguracionModoPool(pool);

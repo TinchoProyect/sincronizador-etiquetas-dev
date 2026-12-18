@@ -2474,12 +2474,12 @@ function fmtFechaCorta(iso) {
 
 function badgeVotoInteres(voto) {
     if (voto === 'INTERESADO') {
-        return '<span class="pm-badge pm-badge-ok">👍 Me resulta interesante</span>';
+        return '<span class="pm-badge pm-badge-ok">👍 Me interesa</span>';
     }
     if (voto === 'NO_INTERESADO') {
         return '<span class="pm-badge pm-badge-danger">👎 No me interesa</span>';
     }
-    return '<span class="pm-badge pm-badge-warn">👀 Miró sin votar</span>';
+    return '<span class="pm-badge pm-badge-warn">👀 Miró sin marcar</span>';
 }
 
 function renderTabTermometroInteres() {
@@ -2494,8 +2494,8 @@ function renderTabTermometroInteres() {
         total_visitantes: 0,
         total_interesados: 0,
         pct_interesados: 0,
-        total_no_interesados: 0,
-        pct_no_interesados: 0,
+        total_con_comentario: 0,
+        pct_con_comentario: 0,
         total_sin_votar: 0,
         pct_sin_votar: 0,
         total_visitas_acumuladas: 0
@@ -2512,7 +2512,7 @@ function renderTabTermometroInteres() {
                 </div>
                 <div style="font-size:0.8rem; color:#334155; margin-top:3px;">
                     ${esProx
-                        ? 'Los clientes ven la pantalla austera "Próximamente" con los 2 botones de interés. Todas las rutas públicas/operativas están bloqueadas.'
+                        ? 'Los clientes ven la portada "Próximamente", el concepto cooperativo, el botón "Me interesa" y el comentario opcional. Las rutas operativas están bloqueadas.'
                         : 'Los clientes ven la cartelera completa y operan reservas normalmente. En Producción iniciará bloqueado en PRÓXIMAMENTE.'}
                     ${cfg.updated_at ? ` · Último cambio: ${esc(fmtFechaCorta(cfg.updated_at))} (${esc(cfg.updated_by_nombre || 'Sistema')})` : ''}
                 </div>
@@ -2532,19 +2532,19 @@ function renderTabTermometroInteres() {
             <div class="pm-kpi-sub">${k.total_visitas_acumuladas} ingreso(s) totales</div>
         </div>
         <div class="pm-kpi">
-            <div class="pm-kpi-label">👍 Interesados</div>
+            <div class="pm-kpi-label">👍 Marcaron "Me interesa"</div>
             <div class="pm-kpi-val" style="color:var(--ok);">${k.total_interesados}</div>
             <div class="pm-kpi-sub">${k.pct_interesados}% de los visitantes</div>
         </div>
         <div class="pm-kpi">
-            <div class="pm-kpi-label">👎 No interesados</div>
-            <div class="pm-kpi-val" style="color:var(--danger);">${k.total_no_interesados}</div>
-            <div class="pm-kpi-sub">${k.pct_no_interesados}% de los visitantes</div>
+            <div class="pm-kpi-label">💬 Con comentario / sugerencia</div>
+            <div class="pm-kpi-val" style="color:#7c3aed;">${k.total_con_comentario || 0}</div>
+            <div class="pm-kpi-sub">${k.pct_con_comentario || 0}% de los visitantes</div>
         </div>
         <div class="pm-kpi">
-            <div class="pm-kpi-label">👀 Miraron sin votar</div>
+            <div class="pm-kpi-label">👀 Miraron sin marcar</div>
             <div class="pm-kpi-val" style="color:var(--warn);">${k.total_sin_votar}</div>
-            <div class="pm-kpi-sub">${k.pct_sin_votar}% pendiente de voto</div>
+            <div class="pm-kpi-sub">${k.pct_sin_votar}% pendiente</div>
         </div>
     `;
 
@@ -2563,9 +2563,9 @@ function renderTabTermometroInteres() {
                 <tr>
                     <th>Código</th>
                     <th>Cliente / Razón Social</th>
-                    <th>Respuesta</th>
+                    <th>Estado</th>
+                    <th>Comentario / Sugerencia</th>
                     <th style="text-align:center;">Ingresos</th>
-                    <th>Primera visita</th>
                     <th>Última visita</th>
                     <th>Fecha voto</th>
                     <th>Dispositivo</th>
@@ -2580,8 +2580,12 @@ function renderTabTermometroInteres() {
                             ${c.email_usuario_portal ? `<div style="font-size:0.75rem; color:var(--muted);">${esc(c.email_usuario_portal)}</div>` : ''}
                         </td>
                         <td>${badgeVotoInteres(c.voto)}</td>
+                        <td style="max-width:300px; white-space:normal; font-size:0.82rem; line-height:1.35;">
+                            ${c.comentario
+                                ? `<div style="color:#0f172a;">${esc(c.comentario)}</div>`
+                                : '<span style="color:var(--muted);">—</span>'}
+                        </td>
                         <td style="text-align:center; font-weight:700;">${Number(c.cantidad_visitas || 1)}</td>
-                        <td style="font-size:0.8rem;">${esc(fmtFechaCorta(c.primera_vista_at))}</td>
                         <td style="font-size:0.8rem;">${esc(fmtFechaCorta(c.ultima_vista_at))}</td>
                         <td style="font-size:0.8rem;">${esc(fmtFechaCorta(c.voto_updated_at || c.voto_at))}</td>
                         <td><span class="pm-badge pm-badge-info">${c.origen_dispositivo === 'MOVIL' ? '📱 Móvil' : (c.origen_dispositivo === 'PC' ? '💻 PC' : '—')}</span></td>

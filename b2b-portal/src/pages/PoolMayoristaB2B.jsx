@@ -13,9 +13,11 @@ import {
   PencilLine,
   Eye,
   ThumbsUp,
-  ThumbsDown
+  MessageSquare,
+  Send
 } from 'lucide-react';
 import Swal from 'sweetalert2';
+import poolHeroImg from '../assets/pool-proximamente-hero.webp';
 import { fetchPoolB2B, formatArs, formatTiempoRestante, resolvePoolMediaUrl } from '../utils/poolApi';
 import {
   esOrdenActivaPool,
@@ -36,6 +38,9 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
   const [miInteres, setMiInteres] = useState(null);
   const [votandoInteres, setVotandoInteres] = useState(false);
   const [errorVotoInteres, setErrorVotoInteres] = useState('');
+  const [comentarioTexto, setComentarioTexto] = useState('');
+  const [guardandoComentario, setGuardandoComentario] = useState(false);
+  const [comentarioGuardadoOk, setComentarioGuardadoOk] = useState(false);
   const [campanas, setCampanas] = useState([]);
   const [misOrdenes, setMisOrdenes] = useState([]);
   const [clienteB2B, setClienteB2B] = useState(null);
@@ -77,6 +82,7 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
       const dataEstado = rEstado?.data || {};
       setEstadoModulo(dataEstado);
       setMiInteres(dataEstado.mi_interes || null);
+      setComentarioTexto(dataEstado.mi_interes?.comentario || '');
       if (typeof onModoOperacionChange === 'function' && dataEstado.modo_operacion) {
         onModoOperacionChange(dataEstado.modo_operacion);
       }
@@ -107,22 +113,51 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
     }
   };
 
-  const handleVotarInteres = async (voto) => {
+  const handleMarcarInteres = async () => {
     try {
       setVotandoInteres(true);
       setErrorVotoInteres('');
       const res = await fetchPoolB2B('/b2b/interes', profile, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voto })
+        body: JSON.stringify({ voto: 'INTERESADO' })
       });
       if (res?.data?.mi_interes) {
         setMiInteres(res.data.mi_interes);
+        if (res.data.mi_interes.comentario !== undefined && res.data.mi_interes.comentario !== null) {
+          setComentarioTexto(res.data.mi_interes.comentario);
+        }
       }
     } catch (err) {
       setErrorVotoInteres(err.message || 'No pudimos registrar tu respuesta. Reintentá en unos segundos.');
     } finally {
       setVotandoInteres(false);
+    }
+  };
+
+  const handleEnviarComentarioInteres = async (e) => {
+    if (e) e.preventDefault();
+    try {
+      setGuardandoComentario(true);
+      setErrorVotoInteres('');
+      setComentarioGuardadoOk(false);
+      const res = await fetchPoolB2B('/b2b/interes', profile, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          voto: 'INTERESADO',
+          comentario: comentarioTexto
+        })
+      });
+      if (res?.data?.mi_interes) {
+        setMiInteres(res.data.mi_interes);
+        setComentarioTexto(res.data.mi_interes.comentario || '');
+      }
+      setComentarioGuardadoOk(true);
+    } catch (err) {
+      setErrorVotoInteres(err.message || 'No pudimos guardar tu comentario. Reintentá en unos segundos.');
+    } finally {
+      setGuardandoComentario(false);
     }
   };
 
@@ -360,10 +395,13 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
     await cargarTodo();
   };
 
-  const mostrarPantallaProximamente = !loading && !errorMsg && (
-    esPreviewProximamenteLab ||
-    poolModoOperacion === 'PROXIMAMENTE' ||
-    estadoModulo?.modo_operacion === 'PROXIMAMENTE'
+  // Fail-closed: mientras no esté confirmado como ACTIVO (o ante preview / error de carga),
+  // jamás exponer las pestañas vacías de Salidas Abiertas (0) / Mis Compras (0).
+  const modoConfirmadoActivo = Boolean(
+    !esPreviewProximamenteLab &&
+    !errorMsg &&
+    estadoModulo?.modo_operacion === 'ACTIVO' &&
+    poolModoOperacion !== 'PROXIMAMENTE'
   );
 
   if (loading && !estadoModulo) {
@@ -377,59 +415,146 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
     );
   }
 
-  if (mostrarPantallaProximamente) {
-    const votoActual = miInteres?.voto || null;
+  if (!modoConfirmadoActivo) {
+    const esInteresado = miInteres?.voto === 'INTERESADO';
+    const tieneComentarioPrevio = Boolean(String(miInteres?.comentario || '').trim());
     return (
       <div className="pmv2-shell">
+        {/* Encabezado limpio sin pestañas operativas ni contadores en cero */}
+        <div className="pmv2-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+            <h1 className="pmv2-title">
+              <Layers size={22} style={{ color: '#c4b5fd' }} /> Pool Mayorista
+            </h1>
+            <span className="pmv2-soon-pill">Próximamente</span>
+          </div>
+
+          <div className="pmv2-nav">
+            <button
+              type="button"
+              onClick={() => setMostrarGuia(v => !v)}
+              className={`pmv2-tab-btn ${mostrarGuia ? 'is-active' : ''}`}
+            >
+              <HelpCircle size={14} /> ¿Cómo funciona?
+            </button>
+          </div>
+        </div>
+
+        {/* Propuesta de valor conceptual (replegada por defecto) */}
+        {mostrarGuia && (
+          <div className="pmv2-soon-guide">
+            <div className="pmv2-soon-guide-grid">
+              <div>
+                <strong>Compra directa al productor</strong>
+                <span>Conectamos tu comercio directamente con productores seleccionados de origen, sin intermediarios comerciales.</span>
+              </div>
+              <div>
+                <strong>Pools de compra cooperativos</strong>
+                <span>Sumamos el volumen de varios comercios en una misma salida para acceder al mejor precio directo de origen.</span>
+              </div>
+              <div>
+                <strong>Logística integrada en LAMDA</strong>
+                <span>La mercadería llega a nuestro depósito en La Plata, la controlamos y te la entregamos con tu operatoria habitual.</span>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div className="pmv2-soon-wrap">
           <div className="pmv2-soon-card">
-            <span className="pmv2-soon-pill">Próximamente</span>
-            <h1 className="pmv2-soon-title">
-              <Layers size={22} style={{ color: '#c4b5fd', flexShrink: 0 }} />
-              <span>Pool Mayorista Directo</span>
-            </h1>
-            <p className="pmv2-soon-desc">
-              Preventas directas de productores seleccionados con entrega programada en depósito LAMDA y precios diferenciales por compra anticipada.
-            </p>
-            <div className="pmv2-soon-divider" />
-            <p className="pmv2-soon-question">
-              ¿Te gustaría sumarte cuando habilitemos los primeros viajes?
-            </p>
-            <div className="pmv2-soon-actions">
-              <button
-                type="button"
-                disabled={votandoInteres}
-                onClick={() => handleVotarInteres('INTERESADO')}
-                className={`pmv2-soon-btn ${votoActual === 'INTERESADO' ? 'is-active-yes' : ''}`}
-              >
-                {votandoInteres && votoActual !== 'NO_INTERESADO' ? <Loader2 size={16} className="spinner" /> : <ThumbsUp size={16} />}
-                <span>Me resulta interesante</span>
-              </button>
-              <button
-                type="button"
-                disabled={votandoInteres}
-                onClick={() => handleVotarInteres('NO_INTERESADO')}
-                className={`pmv2-soon-btn ${votoActual === 'NO_INTERESADO' ? 'is-active-no' : ''}`}
-              >
-                <ThumbsDown size={16} />
-                <span>No me interesa</span>
-              </button>
+            <div className="pmv2-soon-hero">
+              <img
+                src={poolHeroImg}
+                alt="Origen productivo y logística directa LAMDA"
+                className="pmv2-soon-hero-img"
+              />
+              <div className="pmv2-soon-hero-fade" />
+              <span className="pmv2-soon-pill pmv2-soon-hero-badge">Próximamente</span>
             </div>
-            {errorVotoInteres && (
-              <div className="pmv2-soon-error">{errorVotoInteres}</div>
-            )}
-            {votoActual === 'INTERESADO' && !errorVotoInteres && (
-              <div className="pmv2-soon-feedback is-yes">
-                <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
-                <span>Gracias, registramos tu interés. Te avisaremos apenas abramos el primer viaje.</span>
-              </div>
-            )}
-            {votoActual === 'NO_INTERESADO' && !errorVotoInteres && (
-              <div className="pmv2-soon-feedback is-no">
-                <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
-                <span>Gracias por tu respuesta. La registramos.</span>
-              </div>
-            )}
+
+            <div className="pmv2-soon-body">
+              <h2 className="pmv2-soon-title">Pool Mayorista Directo</h2>
+              <p className="pmv2-soon-desc">
+                Preventas directas de productores seleccionados con entrega programada en depósito LAMDA y precios diferenciales por compra anticipada.
+              </p>
+
+              {errorMsg ? (
+                <div className="pmv2-soon-retry-box">
+                  <span>No pudimos actualizar la disponibilidad en este momento.</span>
+                  <button type="button" className="pmv2-tab-btn" onClick={cargarTodo}>
+                    <RefreshCw size={13} /> Reintentar
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="pmv2-soon-divider" />
+                  {!esInteresado ? (
+                    <div className="pmv2-soon-cta-row">
+                      <button
+                        type="button"
+                        disabled={votandoInteres}
+                        onClick={handleMarcarInteres}
+                        className="pmv2-soon-cta-btn"
+                      >
+                        {votandoInteres ? <Loader2 size={17} className="spinner" /> : <ThumbsUp size={17} />}
+                        <span>Me interesa</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="pmv2-soon-confirmed-wrap">
+                      <div className="pmv2-soon-feedback is-yes">
+                        <CheckCircle2 size={17} style={{ flexShrink: 0 }} />
+                        <div>
+                          <strong>¡Gracias! Registramos tu interés</strong>
+                          <div className="pmv2-soon-feedback-sub">
+                            Te avisaremos apenas habilitemos los primeros pools directos.
+                          </div>
+                        </div>
+                      </div>
+
+                      <form onSubmit={handleEnviarComentarioInteres} className="pmv2-soon-comment-box">
+                        <label htmlFor="pmv2-soon-comment-input" className="pmv2-soon-comment-label">
+                          <MessageSquare size={14} style={{ flexShrink: 0, color: '#c4b5fd' }} />
+                          <span>¿Qué productos te gustaría comprar directo de productor o qué sugerencia nos dejás? (opcional)</span>
+                        </label>
+                        <textarea
+                          id="pmv2-soon-comment-input"
+                          rows={2}
+                          maxLength={400}
+                          value={comentarioTexto}
+                          onChange={(e) => {
+                            setComentarioTexto(e.target.value);
+                            if (comentarioGuardadoOk) setComentarioGuardadoOk(false);
+                          }}
+                          placeholder="Ej: nuez pecán, pasas de uva, almendras, formatos o sugerencias..."
+                          className="pmv2-soon-textarea"
+                        />
+                        <div className="pmv2-soon-comment-footer">
+                          <span className="pmv2-soon-charcount">{comentarioTexto.length}/400</span>
+                          <button
+                            type="submit"
+                            disabled={guardandoComentario}
+                            className="pmv2-soon-send-btn"
+                          >
+                            {guardandoComentario ? <Loader2 size={14} className="spinner" /> : <Send size={14} />}
+                            <span>{tieneComentarioPrevio ? 'Actualizar comentario' : 'Enviar comentario'}</span>
+                          </button>
+                        </div>
+                        {comentarioGuardadoOk && (
+                          <div className="pmv2-soon-comment-saved">
+                            Guardamos tu comentario. ¡Gracias por tu aporte!
+                          </div>
+                        )}
+                      </form>
+                    </div>
+                  )}
+
+                  {errorVotoInteres && (
+                    <div className="pmv2-soon-error">{errorVotoInteres}</div>
+                  )}
+                </>
+              )}
+            </div>
           </div>
         </div>
       </div>

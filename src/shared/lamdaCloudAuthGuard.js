@@ -275,8 +275,8 @@ function esRutaPublicaAllowlist(reqOrPath) {
         (reqMethod === 'GET' && /^\/api\/public\/pool\/productor\/[a-z0-9_-]{16,128}$/i.test(reqPathLower)) ||
         (reqMethod === 'PUT' && /^\/api\/public\/pool\/productor\/[a-z0-9_-]{16,128}\/ficha$/i.test(reqPathLower)) ||
         (reqMethod === 'POST' && /^\/api\/public\/pool\/productor\/[a-z0-9_-]{16,128}\/(?:fotos|entregar-transporte|ordenes\/\d+\/validar-pago)$/i.test(reqPathLower)) ||
-        (reqMethod === 'GET' && /^\/api\/public\/pool\/b2b\/(?:campanas(?:\/[a-z0-9-]+)?|mis-ordenes)$/i.test(reqPathLower)) ||
-        (reqMethod === 'POST' && /^\/api\/public\/pool\/b2b\/(?:campanas\/[a-z0-9-]+\/reservar|ordenes\/[a-z0-9-]+\/(?:comprobante|cancelar))$/i.test(reqPathLower)) ||
+        (reqMethod === 'GET' && /^\/api\/public\/pool\/b2b\/(?:estado-modulo|campanas(?:\/[a-z0-9-]+)?|mis-ordenes)$/i.test(reqPathLower)) ||
+        (reqMethod === 'POST' && /^\/api\/public\/pool\/b2b\/(?:interes|campanas\/[a-z0-9-]+\/reservar|ordenes\/[a-z0-9-]+\/(?:comprobante|cancelar))$/i.test(reqPathLower)) ||
         (reqMethod === 'PATCH' && /^\/api\/public\/pool\/b2b\/ordenes\/[a-z0-9-]+\/modificar$/i.test(reqPathLower)) ||
         (reqMethod === 'GET' && /^\/api\/public\/pool\/campana\/[a-z0-9-]+$/i.test(reqPathLower)) ||
         (reqMethod === 'GET' && /^\/api\/public\/pool\/prospecto\/(?:lookup-cuit\/[0-9-]{8,15}|geocodificar)$/i.test(reqPathLower)) ||

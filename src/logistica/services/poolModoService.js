@@ -9,7 +9,7 @@ const { esModoLaboratorioPool } = require('./poolAuthService');
 
 const MODOS_VALIDOS = new Set(['PROXIMAMENTE', 'ACTIVO']);
 const VOTOS_VALIDOS = new Set(['INTERESADO', 'NO_INTERESADO']);
-const FILTROS_VALIDOS = new Set(['TODOS', 'INTERESADO', 'NO_INTERESADO', 'SIN_VOTAR']);
+const FILTROS_VALIDOS = new Set(['TODOS', 'INTERESADO', 'CON_COMENTARIO', 'NO_INTERESADO', 'SIN_VOTAR']);
 
 let esquemaAsegurado = false;
 let promesaEsquema = null;
@@ -57,9 +57,15 @@ async function asegurarTablasModoInteres(db) {
                 voto_updated_at TIMESTAMPTZ,
                 origen_dispositivo TEXT CHECK (origen_dispositivo IS NULL OR origen_dispositivo IN ('MOVIL', 'PC')),
                 ultimo_user_agent TEXT,
+                comentario TEXT,
+                comentario_at TIMESTAMPTZ,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
+
+            ALTER TABLE public.pool_interes_clientes
+                ADD COLUMN IF NOT EXISTS comentario TEXT,
+                ADD COLUMN IF NOT EXISTS comentario_at TIMESTAMPTZ;
 
             CREATE INDEX IF NOT EXISTS idx_pool_interes_clientes_voto
                 ON public.pool_interes_clientes (voto);
@@ -147,6 +153,8 @@ function formatearFilaInteres(row) {
         voto: row.voto || null,
         voto_at: row.voto_at || null,
         voto_updated_at: row.voto_updated_at || null,
+        comentario: row.comentario || null,
+        comentario_at: row.comentario_at || null,
         origen_dispositivo: row.origen_dispositivo || null
     };
 }
@@ -198,12 +206,18 @@ async function registrarVisitaInteresCliente(db, { cliente, user = null, userAge
     return formatearFilaInteres(res.rows[0]);
 }
 
-async function registrarVotoInteresCliente(db, { cliente, user = null, voto, userAgent = '' }) {
+async function registrarVotoInteresCliente(db, { cliente, user = null, voto = 'INTERESADO', comentario = undefined, userAgent = '' }) {
     await asegurarTablasModoInteres(db);
-    const votoNorm = String(voto || '').trim().toUpperCase();
+    const tieneComentarioParam = comentario !== undefined;
+    const votoRaw = voto || (tieneComentarioParam ? 'INTERESADO' : '');
+    const votoNorm = String(votoRaw || '').trim().toUpperCase();
     if (!VOTOS_VALIDOS.has(votoNorm)) {
         throw crearErrorHttp(400, 'Voto inválido. Debe ser INTERESADO o NO_INTERESADO.');
     }
+
+    const comentarioLimpio = tieneComentarioParam
+        ? (String(comentario || '').trim().slice(0, 400) || null)
+        : null;
 
     const { codigo, razon, email, dispositivo, uaClean } = extraerIdentidadClienteInteres(cliente, user, userAgent);
 
@@ -212,8 +226,16 @@ async function registrarVotoInteresCliente(db, { cliente, user = null, voto, use
             bunker_cliente_id, codigo_bunker_cliente, razon_social, email_usuario_portal,
             cantidad_visitas, primera_vista_at, ultima_vista_at,
             voto, voto_at, voto_updated_at,
+            comentario, comentario_at,
             origen_dispositivo, ultimo_user_agent, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, 1, NOW(), NOW(), $5, NOW(), NOW(), $6, $7, NOW(), NOW())
+        ) VALUES (
+            $1, $2, $3, $4,
+            1, NOW(), NOW(),
+            $5, NOW(), NOW(),
+            CASE WHEN $8::boolean THEN $9::text ELSE NULL END,
+            CASE WHEN $8::boolean AND $9::text IS NOT NULL THEN NOW() ELSE NULL END,
+            $6, $7, NOW(), NOW()
+        )
         ON CONFLICT (bunker_cliente_id) DO UPDATE SET
             codigo_bunker_cliente = EXCLUDED.codigo_bunker_cliente,
             razon_social = COALESCE(EXCLUDED.razon_social, public.pool_interes_clientes.razon_social),
@@ -222,11 +244,20 @@ async function registrarVotoInteresCliente(db, { cliente, user = null, voto, use
             voto = EXCLUDED.voto,
             voto_at = COALESCE(public.pool_interes_clientes.voto_at, NOW()),
             voto_updated_at = NOW(),
+            comentario = CASE
+                WHEN $8::boolean THEN $9::text
+                ELSE public.pool_interes_clientes.comentario
+            END,
+            comentario_at = CASE
+                WHEN $8::boolean AND $9::text IS NOT NULL THEN NOW()
+                WHEN $8::boolean AND $9::text IS NULL THEN NULL
+                ELSE public.pool_interes_clientes.comentario_at
+            END,
             origen_dispositivo = EXCLUDED.origen_dispositivo,
             ultimo_user_agent = COALESCE(EXCLUDED.ultimo_user_agent, public.pool_interes_clientes.ultimo_user_agent),
             updated_at = NOW()
         RETURNING *`,
-        [Number(cliente.id), codigo, razon, email, votoNorm, dispositivo, uaClean]
+        [Number(cliente.id), codigo, razon, email, votoNorm, dispositivo, uaClean, tieneComentarioParam, comentarioLimpio]
     );
     return formatearFilaInteres(res.rows[0]);
 }
@@ -241,6 +272,7 @@ async function obtenerTermometroInteres(db, { filtro = 'TODOS', busqueda = '' } 
             COUNT(*) FILTER (WHERE voto = 'INTERESADO')::int AS total_interesados,
             COUNT(*) FILTER (WHERE voto = 'NO_INTERESADO')::int AS total_no_interesados,
             COUNT(*) FILTER (WHERE voto IS NULL)::int AS total_sin_votar,
+            COUNT(*) FILTER (WHERE NULLIF(TRIM(COALESCE(comentario, '')), '') IS NOT NULL)::int AS total_con_comentario,
             COALESCE(SUM(cantidad_visitas), 0)::int AS total_visitas_acumuladas
         FROM public.pool_interes_clientes
     `);
@@ -257,6 +289,8 @@ async function obtenerTermometroInteres(db, { filtro = 'TODOS', busqueda = '' } 
         pct_no_interesados: pct(kRaw.total_no_interesados),
         total_sin_votar: Number(kRaw.total_sin_votar || 0),
         pct_sin_votar: pct(kRaw.total_sin_votar),
+        total_con_comentario: Number(kRaw.total_con_comentario || 0),
+        pct_con_comentario: pct(kRaw.total_con_comentario),
         total_visitas_acumuladas: Number(kRaw.total_visitas_acumuladas || 0)
     };
 
@@ -270,6 +304,8 @@ async function obtenerTermometroInteres(db, { filtro = 'TODOS', busqueda = '' } 
 
     if (filtroNorm === 'INTERESADO') {
         whereClauses.push(`voto = 'INTERESADO'`);
+    } else if (filtroNorm === 'CON_COMENTARIO') {
+        whereClauses.push(`NULLIF(TRIM(COALESCE(comentario, '')), '') IS NOT NULL`);
     } else if (filtroNorm === 'NO_INTERESADO') {
         whereClauses.push(`voto = 'NO_INTERESADO'`);
     } else if (filtroNorm === 'SIN_VOTAR') {
@@ -283,6 +319,7 @@ async function obtenerTermometroInteres(db, { filtro = 'TODOS', busqueda = '' } 
             codigo_bunker_cliente ILIKE $${pIdx}
             OR COALESCE(razon_social, '') ILIKE $${pIdx}
             OR COALESCE(email_usuario_portal, '') ILIKE $${pIdx}
+            OR COALESCE(comentario, '') ILIKE $${pIdx}
         )`);
     }
 

@@ -198,9 +198,9 @@
                 <div class="pm-interes-filtros">
                     <div class="pm-btn-group" id="interes-filtros-group">
                         <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" data-filtro="TODOS" onclick="setFiltroInteres('TODOS')">Todos</button>
-                        <button type="button" class="pm-btn pm-btn-sm" data-filtro="INTERESADO" onclick="setFiltroInteres('INTERESADO')">👍 Interesados</button>
-                        <button type="button" class="pm-btn pm-btn-sm" data-filtro="NO_INTERESADO" onclick="setFiltroInteres('NO_INTERESADO')">👎 No interesados</button>
-                        <button type="button" class="pm-btn pm-btn-sm" data-filtro="SIN_VOTAR" onclick="setFiltroInteres('SIN_VOTAR')">👀 Sin votar</button>
+                        <button type="button" class="pm-btn pm-btn-sm" data-filtro="INTERESADO" onclick="setFiltroInteres('INTERESADO')">👍 Me interesa</button>
+                        <button type="button" class="pm-btn pm-btn-sm" data-filtro="CON_COMENTARIO" onclick="setFiltroInteres('CON_COMENTARIO')">💬 Con comentario</button>
+                        <button type="button" class="pm-btn pm-btn-sm" data-filtro="SIN_VOTAR" onclick="setFiltroInteres('SIN_VOTAR')">👀 Miraron sin marcar</button>
                     </div>
                     <input type="search" id="interes-busqueda-input" class="pm-input" style="width:220px; padding:6px 10px; font-size:0.82rem;" placeholder="Buscar cliente o código..." oninput="onBuscarInteres(this.value)">
                     <button type="button" class="pm-btn pm-btn-sm" onclick="cargarTermometroInteres()">🔄 Actualizar</button>
@@ -213,6 +213,6 @@
 
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-<script src="../js/pool-mayorista.js?v=3"></script>
+<script src="../js/pool-mayorista.js?v=4"></script>
 </body>
 </html>
