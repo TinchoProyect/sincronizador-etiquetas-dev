@@ -16,7 +16,11 @@ async function asegurarEsquemaPoolMayorista(dbPool, opts = {}) {
     if (_promesaEsquema && !opts.force) return _promesaEsquema;
 
     _promesaEsquema = (async () => {
-        const migs = ['36_pool_mayorista_b2b.sql', '37_pool_mayorista_fase2.sql'];
+        const migs = [
+            '36_pool_mayorista_b2b.sql',
+            '37_pool_mayorista_fase2.sql',
+            '38_pool_mayorista_v2_cartelera.sql'
+        ];
         for (const mig of migs) {
             const sqlPath = path.resolve(__dirname, '../../../migrations', mig);
             if (fs.existsSync(sqlPath)) {

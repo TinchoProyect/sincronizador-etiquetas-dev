@@ -1,6 +1,6 @@
 {
-  "tableCount": 216,
-  "uniqueIndexCount": 338,
+  "tableCount": 221,
+  "uniqueIndexCount": 350,
   "tables": {
     "abrir_caja_aprendizaje": {
       "codigo_caja": {
@@ -24666,6 +24666,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "now()"
+      },
+      "duracion_segundos": {
+        "ordinal_position": 17,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "pool_cajas_rotulos": {
@@ -24696,7 +24706,7 @@
         "character_maximum_length": null,
         "numeric_precision": 64,
         "numeric_scale": 0,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": null
       },
       "numero_caja_en_orden": {
@@ -24818,6 +24828,118 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "tipo_caja": {
+        "ordinal_position": 16,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'ORDEN_POOL'::text"
+      }
+    },
+    "pool_campana_cupos": {
+      "id": {
+        "ordinal_position": 1,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "campana_id": {
+        "ordinal_position": 2,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "numero_tramo": {
+        "ordinal_position": 3,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "cantidad_cajas": {
+        "ordinal_position": 4,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "descripcion_tramo": {
+        "ordinal_position": 5,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "fecha_incorporacion": {
+        "ordinal_position": 6,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      },
+      "agregado_por_actor": {
+        "ordinal_position": 7,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'PRODUCTOR'::text"
+      },
+      "cotizacion_flete_id": {
+        "ordinal_position": 8,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "diferencia_flete_acordada": {
+        "ordinal_position": 9,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "created_at": {
+        "ordinal_position": 10,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
       }
     },
     "pool_campanas": {
@@ -25223,6 +25345,610 @@
       },
       "updated_at": {
         "ordinal_position": 41,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      },
+      "fecha_salida_comprometida": {
+        "ordinal_position": 42,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "fecha_llegada_estimada": {
+        "ordinal_position": 43,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "fecha_limite_pago_anticipado": {
+        "ordinal_position": 44,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "porcentaje_sena": {
+        "ordinal_position": 45,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 5,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "30.00"
+      },
+      "plazo_horas_subir_comprobante": {
+        "ordinal_position": 46,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "48"
+      },
+      "plazo_horas_pagar_saldo_arribo": {
+        "ordinal_position": 47,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "48"
+      },
+      "plazo_horas_pago_al_arribo": {
+        "ordinal_position": 48,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "72"
+      },
+      "permite_ampliacion_cupo": {
+        "ordinal_position": 49,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "true"
+      },
+      "nivel_confianza_cobro": {
+        "ordinal_position": 50,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'NIVEL_1_CONTRA_GUIA'::text"
+      },
+      "pausada_por_lamda": {
+        "ordinal_position": 51,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "motivo_pausa_lamda": {
+        "ordinal_position": 52,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "pausada_at": {
+        "ordinal_position": 53,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "pausada_por_usuario_id": {
+        "ordinal_position": 54,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "estado_anterior_pausa": {
+        "ordinal_position": 55,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "precio_prod_anticipado_neto": {
+        "ordinal_position": 56,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "precio_prod_sena_neto": {
+        "ordinal_position": 57,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "precio_prod_arribo_neto": {
+        "ordinal_position": 58,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "precio_anticipado_neto_caja": {
+        "ordinal_position": 59,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "precio_anticipado_final_caja": {
+        "ordinal_position": 60,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "precio_anticipado_final_kg": {
+        "ordinal_position": 61,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "precio_sena_neto_caja": {
+        "ordinal_position": 62,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "precio_sena_final_caja": {
+        "ordinal_position": 63,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "precio_sena_final_kg": {
+        "ordinal_position": 64,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "precio_arribo_neto_caja": {
+        "ordinal_position": 65,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "precio_arribo_final_caja": {
+        "ordinal_position": 66,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "precio_arribo_final_kg": {
+        "ordinal_position": 67,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "comision_minima_por_caja": {
+        "ordinal_position": 68,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "comision_anticipado_neta_caja": {
+        "ordinal_position": 69,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "comision_sena_neta_caja": {
+        "ordinal_position": 70,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "comision_arribo_neta_caja": {
+        "ordinal_position": 71,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "video_principal_archivo_id": {
+        "ordinal_position": 72,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "cajas_enviadas_origen": {
+        "ordinal_position": 73,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "cajas_recibidas_lamda": {
+        "ordinal_position": 74,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "cajas_sobrantes_detectadas": {
+        "ordinal_position": 75,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "remanente_derivado_compras": {
+        "ordinal_position": 76,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "remanente_derivado_at": {
+        "ordinal_position": 77,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "alerta_atraso_despacho": {
+        "ordinal_position": 78,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      }
+    },
+    "pool_consulta_respuestas": {
+      "id": {
+        "ordinal_position": 1,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "consulta_id": {
+        "ordinal_position": 2,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "campana_id": {
+        "ordinal_position": 3,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "autor_tipo": {
+        "ordinal_position": 4,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "autor_label": {
+        "ordinal_position": 5,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "texto_respuesta": {
+        "ordinal_position": 6,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "media_archivos_ids": {
+        "ordinal_position": 7,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'[]'::jsonb"
+      },
+      "visible_publico": {
+        "ordinal_position": 8,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "true"
+      },
+      "created_at": {
+        "ordinal_position": 9,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      }
+    },
+    "pool_consultas": {
+      "id": {
+        "ordinal_position": 1,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "campana_id": {
+        "ordinal_position": 2,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "autor_tipo": {
+        "ordinal_position": 3,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "bunker_cliente_id": {
+        "ordinal_position": 4,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "prospecto_id": {
+        "ordinal_position": 5,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "autor_publico_alias": {
+        "ordinal_position": 6,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "pregunta_texto": {
+        "ordinal_position": 7,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "fijada": {
+        "ordinal_position": 8,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "visible_publico": {
+        "ordinal_position": 9,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "true"
+      },
+      "moderada_por_usuario_id": {
+        "ordinal_position": 10,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "motivo_moderacion": {
+        "ordinal_position": 11,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "respondida_at": {
+        "ordinal_position": 12,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "created_at": {
+        "ordinal_position": 13,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      },
+      "updated_at": {
+        "ordinal_position": 14,
         "data_type": "timestamp with time zone",
         "udt_name": "timestamptz",
         "character_maximum_length": null,
@@ -26178,6 +26904,228 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "now()"
+      },
+      "cajas_sobrantes_sin_comision": {
+        "ordinal_position": 25,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "comision_anticipado_total": {
+        "ordinal_position": 26,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "comision_sena_total": {
+        "ordinal_position": 27,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "comision_arribo_total": {
+        "ordinal_position": 28,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "detalle_escalones_json": {
+        "ordinal_position": 29,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'{}'::jsonb"
+      }
+    },
+    "pool_orden_pagos": {
+      "id": {
+        "ordinal_position": 1,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "orden_id": {
+        "ordinal_position": 2,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "campana_id": {
+        "ordinal_position": 3,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "tipo_hito": {
+        "ordinal_position": 4,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "numero_hito": {
+        "ordinal_position": 5,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "1"
+      },
+      "monto_final": {
+        "ordinal_position": 6,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "estado": {
+        "ordinal_position": 7,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'BLOQUEADO_ESPERANDO_GUIA'::text"
+      },
+      "exigible_desde": {
+        "ordinal_position": 8,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "vence_at": {
+        "ordinal_position": 9,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "comprobante_archivo_id": {
+        "ordinal_position": 10,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "comprobante_referencia": {
+        "ordinal_position": 11,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "subido_at": {
+        "ordinal_position": 12,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "validado_por_actor": {
+        "ordinal_position": 13,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "validado_at": {
+        "ordinal_position": 14,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "motivo_rechazo": {
+        "ordinal_position": 15,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "created_at": {
+        "ordinal_position": 16,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      },
+      "updated_at": {
+        "ordinal_position": 17,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
       }
     },
     "pool_ordenes": {
@@ -26780,6 +27728,96 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "modalidad_pago": {
+        "ordinal_position": 61,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'PAGO_ANTICIPADO_TOTAL'::text"
+      },
+      "porcentaje_sena_aplicado": {
+        "ordinal_position": 62,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 5,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "monto_sena_final": {
+        "ordinal_position": 63,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "monto_saldo_final": {
+        "ordinal_position": 64,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "escalon_precio_nombre": {
+        "ordinal_position": 65,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'ANTICIPADO_TOTAL'::text"
+      },
+      "comision_neta_lamda_caja": {
+        "ordinal_position": 66,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "vencimiento_pago_actual_at": {
+        "ordinal_position": 67,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "habilitada_para_pagar": {
+        "ordinal_position": 68,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "true"
+      },
+      "habilitada_para_pagar_at": {
+        "ordinal_position": 69,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "pool_productores": {
@@ -27002,6 +28040,146 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "now()"
+      },
+      "proveedor_supabase_id": {
+        "ordinal_position": 23,
+        "data_type": "uuid",
+        "udt_name": "uuid",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "acuerdo_marco_vigente": {
+        "ordinal_position": 24,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "true"
+      },
+      "nivel_confianza_cobro": {
+        "ordinal_position": 25,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'NIVEL_1_CONTRA_GUIA'::text"
+      },
+      "puede_publicar_autonomo": {
+        "ordinal_position": 26,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "true"
+      },
+      "comision_default_porcentaje": {
+        "ordinal_position": 27,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 6,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "8.00"
+      },
+      "comision_minima_por_caja": {
+        "ordinal_position": 28,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "cupo_max_cajas_por_viaje": {
+        "ordinal_position": 29,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": "500"
+      },
+      "dias_recepcion_permitidos": {
+        "ordinal_position": 30,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'[\"LUN\", \"MAR\", \"MIE\", \"JUE\", \"VIE\"]'::jsonb"
+      },
+      "bloqueo_publicacion_hasta": {
+        "ordinal_position": 31,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "motivo_suspension_acuerdo": {
+        "ordinal_position": 32,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "porcentaje_sena_default": {
+        "ordinal_position": 33,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 5,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "30.00"
+      },
+      "plazo_horas_pago_default": {
+        "ordinal_position": 34,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "48"
+      },
+      "plazo_horas_saldo_default": {
+        "ordinal_position": 35,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "48"
+      },
+      "plazo_horas_arribo_default": {
+        "ordinal_position": 36,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "72"
       }
     },
     "pool_prospecto_otp": {
@@ -27097,6 +28275,188 @@
       },
       "created_at": {
         "ordinal_position": 10,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      }
+    },
+    "pool_remanente_derivaciones": {
+      "id": {
+        "ordinal_position": 1,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "campana_id": {
+        "ordinal_position": 2,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "codigo_derivacion": {
+        "ordinal_position": 3,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "idempotency_key": {
+        "ordinal_position": 4,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "cajas_sobrantes": {
+        "ordinal_position": 5,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "kilos_sobrantes": {
+        "ordinal_position": 6,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 10,
+        "numeric_scale": 3,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "costo_unitario_acordado_neto": {
+        "ordinal_position": 7,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "modalidad_pago_acordada": {
+        "ordinal_position": 8,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'CONSIGNACION_A_ROTACION'::text"
+      },
+      "proveedor_supabase_id": {
+        "ordinal_position": 9,
+        "data_type": "uuid",
+        "udt_name": "uuid",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "supabase_pedido_id": {
+        "ordinal_position": 10,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "supabase_recepcion_id": {
+        "ordinal_position": 11,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "estado_puente": {
+        "ordinal_position": 12,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'SIMULADO_LAB'::text"
+      },
+      "payload_enviado": {
+        "ordinal_position": 13,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'{}'::jsonb"
+      },
+      "respuesta_supabase": {
+        "ordinal_position": 14,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'{}'::jsonb"
+      },
+      "error_ultimo": {
+        "ordinal_position": 15,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "derivado_por_usuario_id": {
+        "ordinal_position": 16,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "created_at": {
+        "ordinal_position": 17,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      },
+      "updated_at": {
+        "ordinal_position": 18,
         "data_type": "timestamp with time zone",
         "udt_name": "timestamptz",
         "character_maximum_length": null,
@@ -27296,6 +28656,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "now()"
+      },
+      "productor_id": {
+        "ordinal_position": 20,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "pool_transportistas": {
@@ -35585,6 +36955,20 @@
     },
     {
       "table_name": "pool_cajas_rotulos",
+      "index_name": "uq_pool_cajas_rotulos_sobrante_num",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX uq_pool_cajas_rotulos_sobrante_num ON public.pool_cajas_rotulos USING btree (campana_id, numero_caja_en_orden) WHERE (orden_id IS NULL)",
+      "index_predicate": "(orden_id IS NULL)",
+      "key_columns": [
+        "campana_id",
+        "numero_caja_en_orden"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_cajas_rotulos::(campana_id, numero_caja_en_orden)[pred=(orden_id is null)]"
+    },
+    {
+      "table_name": "pool_cajas_rotulos",
       "index_name": "uq_pool_cajas_rotulos_codigo",
       "is_primary": false,
       "is_unique": true,
@@ -35624,6 +37008,33 @@
       "sig": "pool_cajas_rotulos::(orden_id, numero_caja_en_orden)[pred=]"
     },
     {
+      "table_name": "pool_campana_cupos",
+      "index_name": "uq_pool_campana_cupos_tramo",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX uq_pool_campana_cupos_tramo ON public.pool_campana_cupos USING btree (campana_id, numero_tramo)",
+      "index_predicate": "",
+      "key_columns": [
+        "campana_id",
+        "numero_tramo"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_campana_cupos::(campana_id, numero_tramo)[pred=]"
+    },
+    {
+      "table_name": "pool_campana_cupos",
+      "index_name": "pool_campana_cupos_pkey",
+      "is_primary": true,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX pool_campana_cupos_pkey ON public.pool_campana_cupos USING btree (id)",
+      "index_predicate": "",
+      "key_columns": [
+        "id"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_campana_cupos::(id)[pred=]"
+    },
+    {
       "table_name": "pool_campanas",
       "index_name": "uq_pool_campanas_codigo",
       "is_primary": false,
@@ -35661,6 +37072,32 @@
       ],
       "has_expression_key": false,
       "sig": "pool_campanas::(slug)[pred=]"
+    },
+    {
+      "table_name": "pool_consulta_respuestas",
+      "index_name": "pool_consulta_respuestas_pkey",
+      "is_primary": true,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX pool_consulta_respuestas_pkey ON public.pool_consulta_respuestas USING btree (id)",
+      "index_predicate": "",
+      "key_columns": [
+        "id"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_consulta_respuestas::(id)[pred=]"
+    },
+    {
+      "table_name": "pool_consultas",
+      "index_name": "pool_consultas_pkey",
+      "is_primary": true,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX pool_consultas_pkey ON public.pool_consultas USING btree (id)",
+      "index_predicate": "",
+      "key_columns": [
+        "id"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_consultas::(id)[pred=]"
     },
     {
       "table_name": "pool_envios_troncales",
@@ -35741,6 +37178,61 @@
       "sig": "pool_liquidaciones::(id)[pred=]"
     },
     {
+      "table_name": "pool_orden_pagos",
+      "index_name": "pool_orden_pagos_pkey",
+      "is_primary": true,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX pool_orden_pagos_pkey ON public.pool_orden_pagos USING btree (id)",
+      "index_predicate": "",
+      "key_columns": [
+        "id"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_orden_pagos::(id)[pred=]"
+    },
+    {
+      "table_name": "pool_orden_pagos",
+      "index_name": "uq_pool_orden_pagos_hito",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX uq_pool_orden_pagos_hito ON public.pool_orden_pagos USING btree (orden_id, tipo_hito)",
+      "index_predicate": "",
+      "key_columns": [
+        "orden_id",
+        "tipo_hito"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_orden_pagos::(orden_id, tipo_hito)[pred=]"
+    },
+    {
+      "table_name": "pool_ordenes",
+      "index_name": "uq_pool_ordenes_unica_bunker_campana",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX uq_pool_ordenes_unica_bunker_campana ON public.pool_ordenes USING btree (campana_id, bunker_cliente_id) WHERE ((bunker_cliente_id IS NOT NULL) AND (estado <> ALL (ARRAY['CANCELADA_POR_CLIENTE'::text, 'CANCELADA_POOL_NO_COMPLETADO'::text, 'CANCELADA_FALTA_DE_PAGO'::text])))",
+      "index_predicate": "((bunker_cliente_id IS NOT NULL) AND (estado <> ALL (ARRAY['CANCELADA_POR_CLIENTE'::text, 'CANCELADA_POOL_NO_COMPLETADO'::text, 'CANCELADA_FALTA_DE_PAGO'::text])))",
+      "key_columns": [
+        "campana_id",
+        "bunker_cliente_id"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_ordenes::(campana_id, bunker_cliente_id)[pred=((bunker_cliente_id is not null) and (estado <> all (array['cancelada_por_cliente'::text, 'cancelada_pool_no_completado'::text, 'cancelada_falta_de_pago'::text])))]"
+    },
+    {
+      "table_name": "pool_ordenes",
+      "index_name": "uq_pool_ordenes_unica_prospecto_campana",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX uq_pool_ordenes_unica_prospecto_campana ON public.pool_ordenes USING btree (campana_id, prospecto_id) WHERE ((prospecto_id IS NOT NULL) AND (estado <> ALL (ARRAY['CANCELADA_POR_CLIENTE'::text, 'CANCELADA_POOL_NO_COMPLETADO'::text, 'CANCELADA_FALTA_DE_PAGO'::text])))",
+      "index_predicate": "((prospecto_id IS NOT NULL) AND (estado <> ALL (ARRAY['CANCELADA_POR_CLIENTE'::text, 'CANCELADA_POOL_NO_COMPLETADO'::text, 'CANCELADA_FALTA_DE_PAGO'::text])))",
+      "key_columns": [
+        "campana_id",
+        "prospecto_id"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_ordenes::(campana_id, prospecto_id)[pred=((prospecto_id is not null) and (estado <> all (array['cancelada_por_cliente'::text, 'cancelada_pool_no_completado'::text, 'cancelada_falta_de_pago'::text])))]"
+    },
+    {
       "table_name": "pool_ordenes",
       "index_name": "uq_pool_ordenes_codigo",
       "is_primary": false,
@@ -35817,6 +37309,45 @@
       ],
       "has_expression_key": false,
       "sig": "pool_prospecto_otp::(id)[pred=]"
+    },
+    {
+      "table_name": "pool_remanente_derivaciones",
+      "index_name": "uq_pool_remanente_codigo",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX uq_pool_remanente_codigo ON public.pool_remanente_derivaciones USING btree (codigo_derivacion)",
+      "index_predicate": "",
+      "key_columns": [
+        "codigo_derivacion"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_remanente_derivaciones::(codigo_derivacion)[pred=]"
+    },
+    {
+      "table_name": "pool_remanente_derivaciones",
+      "index_name": "pool_remanente_derivaciones_pkey",
+      "is_primary": true,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX pool_remanente_derivaciones_pkey ON public.pool_remanente_derivaciones USING btree (id)",
+      "index_predicate": "",
+      "key_columns": [
+        "id"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_remanente_derivaciones::(id)[pred=]"
+    },
+    {
+      "table_name": "pool_remanente_derivaciones",
+      "index_name": "uq_pool_remanente_idempotency",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX uq_pool_remanente_idempotency ON public.pool_remanente_derivaciones USING btree (idempotency_key)",
+      "index_predicate": "",
+      "key_columns": [
+        "idempotency_key"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_remanente_derivaciones::(idempotency_key)[pred=]"
     },
     {
       "table_name": "pool_tokens_acceso",

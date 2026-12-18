@@ -19,6 +19,7 @@
             </div>
         </div>
         <div class="pm-header-right">
+            <button type="button" class="pm-btn" onclick="abrirModalAcuerdoMarco()">⚙️ Acuerdos Marco</button>
             <button type="button" class="pm-btn" onclick="abrirModalNuevoProductor()">🏭 + Productor</button>
             <button type="button" class="pm-btn" onclick="abrirModalNuevoTransporte()">🚛 + Transporte</button>
             <button type="button" class="pm-btn pm-btn-primary" onclick="abrirModalNuevaCampana()">+ Nueva Campaña Pool</button>
@@ -136,6 +137,8 @@
             </div>
         </div>
 
+        <div class="pm-card" id="remanente-compras-panel" style="margin-bottom:14px;"></div>
+
         <div class="pm-card">
             <h3 style="margin:0 0 10px;">Inspección Individual de Cajas y Rótulos Zebra 203 dpi</h3>
             <div id="qc-ordenes-list"></div>
@@ -170,6 +173,9 @@
             <div class="pm-card">
                 <h3 style="margin:0 0 10px;">Radar Comercial · Miraron y no reservaron</h3>
                 <div id="radar-vistas-list"></div>
+                <hr style="margin:14px 0; border:none; border-top:1px solid var(--border);">
+                <h3 style="margin:0 0 10px;">Muro Público de Consultas (Moderación LAMDA)</h3>
+                <div id="consultas-moderacion-list"></div>
             </div>
         </div>
     </section>

@@ -12,6 +12,7 @@ const {
     crearTokenAcceso,
     esModoLaboratorioPool
 } = require('./poolAuthService');
+const PoolV2 = require('./poolMayoristaV2Service');
 
 const ESTADOS_CAMPANA_ANTES_COBRO = new Set([
     'BORRADOR',
@@ -26,6 +27,9 @@ const ESTADOS_CAMPANA_ANTES_COBRO = new Set([
 ]);
 
 const ESTADOS_CAMPANA_COBRO_Y_POSTERIORES = new Set([
+    'PUBLICADA_PREVENTA',
+    'CERRADA_PREVENTA_EN_TRANSITO',
+    'EN_TRANSITO',
     'CONFIRMADA_EN_COBRO',
     'LISTA_PARA_DESPACHO',
     'EN_TRANSITO_ORIGEN',
@@ -450,7 +454,7 @@ async function obtenerCampanaDetalle360(db, campanaId) {
     if (campRes.rowCount === 0) throw crearErrorHttp(404, 'Campaña no encontrada.');
     const campana = campRes.rows[0];
 
-    const [cotRes, envRes, ordRes, rotRes, archRes, tokRes, visRes, liqRes, evtRes] = await Promise.all([
+    const [cotRes, envRes, ordRes, rotRes, archRes, tokRes, visRes, liqRes, evtRes, cuposRes, hitosRes, remRes, consultas] = await Promise.all([
         db.query(
             `SELECT fc.*, t.nombre_comercial AS transportista_nombre, t.telefono_whatsapp AS transportista_whatsapp, t.email AS transportista_email,
                     a.archivo_uid AS evidencia_archivo_uid
@@ -482,7 +486,7 @@ async function obtenerCampanaDetalle360(db, campanaId) {
             [campana.id]
         ),
         db.query(
-            `SELECT * FROM public.pool_cajas_rotulos WHERE campana_id = $1 ORDER BY orden_id ASC, numero_caja_en_orden ASC`,
+            `SELECT * FROM public.pool_cajas_rotulos WHERE campana_id = $1 ORDER BY orden_id ASC NULLS LAST, numero_caja_en_orden ASC`,
             [campana.id]
         ),
         db.query(
@@ -490,12 +494,12 @@ async function obtenerCampanaDetalle360(db, campanaId) {
             [campana.id]
         ),
         db.query(
-            `SELECT id, token_prefix, rol, cotizacion_id, orden_id, destinatario_label, destinatario_contacto,
+            `SELECT id, token_prefix, rol, cotizacion_id, orden_id, productor_id, destinatario_label, destinatario_contacto,
                     activo, expires_at, revocado_at, ultimo_uso_at, cantidad_usos, created_at
              FROM public.pool_tokens_acceso
-             WHERE campana_id = $1
+             WHERE campana_id = $1 OR productor_id = $2
              ORDER BY created_at DESC`,
-            [campana.id]
+            [campana.id, campana.productor_id]
         ),
         db.query(
             `SELECT * FROM public.pool_vistas_campana WHERE campana_id = $1 ORDER BY ultima_vista_at DESC`,
@@ -513,19 +517,52 @@ async function obtenerCampanaDetalle360(db, campanaId) {
              ORDER BY e.created_at DESC, e.id DESC
              LIMIT 120`,
             [campana.id]
-        )
+        ),
+        db.query(
+            `SELECT * FROM public.pool_campana_cupos WHERE campana_id = $1 ORDER BY numero_tramo ASC`,
+            [campana.id]
+        ),
+        db.query(
+            `SELECT hp.*, a.archivo_uid AS comprobante_archivo_uid
+             FROM public.pool_orden_pagos hp
+             LEFT JOIN public.pool_archivos a ON a.id = hp.comprobante_archivo_id
+             WHERE hp.campana_id = $1
+             ORDER BY hp.orden_id ASC, hp.numero_hito ASC`,
+            [campana.id]
+        ),
+        db.query(
+            `SELECT * FROM public.pool_remanente_derivaciones WHERE campana_id = $1 ORDER BY created_at DESC LIMIT 1`,
+            [campana.id]
+        ),
+        PoolV2.listarConsultasCampana(db, campana.id, { incluirOcultas: true })
     ]);
 
     const rotulosPorOrden = new Map();
+    const rotulosSobrante = [];
     for (const r of rotRes.rows) {
+        if (!r.orden_id) {
+            rotulosSobrante.push(r);
+            continue;
+        }
         const oid = Number(r.orden_id);
         if (!rotulosPorOrden.has(oid)) rotulosPorOrden.set(oid, []);
         rotulosPorOrden.get(oid).push(r);
     }
 
+    const hitosPorOrden = new Map();
+    for (const h of hitosRes.rows) {
+        const oid = Number(h.orden_id);
+        if (!hitosPorOrden.has(oid)) hitosPorOrden.set(oid, []);
+        hitosPorOrden.get(oid).push({
+            ...h,
+            comprobante_url: h.comprobante_archivo_uid ? `/api/public/pool/media/${h.comprobante_archivo_uid}` : null
+        });
+    }
+
     const ordenesConCajas = ordRes.rows.map(o => ({
         ...o,
-        cajas_rotulos: rotulosPorOrden.get(Number(o.id)) || []
+        cajas_rotulos: rotulosPorOrden.get(Number(o.id)) || [],
+        hitos_pago: hitosPorOrden.get(Number(o.id)) || []
     }));
 
     return {
@@ -533,6 +570,10 @@ async function obtenerCampanaDetalle360(db, campanaId) {
         cotizaciones_flete: cotRes.rows,
         envio_troncal: envRes.rows[0] || null,
         ordenes: ordenesConCajas,
+        cajas_sobrante_rotulos: rotulosSobrante,
+        cupos_tramos: cuposRes.rows,
+        consultas,
+        remanente_derivacion: remRes.rows[0] || null,
         archivos: archRes.rows.map(a => ({ ...a, url_publica: `/api/public/pool/media/${a.archivo_uid}` })),
         tokens: tokRes.rows,
         vistas_radar: visRes.rows,
@@ -985,6 +1026,7 @@ async function crearReservaOrden(db, {
     entregaLongitud = null,
     entregaHorarioNotas = '',
     cantidadCajas,
+    modalidadPago = 'PAGO_ANTICIPADO_TOTAL',
     visitorKey = null,
     actorIp = null,
     actorUserAgent = null
@@ -992,6 +1034,10 @@ async function crearReservaOrden(db, {
     const qty = parseInt(cantidadCajas, 10);
     if (!Number.isInteger(qty) || qty <= 0) {
         throw crearErrorHttp(400, 'La cantidad de cajas debe ser un entero positivo.');
+    }
+    const modPagoNorm = String(modalidadPago || 'PAGO_ANTICIPADO_TOTAL').trim().toUpperCase();
+    if (!['PAGO_ANTICIPADO_TOTAL', 'RESERVA_CON_SENA', 'RESERVA_PAGO_AL_ARRIBO'].includes(modPagoNorm)) {
+        throw crearErrorHttp(400, `Modalidad de pago inválida: ${modPagoNorm}`);
     }
     const cuitClean = limpiarCuit(compradorCuit);
     if (cuitClean.length !== 11) {
@@ -1016,14 +1062,30 @@ async function crearReservaOrden(db, {
         if (campRes.rowCount === 0) throw crearErrorHttp(404, 'Campaña de Pool no encontrada.');
         const camp = campRes.rows[0];
 
-        if (!['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA'].includes(camp.estado)) {
-            throw crearErrorHttp(409, `La campaña no admite reservas en estado ${camp.estado}.`);
+        if (camp.pausada_por_lamda || camp.estado === 'PAUSADA_POR_LAMDA') {
+            throw crearErrorHttp(409, `Esta publicación fue pausada preventivamente por LAMDA: ${camp.motivo_pausa_lamda || 'En verificación operativa'}`);
         }
-        if (camp.fecha_corte_efectiva && new Date(camp.fecha_corte_efectiva).getTime() <= Date.now()) {
-            throw crearErrorHttp(409, 'La fecha de corte de esta ronda ya venció.');
+        const ESTADOS_ACEPTAN_RESERVA = new Set([
+            'PUBLICADA', 'CUPO_ALCANZADO_ABIERTA',
+            'PUBLICADA_PREVENTA', 'EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'CERRADA_PREVENTA_EN_TRANSITO'
+        ]);
+        if (!ESTADOS_ACEPTAN_RESERVA.has(camp.estado)) {
+            throw crearErrorHttp(409, `La publicación no admite nuevas reservas en estado ${camp.estado}.`);
         }
 
-        // Regla de 1 participación activa por comercio/campaña (evita órdenes duplicadas sueltas)
+        // Si el camión ya salió o expiró la fecha límite, bloquear pago anticipado total
+        const camionYaEnRuta = ['EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'CERRADA_PREVENTA_EN_TRANSITO'].includes(camp.estado);
+        const anticipadoVencido = camp.fecha_limite_pago_anticipado && new Date(camp.fecha_limite_pago_anticipado).getTime() <= Date.now();
+        if (modPagoNorm === 'PAGO_ANTICIPADO_TOTAL' && (camionYaEnRuta || anticipadoVencido)) {
+            throw crearErrorHttp(409, 'El escalón de Pago Anticipado Total cerró al despachar el lote. Elegí Reserva con Seña o Pago al Arribo.', {
+                code: 'ANTICIPADO_CERRADO'
+            });
+        }
+        if (camp.fecha_corte_efectiva && new Date(camp.fecha_corte_efectiva).getTime() <= Date.now() && !camionYaEnRuta) {
+            throw crearErrorHttp(409, 'La fecha límite de reservas de este viaje ya venció.');
+        }
+
+        // Regla de 1 participación activa por comercio/campaña
         const existingRes = bunkerClienteId
             ? await client.query(
                 `SELECT id, codigo_orden, estado, cantidad_cajas
@@ -1045,7 +1107,7 @@ async function crearReservaOrden(db, {
             );
         if (existingRes.rowCount > 0) {
             const ex = existingRes.rows[0];
-            throw crearErrorHttp(409, 'Ya registrás una reserva activa en esta compra. Podés modificarla desde tu reserva existente.', {
+            throw crearErrorHttp(409, 'Ya registrás una participación activa en este envío. Podés consultarla en tu seguimiento.', {
                 code: 'RESERVA_EXISTENTE',
                 orden_existente_id: Number(ex.id),
                 orden_existente_codigo: ex.codigo_orden
@@ -1055,13 +1117,13 @@ async function crearReservaOrden(db, {
         const nuevoTotalCajas = Number(camp.cajas_reservadas_activas) + qty;
         if (camp.cupo_maximo_cajas !== null && camp.cupo_maximo_cajas !== undefined && nuevoTotalCajas > Number(camp.cupo_maximo_cajas)) {
             const disponibles = Math.max(0, Number(camp.cupo_maximo_cajas) - Number(camp.cajas_reservadas_activas));
-            throw crearErrorHttp(409, `Cupo máximo alcanzado. Quedan únicamente ${disponibles} caja(s) disponibles.`, {
+            throw crearErrorHttp(409, `Cupo completo. Quedan únicamente ${disponibles} caja(s) disponibles.`, {
                 code: 'CUPO_INSUFICIENTE',
                 disponibles
             });
         }
 
-        // Si es prospecto sin prospectoId previo, registrarlo/actualizarlo en bunker_prospectos sin ensuciar bunker_clientes
+        // Si es prospecto sin prospectoId previo, registrarlo en bunker_prospectos sin ensuciar bunker_clientes
         let finalProspectoId = prospectoId ? Number(prospectoId) : null;
         if (tipoComprador === 'PROSPECTO' && !finalProspectoId) {
             const codPros = `PPOOL-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
@@ -1088,12 +1150,81 @@ async function crearReservaOrden(db, {
             finalProspectoId = insPros.rows[0].id;
         }
 
+        // Resolver precio y comisión según el escalón elegido (fallback limpio a V1 si no hay escalones)
+        const ivaPct = Number(camp.alicuota_iva_producto || 21);
+        let pUnitNeto = Number(camp.precio_plano_neto_caja || 0);
+        let pUnitFinal = Number(camp.precio_plano_final_caja || 0);
+        let comisionCaja = Number(camp.comision_neta_por_caja || 0);
+        let escalonNombre = 'ANTICIPADO_TOTAL';
+
+        if (modPagoNorm === 'PAGO_ANTICIPADO_TOTAL') {
+            escalonNombre = 'ANTICIPADO_TOTAL';
+            pUnitNeto = Number(camp.precio_anticipado_neto_caja || camp.precio_plano_neto_caja || 0);
+            pUnitFinal = Number(camp.precio_anticipado_final_caja || camp.precio_plano_final_caja || 0);
+            comisionCaja = Number(camp.comision_anticipado_neta_caja || camp.comision_neta_por_caja || 0);
+        } else if (modPagoNorm === 'RESERVA_CON_SENA') {
+            escalonNombre = 'RESERVA_CON_SENA';
+            pUnitNeto = Number(camp.precio_sena_neto_caja || camp.precio_plano_neto_caja || 0);
+            pUnitFinal = Number(camp.precio_sena_final_caja || camp.precio_plano_final_caja || 0);
+            comisionCaja = Number(camp.comision_sena_neta_caja || camp.comision_neta_por_caja || 0);
+        } else {
+            escalonNombre = 'PAGO_AL_ARRIBO';
+            pUnitNeto = Number(camp.precio_arribo_neto_caja || camp.precio_plano_neto_caja || 0);
+            pUnitFinal = Number(camp.precio_arribo_final_caja || camp.precio_plano_final_caja || 0);
+            comisionCaja = Number(camp.comision_arribo_neta_caja || camp.comision_neta_por_caja || 0);
+        }
+
         const kilosTot = round2(qty * Number(camp.peso_neto_caja_kg));
-        const pUnitNeto = Number(camp.precio_plano_neto_caja);
-        const ivaPct = Number(camp.alicuota_iva_producto);
-        const pUnitFinal = Number(camp.precio_plano_final_caja);
         const totNeto = round2(qty * pUnitNeto);
         const totFinal = round2(qty * pUnitFinal);
+        const pctSena = modPagoNorm === 'RESERVA_CON_SENA' ? Number(camp.porcentaje_sena || 30) : (modPagoNorm === 'PAGO_ANTICIPADO_TOTAL' ? 100 : 0);
+        const montoSena = modPagoNorm === 'RESERVA_CON_SENA'
+            ? round2((totFinal * pctSena) / 100)
+            : (modPagoNorm === 'PAGO_ANTICIPADO_TOTAL' ? totFinal : 0);
+        const montoSaldo = round2(totFinal - montoSena);
+
+        const nivelCobro = camp.nivel_confianza_cobro || 'NIVEL_1_CONTRA_GUIA';
+        const esNivel2ODespachado = nivelCobro === 'NIVEL_2_INMEDIATO' || camionYaEnRuta;
+        const horasPago = parseInt(camp.plazo_horas_subir_comprobante || 48, 10);
+        const venceInmediato = new Date(Date.now() + horasPago * 3600 * 1000);
+
+        let estadoOrdenInit = 'RESERVADA';
+        let estadoPagoInit = 'NO_EXIGIBLE';
+        let habilitadaPagar = false;
+        let habilitadaAt = null;
+        let venceActual = null;
+
+        if (modPagoNorm === 'PAGO_ANTICIPADO_TOTAL') {
+            if (esNivel2ODespachado) {
+                estadoOrdenInit = 'PENDIENTE_PAGO';
+                estadoPagoInit = 'PENDIENTE_COMPROBANTE';
+                habilitadaPagar = true;
+                habilitadaAt = new Date();
+                venceActual = venceInmediato;
+            } else {
+                estadoOrdenInit = 'ESPERANDO_CARGA_TRANSPORTE';
+                estadoPagoInit = 'NO_EXIGIBLE';
+                habilitadaPagar = false;
+            }
+        } else if (modPagoNorm === 'RESERVA_CON_SENA') {
+            if (esNivel2ODespachado) {
+                estadoOrdenInit = 'PENDIENTE_SENA';
+                estadoPagoInit = 'PENDIENTE_COMPROBANTE';
+                habilitadaPagar = true;
+                habilitadaAt = new Date();
+                venceActual = venceInmediato;
+            } else {
+                estadoOrdenInit = 'ESPERANDO_CARGA_TRANSPORTE';
+                estadoPagoInit = 'NO_EXIGIBLE';
+                habilitadaPagar = false;
+            }
+        } else {
+            // RESERVA_PAGO_AL_ARRIBO: pago bloqueado hasta arribo a depósito LAMDA
+            estadoOrdenInit = 'RESERVADA';
+            estadoPagoInit = 'NO_EXIGIBLE';
+            habilitadaPagar = false;
+        }
+
         const seqCode = `PM-${new Date().getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
         const insOrd = await client.query(
@@ -1103,10 +1234,14 @@ async function crearReservaOrden(db, {
                 contacto_nombre, contacto_whatsapp, contacto_email,
                 entrega_direccion, entrega_localidad, entrega_latitud, entrega_longitud, entrega_horario_notas,
                 cantidad_cajas, kilos_totales, precio_plano_unitario_neto, alicuota_iva, precio_plano_unitario_final,
-                total_neto, total_final, estado, estado_pago, liberado_para_despacho, estado_logistico_lamda
+                total_neto, total_final,
+                modalidad_pago, porcentaje_sena_aplicado, monto_sena_final, monto_saldo_final,
+                escalon_precio_nombre, comision_neta_lamda_caja, vencimiento_pago_actual_at,
+                habilitada_para_pagar, habilitada_para_pagar_at,
+                estado, estado_pago, liberado_para_despacho, estado_logistico_lamda
             ) VALUES (
                 $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,
-                'RESERVADA','NO_EXIGIBLE',FALSE,'BLOQUEADO_SIN_LIBERACION'
+                $26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,FALSE,'BLOQUEADO_SIN_LIBERACION'
             ) RETURNING *`,
             [
                 seqCode,
@@ -1133,12 +1268,53 @@ async function crearReservaOrden(db, {
                 ivaPct,
                 pUnitFinal,
                 totNeto,
-                totFinal
+                totFinal,
+                modPagoNorm,
+                pctSena,
+                montoSena,
+                montoSaldo,
+                escalonNombre,
+                comisionCaja,
+                venceActual,
+                habilitadaPagar,
+                habilitadaAt,
+                estadoOrdenInit,
+                estadoPagoInit
             ]
         );
         const orden = insOrd.rows[0];
 
-        // Transición automática a CUPO_ALCANZADO_ABIERTA al llegar al mínimo
+        // Generar hitos de pago en pool_orden_pagos según la modalidad
+        const hitosCreados = [];
+        if (modPagoNorm === 'PAGO_ANTICIPADO_TOTAL') {
+            const h1 = await client.query(
+                `INSERT INTO public.pool_orden_pagos (orden_id, campana_id, tipo_hito, numero_hito, monto_final, estado, exigible_desde, vence_at)
+                 VALUES ($1,$2,'ANTICIPADO_100',1,$3,$4,$5,$6) RETURNING *`,
+                [orden.id, camp.id, totFinal, esNivel2ODespachado ? 'EXIGIBLE' : 'BLOQUEADO_ESPERANDO_GUIA', esNivel2ODespachado ? new Date() : null, esNivel2ODespachado ? venceInmediato : null]
+            );
+            hitosCreados.push(h1.rows[0]);
+        } else if (modPagoNorm === 'RESERVA_CON_SENA') {
+            const h1 = await client.query(
+                `INSERT INTO public.pool_orden_pagos (orden_id, campana_id, tipo_hito, numero_hito, monto_final, estado, exigible_desde, vence_at)
+                 VALUES ($1,$2,'SENA',1,$3,$4,$5,$6) RETURNING *`,
+                [orden.id, camp.id, montoSena, esNivel2ODespachado ? 'EXIGIBLE' : 'BLOQUEADO_ESPERANDO_GUIA', esNivel2ODespachado ? new Date() : null, esNivel2ODespachado ? venceInmediato : null]
+            );
+            const h2 = await client.query(
+                `INSERT INTO public.pool_orden_pagos (orden_id, campana_id, tipo_hito, numero_hito, monto_final, estado)
+                 VALUES ($1,$2,'SALDO_ARRIBO',2,$3,'BLOQUEADO_ESPERANDO_ARRIBO') RETURNING *`,
+                [orden.id, camp.id, montoSaldo]
+            );
+            hitosCreados.push(h1.rows[0], h2.rows[0]);
+        } else {
+            const h1 = await client.query(
+                `INSERT INTO public.pool_orden_pagos (orden_id, campana_id, tipo_hito, numero_hito, monto_final, estado)
+                 VALUES ($1,$2,'PAGO_ARRIBO_100',1,$3,'BLOQUEADO_ESPERANDO_ARRIBO') RETURNING *`,
+                [orden.id, camp.id, totFinal]
+            );
+            hitosCreados.push(h1.rows[0]);
+        }
+
+        // En V1 mantiene transición a CUPO_ALCANZADO_ABIERTA; en V2 sigue PUBLICADA_PREVENTA (o EN_TRANSITO)
         const alcanzoMinimo = nuevoTotalCajas >= Number(camp.cupo_minimo_cajas);
         const nuevoEstadoCamp = (camp.estado === 'PUBLICADA' && alcanzoMinimo)
             ? 'CUPO_ALCANZADO_ABIERTA'
@@ -1172,26 +1348,18 @@ async function crearReservaOrden(db, {
             actorNombre: orden.comprador_nombre_fantasia || orden.comprador_razon_social,
             tipoEvento: 'RESERVA_REGISTRADA',
             entidadAfectada: 'ORDEN',
-            estadoNuevo: 'RESERVADA',
+            estadoNuevo: estadoOrdenInit,
             visibleCliente: true,
-            tituloVisibleCliente: `Reserva registrada por ${qty} caja(s) (${kilosTot} kg)`,
-            payload: { cantidad_cajas: qty, total_final: totFinal, cajas_pool_acumuladas: nuevoTotalCajas },
+            tituloVisibleCliente: `Compra confirmada (${escalonNombre}) por ${qty} caja(s) (${kilosTot} kg)`,
+            payload: {
+                cantidad_cajas: qty,
+                total_final: totFinal,
+                modalidad_pago: modPagoNorm,
+                cajas_pool_acumuladas: nuevoTotalCajas
+            },
             ipOrigen: actorIp,
             userAgent: actorUserAgent
         });
-
-        if (nuevoEstadoCamp !== camp.estado) {
-            await registrarEventoAuditoria(client, {
-                campanaId: camp.id,
-                actorTipo: 'SISTEMA',
-                actorNombre: 'Motor Pool LAMDA',
-                tipoEvento: 'CUPO_MINIMO_ALCANZADO',
-                entidadAfectada: 'CAMPANA',
-                estadoAnterior: camp.estado,
-                estadoNuevo: nuevoEstadoCamp,
-                payload: { cajas_reservadas: nuevoTotalCajas, cupo_minimo: camp.cupo_minimo_cajas }
-            });
-        }
 
         if (visitorKey) {
             await client.query(
@@ -1201,7 +1369,7 @@ async function crearReservaOrden(db, {
         }
 
         return {
-            orden,
+            orden: { ...orden, hitos_pago: hitosCreados },
             campana_estado: nuevoEstadoCamp,
             cajas_reservadas_activas: nuevoTotalCajas,
             tracking: tokenTracking
@@ -1945,8 +2113,23 @@ async function registrarAvanceTransporte(db, campanaId, { accion, numeroGuia = '
     }
 
     return ejecutarTransaccion(async (client) => {
-        const envRes = await client.query(`SELECT * FROM public.pool_envios_troncales WHERE campana_id = $1 FOR UPDATE`, [Number(campanaId)]);
-        if (envRes.rowCount === 0) throw crearErrorHttp(409, 'Todavía no hay envío troncal habilitado para esta campaña.');
+        const campRes = await client.query(`SELECT * FROM public.pool_campanas WHERE id = $1 FOR UPDATE`, [Number(campanaId)]);
+        if (campRes.rowCount === 0) throw crearErrorHttp(404, 'Campaña no encontrada.');
+        const camp = campRes.rows[0];
+
+        let envRes = await client.query(`SELECT * FROM public.pool_envios_troncales WHERE campana_id = $1 FOR UPDATE`, [Number(campanaId)]);
+        if (envRes.rowCount === 0) {
+            if (!camp.cotizacion_flete_aprobada_id) {
+                throw crearErrorHttp(409, 'Todavía no hay cotización de flete aprobada para esta campaña.');
+            }
+            const cotR = await client.query(`SELECT id, transportista_id FROM public.pool_flete_cotizaciones WHERE id = $1`, [camp.cotizacion_flete_aprobada_id]);
+            await client.query(
+                `INSERT INTO public.pool_envios_troncales (campana_id, cotizacion_aprobada_id, transportista_id, estado)
+                 VALUES ($1,$2,$3,'PENDIENTE_RETIRO') ON CONFLICT (campana_id) DO NOTHING`,
+                [camp.id, camp.cotizacion_flete_aprobada_id, cotR.rows[0]?.transportista_id || null]
+            );
+            envRes = await client.query(`SELECT * FROM public.pool_envios_troncales WHERE campana_id = $1 FOR UPDATE`, [Number(campanaId)]);
+        }
         const env = envRes.rows[0];
 
         const updEnv = await client.query(
@@ -1979,6 +2162,19 @@ async function registrarAvanceTransporte(db, campanaId, { accion, numeroGuia = '
             `UPDATE public.pool_campanas SET estado = $2, updated_at = NOW() WHERE id = $1`,
             [Number(campanaId), nextCampEstado]
         );
+
+        if (acc === 'EN_TRANSITO') {
+            await PoolV2.desbloquearHitosPagoAlConfirmarCarga(client, camp.id, {
+                numeroGuia: updEnv.rows[0].numero_guia_remito,
+                actorNombre: transpNombre
+            });
+            await client.query(
+                `UPDATE public.pool_campanas SET estado = 'EN_TRANSITO_ORIGEN', updated_at = NOW() WHERE id = $1`,
+                [Number(campanaId)]
+            );
+        } else {
+            await PoolV2.desbloquearHitosPagoAlArriboDeposito(client, camp.id);
+        }
 
         const nextOrdEstado = acc === 'EN_TRANSITO' ? 'EN_TRANSITO_HACIA_LP' : 'EN_DEPOSITO_LAMDA';
         const ordUpd = await client.query(
@@ -2025,13 +2221,19 @@ async function registrarAvanceTransporte(db, campanaId, { accion, numeroGuia = '
 
 /**
  * Recepción física en galpón LAMDA La Plata.
- * Crea las filas individuales de cajas en pool_cajas_rotulos para poder hacer QC parcial e imprimir Zebra.
+ * Separa cajas vendidas en Pool (órdenes) vs cajas sobrantes no vendidas (SOBRANTE_COMPRAS_LAMDA),
+ * desbloquea hitos de pago al arribo y genera rótulos Zebra individuales.
  */
 async function registrarRecepcionDeposito(db, campanaId, { cajasRecibidas, montoFleteRealFinal = null, observaciones = '', fotoArchivoId = null }, usuario = {}) {
     return ejecutarTransaccion(async (client) => {
         const campRes = await client.query(`SELECT * FROM public.pool_campanas WHERE id = $1 FOR UPDATE`, [Number(campanaId)]);
         if (campRes.rowCount === 0) throw crearErrorHttp(404, 'Campaña no encontrada.');
         const camp = campRes.rows[0];
+
+        const qtyRecibida = parseInt(cajasRecibidas, 10);
+        if (!Number.isInteger(qtyRecibida) || qtyRecibida <= 0) {
+            throw crearErrorHttp(400, 'La cantidad física de cajas recibidas debe ser mayor a 0.');
+        }
 
         const cotRes = await client.query(`SELECT id, transportista_id FROM public.pool_flete_cotizaciones WHERE id = $1`, [camp.cotizacion_flete_aprobada_id]);
         if (cotRes.rowCount > 0) {
@@ -2056,16 +2258,11 @@ async function registrarRecepcionDeposito(db, campanaId, { cajasRecibidas, monto
              RETURNING *`,
             [
                 camp.id,
-                parseInt(cajasRecibidas, 10),
+                qtyRecibida,
                 montoFleteRealFinal !== null && montoFleteRealFinal !== undefined && montoFleteRealFinal !== '' ? Number(montoFleteRealFinal) : null,
                 usuario?.id ? Number(usuario.id) : null,
                 String(observaciones || '').trim()
             ]
-        );
-
-        await client.query(
-            `UPDATE public.pool_campanas SET estado = 'EN_DEPOSITO_LAMDA', updated_at = NOW() WHERE id = $1`,
-            [camp.id]
         );
 
         const ordenesRes = await client.query(
@@ -2077,12 +2274,25 @@ async function registrarRecepcionDeposito(db, campanaId, { cajasRecibidas, monto
             [camp.id]
         );
 
+        const cajasVendidasPool = ordenesRes.rows.reduce((acc, o) => acc + Number(o.cantidad_cajas || 0), 0);
+        const cajasSobrantes = Math.max(0, qtyRecibida - cajasVendidasPool);
+
+        await client.query(
+            `UPDATE public.pool_campanas
+             SET estado = 'EN_DEPOSITO_LAMDA',
+                 cajas_recibidas_lamda = $2,
+                 cajas_sobrantes_detectadas = $3,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [camp.id, qtyRecibida, cajasSobrantes]
+        );
+
         for (const o of ordenesRes.rows) {
             for (let n = 1; n <= Number(o.cantidad_cajas); n++) {
                 const codRotulo = `${o.codigo_orden}-C${String(n).padStart(2, '0')}`;
                 await client.query(
-                    `INSERT INTO public.pool_cajas_rotulos (campana_id, orden_id, numero_caja_en_orden, codigo_rotulo, estado_qc)
-                     VALUES ($1,$2,$3,$4,'PENDIENTE')
+                    `INSERT INTO public.pool_cajas_rotulos (campana_id, orden_id, numero_caja_en_orden, codigo_rotulo, estado_qc, tipo_caja)
+                     VALUES ($1,$2,$3,$4,'PENDIENTE','ORDEN_POOL')
                      ON CONFLICT (orden_id, numero_caja_en_orden) DO NOTHING`,
                     [camp.id, o.id, n, codRotulo]
                 );
@@ -2106,6 +2316,20 @@ async function registrarRecepcionDeposito(db, campanaId, { cajasRecibidas, monto
             }
         }
 
+        // Rótulos para cajas sobrantes no vendidas en el Pool (orden_id NULL -> Compras LAMDA)
+        for (let s = 1; s <= cajasSobrantes; s++) {
+            const codSob = `${camp.codigo}-SOB-C${String(s).padStart(2, '0')}`;
+            await client.query(
+                `INSERT INTO public.pool_cajas_rotulos (campana_id, orden_id, numero_caja_en_orden, codigo_rotulo, estado_qc, tipo_caja)
+                 VALUES ($1,NULL,$2,$3,'PENDIENTE','SOBRANTE_COMPRAS_LAMDA')
+                 ON CONFLICT (campana_id, numero_caja_en_orden) WHERE orden_id IS NULL DO NOTHING`,
+                [camp.id, s, codSob]
+            );
+        }
+
+        // Desbloquear hitos de pago al arribo (SALDO_ARRIBO y PAGO_ARRIBO_100)
+        await PoolV2.desbloquearHitosPagoAlArriboDeposito(client, camp.id);
+
         await registrarEventoAuditoria(client, {
             campanaId: camp.id,
             envioTroncalId: envUpd.rows[0]?.id || null,
@@ -2116,10 +2340,21 @@ async function registrarRecepcionDeposito(db, campanaId, { cajasRecibidas, monto
             entidadAfectada: 'ENVIO_TRONCAL',
             estadoNuevo: 'ARRIBADO_DEPOSITO',
             archivoId: fotoArchivoId ? Number(fotoArchivoId) : null,
-            payload: { cajas_recibidas: cajasRecibidas, monto_flete_real_final: montoFleteRealFinal, observaciones }
+            payload: {
+                cajas_recibidas: qtyRecibida,
+                cajas_pool_vendidas: cajasVendidasPool,
+                cajas_sobrantes_detectadas: cajasSobrantes,
+                monto_flete_real_final: montoFleteRealFinal,
+                observaciones
+            }
         });
 
-        return { envio_troncal: envUpd.rows[0], ordenes_preparadas: ordenesRes.rowCount };
+        return {
+            envio_troncal: envUpd.rows[0],
+            ordenes_preparadas: ordenesRes.rowCount,
+            cajas_vendidas_pool: cajasVendidasPool,
+            cajas_sobrantes_detectadas: cajasSobrantes
+        };
     });
 }
 
@@ -2341,25 +2576,54 @@ async function calcularYGuardarLiquidacion(db, campanaId, {
             : { rows: [] };
         const envRes = await client.query(`SELECT monto_flete_real_final FROM public.pool_envios_troncales WHERE campana_id = $1`, [camp.id]);
 
-        const ordAgg = await client.query(
-            `SELECT
-                COALESCE(SUM(cantidad_cajas), 0)::int AS cajas_vendidas,
-                COALESCE(SUM(cajas_entregadas), 0)::int AS cajas_entregadas,
-                COALESCE(SUM(cajas_cuarentena_qc), 0)::int AS cajas_cuarentena,
-                COALESCE(SUM(total_final), 0)::numeric(14,2) AS monto_bruto
+        const ordRowsRes = await client.query(
+            `SELECT cantidad_cajas, cajas_entregadas, cajas_cuarentena_qc, total_final,
+                    modalidad_pago, comision_neta_lamda_caja
              FROM public.pool_ordenes
              WHERE campana_id = $1
                AND estado NOT IN ('CANCELADA_POR_CLIENTE','CANCELADA_POOL_NO_COMPLETADO','CANCELADA_FALTA_DE_PAGO')`,
             [camp.id]
         );
-        const agg = ordAgg.rows[0];
-        const cajasVendidas = Number(agg.cajas_vendidas || 0);
-        const cajasEntregadas = Number(agg.cajas_entregadas || 0);
-        const cajasCuarentena = Number(agg.cajas_cuarentena || 0);
-        // Las cajas en cuarentena se excluyen de la base comisionable si ya pasaron QC, si todavía no se entregaron se toma vendidas - cuarentena
-        const cajasLiquidadas = Math.max(0, cajasVendidas - cajasCuarentena);
 
-        const comisionNeta = round2(cajasLiquidadas * Number(camp.comision_neta_por_caja || 0));
+        let cajasVendidas = 0;
+        let cajasEntregadas = 0;
+        let cajasCuarentena = 0;
+        let montoBruto = 0;
+        let comAnticipado = 0;
+        let comSena = 0;
+        let comArribo = 0;
+        const detalleEscalones = {
+            PAGO_ANTICIPADO_TOTAL: { cajas: 0, comision_neta: 0 },
+            RESERVA_CON_SENA: { cajas: 0, comision_neta: 0 },
+            RESERVA_PAGO_AL_ARRIBO: { cajas: 0, comision_neta: 0 }
+        };
+
+        for (const r of ordRowsRes.rows) {
+            const cant = Number(r.cantidad_cajas || 0);
+            const cuar = Number(r.cajas_cuarentena_qc || 0);
+            const liqOrd = Math.max(0, cant - cuar);
+            const comBox = Number(r.comision_neta_lamda_caja || camp.comision_neta_por_caja || 0);
+            const comOrd = round2(liqOrd * comBox);
+            const mod = r.modalidad_pago || 'PAGO_ANTICIPADO_TOTAL';
+
+            cajasVendidas += cant;
+            cajasEntregadas += Number(r.cajas_entregadas || 0);
+            cajasCuarentena += cuar;
+            montoBruto = round2(montoBruto + Number(r.total_final || 0));
+
+            if (mod === 'RESERVA_CON_SENA') comSena = round2(comSena + comOrd);
+            else if (mod === 'RESERVA_PAGO_AL_ARRIBO') comArribo = round2(comArribo + comOrd);
+            else comAnticipado = round2(comAnticipado + comOrd);
+
+            if (!detalleEscalones[mod]) detalleEscalones[mod] = { cajas: 0, comision_neta: 0 };
+            detalleEscalones[mod].cajas += liqOrd;
+            detalleEscalones[mod].comision_neta = round2(detalleEscalones[mod].comision_neta + comOrd);
+        }
+
+        const cajasLiquidadas = Math.max(0, cajasVendidas - cajasCuarentena);
+        const cajasSobrantesSinComision = Number(camp.cajas_sobrantes_detectadas || 0);
+
+        const comisionNeta = round2(comAnticipado + comSena + comArribo);
         const ivaComision = round2(comisionNeta * 0.21);
         const comisionTotal = round2(comisionNeta + ivaComision);
 
@@ -2385,18 +2649,25 @@ async function calcularYGuardarLiquidacion(db, campanaId, {
         const up = await client.query(
             `INSERT INTO public.pool_liquidaciones (
                 campana_id, cajas_vendidas_liquidadas, cajas_entregadas, cajas_cuarentena_excluidas,
-                monto_bruto_pool, comision_neta_lamda, alicuota_iva_comision, iva_comision_lamda, comision_total_lamda,
+                cajas_sobrantes_sin_comision, monto_bruto_pool,
+                comision_neta_lamda, alicuota_iva_comision, iva_comision_lamda, comision_total_lamda,
+                comision_anticipado_total, comision_sena_total, comision_arribo_total, detalle_escalones_json,
                 pagador_flete, flete_prorrateado_recaudado, monto_flete_cotizado_aprobado, monto_flete_real_final,
                 destino_diferencia_flete, ajuste_diferencia_flete_lamda, monto_recupero_flete, total_a_facturar_productor, observaciones
-            ) VALUES ($1,$2,$3,$4,$5,$6,21.00,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,21.00,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16,$17,$18,$19,$20,$21,$22)
             ON CONFLICT (campana_id) DO UPDATE SET
                 cajas_vendidas_liquidadas = EXCLUDED.cajas_vendidas_liquidadas,
                 cajas_entregadas = EXCLUDED.cajas_entregadas,
                 cajas_cuarentena_excluidas = EXCLUDED.cajas_cuarentena_excluidas,
+                cajas_sobrantes_sin_comision = EXCLUDED.cajas_sobrantes_sin_comision,
                 monto_bruto_pool = EXCLUDED.monto_bruto_pool,
                 comision_neta_lamda = EXCLUDED.comision_neta_lamda,
                 iva_comision_lamda = EXCLUDED.iva_comision_lamda,
                 comision_total_lamda = EXCLUDED.comision_total_lamda,
+                comision_anticipado_total = EXCLUDED.comision_anticipado_total,
+                comision_sena_total = EXCLUDED.comision_sena_total,
+                comision_arribo_total = EXCLUDED.comision_arribo_total,
+                detalle_escalones_json = EXCLUDED.detalle_escalones_json,
                 pagador_flete = EXCLUDED.pagador_flete,
                 flete_prorrateado_recaudado = EXCLUDED.flete_prorrateado_recaudado,
                 monto_flete_cotizado_aprobado = EXCLUDED.monto_flete_cotizado_aprobado,
@@ -2410,7 +2681,9 @@ async function calcularYGuardarLiquidacion(db, campanaId, {
             RETURNING *`,
             [
                 camp.id, cajasLiquidadas, cajasEntregadas, cajasCuarentena,
-                Number(agg.monto_bruto || 0), comisionNeta, ivaComision, comisionTotal,
+                cajasSobrantesSinComision, montoBruto,
+                comisionNeta, ivaComision, comisionTotal,
+                comAnticipado, comSena, comArribo, JSON.stringify(detalleEscalones),
                 camp.pagador_flete, fleteRecaudado, fleteCotizado, fleteReal,
                 destinoDiferenciaFlete, ajusteLamda, recuperoFlete, totalFacturar,
                 observaciones ? String(observaciones).trim() : null
@@ -2432,19 +2705,41 @@ async function calcularYGuardarLiquidacion(db, campanaId, {
 }
 
 /**
- * Proyección segura de campaña para clientes B2B / Prospectos.
- * NUNCA expone desglose interno (flete, comisión, base productor) ni CBU/Alias antes de CONFIRMADA_EN_COBRO.
+ * Proyección segura de campaña para clientes B2B / Prospectos (Austeridad V2).
+ * NUNCA expone desglose interno (flete, comisión, base productor) ni CBU/Alias antes de pago habilitado.
  */
-function sanitizarCampanaParaComprador(row, fotos = []) {
+function sanitizarCampanaParaComprador(row, mediaItems = []) {
     const snap = (row.snapshot_publicado_json && typeof row.snapshot_publicado_json === 'object')
         ? row.snapshot_publicado_json
         : null;
 
-    const cupoMin = Number(row.cupo_minimo_cajas);
+    const cupoMin = Number(row.cupo_minimo_cajas || 1);
     const cupoMax = row.cupo_maximo_cajas ? Number(row.cupo_maximo_cajas) : null;
     const reservadas = Number(row.cajas_reservadas_activas || 0);
     const disponiblesHastaMax = cupoMax ? Math.max(0, cupoMax - reservadas) : null;
-    const faltantesParaMinimo = Math.max(0, cupoMin - reservadas);
+
+    const camionEnRuta = ['EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'CERRADA_PREVENTA_EN_TRANSITO', 'EN_DEPOSITO_LAMDA'].includes(row.estado);
+    const antVencido = row.fecha_limite_pago_anticipado && new Date(row.fecha_limite_pago_anticipado).getTime() <= Date.now();
+    const pagoAnticipadoHabilitado = !camionEnRuta && !antVencido && !row.pausada_por_lamda;
+
+    const pAntFinalCaja = Number(row.precio_anticipado_final_caja || row.precio_plano_final_caja || 0);
+    const pAntFinalKg = Number(row.precio_anticipado_final_kg || row.precio_plano_final_kg || 0);
+    const pAntNetoCaja = Number(row.precio_anticipado_neto_caja || row.precio_plano_neto_caja || 0);
+    const pAntNetoKg = Number(row.precio_plano_neto_kg || (pAntNetoCaja / Number(row.peso_neto_caja_kg || 1)));
+
+    const pSenaFinalCaja = Number(row.precio_sena_final_caja || pAntFinalCaja);
+    const pSenaFinalKg = Number(row.precio_sena_final_kg || pAntFinalKg);
+    const pArriboFinalCaja = Number(row.precio_arribo_final_caja || pSenaFinalCaja);
+    const pArriboFinalKg = Number(row.precio_arribo_final_kg || pSenaFinalKg);
+
+    const normalizedMedia = (mediaItems.length > 0 ? mediaItems : (snap?.fotos || [])).map(m => ({
+        archivo_uid: m.archivo_uid,
+        categoria: m.categoria,
+        mime_type: m.mime_type || null,
+        duracion_segundos: m.duracion_segundos || null,
+        nombre_original: m.nombre_original || null,
+        url: m.url || `/api/public/pool/media/${m.archivo_uid}`
+    }));
 
     return {
         id: Number(row.id),
@@ -2462,31 +2757,76 @@ function sanitizarCampanaParaComprador(row, fotos = []) {
         cupo_minimo_cajas: cupoMin,
         cupo_maximo_cajas: cupoMax,
         cajas_reservadas_activas: reservadas,
-        faltantes_para_minimo: faltantesParaMinimo,
         disponibles_hasta_maximo: disponiblesHastaMax,
-        porcentaje_cupo_minimo: Math.min(100, Math.round((reservadas / cupoMin) * 100)),
+        porcentaje_cupo_minimo: Math.min(100, Math.round((reservadas / (cupoMax || cupoMin)) * 100)),
         fecha_corte_efectiva: row.fecha_corte_efectiva,
+        fecha_salida_comprometida: row.fecha_salida_comprometida || null,
+        fecha_llegada_estimada: row.fecha_llegada_estimada || row.fecha_corte_efectiva || null,
+        fecha_limite_pago_anticipado: row.fecha_limite_pago_anticipado || null,
+        pago_anticipado_habilitado: pagoAnticipadoHabilitado,
+        porcentaje_sena: Number(row.porcentaje_sena || 30),
+        nivel_confianza_cobro: row.nivel_confianza_cobro || 'NIVEL_1_CONTRA_GUIA',
+        pausada_por_lamda: Boolean(row.pausada_por_lamda),
+        motivo_pausa_lamda: row.motivo_pausa_lamda || null,
+        plazos: {
+            horas_subir_comprobante: Number(row.plazo_horas_subir_comprobante || 48),
+            horas_saldo_arribo: Number(row.plazo_horas_pagar_saldo_arribo || 48),
+            horas_pago_arribo: Number(row.plazo_horas_pago_al_arribo || 72)
+        },
         productor: {
             nombre_marca: row.productor_marca || snap?.productor?.nombre_marca,
             razon_social: row.productor_razon_social || snap?.productor?.razon_social,
             localidad: row.productor_localidad || snap?.productor?.localidad,
             provincia: row.productor_provincia || snap?.productor?.provincia
         },
+        // Mantenemos precio_plano por compatibilidad con componentes V1 y sumamos escalones V2
         precio_plano: {
-            neto_kg: Number(row.precio_plano_neto_kg),
-            neto_caja: Number(row.precio_plano_neto_caja),
+            neto_kg: round2(pAntNetoKg),
+            neto_caja: pAntNetoCaja,
             alicuota_iva: Number(row.alicuota_iva_producto),
-            final_caja: Number(row.precio_plano_final_caja),
-            final_kg: Number(row.precio_plano_final_kg)
+            final_caja: pAntFinalCaja,
+            final_kg: pAntFinalKg
         },
-        fotos: fotos.length > 0 ? fotos : (snap?.fotos || []),
+        escalones: [
+            {
+                key: 'PAGO_ANTICIPADO_TOTAL',
+                titulo: 'Pago total anticipado (100%)',
+                subtitulo: pagoAnticipadoHabilitado ? 'Mejor precio · Transferencia al reservar' : 'Cerrado al salir el camión',
+                habilitado: pagoAnticipadoHabilitado,
+                porcentaje_ahora: 100,
+                final_caja: pAntFinalCaja,
+                final_kg: pAntFinalKg
+            },
+            {
+                key: 'RESERVA_CON_SENA',
+                titulo: `Reserva con seña (${Number(row.porcentaje_sena || 30)}%)`,
+                subtitulo: 'Congelás precio hoy y completás el saldo al llegar a La Plata',
+                habilitado: !row.pausada_por_lamda,
+                porcentaje_ahora: Number(row.porcentaje_sena || 30),
+                final_caja: pSenaFinalCaja,
+                final_kg: pSenaFinalKg
+            },
+            {
+                key: 'RESERVA_PAGO_AL_ARRIBO',
+                titulo: 'Reserva pago al arribo (100%)',
+                subtitulo: 'Pagás recién cuando el camión descargue en LAMDA La Plata',
+                habilitado: !row.pausada_por_lamda,
+                porcentaje_ahora: 0,
+                final_caja: pArriboFinalCaja,
+                final_kg: pArriboFinalKg
+            }
+        ],
+        fotos: normalizedMedia.filter(m => m.categoria === 'FOTO_LOTE'),
+        videos: normalizedMedia.filter(m => ['VIDEO_PLANTA', 'VIDEO_PRODUCTO'].includes(m.categoria)),
+        audios: normalizedMedia.filter(m => m.categoria === 'AUDIO_PRODUCTOR'),
+        certificados: normalizedMedia.filter(m => m.categoria === 'CERTIFICADO_LOTE'),
         snapshot_sha256: row.snapshot_sha256 || null
     };
 }
 
 /**
- * Construye el tracking de 7 etapas de una orden individual.
- * Oculta estrictamente CBU/Alias si la campaña todavía está en preventa/antes de cobro.
+ * Construye el tracking de 7 etapas de una orden individual (V1 + Hitos V2).
+ * Oculta estrictamente CBU/Alias si todavía no hay hito habilitado para pagar.
  */
 async function obtenerTrackingOrdenPorId(db, ordenId) {
     const res = await db.query(
@@ -2494,6 +2834,7 @@ async function obtenerTrackingOrdenPorId(db, ordenId) {
                 c.codigo AS campana_codigo, c.slug AS campana_slug, c.estado AS campana_estado,
                 c.titulo_comercial, c.producto_nombre, c.tipo_envase, c.peso_neto_caja_kg,
                 c.cupo_minimo_cajas, c.cupo_maximo_cajas, c.cajas_reservadas_activas, c.fecha_corte_efectiva,
+                c.fecha_salida_comprometida, c.fecha_llegada_estimada, c.nivel_confianza_cobro,
                 p.razon_social AS productor_razon_social, p.nombre_marca AS productor_marca,
                 p.cuit AS productor_cuit, p.condicion_iva AS productor_condicion_iva,
                 p.banco_nombre AS productor_banco, p.cbu AS productor_cbu, p.alias_bancario AS productor_alias, p.titular_cuenta AS productor_titular,
@@ -2512,32 +2853,55 @@ async function obtenerTrackingOrdenPorId(db, ordenId) {
 
     await evaluarVencimientoCorteSiAplica(db, o.campana_id);
 
-    const evtRes = await db.query(
-        `SELECT id, actor_tipo, tipo_evento, estado_nuevo, titulo_visible_cliente, created_at
-         FROM public.pool_eventos_auditoria
-         WHERE orden_id = $1 AND visible_cliente = TRUE
-         ORDER BY created_at ASC, id ASC`,
-        [o.id]
+    const [evtRes, hitosRes] = await Promise.all([
+        db.query(
+            `SELECT id, actor_tipo, tipo_evento, estado_nuevo, titulo_visible_cliente, created_at
+             FROM public.pool_eventos_auditoria
+             WHERE orden_id = $1 AND visible_cliente = TRUE
+             ORDER BY created_at ASC, id ASC`,
+            [o.id]
+        ),
+        db.query(
+            `SELECT hp.*, a.archivo_uid AS comprobante_archivo_uid
+             FROM public.pool_orden_pagos hp
+             LEFT JOIN public.pool_archivos a ON a.id = hp.comprobante_archivo_id
+             WHERE hp.orden_id = $1
+             ORDER BY hp.numero_hito ASC`,
+            [o.id]
+        )
+    ]);
+
+    const hitosPago = hitosRes.rows.map(h => ({
+        ...h,
+        comprobante_url: h.comprobante_archivo_uid ? `/api/public/pool/media/${h.comprobante_archivo_uid}` : null
+    }));
+
+    const tieneHitoExigibleOActivo = hitosPago.some(h => ['EXIGIBLE', 'COMPROBANTE_SUBIDO', 'RECHAZADO', 'ACREDITADO', 'CTA_CTE_AUTORIZADA'].includes(h.estado));
+    const puedeVerDatosPago = !ESTADOS_ORDEN_INACTIVOS.has(o.estado) && (
+        Boolean(o.habilitada_para_pagar) ||
+        tieneHitoExigibleOActivo ||
+        (['CONFIRMADA_EN_COBRO', 'LISTA_PARA_DESPACHO', 'EN_TRANSITO_ORIGEN', 'EN_DEPOSITO_LAMDA', 'EN_REPARTO_LOCAL', 'FINALIZADA_PENDIENTE_LIQUIDACION', 'CERRADA_LIQUIDADA'].includes(o.campana_estado)
+         && o.modalidad_pago !== 'RESERVA_PAGO_AL_ARRIBO')
     );
 
-    const puedeVerDatosPago = ESTADOS_CAMPANA_COBRO_Y_POSTERIORES.has(o.campana_estado)
-        && !ESTADOS_ORDEN_INACTIVOS.has(o.estado);
+    const hitoActualPagar = hitosPago.find(h => ['EXIGIBLE', 'RECHAZADO', 'COMPROBANTE_SUBIDO'].includes(h.estado)) || hitosPago[0] || null;
+    const montoTransferirHoy = hitoActualPagar ? Number(hitoActualPagar.monto_final) : Number(o.total_final);
 
     // Determinar paso activo 1..7
     let pasoActual = 1;
-    if (o.estado === 'PENDIENTE_PAGO' || o.estado === 'COMPROBANTE_EN_REVISION') pasoActual = 2;
-    else if (o.estado === 'PAGO_LIBERADO') pasoActual = 3;
+    if (['PENDIENTE_PAGO', 'PENDIENTE_SENA', 'PENDIENTE_PAGO_AL_ARRIBO', 'COMPROBANTE_EN_REVISION', 'ESPERANDO_CARGA_TRANSPORTE'].includes(o.estado)) pasoActual = 2;
+    else if (o.estado === 'PAGO_LIBERADO' || o.estado === 'SENA_ACREDITADA_PENDIENTE_SALDO') pasoActual = 3;
     else if (o.estado === 'EN_TRANSITO_HACIA_LP') pasoActual = 4;
     else if (o.estado === 'EN_DEPOSITO_LAMDA' || o.estado === 'RETENIDA_CUARENTENA') pasoActual = 5;
     else if (o.estado === 'EN_REPARTO_LOCAL' || o.estado_logistico_lamda === 'EN_CAMINO') pasoActual = 6;
     else if (o.estado === 'ENTREGADA' || o.estado === 'ENTREGADA_PARCIAL') pasoActual = 7;
 
     const etapas = [
-        { paso: 1, key: 'RESERVA', titulo: 'Reserva registrada en la compra grupal', completado: pasoActual > 1 || o.estado === 'RESERVADA', activo: pasoActual === 1 },
-        { paso: 2, key: 'COBRO', titulo: 'Lote confirmado — Transferencia al productor', completado: pasoActual > 2, activo: pasoActual === 2 },
+        { paso: 1, key: 'RESERVA', titulo: 'Reserva registrada', completado: pasoActual > 1 || o.estado === 'RESERVADA', activo: pasoActual === 1 },
+        { paso: 2, key: 'COBRO', titulo: 'Transferencia al productor', completado: pasoActual > 2, activo: pasoActual === 2 },
         { paso: 3, key: 'LIBERADO', titulo: 'Pago confirmado — Preparando despacho', completado: pasoActual > 3, activo: pasoActual === 3 },
         { paso: 4, key: 'TRANSITO', titulo: 'En viaje hacia La Plata', completado: pasoActual > 4, activo: pasoActual === 4 },
-        { paso: 5, key: 'DEPOSITO', titulo: 'Recibido en depósito LAMDA (control de calidad)', completado: pasoActual > 5, activo: pasoActual === 5 },
+        { paso: 5, key: 'DEPOSITO', titulo: 'Recibido en depósito LAMDA', completado: pasoActual > 5, activo: pasoActual === 5 },
         { paso: 6, key: 'REPARTO', titulo: 'En reparto hacia tu local', completado: pasoActual > 6, activo: pasoActual === 6 },
         { paso: 7, key: 'ENTREGADO', titulo: 'Entregado en tu local', completado: pasoActual === 7, activo: pasoActual === 7 }
     ];
@@ -2559,6 +2923,13 @@ async function obtenerTrackingOrdenPorId(db, ordenId) {
             precio_plano_unitario_final: Number(o.precio_plano_unitario_final),
             total_neto: Number(o.total_neto),
             total_final: Number(o.total_final),
+            modalidad_pago: o.modalidad_pago || 'PAGO_ANTICIPADO_TOTAL',
+            porcentaje_sena_aplicado: Number(o.porcentaje_sena_aplicado || 0),
+            monto_sena_final: Number(o.monto_sena_final || 0),
+            monto_saldo_final: Number(o.monto_saldo_final || 0),
+            escalon_precio_nombre: o.escalon_precio_nombre || 'ANTICIPADO_TOTAL',
+            habilitada_para_pagar: Boolean(o.habilitada_para_pagar),
+            vencimiento_pago_actual_at: o.vencimiento_pago_actual_at || null,
             estado: o.estado,
             estado_pago: o.estado_pago,
             liberado_para_despacho: Boolean(o.liberado_para_despacho),
@@ -2580,6 +2951,7 @@ async function obtenerTrackingOrdenPorId(db, ordenId) {
             fecha_entrega_real: o.fecha_entrega_real,
             created_at: o.created_at
         },
+        hitos_pago: hitosPago,
         campana: {
             id: Number(o.campana_id),
             codigo: o.campana_codigo,
@@ -2594,6 +2966,9 @@ async function obtenerTrackingOrdenPorId(db, ordenId) {
             cajas_reservadas_activas: Number(o.cajas_reservadas_activas),
             disponibles_hasta_maximo: o.cupo_maximo_cajas ? Math.max(0, Number(o.cupo_maximo_cajas) - Number(o.cajas_reservadas_activas || 0)) : null,
             fecha_corte_efectiva: o.fecha_corte_efectiva,
+            fecha_salida_comprometida: o.fecha_salida_comprometida,
+            fecha_llegada_estimada: o.fecha_llegada_estimada,
+            nivel_confianza_cobro: o.nivel_confianza_cobro,
             productor_marca: o.productor_marca
         },
         pago_productor: puedeVerDatosPago ? {
@@ -2605,10 +2980,15 @@ async function obtenerTrackingOrdenPorId(db, ordenId) {
             cbu: o.productor_cbu,
             alias_bancario: o.productor_alias,
             titular_cuenta: o.productor_titular,
-            monto_exacto_transferir: Number(o.total_final)
+            monto_exacto_transferir: montoTransferirHoy,
+            hito_actual: hitoActualPagar ? { id: hitoActualPagar.id, tipo_hito: hitoActualPagar.tipo_hito, estado: hitoActualPagar.estado, vence_at: hitoActualPagar.vence_at } : null
         } : {
             habilitado: false,
-            mensaje: 'Los datos bancarios del productor se habilitan automáticamente cuando se confirma el pool.'
+            mensaje: o.estado === 'ESPERANDO_CARGA_TRANSPORTE'
+                ? 'Resguardo activo: el pago se habilita apenas el transporte retire la carga y emita la guía.'
+                : (o.modalidad_pago === 'RESERVA_PAGO_AL_ARRIBO'
+                    ? 'Tu reserva quedó confirmada. Los datos bancarios se habilitan al arribo de la mercadería al depósito LAMDA La Plata.'
+                    : 'Los datos bancarios del productor se habilitan automáticamente al confirmar el despacho.')
         },
         envio_troncal: o.envio_estado ? {
             estado: o.envio_estado,

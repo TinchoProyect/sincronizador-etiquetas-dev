@@ -13,6 +13,8 @@ const sharp = require('sharp');
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 35 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 12 * 1024 * 1024;
 const MAX_DIM_PX = 1600;
 
 const CATEGORIAS_VALIDAS = new Set([
@@ -25,10 +27,26 @@ const CATEGORIAS_VALIDAS = new Set([
     'REMITO_TRANSPORTE',
     'FOTO_RECEPCION_GALPON',
     'FOTO_CUARENTENA',
-    'FOTO_ENTREGA_LOCAL'
+    'FOTO_ENTREGA_LOCAL',
+    'VIDEO_PLANTA',
+    'VIDEO_PRODUCTO',
+    'AUDIO_PRODUCTOR',
+    'CONSULTA_MEDIA_FOTO',
+    'CONSULTA_MEDIA_VIDEO',
+    'CONSULTA_MEDIA_AUDIO',
+    'FLETE_GUIA_CARGA'
 ]);
 
-const CATEGORIAS_PUBLICAS_LOTE = new Set(['FOTO_LOTE', 'CERTIFICADO_LOTE']);
+const CATEGORIAS_PUBLICAS_LOTE = new Set([
+    'FOTO_LOTE',
+    'CERTIFICADO_LOTE',
+    'VIDEO_PLANTA',
+    'VIDEO_PRODUCTO',
+    'AUDIO_PRODUCTOR',
+    'CONSULTA_MEDIA_FOTO',
+    'CONSULTA_MEDIA_VIDEO',
+    'CONSULTA_MEDIA_AUDIO'
+]);
 
 function esModoLaboratorioMedia() {
     const dbName = String(process.env.DB_NAME || '').trim().toLowerCase();
@@ -58,8 +76,9 @@ function crearErrorHttp(statusCode, message) {
     return err;
 }
 
-function detectarTipoPorMagicBytes(buffer) {
+function detectarTipoPorMagicBytes(buffer, mimeHint = '') {
     if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+    const hint = String(mimeHint || '').toLowerCase();
     // PDF: %PDF-
     if (buffer.slice(0, 5).toString('ascii') === '%PDF-') {
         return { kind: 'pdf', mime: 'application/pdf', ext: 'pdf' };
@@ -75,6 +94,39 @@ function detectarTipoPorMagicBytes(buffer) {
     // WEBP: RIFF....WEBP
     if (buffer.slice(0, 4).toString('ascii') === 'RIFF' && buffer.slice(8, 12).toString('ascii') === 'WEBP') {
         return { kind: 'image', mime: 'image/webp', ext: 'webp' };
+    }
+    // WAV: RIFF....WAVE
+    if (buffer.slice(0, 4).toString('ascii') === 'RIFF' && buffer.slice(8, 12).toString('ascii') === 'WAVE') {
+        return { kind: 'audio', mime: 'audio/wav', ext: 'wav' };
+    }
+    // OGG / Opus audio: OggS
+    if (buffer.slice(0, 4).toString('ascii') === 'OggS') {
+        return { kind: 'audio', mime: 'audio/ogg', ext: 'ogg' };
+    }
+    // MP3: ID3 or MPEG frame sync
+    if (
+        buffer.slice(0, 3).toString('ascii') === 'ID3' ||
+        (buffer[0] === 0xFF && (buffer[1] === 0xFB || buffer[1] === 0xF3 || buffer[1] === 0xF2))
+    ) {
+        return { kind: 'audio', mime: 'audio/mpeg', ext: 'mp3' };
+    }
+    // WebM / Matroska (EBML 0x1A 0x45 0xDF 0xA3) -> audio or video depending on category/hint
+    if (buffer[0] === 0x1A && buffer[1] === 0x45 && buffer[2] === 0xDF && buffer[3] === 0xA3) {
+        if (hint.startsWith('audio/')) {
+            return { kind: 'audio', mime: 'audio/webm', ext: 'webm' };
+        }
+        return { kind: 'video', mime: 'video/webm', ext: 'webm' };
+    }
+    // MP4 / M4A / MOV: ISO Base Media File Format (....ftyp)
+    if (buffer.slice(4, 8).toString('ascii') === 'ftyp') {
+        const brand = buffer.slice(8, 12).toString('ascii').trim();
+        if (brand === 'M4A' || brand === 'mp42' && hint.startsWith('audio/') || hint.startsWith('audio/')) {
+            return { kind: 'audio', mime: 'audio/mp4', ext: 'm4a' };
+        }
+        if (brand === 'qt') {
+            return { kind: 'video', mime: 'video/quicktime', ext: 'mov' };
+        }
+        return { kind: 'video', mime: 'video/mp4', ext: 'mp4' };
     }
     return null;
 }
@@ -98,7 +150,8 @@ async function guardarArchivoPool({
     envioTroncalId = null,
     cotizacionId = null,
     actorTipo = 'SISTEMA',
-    actorLabel = 'Sistema'
+    actorLabel = 'Sistema',
+    duracionSegundos = null
 }) {
     const catNorm = String(categoria || '').trim().toUpperCase();
     if (!CATEGORIAS_VALIDAS.has(catNorm)) {
@@ -106,9 +159,14 @@ async function guardarArchivoPool({
     }
 
     const rawBuf = await leerBufferArchivoInput(file);
-    const detected = detectarTipoPorMagicBytes(rawBuf);
+    const mimeHint = file.mimetype || (catNorm.includes('AUDIO') ? 'audio/webm' : '');
+    let detected = detectarTipoPorMagicBytes(rawBuf, mimeHint);
     if (!detected) {
-        throw crearErrorHttp(400, 'Formato no permitido. Solo se aceptan imágenes (JPG, PNG, WebP) o PDF.');
+        throw crearErrorHttp(400, 'Formato no permitido. Se aceptan imágenes (JPG, PNG, WebP), PDF, videos (MP4/WebM/MOV) o audios (MP3/OGG/WebM/M4A/WAV).');
+    }
+    // Si una categoría es explícitamente de audio y subió WebM sin mimeHint claro, tratarlo como audio
+    if (catNorm.includes('AUDIO') && detected.ext === 'webm') {
+        detected = { kind: 'audio', mime: 'audio/webm', ext: 'webm' };
     }
 
     if (detected.kind === 'pdf' && rawBuf.length > MAX_PDF_BYTES) {
@@ -116,6 +174,12 @@ async function guardarArchivoPool({
     }
     if (detected.kind === 'image' && rawBuf.length > MAX_IMAGE_BYTES) {
         throw crearErrorHttp(400, 'La imagen supera el máximo permitido de 8 MB.');
+    }
+    if (detected.kind === 'video' && rawBuf.length > MAX_VIDEO_BYTES) {
+        throw crearErrorHttp(400, 'El video supera el máximo permitido de 35 MB.');
+    }
+    if (detected.kind === 'audio' && rawBuf.length > MAX_AUDIO_BYTES) {
+        throw crearErrorHttp(400, 'El audio supera el máximo permitido de 12 MB.');
     }
 
     let finalBuf = rawBuf;
@@ -151,8 +215,8 @@ async function guardarArchivoPool({
         `INSERT INTO public.pool_archivos (
             archivo_uid, campana_id, orden_id, envio_troncal_id, cotizacion_id,
             categoria, nombre_original, ruta_relativa, mime_type, bytes, sha256,
-            subido_por_actor_tipo, subido_por_actor_label, activo
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,TRUE)
+            subido_por_actor_tipo, subido_por_actor_label, duracion_segundos, activo
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,TRUE)
         RETURNING *`,
         [
             archivoUid,
@@ -167,7 +231,8 @@ async function guardarArchivoPool({
             finalBuf.length,
             sha256,
             String(actorTipo || 'SISTEMA'),
-            String(actorLabel || 'Sistema').slice(0, 120)
+            String(actorLabel || 'Sistema').slice(0, 120),
+            duracionSegundos ? Number(duracionSegundos) : null
         ]
     );
 

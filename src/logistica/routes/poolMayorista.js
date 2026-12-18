@@ -7,11 +7,14 @@ const ctrl = require('../controllers/poolMayoristaController');
 // Maestros y auxiliares
 router.get('/productores', ctrl.listarProductores);
 router.post('/productores', ctrl.crearProductor);
+router.patch('/productores/:productorId/acuerdo-marco', ctrl.actualizarAcuerdoMarco);
+router.post('/productores/:productorId/portal-token', ctrl.generarTokenPortalProductor);
 router.get('/transportistas', ctrl.listarTransportistas);
 router.post('/transportistas', ctrl.crearTransportista);
 router.get('/arca-cuit/:cuit', ctrl.lookupArcaCuit);
 router.get('/clientes-bunker-resumen', ctrl.listarClientesBunkerResumen);
 router.get('/lab-network-info', ctrl.obtenerLabNetworkInfo);
+router.get('/monitoreo/alertas', ctrl.listarAlertasMonitoreo);
 
 // Campañas y Snapshot
 router.get('/campanas', ctrl.listarCampanas);
@@ -25,18 +28,26 @@ router.post('/campanas/:id/tokens', ctrl.generarTokenActor);
 router.post('/tokens/:tokenId/revocar', ctrl.revocarToken);
 router.post('/campanas/:id/despachar-omnicanal', ctrl.despacharOmnicanal);
 
-// Fletes y Precio Plano
+// Fletes y Precio Plano / Escalones V2
 router.post('/campanas/:id/cotizaciones/solicitar', ctrl.solicitarCotizacionFlete);
 router.post('/campanas/:id/cotizaciones/manual', ctrl.cargarCotizacionFleteManual);
 router.post('/campanas/:id/cotizaciones/:cotId/aprobar', ctrl.aprobarCotizacionFlete);
 router.post('/precio-plano/simular', ctrl.simularPrecioPlano);
+router.post('/escalones-v2/simular', ctrl.simularTresEscalones);
 router.put('/campanas/:id/precio-plano', ctrl.guardarPrecioPlano);
 
-// Transiciones de estado de Campaña
+// Transiciones de estado de Campaña, Kill-Switch, Ampliación y Sobrante
 router.post('/campanas/:id/publicar', ctrl.publicarCampana);
+router.post('/campanas/:id/pausar', ctrl.pausarOReanudarCampana);
+router.post('/campanas/:id/ampliar-cupo', ctrl.ampliarCupoCampana);
+router.post('/campanas/:id/derivar-remanente', ctrl.derivarRemanenteCompras);
 router.post('/campanas/:id/cerrar-a-cobro', ctrl.cerrarRondaACobro);
 router.post('/campanas/:id/prorrogar', ctrl.prorrogarCampana);
 router.post('/campanas/:id/cancelar', ctrl.cancelarCampana);
+
+// Consultas Públicas (Moderación / Respuesta)
+router.post('/consultas/:consultaId/moderar', ctrl.moderarConsulta);
+router.post('/consultas/:consultaId/responder', ctrl.responderConsultaAdmin);
 
 // Órdenes, liberación asistida, falta de pago, recepción, QC parcial, Zebra y liquidación
 router.post('/ordenes/:ordenId/liberar-asistido', ctrl.liberarOrdenAsistido);

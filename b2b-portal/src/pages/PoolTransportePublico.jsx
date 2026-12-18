@@ -219,6 +219,9 @@ export default function PoolTransportePublico({ path }) {
             <input type="date" value={fechaEta} onChange={(e) => setFechaEta(e.target.value)} title="Fecha estimada arribo La Plata" style={{ padding: '0.6rem', borderRadius: '8px', border: '1px solid var(--border-glass)', background: '#0f172a', color: '#fff' }} />
           </div>
           <input type="file" accept="image/*,application/pdf" onChange={(e) => setRemitoFile(e.target.files?.[0] || null)} style={{ fontSize: '0.82rem' }} />
+          <div style={{ fontSize: '0.78rem', color: '#bae6fd', background: 'rgba(2,132,199,0.12)', border: '1px solid rgba(56,189,248,0.3)', borderRadius: '8px', padding: '0.55rem 0.7rem' }}>
+            Al confirmar <strong>En Tránsito hacia La Plata</strong> con el N° de guía, los compradores de nivel inicial quedan habilitados automáticamente para transferir al productor.
+          </div>
           <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
             <button type="button" disabled={saving || !envio_troncal} onClick={() => actualizarViaje('EN_TRANSITO')} style={{ flex: 1, padding: '0.7rem', borderRadius: '8px', border: 'none', background: '#0284c7', color: '#fff', fontWeight: 800, cursor: 'pointer' }}>
               🚚 Marcar En Tránsito hacia La Plata

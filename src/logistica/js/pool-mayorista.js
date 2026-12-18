@@ -10,6 +10,7 @@ let labNetworkInfo = null;
 let labHostSeleccionado = 'localhost';
 let labModoPortalSeleccionado = 'AUTO'; // '5173' | '3005' | 'AUTO'
 let labClienteCodigoSeleccionado = '';
+let alertasMonitoreoGlobal = [];
 const labTokensCache = new Map(); // `${campId}:${rol}` -> { token, cotizacion_id }
 
 const fmtArs = (n) => {
@@ -39,16 +40,18 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 async function recargarTodo() {
     try {
-        const [rCamp, rProd, rTr, rLabNet] = await Promise.all([
+        const [rCamp, rProd, rTr, rLabNet, rAlertas] = await Promise.all([
             apiPool('/campanas'),
             apiPool('/productores'),
             apiPool('/transportistas'),
-            apiPool('/lab-network-info').catch(() => ({ data: null }))
+            apiPool('/lab-network-info').catch(() => ({ data: null })),
+            apiPool('/monitoreo/alertas').catch(() => ({ data: [] }))
         ]);
         campanasList = rCamp.data || [];
         productoresList = rProd.data || [];
         transportistasList = rTr.data || [];
         labNetworkInfo = rLabNet?.data || null;
+        alertasMonitoreoGlobal = rAlertas?.data || [];
         inicializarEstadoRedLab();
 
         const sel = document.getElementById('select-campana');
@@ -95,10 +98,10 @@ function cambiarTabPool(tab) {
 
 function badgeEstadoHtml(estado) {
     const e = String(estado || '');
-    if (['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA', 'PAGO_LIBERADO', 'APROBADA', 'ENTREGADA', 'CONTROLADO_OK', 'CERRADA_LIQUIDADA'].includes(e)) {
+    if (['PUBLICADA', 'PUBLICADA_PREVENTA', 'CUPO_ALCANZADO_ABIERTA', 'PAGO_LIBERADO', 'APROBADA', 'ENTREGADA', 'CONTROLADO_OK', 'CERRADA_LIQUIDADA', 'ACREDITADO', 'CTA_CTE_AUTORIZADA'].includes(e)) {
         return `<span class="pm-badge pm-badge-ok">${esc(e)}</span>`;
     }
-    if (['EN_DECISION_CORTE', 'COMPROBANTE_EN_REVISION', 'CONFIRMADA_EN_COBRO', 'ENTREGADA_PARCIAL', 'CONTROLADO_CON_NOVEDADES'].includes(e)) {
+    if (['EN_DECISION_CORTE', 'COMPROBANTE_EN_REVISION', 'COMPROBANTE_SUBIDO', 'CONFIRMADA_EN_COBRO', 'EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'PENDIENTE_SENA', 'PENDIENTE_PAGO_AL_ARRIBO', 'ENTREGADA_PARCIAL', 'CONTROLADO_CON_NOVEDADES', 'PAUSADA_POR_LAMDA'].includes(e)) {
         return `<span class="pm-badge pm-badge-warn">${esc(e)}</span>`;
     }
     if (e.includes('CANCELADA') || e.includes('CUARENTENA') || e === 'RECHAZADO') {
@@ -513,12 +516,15 @@ function renderCabeceraKpis() {
     document.getElementById('kpi-cupo').textContent = `${resv} / ${min} cajas${max ? ` (máx ${max})` : ''}`;
     document.getElementById('kpi-cupo-bar').style.width = `${pct}%`;
 
-    if (c.precio_plano_final_caja) {
+    if (c.precio_anticipado_final_caja) {
+        document.getElementById('kpi-precio').textContent = `Ant: ${fmtArs(c.precio_anticipado_final_caja)}`;
+        document.getElementById('kpi-precio-sub').textContent = `Seña: ${fmtArs(c.precio_sena_final_caja)} · Arribo: ${fmtArs(c.precio_arribo_final_caja)}`;
+    } else if (c.precio_plano_final_caja) {
         document.getElementById('kpi-precio').textContent = `${fmtArs(c.precio_plano_final_caja)}/caja`;
         document.getElementById('kpi-precio-sub').textContent = `Neto ${fmtArs(c.precio_plano_neto_kg)}/kg + IVA ${Number(c.alicuota_iva_producto)}%`;
     } else {
         document.getElementById('kpi-precio').textContent = 'Sin definir';
-        document.getElementById('kpi-precio-sub').textContent = 'Configurá en Paso 3';
+        document.getElementById('kpi-precio-sub').textContent = 'Configurá precios / Paso 3';
     }
 
     const corteTxt = c.fecha_corte_efectiva ? new Date(c.fecha_corte_efectiva).toLocaleDateString('es-AR') : '-';
@@ -547,6 +553,14 @@ function renderCabeceraKpis() {
     if (cuarTotal > 0) {
         alerts.push(`<span class="pm-alert-pill pm-alert-danger">⚠️ ${cuarTotal} caja(s) retenidas en cuarentena en depósito</span>`);
     }
+    if (Number(c.cajas_sobrantes_detectadas || 0) > 0 && !c.remanente_derivado_compras) {
+        alerts.push(`<button type="button" onclick="cambiarTabPool('deposito')" class="pm-alert-pill pm-alert-warn" style="cursor:pointer;">📦 ${c.cajas_sobrantes_detectadas} caja(s) sobrante(s) sin derivar a Compras LAMDA</button>`);
+    }
+    for (const al of (alertasMonitoreoGlobal || [])) {
+        if (Number(al.campana_id) === Number(c.id)) continue;
+        const cls = al.severidad === 'ALTA' ? 'pm-alert-danger' : 'pm-alert-warn';
+        alerts.push(`<button type="button" onclick="seleccionarCampana(${al.campana_id})" class="pm-alert-pill ${cls}" style="cursor:pointer;">🔔 ${esc(al.mensaje)}</button>`);
+    }
     document.getElementById('pm-alerts').innerHTML = alerts.join('');
 }
 
@@ -570,8 +584,14 @@ function renderTabPublicacion() {
                 <button type="button" class="pm-btn pm-btn-warn" onclick="cerrarRondaExcepcional()">⚡ Cierre excepcional a cobro</button>
                 <button type="button" class="pm-btn pm-btn-danger" onclick="cancelarCampanaSinCupo()">🛑 Cancelar sin cupo (sin cargo)</button>
             `;
-        } else if (['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA'].includes(c.estado)) {
+        } else if (['PUBLICADA', 'PUBLICADA_PREVENTA', 'CUPO_ALCANZADO_ABIERTA'].includes(c.estado)) {
             btns += `<button type="button" class="pm-btn" onclick="prorrogarCampanaPrompt()">📅 Prorrogar corte</button>`;
+        }
+        btns += `<button type="button" class="pm-btn" onclick="ampliarCupoAdminPrompt()">➕ Ampliar cupo / 2do pallet</button>`;
+        if (c.pausada_por_lamda || c.estado === 'PAUSADA_POR_LAMDA') {
+            btns += `<button type="button" class="pm-btn pm-btn-ok" onclick="toggleKillSwitchCampana(false)">▶️ Reanudar publicación</button>`;
+        } else {
+            btns += `<button type="button" class="pm-btn pm-btn-danger" onclick="toggleKillSwitchCampana(true)">⏸️ Pausar publicación</button>`;
         }
         cicloBox.innerHTML = `
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
@@ -1013,7 +1033,11 @@ function renderTabOrdenes() {
                                 <strong>${o.cantidad_cajas} caja(s)</strong> (${Number(o.kilos_totales)} kg)
                                 <div style="font-size:0.75rem;color:var(--muted);">${fmtArs(o.total_final)}</div>
                             </td>
-                            <td>${badgeEstadoHtml(o.estado)}</td>
+                            <td>
+                                ${badgeEstadoHtml(o.estado)}
+                                <div style="font-size:0.71rem; color:var(--muted); margin-top:3px;">${esc(o.modalidad_pago || 'PAGO_ANTICIPADO_TOTAL')}</div>
+                                ${(o.hitos_pago || []).length > 0 ? `<div style="font-size:0.7rem; margin-top:3px;">${o.hitos_pago.map(h => `<span>• ${esc(h.tipo_hito)}: <b>${esc(h.estado)}</b></span>`).join('<br>')}</div>` : ''}
+                            </td>
                             <td>
                                 ${candadoOk
                                     ? `<span class="pm-badge pm-badge-ok">🔓 Liberada (${esc(o.liberado_por_actor || 'PRODUCTOR')})</span>`
@@ -1208,6 +1232,37 @@ function renderTabDeposito() {
         </div>
     `;
 
+    const remPanel = document.getElementById('remanente-compras-panel');
+    if (remPanel) {
+        const vendidasPool = ordenes.reduce((s, o) => s + Number(o.cantidad_cajas || 0), 0);
+        const recibidasGalpon = Number(c.cajas_recibidas_lamda || env?.cajas_recibidas_deposito || 0);
+        const sobrantesDet = Number(c.cajas_sobrantes_detectadas || Math.max(0, recibidasGalpon - vendidasPool));
+        const rem = detalleActual.remanente_derivacion;
+        remPanel.innerHTML = `
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                <div>
+                    <h3 style="margin:0 0 4px;">Separación Pool vs. Sobrante para Compras LAMDA (0% comisión Pool)</h3>
+                    <div style="font-size:0.82rem; color:var(--muted);">
+                        Vendidas en Pool: <strong>${vendidasPool} cj</strong> ·
+                        Recibidas en galpón: <strong>${recibidasGalpon} cj</strong> ·
+                        Sobrante detectado: <strong style="color:${sobrantesDet > 0 ? '#b45309' : 'var(--ok)'};">${sobrantesDet} cj</strong>
+                    </div>
+                </div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    ${rem ? `
+                        <span class="pm-badge ${rem.estado_puente === 'SIMULADO_LAB' ? 'pm-badge-warn' : 'pm-badge-ok'}">
+                            ${esc(rem.estado_puente)} · ${esc(rem.codigo_derivacion)} (Pedido #${esc(rem.supabase_pedido_id)} / Rec #${esc(rem.supabase_recepcion_id)})
+                        </span>
+                    ` : (sobrantesDet > 0 ? `
+                        <button type="button" class="pm-btn pm-btn-primary" onclick="derivarSobranteACompras()">
+                            📦 Derivar ${sobrantesDet} caja(s) sobrantes a Compras LAMDA
+                        </button>
+                    ` : `<span class="pm-badge pm-badge-ok">Sin sobrante no vendido</span>`)}
+                </div>
+            </div>
+        `;
+    }
+
     const listEl = document.getElementById('qc-ordenes-list');
     if (ordenes.length === 0) {
         listEl.innerHTML = `<p style="color:var(--muted);">Sin órdenes activas.</p>`;
@@ -1383,10 +1438,10 @@ function renderTabLiquidacion() {
         </div>
         ${!liq ? `<p style="color:var(--muted);">Hacé clic en "Calcular / Actualizar Liquidación" para proyectar comisión y conciliación de flete.</p>` : `
             <div class="pm-kpis" style="margin-bottom:14px;">
-                <div class="pm-kpi"><div class="pm-kpi-label">Cajas Liquidadas</div><div class="pm-kpi-val">${liq.cajas_vendidas_liquidadas}</div><div class="pm-kpi-sub">Entregadas: ${liq.cajas_entregadas} · Cuar: ${liq.cajas_cuarentena_excluidas}</div></div>
+                <div class="pm-kpi"><div class="pm-kpi-label">Cajas Liquidadas</div><div class="pm-kpi-val">${liq.cajas_vendidas_liquidadas}</div><div class="pm-kpi-sub">Entregadas: ${liq.cajas_entregadas} · Cuar: ${liq.cajas_cuarentena_excluidas} · Sobrante 0%: ${liq.cajas_sobrantes_sin_comision || 0}</div></div>
                 <div class="pm-kpi"><div class="pm-kpi-label">Flete Prorrateado Recaudado</div><div class="pm-kpi-val">${fmtArs(liq.flete_prorrateado_recaudado)}</div><div class="pm-kpi-sub">Cotizado: ${fmtArs(liq.monto_flete_cotizado_aprobado)}</div></div>
                 <div class="pm-kpi"><div class="pm-kpi-label">Diferencia Flete (Rec. - Real)</div><div class="pm-kpi-val" style="color:${Number(liq.diferencia_flete) >= 0 ? 'var(--ok)' : 'var(--danger)'};">${fmtArs(liq.diferencia_flete)}</div><div class="pm-kpi-sub">Real guía: ${fmtArs(liq.monto_flete_real_final ?? liq.monto_flete_cotizado_aprobado)}</div></div>
-                <div class="pm-kpi"><div class="pm-kpi-label">Total a Facturar al Productor</div><div class="pm-kpi-val" style="color:var(--brand);">${fmtArs(liq.total_a_facturar_productor)}</div><div class="pm-kpi-sub">Com. Neta ${fmtArs(liq.comision_neta_lamda)} + IVA</div></div>
+                <div class="pm-kpi"><div class="pm-kpi-label">Total a Facturar al Productor</div><div class="pm-kpi-val" style="color:var(--brand);">${fmtArs(liq.total_a_facturar_productor)}</div><div class="pm-kpi-sub">Ant ${fmtArs(liq.comision_anticipado_total || 0)} · Seña ${fmtArs(liq.comision_sena_total || 0)} · Arr ${fmtArs(liq.comision_arribo_total || 0)}</div></div>
             </div>
             <form onsubmit="guardarConciliacionLiquidacion(event)" class="pm-form-grid">
                 <div class="pm-field">
@@ -1484,19 +1539,43 @@ function renderTabAuditoria() {
     const radarEl = document.getElementById('radar-vistas-list');
     if (vistas.length === 0) {
         radarEl.innerHTML = `<p style="color:var(--muted);">Sin vistas registradas aún.</p>`;
-        return;
+    } else {
+        radarEl.innerHTML = vistas.map(v => `
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid var(--border); gap:8px;">
+                <div>
+                    <strong>${esc(v.label_visitante || 'Visitante')}</strong>
+                    <div style="font-size:0.74rem; color:var(--muted);">${esc(v.tipo_visitante)} · ${v.cantidad_vistas} visita(s) · Última: ${new Date(v.ultima_vista_at).toLocaleString('es-AR')}</div>
+                </div>
+                <div>
+                    ${v.reservo ? '<span class="pm-badge pm-badge-ok">Ya reservó</span>' : `<button type="button" class="pm-btn pm-btn-sm" onclick="abrirModalInvitarComprador('${esc(v.label_visitante || '')}')">📲 Contactar</button>`}
+                </div>
+            </div>
+        `).join('');
     }
-    radarEl.innerHTML = vistas.map(v => `
-        <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid var(--border); gap:8px;">
-            <div>
-                <strong>${esc(v.label_visitante || 'Visitante')}</strong>
-                <div style="font-size:0.74rem; color:var(--muted);">${esc(v.tipo_visitante)} · ${v.cantidad_vistas} visita(s) · Última: ${new Date(v.ultima_vista_at).toLocaleString('es-AR')}</div>
-            </div>
-            <div>
-                ${v.reservo ? '<span class="pm-badge pm-badge-ok">Ya reservó</span>' : `<button type="button" class="pm-btn pm-btn-sm" onclick="abrirModalInvitarComprador('${esc(v.label_visitante || '')}')">📲 Contactar</button>`}
-            </div>
-        </div>
-    `).join('');
+
+    const qEl = document.getElementById('consultas-moderacion-list');
+    if (qEl) {
+        const qs = detalleActual.consultas || [];
+        if (qs.length === 0) {
+            qEl.innerHTML = `<p style="color:var(--muted);">Sin consultas públicas todavía.</p>`;
+        } else {
+            qEl.innerHTML = qs.map(q => `
+                <div style="border:1px solid var(--border); border-radius:8px; padding:10px; margin-bottom:8px; opacity:${q.visible_publico ? 1 : 0.55};">
+                    <div style="display:flex; justify-content:space-between; gap:8px; align-items:flex-start;">
+                        <div>
+                            <div style="font-size:0.72rem; color:var(--muted);">${esc(q.autor_publico_alias)} ${q.fijada ? '· 📌 Fijada' : ''} ${!q.visible_publico ? '· 🚫 Oculta' : ''}</div>
+                            <div style="font-size:0.84rem; font-weight:700; margin-top:2px;">${esc(q.pregunta_texto)}</div>
+                        </div>
+                        <div style="display:flex; gap:4px; shrink:0;">
+                            <button type="button" class="pm-btn pm-btn-sm" onclick="responderConsultaLamda(${q.id})">💬 Responder</button>
+                            <button type="button" class="pm-btn pm-btn-sm ${q.visible_publico ? 'pm-btn-danger' : 'pm-btn-ok'}" onclick="moderarConsultaToggle(${q.id}, ${!q.visible_publico})">${q.visible_publico ? 'Ocultar' : 'Mostrar'}</button>
+                        </div>
+                    </div>
+                    ${(q.respuestas || []).map(r => `<div style="margin-top:6px; padding:6px 8px; background:#f8fafc; border-radius:6px; font-size:0.78rem;"><b>${esc(r.autor_label)}:</b> ${esc(r.texto_respuesta || '(Adjunto multimedia)')}</div>`).join('')}
+                </div>
+            `).join('');
+        }
+    }
 }
 
 function renderListaEventos(eventos) {
@@ -1864,6 +1943,247 @@ async function abrirModalNuevaCampana() {
         const res = await apiPool('/campanas', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) });
         campanaActivaId = res.data.id;
         await recargarTodo();
+    } catch (err) {
+        Swal.fire('Error', err.message, 'error');
+    }
+}
+
+// ---------------------------------------------------------------------------
+// V2 HANDLERS: ACUERDO MARCO, PORTAL PRODUCTOR, KILL-SWITCH, AMPLIACION, REMANENTE, MODERACION
+// ---------------------------------------------------------------------------
+
+async function abrirModalAcuerdoMarco() {
+    if (productoresList.length === 0) {
+        return Swal.fire('Sin productores', 'Primero cargá un productor.', 'info');
+    }
+    const selProd = productoresList.find(p => Number(p.id) === Number(detalleActual?.campana?.productor_id)) || productoresList[0];
+    const prodOpts = productoresList.map(p => `<option value="${p.id}" ${Number(p.id) === Number(selProd.id) ? 'selected' : ''}>${esc(p.nombre_marca)} (${esc(p.cuit)})</option>`).join('');
+
+    const swalRes = await Swal.fire({
+        title: '⚙️ Acuerdo Marco & Portal Productor',
+        html: `
+            <div style="text-align:left; font-size:0.82rem; display:grid; gap:8px;">
+                <label><b>Productor</b><select id="am-prod" class="swal2-select" style="width:100%; margin:4px 0;">${prodOpts}</select></label>
+                <label><b>Nivel de Confianza de Cobro</b>
+                    <select id="am-nivel" class="swal2-select" style="width:100%; margin:4px 0;">
+                        <option value="NIVEL_1_CONTRA_GUIA" ${selProd.nivel_confianza_cobro !== 'NIVEL_2_INMEDIATO' ? 'selected' : ''}>Nivel 1 · Cobro recién contra guía confirmada</option>
+                        <option value="NIVEL_2_INMEDIATO" ${selProd.nivel_confianza_cobro === 'NIVEL_2_INMEDIATO' ? 'selected' : ''}>Nivel 2 · Cobro inmediato al reservar</option>
+                    </select>
+                </label>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+                    <label><b>Comisión % s/ neto</b><input id="am-com" type="number" step="0.5" class="swal2-input" style="width:100%;margin:4px 0;" value="${Number(selProd.comision_default_porcentaje ?? 8)}"></label>
+                    <label><b>Piso $/caja</b><input id="am-min" type="number" step="100" class="swal2-input" style="width:100%;margin:4px 0;" value="${Number(selProd.comision_minima_por_caja ?? 0)}"></label>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+                    <label><b>Cupo máx. inicial (cajas)</b><input id="am-cupo" type="number" class="swal2-input" style="width:100%;margin:4px 0;" value="${Number(selProd.cupo_max_cajas_por_viaje ?? 500)}"></label>
+                    <label><b>% Seña por defecto</b><input id="am-sena" type="number" class="swal2-input" style="width:100%;margin:4px 0;" value="${Number(selProd.porcentaje_sena_default ?? 30)}"></label>
+                </div>
+                <label style="display:flex; align-items:center; gap:6px;">
+                    <input id="am-auto" type="checkbox" ${selProd.puede_publicar_autonomo !== false ? 'checked' : ''}>
+                    Habilitar publicación autónoma sin revisión previa de LAMDA
+                </label>
+                <label style="display:flex; align-items:center; gap:6px;">
+                    <input id="am-vig" type="checkbox" ${selProd.acuerdo_marco_vigente !== false ? 'checked' : ''}>
+                    Acuerdo Marco vigente
+                </label>
+                <label><b>ID Proveedor en Compras (UUID opcional)</b>
+                    <input id="am-sup" class="swal2-input" style="width:100%;margin:4px 0;" value="${esc(selProd.proveedor_supabase_id || '')}" placeholder="UUID Supabase sistema-gestion-proveedores-2">
+                </label>
+            </div>
+        `,
+        showCancelButton: true,
+        showDenyButton: true,
+        confirmButtonText: '💾 Guardar Acuerdo',
+        denyButtonText: '🔗 Emitir Link Portal Productor',
+        preConfirm: () => ({
+            productor_id: Number(document.getElementById('am-prod').value),
+            nivel_confianza_cobro: document.getElementById('am-nivel').value,
+            comision_default_porcentaje: Number(document.getElementById('am-com').value),
+            comision_minima_por_caja: Number(document.getElementById('am-min').value),
+            cupo_max_cajas_por_viaje: Number(document.getElementById('am-cupo').value),
+            porcentaje_sena_default: Number(document.getElementById('am-sena').value),
+            puede_publicar_autonomo: document.getElementById('am-auto').checked,
+            acuerdo_marco_vigente: document.getElementById('am-vig').checked,
+            proveedor_supabase_id: document.getElementById('am-sup').value.trim() || null
+        })
+    });
+
+    if (swalRes.isConfirmed && swalRes.value) {
+        const form = swalRes.value;
+        try {
+            await apiPool(`/productores/${form.productor_id}/acuerdo-marco`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(form)
+            });
+            Swal.fire('Acuerdo Marco guardado', '', 'success');
+            await recargarTodo();
+        } catch (err) {
+            Swal.fire('Error', err.message, 'error');
+        }
+        return;
+    }
+
+    if (!swalRes.isDenied) return;
+    const prodSelId = selProd.id;
+    try {
+        const res = await apiPool(`/productores/${prodSelId}/portal-token`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+        });
+        const tok = res.data?.token;
+        const p = res.data?.productor || selProd;
+        if (tok?.url_portal) {
+            await abrirModalOmnicanalPool({
+                titulo: `Portal Único del Productor · ${p.nombre_marca}`,
+                urlEnlace: tok.url_portal,
+                qrDataUrl: tok.qr_data_url,
+                waDefault: p.telefono_whatsapp || '',
+                emailDefault: p.email || '',
+                asuntoDefault: `Acceso a tu Portal de Productor — Pool Mayorista LAMDA`,
+                mensajeDefault: `Hola ${p.contacto_nombre || p.nombre_marca}, desde este enlace único podés publicar tus envíos, responder consultas y acreditar transferencias:\n${tok.url_portal}`,
+                contextoActor: 'PRODUCTOR'
+            });
+        }
+    } catch (_) {}
+}
+
+async function toggleKillSwitchCampana(pausar) {
+    let motivo = '';
+    if (pausar) {
+        const r = await Swal.fire({
+            title: '⏸️ Pausar publicación preventivamente',
+            input: 'text',
+            inputPlaceholder: 'Motivo de pausa operativa (visible en alerta)...',
+            showCancelButton: true,
+            confirmButtonText: 'Pausar ahora',
+            confirmButtonColor: '#dc2626'
+        });
+        if (!r.isConfirmed || !r.value || String(r.value).trim().length < 5) return;
+        motivo = r.value.trim();
+    }
+    try {
+        await apiPool(`/campanas/${campanaActivaId}/pausar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pausar, motivo })
+        });
+        await recargarTodo();
+    } catch (err) {
+        Swal.fire('Error', err.message, 'error');
+    }
+}
+
+async function ampliarCupoAdminPrompt() {
+    const r = await Swal.fire({
+        title: '➕ Ampliar cupo / 2do pallet del viaje',
+        input: 'number',
+        inputValue: 10,
+        inputAttributes: { min: 1 },
+        showCancelButton: true,
+        confirmButtonText: 'Sumar cajas'
+    });
+    if (!r.isConfirmed || !Number(r.value)) return;
+    try {
+        await apiPool(`/campanas/${campanaActivaId}/ampliar-cupo`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cantidad_cajas_adicionales: Number(r.value) })
+        });
+        await recargarTodo();
+        Swal.fire('Cupo ampliado', `Se sumaron ${r.value} cajas al viaje.`, 'success');
+    } catch (err) {
+        Swal.fire('Error', err.message, 'error');
+    }
+}
+
+async function derivarSobranteACompras() {
+    const c = detalleActual?.campana;
+    if (!c) return;
+    const { value: form } = await Swal.fire({
+        title: `📦 Derivar sobrante de ${c.codigo} a Compras LAMDA`,
+        html: `
+            <div style="text-align:left; font-size:0.84rem;">
+                <p style="margin-top:0;">Las cajas no vendidas en el Pool pasan al circuito tradicional de Proveedores con <b>0% comisión Pool</b>.</p>
+                <label><b>Cajas sobrantes</b><input id="rem-cajas" type="number" min="1" class="swal2-input" style="width:100%;" value="${Number(c.cajas_sobrantes_detectadas || 1)}"></label>
+                <label><b>Costo unitario neto acordado ($/caja)</b><input id="rem-costo" type="number" step="0.01" class="swal2-input" style="width:100%;" value="${Number(c.precio_prod_arribo_neto || c.precio_productor_neto_caja || 0)}"></label>
+                <label><b>Modalidad acordada</b>
+                    <select id="rem-mod" class="swal2-select" style="width:100%;">
+                        <option value="CONSIGNACION_A_ROTACION">Consignación · Pago a medida que rota</option>
+                        <option value="COMPRA_TRADICIONAL_PLAZO">Compra tradicional · Cuenta Corriente</option>
+                    </select>
+                </label>
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: 'Derivar a Compras LAMDA',
+        preConfirm: () => ({
+            cajas_sobrantes: Number(document.getElementById('rem-cajas').value),
+            costo_unitario_neto: Number(document.getElementById('rem-costo').value),
+            modalidad_pago: document.getElementById('rem-mod').value
+        })
+    });
+    if (!form) return;
+    try {
+        const res = await apiPool(`/campanas/${campanaActivaId}/derivar-remanente`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(form)
+        });
+        const der = res.data?.derivacion;
+        await seleccionarCampana(campanaActivaId);
+        Swal.fire(
+            'Remanente derivado',
+            `${der?.codigo_derivacion || ''} · Estado: ${der?.estado_puente || 'OK'} (Pedido #${der?.supabase_pedido_id || '-'} / Recepción #${der?.supabase_recepcion_id || '-'}).`,
+            'success'
+        );
+    } catch (err) {
+        Swal.fire('Error', err.message, 'error');
+    }
+}
+
+async function moderarConsultaToggle(consultaId, visiblePublico) {
+    let motivo = '';
+    if (!visiblePublico) {
+        const r = await Swal.fire({
+            title: 'Ocultar consulta del muro público',
+            input: 'text',
+            inputPlaceholder: 'Motivo de moderación (opcional)...',
+            showCancelButton: true,
+            confirmButtonText: 'Ocultar'
+        });
+        if (!r.isConfirmed) return;
+        motivo = r.value || '';
+    }
+    try {
+        await apiPool(`/consultas/${consultaId}/moderar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ visible_publico: visiblePublico, motivo })
+        });
+        await seleccionarCampana(campanaActivaId);
+    } catch (err) {
+        Swal.fire('Error', err.message, 'error');
+    }
+}
+
+async function responderConsultaLamda(consultaId) {
+    const r = await Swal.fire({
+        title: 'Responder en el muro como Equipo LAMDA',
+        input: 'textarea',
+        inputPlaceholder: 'Aclaración operativa o logística visible para compradores...',
+        showCancelButton: true,
+        confirmButtonText: 'Publicar respuesta'
+    });
+    if (!r.isConfirmed || !String(r.value || '').trim()) return;
+    try {
+        await apiPool(`/consultas/${consultaId}/responder`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ texto_respuesta: String(r.value).trim() })
+        });
+        await seleccionarCampana(campanaActivaId);
     } catch (err) {
         Swal.fire('Error', err.message, 'error');
     }

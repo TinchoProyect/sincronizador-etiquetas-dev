@@ -13,6 +13,7 @@ const { normalizarTelefonoCanonicoAR } = require('./portalB2BAccesoService');
 
 const ROLES_TOKEN_VALIDOS = new Set([
     'PRODUCTOR_CAMPANA',
+    'PRODUCTOR_PORTAL',
     'TRANSPORTE_COTIZACION',
     'PROSPECTO_INVITACION',
     'TRACKING_ORDEN'
@@ -53,6 +54,7 @@ function construirUrlActorPool({ rol, rawToken, slug = '', baseUrlOverride = '' 
     const base = cleanOverride || resolverPortalBaseUrlPool();
     switch (rol) {
         case 'PRODUCTOR_CAMPANA':
+        case 'PRODUCTOR_PORTAL':
             return `${base}/pool/productor/${rawToken}`;
         case 'TRANSPORTE_COTIZACION':
             return `${base}/pool/transporte/${rawToken}`;
@@ -68,6 +70,7 @@ function construirUrlActorPool({ rol, rawToken, slug = '', baseUrlOverride = '' 
 async function crearTokenAcceso(db, {
     rol,
     campanaId = null,
+    productorId = null,
     cotizacionId = null,
     ordenId = null,
     prospectoId = null,
@@ -95,16 +98,17 @@ async function crearTokenAcceso(db, {
 
     const ins = await db.query(
         `INSERT INTO public.pool_tokens_acceso (
-            token_hash, token_prefix, rol, campana_id, cotizacion_id, orden_id, prospecto_id,
+            token_hash, token_prefix, rol, campana_id, productor_id, cotizacion_id, orden_id, prospecto_id,
             destinatario_label, destinatario_contacto, permisos, activo, expires_at, created_by_usuario_id
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,TRUE,$11,$12)
-        RETURNING id, token_prefix, rol, campana_id, cotizacion_id, orden_id, prospecto_id,
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,TRUE,$12,$13)
+        RETURNING id, token_prefix, rol, campana_id, productor_id, cotizacion_id, orden_id, prospecto_id,
                   destinatario_label, destinatario_contacto, activo, expires_at, created_at`,
         [
             tokenHash,
             prefix,
             rolNorm,
             campanaId ? Number(campanaId) : null,
+            productorId ? Number(productorId) : null,
             cotizacionId ? Number(cotizacionId) : null,
             ordenId ? Number(ordenId) : null,
             prospectoId ? Number(prospectoId) : null,
@@ -152,8 +156,11 @@ async function validarTokenAcceso(db, rawToken, rolEsperado = null, { touch = tr
     if (tok.expires_at && new Date(tok.expires_at).getTime() <= Date.now()) {
         throw crearErrorHttp(401, 'Este enlace expiró.');
     }
-    if (rolEsperado && tok.rol !== rolEsperado) {
-        throw crearErrorHttp(403, 'El enlace no corresponde a este tipo de acceso.');
+    if (rolEsperado) {
+        const permitidos = Array.isArray(rolEsperado) ? rolEsperado : [rolEsperado];
+        if (!permitidos.includes(tok.rol)) {
+            throw crearErrorHttp(403, 'El enlace no corresponde a este tipo de acceso.');
+        }
     }
 
     if (touch) {

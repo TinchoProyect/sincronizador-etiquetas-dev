@@ -19,6 +19,8 @@ const { guardarArchivoPool } = require('../services/poolMediaStorageService');
 const { crearTokenAcceso, revocarTokenAcceso, esModoLaboratorioPool } = require('../services/poolAuthService');
 const { imprimirRotulosCajasZebra, generarPdfRotulosOrden } = require('../services/poolZebraRotulosService');
 const PoolSvc = require('../services/poolMayoristaService');
+const PoolV2 = require('../services/poolMayoristaV2Service');
+const PoolBridge = require('../services/poolProveedoresBridgeService');
 const PoolLiqSvc = require('../services/poolLiquidacionService');
 
 const uploadTempDisk = multer({
@@ -29,7 +31,7 @@ const uploadTempDisk = multer({
             cb(null, `lamda_pool_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`);
         }
     }),
-    limits: { fileSize: 10 * 1024 * 1024, files: 1 }
+    limits: { fileSize: 35 * 1024 * 1024, files: 1 }
 });
 
 const middlewareUploadUnico = uploadTempDisk.single('archivo');
@@ -135,6 +137,143 @@ exports.listarClientesBunkerResumen = async (req, res) => {
         return res.json({ success: true, data: r.rows });
     } catch (err) {
         return handleError(res, err);
+    }
+};
+
+// ---------------------------------------------------------------------------
+// V2: Acuerdo Marco, Portal Único Productor, Alertas, Kill-Switch, Cupos, Consultas y Remanentes
+// ---------------------------------------------------------------------------
+
+exports.actualizarAcuerdoMarco = async (req, res) => {
+    try {
+        const data = await PoolV2.actualizarAcuerdoMarcoProductor(pool, req.params.productorId, req.body || {}, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-ACUERDO');
+    }
+};
+
+exports.generarTokenPortalProductor = async (req, res) => {
+    try {
+        const baseUrl = `${req.protocol}://${req.get('host')}`;
+        const data = await PoolV2.emitirPortalProductorToken(pool, req.params.productorId, {
+            baseUrlOverride: esModoLaboratorioPool() ? baseUrl : '',
+            expiresDays: req.body?.expires_days ? parseInt(req.body.expires_days, 10) : 180,
+            usuario: getActorUsuario(req)
+        });
+        return res.status(201).json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-PORTAL-TOKEN');
+    }
+};
+
+exports.listarAlertasMonitoreo = async (_req, res) => {
+    try {
+        const data = await PoolV2.listarAlertasMonitoreoLamda(pool);
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-ALERTAS');
+    }
+};
+
+exports.pausarOReanudarCampana = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const pausar = b.pausar !== undefined ? Boolean(b.pausar) : true;
+        const data = await PoolV2.pausarOReanudarCampanaLamda(pool, req.params.id, {
+            pausar,
+            motivo: b.motivo || ''
+        }, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-KILLSWITCH');
+    }
+};
+
+exports.ampliarCupoCampana = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const data = await PoolV2.ampliarCupoViajeProductor(pool, req.params.id, null, {
+            cantidadCajasAdicionales: b.cantidad_cajas_adicionales,
+            descripcionTramo: b.descripcion_tramo || 'Ampliación de cupo / pallet adicional',
+            diferenciaFlete: b.diferencia_flete || 0
+        }, { tipo: 'LAMDA_ADMIN', nombre: getActorUsuario(req).usuario });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-CUPO-AMPLIAR');
+    }
+};
+
+exports.derivarRemanenteCompras = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const u = getActorUsuario(req);
+        const data = await PoolBridge.derivarRemanenteAComprasLamda(pool, {
+            campanaId: req.params.id,
+            cajasSobrantes: b.cajas_sobrantes !== undefined && b.cajas_sobrantes !== '' ? parseInt(b.cajas_sobrantes, 10) : null,
+            costoUnitarioNeto: b.costo_unitario_neto !== undefined && b.costo_unitario_neto !== '' ? Number(b.costo_unitario_neto) : null,
+            modalidadPago: b.modalidad_pago || 'CONSIGNACION_A_ROTACION',
+            numeroRemito: b.numero_remito || null,
+            notas: b.notas || '',
+            actorUsuarioId: u.id,
+            actorNombre: u.usuario
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-REMANENTE-BRIDGE');
+    }
+};
+
+exports.moderarConsulta = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const data = await PoolV2.moderarConsultaLamda(pool, {
+            consultaId: req.params.consultaId,
+            visiblePublico: b.visible_publico !== undefined ? Boolean(b.visible_publico) : false,
+            motivo: b.motivo || ''
+        }, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-MODERAR-CONSULTA');
+    }
+};
+
+exports.responderConsultaAdmin = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const u = getActorUsuario(req);
+        const data = await PoolV2.responderConsultaPublica(pool, {
+            consultaId: req.params.consultaId,
+            autorTipo: 'LAMDA_ADMIN',
+            autorLabel: `Equipo LAMDA (${u.usuario})`,
+            textoRespuesta: b.texto_respuesta || '',
+            mediaArchivosIds: Array.isArray(b.media_archivos_ids) ? b.media_archivos_ids : []
+        });
+        return res.status(201).json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-RESPONDER-CONSULTA-ADMIN');
+    }
+};
+
+exports.simularTresEscalones = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const data = PoolV2.calcularEstructuraTresEscalones({
+            precioProdAnticipadoNeto: b.precio_prod_anticipado_neto ?? b.precio_productor_neto_caja,
+            precioProdSenaNeto: b.precio_prod_sena_neto,
+            precioProdArriboNeto: b.precio_prod_arribo_neto,
+            recargoSenaPorcentaje: b.recargo_sena_porcentaje ?? 4,
+            recargoArriboPorcentaje: b.recargo_arribo_porcentaje ?? 8,
+            pesoNetoCajaKg: b.peso_neto_caja_kg,
+            alicuotaIvaProducto: b.alicuota_iva_producto ?? 21,
+            fleteTotalNeto: b.flete_total_neto ?? 0,
+            cupoTotalCajas: b.cupo_total_cajas ?? b.cupo_maximo_cajas ?? 10,
+            comisionPorcentaje: b.comision_porcentaje ?? 8,
+            comisionMinimaPorCaja: b.comision_minima_por_caja ?? 0
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-SIMULAR-V2');
     }
 };
 
@@ -998,5 +1137,142 @@ exports.listarEventosCampana = async (req, res) => {
         return res.json({ success: true, data: r.rows });
     } catch (err) {
         return handleError(res, err);
+    }
+};
+
+// ---------------------------------------------------------------------------
+// V2: Acuerdo Marco, Portal Único Productor, Alertas, Kill-Switch, Cupos, Consultas y Remanentes
+// ---------------------------------------------------------------------------
+
+exports.actualizarAcuerdoMarco = async (req, res) => {
+    try {
+        const data = await PoolV2.actualizarAcuerdoMarcoProductor(pool, req.params.productorId, req.body || {}, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-ACUERDO');
+    }
+};
+
+exports.generarTokenPortalProductor = async (req, res) => {
+    try {
+        const baseUrl = `${req.protocol}://${req.get('host')}`;
+        const data = await PoolV2.emitirPortalProductorToken(pool, req.params.productorId, {
+            baseUrlOverride: esModoLaboratorioPool() ? baseUrl : '',
+            expiresDays: req.body?.expires_days ? parseInt(req.body.expires_days, 10) : 180,
+            usuario: getActorUsuario(req)
+        });
+        return res.status(201).json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-PORTAL-TOKEN');
+    }
+};
+
+exports.listarAlertasMonitoreo = async (_req, res) => {
+    try {
+        const data = await PoolV2.listarAlertasMonitoreoLamda(pool);
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-ALERTAS');
+    }
+};
+
+exports.pausarOReanudarCampana = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const pausar = b.pausar !== undefined ? Boolean(b.pausar) : true;
+        const data = await PoolV2.pausarOReanudarCampanaLamda(pool, req.params.id, {
+            pausar,
+            motivo: b.motivo || ''
+        }, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-KILLSWITCH');
+    }
+};
+
+exports.ampliarCupoCampana = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const data = await PoolV2.ampliarCupoViajeProductor(pool, req.params.id, null, {
+            cantidadCajasAdicionales: b.cantidad_cajas_adicionales,
+            descripcionTramo: b.descripcion_tramo || 'Ampliación de cupo / pallet adicional',
+            diferenciaFlete: b.diferencia_flete || 0
+        }, { tipo: 'LAMDA_ADMIN', nombre: getActorUsuario(req).usuario });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-CUPO-AMPLIAR');
+    }
+};
+
+exports.derivarRemanenteCompras = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const u = getActorUsuario(req);
+        const data = await PoolBridge.derivarRemanenteAComprasLamda(pool, {
+            campanaId: req.params.id,
+            cajasSobrantes: b.cajas_sobrantes !== undefined && b.cajas_sobrantes !== '' ? parseInt(b.cajas_sobrantes, 10) : null,
+            costoUnitarioNeto: b.costo_unitario_neto !== undefined && b.costo_unitario_neto !== '' ? Number(b.costo_unitario_neto) : null,
+            modalidadPago: b.modalidad_pago || 'CONSIGNACION_A_ROTACION',
+            numeroRemito: b.numero_remito || null,
+            notas: b.notas || '',
+            actorUsuarioId: u.id,
+            actorNombre: u.usuario
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-REMANENTE-BRIDGE');
+    }
+};
+
+exports.moderarConsulta = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const data = await PoolV2.moderarConsultaLamda(pool, {
+            consultaId: req.params.consultaId,
+            visiblePublico: b.visible_publico !== undefined ? Boolean(b.visible_publico) : false,
+            motivo: b.motivo || ''
+        }, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-MODERAR-CONSULTA');
+    }
+};
+
+exports.responderConsultaAdmin = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const u = getActorUsuario(req);
+        const data = await PoolV2.responderConsultaPublica(pool, {
+            consultaId: req.params.consultaId,
+            autorTipo: 'LAMDA_ADMIN',
+            autorLabel: `Equipo LAMDA (${u.usuario})`,
+            textoRespuesta: b.texto_respuesta || '',
+            mediaArchivosIds: Array.isArray(b.media_archivos_ids) ? b.media_archivos_ids : []
+        });
+        return res.status(201).json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-RESPONDER-CONSULTA-ADMIN');
+    }
+};
+
+exports.simularTresEscalones = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const data = PoolV2.calcularEstructuraTresEscalones({
+            precioProdAnticipadoNeto: b.precio_prod_anticipado_neto ?? b.precio_productor_neto_caja,
+            precioProdSenaNeto: b.precio_prod_sena_neto,
+            precioProdArriboNeto: b.precio_prod_arribo_neto,
+            recargoSenaPorcentaje: b.recargo_sena_porcentaje ?? 4,
+            recargoArriboPorcentaje: b.recargo_arribo_porcentaje ?? 8,
+            pesoNetoCajaKg: b.peso_neto_caja_kg,
+            alicuotaIvaProducto: b.alicuota_iva_producto ?? 21,
+            fleteTotalNeto: b.flete_total_neto ?? 0,
+            cupoTotalCajas: b.cupo_total_cajas ?? b.cupo_maximo_cajas ?? 10,
+            comisionPorcentaje: b.comision_porcentaje ?? 8,
+            comisionMinimaPorCaja: b.comision_minima_por_caja ?? 0
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-SIMULAR-V2');
     }
 };

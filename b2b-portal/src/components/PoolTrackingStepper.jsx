@@ -20,10 +20,12 @@ export default function PoolTrackingStepper({ trackingData, onUploadComprobante,
   }, [ordenQty]);
 
   if (!trackingData) return null;
-  const { orden, campana, pago_productor, envio_troncal, etapas = [], timeline = [] } = trackingData;
+  const { orden, campana, pago_productor, envio_troncal, etapas = [], timeline = [], hitos_pago = [] } = trackingData;
 
   const isCancelada = String(orden.estado || '').startsWith('CANCELADA');
-  const puedeSubirComprobante = ['PENDIENTE_PAGO', 'COMPROBANTE_EN_REVISION'].includes(orden.estado);
+  const hitoActivo = (hitos_pago || []).find(h => ['EXIGIBLE', 'RECHAZADO', 'COMPROBANTE_SUBIDO'].includes(h.estado)) || null;
+  const puedeSubirComprobante = Boolean(hitoActivo && ['EXIGIBLE', 'RECHAZADO', 'COMPROBANTE_SUBIDO'].includes(hitoActivo.estado))
+    || ['PENDIENTE_PAGO', 'PENDIENTE_SENA', 'PENDIENTE_PAGO_AL_ARRIBO', 'COMPROBANTE_EN_REVISION'].includes(orden.estado);
   const editable = esOrdenEditablePorCliente(orden, campana);
   const puedeModificar = editable && typeof onModificarReserva === 'function';
   const puedeCancelar = editable && typeof onCancelarReserva === 'function';
@@ -51,7 +53,7 @@ export default function PoolTrackingStepper({ trackingData, onUploadComprobante,
     try {
       setErrorMsg('');
       setUploading(true);
-      await onUploadComprobante({ file, referencia });
+      await onUploadComprobante({ file, referencia, hito_id: hitoActivo?.id || null });
       setFile(null);
       setReferencia('');
     } catch (err) {
@@ -186,7 +188,41 @@ export default function PoolTrackingStepper({ trackingData, onUploadComprobante,
         </div>
       )}
 
-      {/* Tarjeta de Pago al Productor (SOLO visible desde CONFIRMADA_EN_COBRO) */}
+      {/* Hitos de pago (V2) o aviso de espera (Nivel 1 / Pago al arribo) */}
+      {!isCancelada && hitos_pago.length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+          {hitos_pago.map((h) => (
+            <div key={h.id} style={{
+              fontSize: '0.76rem',
+              padding: '0.35rem 0.65rem',
+              borderRadius: '8px',
+              border: '1px solid var(--border-glass)',
+              background: h.estado === 'ACREDITADO' || h.estado === 'CTA_CTE_AUTORIZADA'
+                ? 'rgba(16,185,129,0.14)'
+                : (h.estado === 'EXIGIBLE' || h.estado === 'RECHAZADO' ? 'rgba(245,158,11,0.16)' : 'rgba(255,255,255,0.03)'),
+              color: '#e2e8f0'
+            }}>
+              <strong>{h.tipo_hito.replace(/_/g, ' ')}:</strong> {formatArs(h.monto_final)} · <span style={{ opacity: 0.85 }}>{h.estado}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {!isCancelada && !pago_productor?.habilitado && pago_productor?.mensaje && (
+        <div style={{
+          background: 'rgba(139,92,246,0.12)',
+          border: '1px solid rgba(167,139,250,0.35)',
+          borderRadius: '10px',
+          padding: '0.75rem',
+          fontSize: '0.82rem',
+          color: '#ddd6fe'
+        }}>
+          <ShieldCheck size={15} style={{ verticalAlign: 'middle', marginRight: '6px' }} />
+          {pago_productor.mensaje}
+        </div>
+      )}
+
+      {/* Tarjeta de Pago al Productor (SOLO visible cuando el hito está habilitado) */}
       {pago_productor?.habilitado && (
         <div style={{
           background: 'rgba(16, 185, 129, 0.08)',

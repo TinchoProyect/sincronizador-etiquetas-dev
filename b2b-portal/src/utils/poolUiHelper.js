@@ -4,8 +4,8 @@ export function esOrdenActivaPool(orden) {
 
 export function esOrdenEditablePorCliente(orden, campana) {
   if (!orden || !campana) return false;
-  if (orden.estado !== 'RESERVADA') return false;
-  if (!['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA'].includes(campana.estado)) return false;
+  if (orden.estado !== 'RESERVADA' && orden.estado !== 'ESPERANDO_CARGA_TRANSPORTE') return false;
+  if (!['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA', 'PUBLICADA_PREVENTA'].includes(campana.estado)) return false;
   if (campana.fecha_corte_efectiva && new Date(campana.fecha_corte_efectiva).getTime() <= Date.now()) {
     return false;
   }
@@ -14,7 +14,7 @@ export function esOrdenEditablePorCliente(orden, campana) {
 
 export function ordenRequiereAccionCliente(orden) {
   if (!orden || !esOrdenActivaPool(orden)) return false;
-  return orden.estado === 'PENDIENTE_PAGO' || Boolean(orden.motivo_rechazo_pago);
+  return ['PENDIENTE_PAGO', 'PENDIENTE_SENA', 'PENDIENTE_PAGO_AL_ARRIBO'].includes(orden.estado) || Boolean(orden.motivo_rechazo_pago);
 }
 
 /**
@@ -42,6 +42,18 @@ export function resolverEstadoVisualCampana(c) {
     : (max !== null ? Math.max(0, max - res) : null);
   const corteVencido = Boolean(c.fecha_corte_efectiva && new Date(c.fecha_corte_efectiva).getTime() <= Date.now());
 
+  if (c.pausada_por_lamda || c.estado === 'PAUSADA_POR_LAMDA') {
+    return {
+      badgeTexto: 'Pausada preventivamente',
+      badgeTone: 'warn',
+      mostrarReloj: false,
+      puedeReservar: false,
+      ctaLabel: 'Publicación en pausa',
+      textoCupo: `${res} de ${max || min} cajas vendidas`,
+      textoSecundarioCupo: c.motivo_pausa_lamda || 'Pausada por verificación operativa de LAMDA'
+    };
+  }
+
   if (disp === 0) {
     return {
       badgeTexto: 'Cupo completo',
@@ -50,7 +62,31 @@ export function resolverEstadoVisualCampana(c) {
       puedeReservar: false,
       ctaLabel: 'Cupo completo',
       textoCupo: `Lote completo (${res}/${max || min} cajas)`,
-      textoSecundarioCupo: 'No quedan lugares disponibles en esta entrega'
+      textoSecundarioCupo: 'No quedan lugares disponibles en este envío'
+    };
+  }
+
+  if (c.estado === 'PUBLICADA_PREVENTA') {
+    return {
+      badgeTexto: 'Salida confirmada',
+      badgeTone: 'ok',
+      mostrarReloj: Boolean(c.fecha_limite_pago_anticipado && new Date(c.fecha_limite_pago_anticipado).getTime() > Date.now()),
+      puedeReservar: true,
+      ctaLabel: 'Confirmar compra',
+      textoCupo: `${res} de ${max || min} cajas asignadas`,
+      textoSecundarioCupo: disp !== null ? `Quedan ${disp} cajas disponibles en este viaje` : ''
+    };
+  }
+
+  if (['EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'CERRADA_PREVENTA_EN_TRANSITO'].includes(c.estado) && disp !== 0) {
+    return {
+      badgeTexto: 'En viaje a La Plata',
+      badgeTone: 'info',
+      mostrarReloj: false,
+      puedeReservar: true,
+      ctaLabel: 'Reservar disponible en ruta',
+      textoCupo: `${res} de ${max || min} cajas asignadas`,
+      textoSecundarioCupo: disp !== null ? `Quedan ${disp} cajas libres (con seña o pago al arribo)` : ''
     };
   }
 
@@ -105,14 +141,23 @@ export function resolverEstadoVisualCampana(c) {
 export function resolverEstadoOrdenComercial(orden) {
   const est = String(orden?.estado || '');
   switch (est) {
+    case 'ESPERANDO_CARGA_TRANSPORTE':
+      return { label: 'Cupo firme · Esperando confirmación de carga y guía', tone: 'info', requiereAccion: false };
     case 'RESERVADA':
-      return { label: 'Reservada · Esperando completar lote', tone: 'info', requiereAccion: false };
+      return { label: 'Reserva confirmada · Pago al arribo', tone: 'info', requiereAccion: false };
     case 'PENDIENTE_PAGO':
-      return { label: 'Lote confirmado · Pendiente de transferencia', tone: 'warn', requiereAccion: true };
+      return { label: 'Pendiente de transferencia total', tone: 'warn', requiereAccion: true };
+    case 'PENDIENTE_SENA':
+      return { label: 'Pendiente pago de seña', tone: 'warn', requiereAccion: true };
+    case 'SENA_ACREDITADA_PENDIENTE_SALDO':
+      return { label: 'Seña acreditada · Saldo al arribo', tone: 'ok', requiereAccion: false };
+    case 'PENDIENTE_PAGO_AL_ARRIBO':
+      return { label: 'Arribado · Pendiente de pago al arribo', tone: 'warn', requiereAccion: true };
     case 'COMPROBANTE_EN_REVISION':
       return { label: 'Comprobante enviado · En verificación', tone: 'info', requiereAccion: false };
     case 'PAGO_LIBERADO':
-      return { label: 'Pago confirmado · En preparación', tone: 'ok', requiereAccion: false };
+    case 'PAGO_TOTAL_ACREDITADO':
+      return { label: 'Pago confirmado · Liberado para entrega', tone: 'ok', requiereAccion: false };
     case 'EN_TRANSITO_HACIA_LP':
       return { label: 'En viaje hacia La Plata', tone: 'info', requiereAccion: false };
     case 'EN_DEPOSITO_LAMDA':

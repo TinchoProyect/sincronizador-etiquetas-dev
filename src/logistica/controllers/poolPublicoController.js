@@ -29,6 +29,28 @@ const {
     esModoLaboratorioPool
 } = require('../services/poolAuthService');
 const PoolSvc = require('../services/poolMayoristaService');
+const PoolV2 = require('../services/poolMayoristaV2Service');
+
+async function resolverTokenProductor(rawToken) {
+    const tok = await validarTokenAcceso(pool, rawToken, ['PRODUCTOR_PORTAL', 'PRODUCTOR_CAMPANA']);
+    let productorId = tok.productor_id ? Number(tok.productor_id) : null;
+    if (!productorId && tok.campana_id) {
+        const cRes = await pool.query(`SELECT productor_id FROM public.pool_campanas WHERE id = $1 LIMIT 1`, [tok.campana_id]);
+        productorId = cRes.rows[0]?.productor_id ? Number(cRes.rows[0].productor_id) : null;
+    }
+    if (!productorId) {
+        throw Object.assign(new Error('Token de productor sin productor asociado.'), { statusCode: 403 });
+    }
+    return { tok, productorId, focusCampanaId: tok.campana_id ? Number(tok.campana_id) : null };
+}
+
+async function verificarViajePerteneceProductor(campanaId, productorId) {
+    const r = await pool.query(`SELECT * FROM public.pool_campanas WHERE id = $1 AND productor_id = $2 LIMIT 1`, [Number(campanaId), Number(productorId)]);
+    if (r.rowCount === 0) {
+        throw Object.assign(new Error('Este viaje no pertenece al productor autenticado.'), { statusCode: 403 });
+    }
+    return r.rows[0];
+}
 
 const uploadTempDisk = multer({
     storage: multer.diskStorage({
@@ -38,7 +60,7 @@ const uploadTempDisk = multer({
             cb(null, `lamda_pool_pub_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`);
         }
     }),
-    limits: { fileSize: 10 * 1024 * 1024, files: 1 }
+    limits: { fileSize: 35 * 1024 * 1024, files: 1 }
 });
 
 const middlewareUpload = uploadTempDisk.single('archivo');
@@ -269,57 +291,45 @@ exports.actualizarDespachoTransporte = [
 
 exports.obtenerVistaProductor = async (req, res) => {
     try {
-        const tok = await validarTokenAcceso(pool, req.params.token, 'PRODUCTOR_CAMPANA');
-        const det = await PoolSvc.obtenerCampanaDetalle360(pool, tok.campana_id);
-        const c = det.campana;
+        const { productorId, focusCampanaId } = await resolverTokenProductor(req.params.token);
+        const portal = await PoolV2.obtenerPortalProductorV2(pool, productorId, { focusCampanaId });
 
-        // Ocultar estructura privada de flete/comisión LAMDA, mostrando datos técnicos, cupo, reservas y validaciones de pago
+        // Compatibilidad con UI V1 cuando viene focusCampanaId
+        const viajeFocus = (focusCampanaId
+            ? portal.viajes.find(v => Number(v.id) === Number(focusCampanaId))
+            : portal.viajes[0]) || null;
+
         return res.json({
             success: true,
             data: {
-                campana: {
-                    id: Number(c.id),
-                    codigo: c.codigo,
-                    slug: c.slug,
-                    estado: c.estado,
-                    snapshot_congelado: Boolean(c.snapshot_congelado_at),
-                    snapshot_congelado_at: c.snapshot_congelado_at,
-                    titulo_comercial: c.titulo_comercial,
-                    producto_nombre: c.producto_nombre,
-                    calibre_categoria: c.calibre_categoria,
-                    cosecha: c.cosecha,
-                    origen_texto: c.origen_texto,
-                    tipo_envase: c.tipo_envase,
-                    peso_neto_caja_kg: Number(c.peso_neto_caja_kg),
-                    peso_bruto_caja_kg: c.peso_bruto_caja_kg ? Number(c.peso_bruto_caja_kg) : null,
-                    dimensiones_caja_cm: c.dimensiones_caja_cm,
-                    condiciones_estiba: c.condiciones_estiba,
-                    notas_tecnicas: c.notas_tecnicas,
-                    cupo_minimo_cajas: Number(c.cupo_minimo_cajas),
-                    cupo_maximo_cajas: c.cupo_maximo_cajas ? Number(c.cupo_maximo_cajas) : null,
-                    cajas_reservadas_activas: Number(c.cajas_reservadas_activas),
-                    fecha_corte_sugerida: c.fecha_corte_sugerida,
-                    fecha_corte_efectiva: c.fecha_corte_efectiva,
-                    precio_productor_neto_caja: c.precio_productor_neto_caja ? Number(c.precio_productor_neto_caja) : null,
-                    alicuota_iva_producto: Number(c.alicuota_iva_producto),
-                    precio_plano_final_caja: c.precio_plano_final_caja ? Number(c.precio_plano_final_caja) : null
-                },
-                productor: {
-                    razon_social: c.productor_razon_social,
-                    nombre_marca: c.productor_marca,
-                    cuit: c.productor_cuit,
-                    condicion_iva: c.productor_condicion_iva,
-                    provincia: c.productor_provincia,
-                    localidad: c.productor_localidad,
-                    direccion_planta: c.productor_direccion_planta,
-                    banco_nombre: c.productor_banco,
-                    cbu: c.productor_cbu,
-                    alias_bancario: c.productor_alias,
-                    titular_cuenta: c.productor_titular
-                },
-                fotos: det.archivos.filter(a => ['FOTO_LOTE', 'CERTIFICADO_LOTE'].includes(a.categoria)),
-                envio_troncal: det.envio_troncal,
-                ordenes: det.ordenes.map(o => ({
+                ...portal,
+                campana: viajeFocus ? {
+                    id: Number(viajeFocus.id),
+                    codigo: viajeFocus.codigo,
+                    slug: viajeFocus.slug,
+                    estado: viajeFocus.estado,
+                    snapshot_congelado: Boolean(viajeFocus.snapshot_congelado_at),
+                    snapshot_congelado_at: viajeFocus.snapshot_congelado_at,
+                    titulo_comercial: viajeFocus.titulo_comercial,
+                    producto_nombre: viajeFocus.producto_nombre,
+                    calibre_categoria: viajeFocus.calibre_categoria,
+                    cosecha: viajeFocus.cosecha,
+                    origen_texto: viajeFocus.origen_texto,
+                    tipo_envase: viajeFocus.tipo_envase,
+                    peso_neto_caja_kg: Number(viajeFocus.peso_neto_caja_kg),
+                    cupo_minimo_cajas: Number(viajeFocus.cupo_minimo_cajas),
+                    cupo_maximo_cajas: viajeFocus.cupo_maximo_cajas ? Number(viajeFocus.cupo_maximo_cajas) : null,
+                    cajas_reservadas_activas: Number(viajeFocus.cajas_reservadas_activas),
+                    fecha_corte_efectiva: viajeFocus.fecha_corte_efectiva,
+                    fecha_salida_comprometida: viajeFocus.fecha_salida_comprometida,
+                    fecha_llegada_estimada: viajeFocus.fecha_llegada_estimada,
+                    precio_productor_neto_caja: viajeFocus.precio_productor_neto_caja ? Number(viajeFocus.precio_productor_neto_caja) : null,
+                    alicuota_iva_producto: Number(viajeFocus.alicuota_iva_producto),
+                    precio_plano_final_caja: viajeFocus.precio_plano_final_caja ? Number(viajeFocus.precio_plano_final_caja) : null
+                } : null,
+                fotos: viajeFocus ? viajeFocus.archivos : [],
+                envio_troncal: viajeFocus ? viajeFocus.envio_troncal : null,
+                ordenes: viajeFocus ? (viajeFocus.ordenes || []).map(o => ({
                     id: Number(o.id),
                     codigo_orden: o.codigo_orden,
                     comprador_nombre: o.comprador_nombre_fantasia || o.comprador_razon_social,
@@ -330,17 +340,13 @@ exports.obtenerVistaProductor = async (req, res) => {
                     cantidad_cajas: Number(o.cantidad_cajas),
                     kilos_totales: Number(o.kilos_totales),
                     total_final: Number(o.total_final),
+                    modalidad_pago: o.modalidad_pago,
                     estado: o.estado,
                     estado_pago: o.estado_pago,
                     liberado_para_despacho: Boolean(o.liberado_para_despacho),
-                    liberado_tipo: o.liberado_tipo,
-                    liberado_por_actor: o.liberado_por_actor,
-                    comprobante_url: o.comprobante_archivo_uid ? `/api/public/pool/media/${o.comprobante_archivo_uid}?token=${encodeURIComponent(req.params.token)}` : null,
-                    comprobante_referencia: o.comprobante_referencia,
-                    comprobante_subido_at: o.comprobante_subido_at,
-                    factura_productor_nro: o.factura_productor_nro,
-                    motivo_rechazo_pago: o.motivo_rechazo_pago
-                }))
+                    comprobante_url: o.comprobante_url,
+                    hitos_pago: o.hitos_pago || []
+                })) : []
             }
         });
     } catch (err) {
@@ -436,26 +442,30 @@ exports.subirFotoProductor = [
     middlewareUpload,
     async (req, res) => {
         try {
-            const tok = await validarTokenAcceso(pool, req.params.token, 'PRODUCTOR_CAMPANA');
-            const cRes = await pool.query(`SELECT snapshot_congelado_at FROM public.pool_campanas WHERE id = $1`, [tok.campana_id]);
-            if (cRes.rows[0]?.snapshot_congelado_at) {
-                return res.status(409).json({ success: false, error: 'Snapshot congelado: no se pueden cambiar fotos de esta ronda.' });
+            const { tok, productorId } = await resolverTokenProductor(req.params.token);
+            const targetCampanaId = Number(req.params.campanaId || req.body?.campana_id || tok.campana_id);
+            if (!targetCampanaId) {
+                return res.status(400).json({ success: false, error: 'campana_id requerido.' });
             }
+            await verificarViajePerteneceProductor(targetCampanaId, productorId);
+
             const arch = await guardarArchivoPool({
                 db: pool,
                 file: req.file,
                 categoria: String(req.body?.categoria || 'FOTO_LOTE').toUpperCase(),
-                campanaId: tok.campana_id,
+                campanaId: targetCampanaId,
                 actorTipo: 'PRODUCTOR',
-                actorLabel: tok.destinatario_label || 'Productor'
+                actorLabel: tok.destinatario_label || 'Productor',
+                duracionSegundos: req.body?.duracion_segundos ? parseInt(req.body.duracion_segundos, 10) : null
             });
             await PoolSvc.registrarEventoAuditoria(pool, {
-                campanaId: tok.campana_id,
+                campanaId: targetCampanaId,
                 actorTipo: 'PRODUCTOR',
                 actorNombre: tok.destinatario_label || 'Productor',
-                tipoEvento: 'FOTO_LOTE_SUBIDA_PRODUCTOR',
+                tipoEvento: 'MEDIA_LOTE_SUBIDA_PRODUCTOR',
                 entidadAfectada: 'CAMPANA',
                 archivoId: arch.id,
+                payload: { categoria: arch.categoria },
                 ipOrigen: getReqIp(req)
             });
             return res.status(201).json({ success: true, data: arch });
@@ -467,11 +477,152 @@ exports.subirFotoProductor = [
     }
 ];
 
+exports.crearViajeProductor = async (req, res) => {
+    try {
+        const { productorId } = await resolverTokenProductor(req.params.token);
+        const data = await PoolV2.crearBorradorViajeProductor(pool, productorId, req.body || {});
+        return res.status(201).json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.solicitarFleteProductor = async (req, res) => {
+    try {
+        const { productorId } = await resolverTokenProductor(req.params.token);
+        const campanaId = Number(req.params.campanaId);
+        await verificarViajePerteneceProductor(campanaId, productorId);
+        const b = req.body || {};
+        const baseUrl = `${req.protocol}://${req.get('host')}`;
+        const data = await PoolSvc.solicitarCotizacionFlete(pool, campanaId, {
+            transportistaId: b.transportista_id ? Number(b.transportista_id) : null,
+            nombreTransporte: b.nombre_transporte || '',
+            destinoDireccion: b.destino_direccion || 'Depósito LAMDA La Plata, Buenos Aires',
+            notas: b.notas || 'Pedido de tarifa para salida confirmada de Pool',
+            baseUrlOverride: esModoLaboratorioPool() ? baseUrl : ''
+        }, { id: productorId, usuario: 'Productor Portal' });
+        return res.status(201).json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.publicarViajeProductor = async (req, res) => {
+    try {
+        const { productorId } = await resolverTokenProductor(req.params.token);
+        const data = await PoolV2.publicarViajeAutonomoProductor(pool, req.params.campanaId, productorId, req.body || {});
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.ampliarCupoViajeProductor = async (req, res) => {
+    try {
+        const { tok, productorId } = await resolverTokenProductor(req.params.token);
+        const b = req.body || {};
+        const data = await PoolV2.ampliarCupoViajeProductor(pool, req.params.campanaId, productorId, {
+            cantidadCajasAdicionales: b.cantidad_cajas_adicionales,
+            descripcionTramo: b.descripcion_tramo || '2do pallet / cupo adicional acoplado al viaje',
+            diferenciaFlete: b.diferencia_flete || 0
+        }, { tipo: 'PRODUCTOR', nombre: tok.destinatario_label || 'Productor' });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.validarHitoPagoProductor = async (req, res) => {
+    try {
+        const { tok, productorId } = await resolverTokenProductor(req.params.token);
+        await verificarViajePerteneceProductor(req.params.campanaId, productorId);
+        const b = req.body || {};
+        const data = await PoolV2.validarHitoPagoProductor(pool, {
+            campanaId: req.params.campanaId,
+            hitoId: req.params.hitoId,
+            accion: b.accion,
+            motivo: b.motivo || '',
+            facturaNro: b.factura_productor_nro || ''
+        }, tok.destinatario_label || 'Productor');
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.responderConsultaProductor = [
+    middlewareUpload,
+    async (req, res) => {
+        try {
+            const { tok, productorId } = await resolverTokenProductor(req.params.token);
+            const campanaId = Number(req.params.campanaId);
+            await verificarViajePerteneceProductor(campanaId, productorId);
+
+            const mediaIds = [];
+            if (req.body?.media_archivos_ids) {
+                try {
+                    const parsed = typeof req.body.media_archivos_ids === 'string'
+                        ? JSON.parse(req.body.media_archivos_ids)
+                        : req.body.media_archivos_ids;
+                    if (Array.isArray(parsed)) parsed.forEach(x => { if (Number(x)) mediaIds.push(Number(x)); });
+                } catch (_) {}
+            }
+            if (req.file) {
+                const mime = String(req.file.mimetype || '').toLowerCase();
+                let cat = 'CONSULTA_MEDIA_FOTO';
+                if (mime.startsWith('video/')) cat = 'CONSULTA_MEDIA_VIDEO';
+                else if (mime.startsWith('audio/')) cat = 'CONSULTA_MEDIA_AUDIO';
+                const arch = await guardarArchivoPool({
+                    db: pool,
+                    file: req.file,
+                    categoria: String(req.body?.categoria || cat).toUpperCase(),
+                    campanaId,
+                    actorTipo: 'PRODUCTOR',
+                    actorLabel: tok.destinatario_label || 'Productor',
+                    duracionSegundos: req.body?.duracion_segundos ? parseInt(req.body.duracion_segundos, 10) : null
+                });
+                mediaIds.push(Number(arch.id));
+            }
+
+            const data = await PoolV2.responderConsultaPublica(pool, {
+                consultaId: req.params.consultaId,
+                campanaId,
+                autorTipo: 'PRODUCTOR',
+                autorLabel: tok.destinatario_label || 'Productor',
+                textoRespuesta: req.body?.texto_respuesta || '',
+                mediaArchivosIds: mediaIds
+            });
+            return res.status(201).json({ success: true, data });
+        } catch (err) {
+            return handleError(res, err);
+        } finally {
+            await limpiarTemporal(req.file);
+        }
+    }
+];
+
+exports.fijarConsultaProductor = async (req, res) => {
+    try {
+        const { productorId } = await resolverTokenProductor(req.params.token);
+        await verificarViajePerteneceProductor(req.params.campanaId, productorId);
+        const data = await PoolV2.fijarConsultaProductor(pool, {
+            campanaId: req.params.campanaId,
+            consultaId: req.params.consultaId,
+            fijada: req.body?.fijada !== undefined ? Boolean(req.body.fijada) : true
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
 exports.validarPagoOrdenProductor = async (req, res) => {
     try {
-        const tok = await validarTokenAcceso(pool, req.params.token, 'PRODUCTOR_CAMPANA');
+        const { tok, productorId } = await resolverTokenProductor(req.params.token);
+        const campanaId = Number(req.params.campanaId || req.body?.campana_id || tok.campana_id);
+        await verificarViajePerteneceProductor(campanaId, productorId);
         const b = req.body || {};
-        const data = await PoolSvc.validarPagoPorProductor(pool, tok.campana_id, req.params.ordenId, {
+        const data = await PoolSvc.validarPagoPorProductor(pool, campanaId, req.params.ordenId, {
             accion: b.accion,
             motivo: b.motivo || '',
             facturaNro: b.factura_productor_nro || ''
@@ -484,8 +635,10 @@ exports.validarPagoOrdenProductor = async (req, res) => {
 
 exports.registrarEntregaTransporteProductor = async (req, res) => {
     try {
-        const tok = await validarTokenAcceso(pool, req.params.token, 'PRODUCTOR_CAMPANA');
-        const data = await PoolSvc.registrarEntregaATransportePorProductor(pool, tok.campana_id, {
+        const { tok, productorId } = await resolverTokenProductor(req.params.token);
+        const campanaId = Number(req.params.campanaId || req.body?.campana_id || tok.campana_id);
+        await verificarViajePerteneceProductor(campanaId, productorId);
+        const data = await PoolSvc.registrarEntregaATransportePorProductor(pool, campanaId, {
             cajasDeclaradas: req.body?.cajas_declaradas || null,
             observaciones: req.body?.observaciones || ''
         }, tok.destinatario_label || 'Productor');
@@ -507,35 +660,51 @@ exports.listarCampanasB2B = async (req, res) => {
                     p.localidad AS productor_localidad, p.provincia AS productor_provincia
              FROM public.pool_campanas c
              INNER JOIN public.pool_productores p ON p.id = c.productor_id
-             WHERE c.estado IN ('PUBLICADA','CUPO_ALCANZADO_ABIERTA')
-               AND (c.fecha_corte_efectiva IS NULL OR c.fecha_corte_efectiva > NOW())
-             ORDER BY c.id DESC`
+             WHERE c.estado IN (
+                 'PUBLICADA','CUPO_ALCANZADO_ABIERTA','PUBLICADA_PREVENTA',
+                 'EN_TRANSITO','EN_TRANSITO_ORIGEN','CERRADA_PREVENTA_EN_TRANSITO','PAUSADA_POR_LAMDA'
+             )
+               AND (
+                   c.estado IN ('EN_TRANSITO','EN_TRANSITO_ORIGEN','CERRADA_PREVENTA_EN_TRANSITO','PAUSADA_POR_LAMDA')
+                   OR c.fecha_corte_efectiva IS NULL
+                   OR c.fecha_corte_efectiva > NOW()
+               )
+             ORDER BY c.fecha_llegada_estimada ASC NULLS LAST, c.id DESC`
         );
+
+        const ordB2B = await pool.query(
+            `SELECT id, campana_id, codigo_orden, estado, cantidad_cajas, modalidad_pago, total_final
+             FROM public.pool_ordenes
+             WHERE bunker_cliente_id = $1
+               AND estado NOT IN ('CANCELADA_POR_CLIENTE','CANCELADA_POOL_NO_COMPLETADO','CANCELADA_FALTA_DE_PAGO')`,
+            [cliente.id]
+        );
+        const ordenPorCampana = new Map();
+        for (const o of ordB2B.rows) {
+            ordenPorCampana.set(Number(o.campana_id), o);
+        }
+
+        const campIds = r.rows.map(x => Number(x.id));
+        const consultasTodas = campIds.length > 0 ? await PoolV2.listarConsultasPorCampanas(pool, campIds, { incluirOcultas: false }) : [];
 
         const campanas = [];
         for (const row of r.rows) {
-            const evalRow = await PoolSvc.evaluarVencimientoCorteSiAplica(pool, row.id);
-            const effEstado = evalRow?.estado || row.estado;
-            if (!['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA'].includes(effEstado)) {
-                continue;
-            }
-            if (evalRow) {
-                row.estado = evalRow.estado;
-                if (evalRow.cajas_reservadas_activas !== undefined) {
-                    row.cajas_reservadas_activas = evalRow.cajas_reservadas_activas;
-                }
-            }
-            const fotosRes = await pool.query(
-                `SELECT archivo_uid, categoria FROM public.pool_archivos
-                 WHERE campana_id = $1 AND activo = TRUE AND categoria IN ('FOTO_LOTE','CERTIFICADO_LOTE')
+            const mediaRes = await pool.query(
+                `SELECT archivo_uid, categoria, mime_type, duracion_segundos, nombre_original
+                 FROM public.pool_archivos
+                 WHERE campana_id = $1 AND activo = TRUE
+                   AND categoria IN ('FOTO_LOTE','CERTIFICADO_LOTE','VIDEO_PLANTA','VIDEO_PRODUCTO','AUDIO_PRODUCTOR')
                  ORDER BY created_at ASC`,
                 [row.id]
             );
-            campanas.push(PoolSvc.sanitizarCampanaParaComprador(row, fotosRes.rows.map(f => ({
-                archivo_uid: f.archivo_uid,
-                categoria: f.categoria,
+            const campSan = PoolSvc.sanitizarCampanaParaComprador(row, mediaRes.rows.map(f => ({
+                ...f,
                 url: `/api/public/pool/media/${f.archivo_uid}`
-            }))));
+            })));
+            campSan.consultas = consultasTodas.filter(q => Number(q.campana_id) === Number(row.id));
+            campSan.consultas_count = campSan.consultas.length;
+            campSan.mi_orden_activa = ordenPorCampana.get(Number(row.id)) || null;
+            campanas.push(campSan);
         }
 
         return res.json({
@@ -568,8 +737,18 @@ exports.obtenerCampanaB2B = async (req, res) => {
         );
         if (r.rowCount === 0) return res.status(404).json({ success: false, error: 'Campaña no encontrada.' });
         const row = r.rows[0];
-        const evalRow = await PoolSvc.evaluarVencimientoCorteSiAplica(pool, row.id);
-        if (evalRow?.estado) row.estado = evalRow.estado;
+
+        const [mediaRes, consultas] = await Promise.all([
+            pool.query(
+                `SELECT archivo_uid, categoria, mime_type, duracion_segundos, nombre_original
+                 FROM public.pool_archivos
+                 WHERE campana_id = $1 AND activo = TRUE
+                   AND categoria IN ('FOTO_LOTE','CERTIFICADO_LOTE','VIDEO_PLANTA','VIDEO_PRODUCTO','AUDIO_PRODUCTOR')
+                 ORDER BY created_at ASC`,
+                [row.id]
+            ),
+            PoolV2.listarConsultasCampana(pool, row.id, { incluirOcultas: false })
+        ]);
 
         await PoolSvc.registrarVistaCampana(pool, {
             campanaId: row.id,
@@ -579,10 +758,16 @@ exports.obtenerCampanaB2B = async (req, res) => {
             labelVisitante: `${cliente.cliente_nombre} (${cliente.codigo_bunker_cliente})`
         }).catch(() => {});
 
+        const campSan = PoolSvc.sanitizarCampanaParaComprador(row, mediaRes.rows.map(f => ({
+            ...f,
+            url: `/api/public/pool/media/${f.archivo_uid}`
+        })));
+        campSan.consultas = consultas;
+
         return res.json({
             success: true,
             data: {
-                campana: PoolSvc.sanitizarCampanaParaComprador(row),
+                campana: campSan,
                 cliente: {
                     id: cliente.id,
                     codigo: cliente.codigo_bunker_cliente,
@@ -630,6 +815,7 @@ exports.reservarComoClienteB2B = async (req, res) => {
             entregaLongitud: domElegido?.longitud || b.entrega_longitud || null,
             entregaHorarioNotas: b.entrega_horario_notas || domElegido?.instrucciones_entrega || '',
             cantidadCajas: b.cantidad_cajas,
+            modalidadPago: b.modalidad_pago || 'PAGO_ANTICIPADO_TOTAL',
             visitorKey: `B2B_${cliente.id}`,
             actorIp: getReqIp(req),
             actorUserAgent: req.headers['user-agent']
@@ -691,12 +877,22 @@ exports.subirComprobanteB2B = [
                 actorLabel: cliente.cliente_nombre
             });
 
-            const updated = await PoolSvc.registrarComprobantePagoOrden(pool, ord.id, {
-                archivoId: arch.id,
-                referencia: req.body?.referencia || '',
-                actorTipo: 'CLIENTE_B2B',
-                actorNombre: cliente.cliente_nombre
-            });
+            const hExist = await pool.query(`SELECT id FROM public.pool_orden_pagos WHERE orden_id = $1 LIMIT 1`, [ord.id]);
+            const updated = hExist.rowCount > 0
+                ? await PoolV2.registrarComprobanteHitoPago(pool, {
+                    ordenId: ord.id,
+                    hitoId: req.body?.hito_id ? Number(req.body.hito_id) : null,
+                    archivoId: arch.id,
+                    referencia: req.body?.referencia || '',
+                    actorTipo: 'CLIENTE_B2B',
+                    actorNombre: cliente.cliente_nombre
+                })
+                : await PoolSvc.registrarComprobantePagoOrden(pool, ord.id, {
+                    archivoId: arch.id,
+                    referencia: req.body?.referencia || '',
+                    actorTipo: 'CLIENTE_B2B',
+                    actorNombre: cliente.cliente_nombre
+                });
 
             return res.json({ success: true, data: updated, archivo_url: arch.url_publica });
         } catch (err) {
@@ -774,9 +970,21 @@ exports.obtenerCampanaProspectoPublico = async (req, res) => {
         const evalRow = await PoolSvc.evaluarVencimientoCorteSiAplica(pool, row.id);
         if (evalRow?.estado) row.estado = evalRow.estado;
 
-        if (!row.snapshot_congelado_at && !['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA', 'CONFIRMADA_EN_COBRO'].includes(row.estado)) {
+        if (!row.snapshot_congelado_at && !['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA', 'PUBLICADA_PREVENTA', 'EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'CERRADA_PREVENTA_EN_TRANSITO', 'PAUSADA_POR_LAMDA', 'CONFIRMADA_EN_COBRO'].includes(row.estado)) {
             return res.status(404).json({ success: false, error: 'Esta campaña todavía no está publicada.' });
         }
+
+        const [mediaRes, consultas] = await Promise.all([
+            pool.query(
+                `SELECT archivo_uid, categoria, mime_type, duracion_segundos, nombre_original
+                 FROM public.pool_archivos
+                 WHERE campana_id = $1 AND activo = TRUE
+                   AND categoria IN ('FOTO_LOTE','CERTIFICADO_LOTE','VIDEO_PLANTA','VIDEO_PRODUCTO','AUDIO_PRODUCTOR')
+                 ORDER BY created_at ASC`,
+                [row.id]
+            ),
+            PoolV2.listarConsultasCampana(pool, row.id, { incluirOcultas: false })
+        ]);
 
         let invitacionValida = null;
         if (invToken) {
@@ -807,10 +1015,16 @@ exports.obtenerCampanaProspectoPublico = async (req, res) => {
             }).catch(() => {});
         }
 
+        const campSan = PoolSvc.sanitizarCampanaParaComprador(row, mediaRes.rows.map(f => ({
+            ...f,
+            url: `/api/public/pool/media/${f.archivo_uid}`
+        })));
+        campSan.consultas = consultas;
+
         return res.json({
             success: true,
             data: {
-                campana: PoolSvc.sanitizarCampanaParaComprador(row),
+                campana: campSan,
                 invitacion: invitacionValida,
                 requiere_otp_whatsapp: !invitacionValida
             }
@@ -1031,6 +1245,7 @@ exports.reservarComoProspecto = async (req, res) => {
             entregaLongitud: b.entrega_longitud ?? null,
             entregaHorarioNotas: b.entrega_horario_notas || '',
             cantidadCajas: b.cantidad_cajas,
+            modalidadPago: b.modalidad_pago || 'PAGO_ANTICIPADO_TOTAL',
             visitorKey: tokInv ? `INV_${tokInv.id}` : null,
             actorIp: getReqIp(req),
             actorUserAgent: req.headers['user-agent']
@@ -1136,12 +1351,22 @@ exports.subirComprobanteTracking = [
                 actorLabel: ord.comprador_razon_social
             });
 
-            const updated = await PoolSvc.registrarComprobantePagoOrden(pool, ord.id, {
-                archivoId: arch.id,
-                referencia: req.body?.referencia || '',
-                actorTipo: 'PROSPECTO',
-                actorNombre: ord.comprador_razon_social
-            });
+            const hExist = await pool.query(`SELECT id FROM public.pool_orden_pagos WHERE orden_id = $1 LIMIT 1`, [ord.id]);
+            const updated = hExist.rowCount > 0
+                ? await PoolV2.registrarComprobanteHitoPago(pool, {
+                    ordenId: ord.id,
+                    hitoId: req.body?.hito_id ? Number(req.body.hito_id) : null,
+                    archivoId: arch.id,
+                    referencia: req.body?.referencia || '',
+                    actorTipo: 'PROSPECTO',
+                    actorNombre: ord.comprador_razon_social
+                })
+                : await PoolSvc.registrarComprobantePagoOrden(pool, ord.id, {
+                    archivoId: arch.id,
+                    referencia: req.body?.referencia || '',
+                    actorTipo: 'PROSPECTO',
+                    actorNombre: ord.comprador_razon_social
+                });
 
             return res.json({ success: true, data: updated, archivo_url: arch.url_publica });
         } catch (err) {
@@ -1180,6 +1405,10 @@ exports.servirMediaPoolProtegida = async (req, res) => {
                 try {
                     const tok = await validarTokenAcceso(pool, rawTok, null, { touch: false });
                     if (tok.rol === 'PRODUCTOR_CAMPANA' && Number(tok.campana_id) === Number(row.campana_id)) autorizado = true;
+                    if (tok.rol === 'PRODUCTOR_PORTAL' && tok.productor_id && row.campana_id) {
+                        const pCheck = await pool.query(`SELECT 1 FROM public.pool_campanas WHERE id = $1 AND productor_id = $2 LIMIT 1`, [row.campana_id, tok.productor_id]);
+                        if (pCheck.rowCount > 0) autorizado = true;
+                    }
                     if (tok.rol === 'TRANSPORTE_COTIZACION' && Number(tok.campana_id) === Number(row.campana_id)) autorizado = true;
                     if (tok.rol === 'TRACKING_ORDEN' && row.orden_id && Number(tok.orden_id) === Number(row.orden_id)) autorizado = true;
                 } catch (_) {}
@@ -1199,9 +1428,86 @@ exports.servirMediaPoolProtegida = async (req, res) => {
             return res.status(401).json({ success: false, error: 'No autorizado para acceder a este documento.' });
         }
 
+        const stat = await fs.promises.stat(absPath);
+        const fileSize = stat.size;
+        const range = req.headers.range;
         res.setHeader('Content-Type', row.mime_type);
+        res.setHeader('Accept-Ranges', 'bytes');
         res.setHeader('Cache-Control', CATEGORIAS_PUBLICAS_LOTE.has(row.categoria) ? 'public, max-age=3600' : 'private, no-store');
+
+        if (range) {
+            const parts = String(range).replace(/bytes=/i, '').split('-');
+            const start = Math.max(0, parseInt(parts[0], 10) || 0);
+            const end = parts[1] ? Math.min(fileSize - 1, parseInt(parts[1], 10)) : Math.min(fileSize - 1, start + 1024 * 1024 - 1);
+            if (start >= fileSize || end < start) {
+                res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
+                return res.end();
+            }
+            const chunkSize = end - start + 1;
+            res.writeHead(206, {
+                'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+                'Content-Length': chunkSize,
+                'Content-Type': row.mime_type
+            });
+            return fs.createReadStream(absPath, { start, end }).pipe(res);
+        }
+
+        res.setHeader('Content-Length', fileSize);
         return res.sendFile(absPath);
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.listarConsultasCampanaPublico = async (req, res) => {
+    try {
+        const cRes = await pool.query(`SELECT id FROM public.pool_campanas WHERE slug = $1 LIMIT 1`, [String(req.params.slug || '').trim()]);
+        if (cRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Publicación no encontrada.' });
+        const data = await PoolV2.listarConsultasCampana(pool, cRes.rows[0].id, { incluirOcultas: false });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.crearConsultaB2B = async (req, res) => {
+    try {
+        const { cliente } = await autenticarClienteB2BDesdeRequest(pool, req);
+        const cRes = await pool.query(`SELECT id FROM public.pool_campanas WHERE slug = $1 LIMIT 1`, [String(req.params.slug || '').trim()]);
+        if (cRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Publicación no encontrada.' });
+        const data = await PoolV2.crearConsultaPublica(pool, {
+            campanaId: cRes.rows[0].id,
+            autorTipo: 'CLIENTE_B2B',
+            bunkerClienteId: cliente.id,
+            autorAlias: req.body?.alias_publico || 'Comercio B2B verificado · La Plata',
+            preguntaTexto: req.body?.pregunta_texto || ''
+        });
+        return res.status(201).json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err);
+    }
+};
+
+exports.crearConsultaProspectoPublico = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const cRes = await pool.query(`SELECT id FROM public.pool_campanas WHERE slug = $1 LIMIT 1`, [String(req.params.slug || '').trim()]);
+        if (cRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Publicación no encontrada.' });
+        let prospectoId = null;
+        if (b.inv_token) {
+            try {
+                const tok = await validarTokenAcceso(pool, b.inv_token, 'PROSPECTO_INVITACION', { touch: false });
+                if (Number(tok.campana_id) === Number(cRes.rows[0].id)) prospectoId = tok.prospecto_id || null;
+            } catch (_) {}
+        }
+        const data = await PoolV2.crearConsultaPublica(pool, {
+            campanaId: cRes.rows[0].id,
+            autorTipo: 'PROSPECTO',
+            prospectoId,
+            autorAlias: b.alias_publico || 'Comercio interesado · La Plata',
+            preguntaTexto: b.pregunta_texto || ''
+        });
+        return res.status(201).json({ success: true, data });
     } catch (err) {
         return handleError(res, err);
     }

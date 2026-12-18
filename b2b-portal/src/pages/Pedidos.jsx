@@ -537,10 +537,11 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
     });
   };
 
-  const handlePoolUploadComprobante = async (codigoOrden, { file, referencia }) => {
+  const handlePoolUploadComprobante = async (codigoOrden, { file, referencia, hito_id }) => {
     const fd = new FormData();
     fd.append('archivo', file);
     if (referencia) fd.append('referencia', referencia);
+    if (hito_id) fd.append('hito_id', String(hito_id));
     await fetchPoolB2B(`/b2b/ordenes/${encodeURIComponent(codigoOrden)}/comprobante`, profile, {
       method: 'POST',
       body: fd

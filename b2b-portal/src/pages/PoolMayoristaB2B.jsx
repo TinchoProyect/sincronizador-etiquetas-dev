@@ -22,7 +22,9 @@ import {
   resolverEstadoVisualCampana,
   getToneBadgeStyle
 } from '../utils/poolUiHelper';
-import PoolPrecioPlanoCard from '../components/PoolPrecioPlanoCard';
+import PoolEscalonesPrecioSelector from '../components/PoolEscalonesPrecioSelector';
+import PoolMediaAcordeon from '../components/PoolMediaAcordeon';
+import PoolConsultasAcordeon from '../components/PoolConsultasAcordeon';
 import PoolTrackingStepper from '../components/PoolTrackingStepper';
 
 export default function PoolMayoristaB2B({ profile }) {
@@ -32,12 +34,15 @@ export default function PoolMayoristaB2B({ profile }) {
   const [misOrdenes, setMisOrdenes] = useState([]);
   const [clienteB2B, setClienteB2B] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
-  const [mostrarGuia, setMostrarGuia] = useState(true);
-  const [guiaInicializada, setGuiaInicializada] = useState(false);
+  const [mostrarGuia, setMostrarGuia] = useState(false);
+  const [guiaInicializada, setGuiaInicializada] = useState(true);
   const [canceladasAbiertas, setCanceladasAbiertas] = useState(false);
+  const [selectedTierMap, setSelectedTierMap] = useState({});
+  const [enviandoConsulta, setEnviandoConsulta] = useState(false);
 
   // Modal de Reserva / Edición de participación
   const [modalCampana, setModalCampana] = useState(null);
+  const [modalidadElegida, setModalidadElegida] = useState('PAGO_ANTICIPADO_TOTAL');
   const [ordenEditando, setOrdenEditando] = useState(null);
   const [domicilios, setDomicilios] = useState([]);
   const [domicilioId, setDomicilioId] = useState('');
@@ -58,11 +63,6 @@ export default function PoolMayoristaB2B({ profile }) {
       setCampanas(rCamp.data || []);
       setClienteB2B(rCamp.cliente || null);
       setMisOrdenes(ords);
-      if (!guiaInicializada) {
-        const tieneActivas = ords.some(tr => esOrdenActivaPool(tr.orden));
-        setMostrarGuia(!tieneActivas);
-        setGuiaInicializada(true);
-      }
     } catch (err) {
       setErrorMsg(err.message || 'No se pudo cargar Pool Mayorista.');
     } finally {
@@ -84,12 +84,13 @@ export default function PoolMayoristaB2B({ profile }) {
     return () => clearInterval(t);
   }, [subTab, profile?.cliente_id]);
 
-  // Regla: en Ofertas Abiertas solo mostrar compras efectivamente abiertas para reservar
+  // Cartelera V2: salidas confirmadas, en preventa o en tránsito con stock disponible
   const campanasAbiertas = useMemo(() => {
     return (campanas || []).filter((c) => {
-      const abierta = ['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA'].includes(c.estado);
-      const vencida = Boolean(c.fecha_corte_efectiva && new Date(c.fecha_corte_efectiva).getTime() <= Date.now());
-      return abierta && !vencida;
+      const enCartelera = ['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA', 'PUBLICADA_PREVENTA', 'EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'CERRADA_PREVENTA_EN_TRANSITO', 'PAUSADA_POR_LAMDA'].includes(c.estado);
+      const enRutaOPausada = ['EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'CERRADA_PREVENTA_EN_TRANSITO', 'PAUSADA_POR_LAMDA'].includes(c.estado);
+      const vencida = !enRutaOPausada && Boolean(c.fecha_corte_efectiva && new Date(c.fecha_corte_efectiva).getTime() <= Date.now());
+      return enCartelera && !vencida;
     });
   }, [campanas]);
 
@@ -115,6 +116,15 @@ export default function PoolMayoristaB2B({ profile }) {
     return map;
   }, [ordenesActivas]);
 
+  const getDefaultTierForCampana = (c) => {
+    const saved = selectedTierMap[c.id];
+    const esc = c.escalones || [];
+    const foundSaved = esc.find(e => e.key === saved && e.habilitado);
+    if (foundSaved) return foundSaved.key;
+    const firstEnabled = esc.find(e => e.habilitado);
+    return firstEnabled ? firstEnabled.key : 'RESERVA_CON_SENA';
+  };
+
   const abrirModalReserva = async (camp, trExistente = null) => {
     try {
       const det = await fetchPoolB2B(`/b2b/campanas/${camp.slug}`, profile);
@@ -133,12 +143,31 @@ export default function PoolMayoristaB2B({ profile }) {
         setDomicilioId(doms[0]?.id ? String(doms[0].id) : '');
         setDireccionManual(doms[0]?.direccion || '');
         setCantidadCajas(1);
+        setModalidadElegida(getDefaultTierForCampana(det.data?.campana || camp));
       }
 
       setCuitInput(det.data?.cliente?.cuit || '');
       setModalCampana(det.data?.campana || camp);
     } catch (err) {
       Swal.fire('Error', err.message, 'error');
+    }
+  };
+
+  const enviarConsultaB2B = async (camp, texto) => {
+    try {
+      setEnviandoConsulta(true);
+      await fetchPoolB2B(`/b2b/campanas/${camp.slug}/consultas`, profile, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pregunta_texto: texto })
+      });
+      await cargarTodo();
+      return true;
+    } catch (err) {
+      Swal.fire('No se pudo enviar la pregunta', err.message, 'error');
+      return false;
+    } finally {
+      setEnviandoConsulta(false);
     }
   };
 
@@ -181,6 +210,7 @@ export default function PoolMayoristaB2B({ profile }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             cantidad_cajas: Number(cantidadCajas),
+            modalidad_pago: modalidadElegida,
             domicilio_id: domicilioId ? Number(domicilioId) : null,
             entrega_direccion: direccionManual,
             cuit: cuitInput
@@ -191,8 +221,10 @@ export default function PoolMayoristaB2B({ profile }) {
         setSubTab('ordenes');
         Swal.fire({
           icon: 'success',
-          title: `¡Reserva ${res.data.orden.codigo_orden} registrada!`,
-          text: 'No debés transferir nada ahora. Cuando se complete el lote te avisamos para pagar directo al productor.',
+          title: `¡Orden ${res.data.orden.codigo_orden} confirmada!`,
+          text: res.data.orden.habilitada_para_pagar
+            ? 'Ya tenés los datos bancarios del productor en Mis Reservas para transferir.'
+            : 'Tu cupo quedó firme. Te avisamos apenas se habilite la transferencia.',
           background: 'hsl(222, 47%, 11%)',
           color: '#f8fafc'
         });
@@ -234,10 +266,11 @@ export default function PoolMayoristaB2B({ profile }) {
     });
   };
 
-  const handleUploadComprobante = async (codigoOrden, { file, referencia }) => {
+  const handleUploadComprobante = async (codigoOrden, { file, referencia, hito_id }) => {
     const fd = new FormData();
     fd.append('archivo', file);
     if (referencia) fd.append('referencia', referencia);
+    if (hito_id) fd.append('hito_id', String(hito_id));
     await fetchPoolB2B(`/b2b/ordenes/${encodeURIComponent(codigoOrden)}/comprobante`, profile, {
       method: 'POST',
       body: fd
@@ -428,33 +461,50 @@ export default function PoolMayoristaB2B({ profile }) {
                   </div>
 
                   <div>
-                    <h3 style={{ margin: 0, fontSize: '1.08rem', fontWeight: 800, color: '#f8fafc' }}>{c.titulo_comercial}</h3>
+                    <h3 style={{ margin: 0, fontSize: '1.12rem', fontWeight: 800, color: '#f8fafc' }}>{c.titulo_comercial}</h3>
                     <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>
-                      {c.calibre_categoria ? `${c.calibre_categoria} · ` : ''}{c.tipo_envase} · {c.cosecha || 'Nueva cosecha'}
-                    </div>
-                  </div>
-
-                  {/* Barra de cupo y reloj (solo cuando sigue abierta con cupo) */}
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: '#cbd5e1', marginBottom: '4px', gap: '0.5rem', flexWrap: 'wrap' }}>
-                      <span>{vis.textoCupo}</span>
-                      {vis.mostrarReloj && (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#fbbf24', fontWeight: 700 }}>
-                          <Clock size={12} /> {formatTiempoRestante(c.fecha_corte_efectiva)}
-                        </span>
+                      {c.tipo_envase} · Arribo est. La Plata:{' '}
+                      <strong style={{ color: '#e2e8f0' }}>
+                        {c.fecha_llegada_estimada ? new Date(c.fecha_llegada_estimada).toLocaleDateString('es-AR', { day: '2-digit', month: 'short' }) : 'A confirmar'}
+                      </strong>
+                      {c.disponibles_hasta_maximo !== null && (
+                        <> · Quedan <strong style={{ color: '#6ee7b7' }}>{c.disponibles_hasta_maximo}</strong> cajas</>
                       )}
                     </div>
-                    <div style={{ height: '8px', background: 'rgba(255,255,255,0.08)', borderRadius: '999px', overflow: 'hidden' }}>
-                      <div style={{ width: `${c.porcentaje_cupo_minimo}%`, height: '100%', background: 'linear-gradient(90deg, #8b5cf6, #10b981)' }} />
-                    </div>
-                    {vis.textoSecundarioCupo && (
-                      <div style={{ fontSize: '0.73rem', color: '#94a3b8', marginTop: '4px' }}>
-                        {vis.textoSecundarioCupo}
-                      </div>
-                    )}
                   </div>
 
-                  <PoolPrecioPlanoCard precioPlano={c.precio_plano} compact />
+                  {/* Decisión principal austera: SOLO los 3 precios finales */}
+                  <PoolEscalonesPrecioSelector
+                    escalones={c.escalones || []}
+                    selectedModalidad={getDefaultTierForCampana(c)}
+                    onSelect={(key) => setSelectedTierMap(prev => ({ ...prev, [c.id]: key }))}
+                    pesoCajaKg={c.peso_neto_caja_kg}
+                  />
+
+                  {/* Acordeones replegados por defecto (Cero Boeing 777) */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                    <PoolMediaAcordeon
+                      fotos={c.fotos || []}
+                      videos={c.videos || []}
+                      audios={c.audios || []}
+                      certificados={c.certificados || []}
+                    />
+                    <PoolConsultasAcordeon
+                      consultas={c.consultas || []}
+                      submitting={enviandoConsulta}
+                      onEnviarPregunta={(txt) => enviarConsultaB2B(c, txt)}
+                    />
+                    <details style={{ borderRadius: '10px', border: '1px solid rgba(255,255,255,0.1)', background: 'rgba(15,23,42,0.45)', padding: '0.55rem 0.75rem' }}>
+                      <summary style={{ fontSize: '0.78rem', fontWeight: 700, color: '#cbd5e1', cursor: 'pointer' }}>
+                        📋 Ficha técnica y condiciones del envío
+                      </summary>
+                      <div style={{ marginTop: '0.5rem', fontSize: '0.76rem', color: '#94a3b8', display: 'grid', gap: '0.25rem' }}>
+                        <div>Producto: {c.producto_nombre} · {c.calibre_categoria || 'Estándar'} · Cosecha {c.cosecha || 'Actual'}</div>
+                        <div>Estiba / condiciones: {c.condiciones_estiba || 'Carga seca alimentaria'}</div>
+                        <div>Resguardo de cobro: {c.nivel_confianza_cobro === 'NIVEL_2_INMEDIATO' ? 'Productor verificado (cobro directo)' : 'Protección Nivel 1: pagás recién al emitirse la guía de carga.'}</div>
+                      </div>
+                    </details>
+                  </div>
 
                   {ordActiva && (
                     <div style={{
@@ -703,23 +753,32 @@ export default function PoolMayoristaB2B({ profile }) {
                 style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.16)', background: '#0f172a', color: '#fff' }}
               />
             </div>
-            <div style={{ background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.3)', borderRadius: '10px', padding: '0.75rem', fontSize: '0.84rem' }}>
-              <div>Total Neto ({cantidadCajas} caja/s): <strong>{formatArs(cantidadCajas * modalCampana.precio_plano.neto_caja)}</strong> + IVA {modalCampana.precio_plano.alicuota_iva}%</div>
-              <div style={{ color: '#6ee7b7', fontWeight: 900, fontSize: '1rem', marginTop: '2px' }}>
-                Total final a transferir cuando se confirme el lote: {formatArs(cantidadCajas * modalCampana.precio_plano.final_caja)}
-              </div>
-            </div>
+            {!ordenEditando && modalCampana.escalones && (
+              <PoolEscalonesPrecioSelector
+                escalones={modalCampana.escalones}
+                selectedModalidad={modalidadElegida}
+                onSelect={setModalidadElegida}
+                pesoCajaKg={modalCampana.peso_neto_caja_kg}
+              />
+            )}
+            {(() => {
+              const escSel = (modalCampana.escalones || []).find(e => e.key === modalidadElegida) || { final_caja: modalCampana.precio_plano.final_caja };
+              const totCalc = Number(cantidadCajas) * Number(escSel.final_caja || modalCampana.precio_plano.final_caja);
+              return (
+                <div style={{ background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.3)', borderRadius: '10px', padding: '0.75rem', fontSize: '0.84rem' }}>
+                  <div>Total por {cantidadCajas} caja(s) (IVA {modalCampana.precio_plano.alicuota_iva}% incl.):</div>
+                  <div style={{ color: '#6ee7b7', fontWeight: 900, fontSize: '1.05rem', marginTop: '2px' }}>
+                    {formatArs(totCalc)}
+                  </div>
+                </div>
+              );
+            })()}
             <button type="submit" disabled={submitting} style={{
               background: 'linear-gradient(90deg, #7c3aed, #10b981)', border: 'none', borderRadius: '10px',
               padding: '0.8rem', color: '#fff', fontWeight: 800, cursor: 'pointer'
             }}>
-              {submitting ? 'Guardando...' : (ordenEditando ? 'Guardar cambios en mi reserva' : 'Reservar cajas')}
+              {submitting ? 'Guardando...' : (ordenEditando ? 'Guardar cambios en mi reserva' : 'Confirmar participación')}
             </button>
-            {!ordenEditando && (
-              <div style={{ fontSize: '0.76rem', color: '#94a3b8', textAlign: 'center' }}>
-                No transferís nada ahora. Recién pagás al productor cuando se confirme el lote.
-              </div>
-            )}
             {ordenEditando && (
               <button
                 type="button"

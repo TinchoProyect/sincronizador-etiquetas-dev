@@ -3,7 +3,9 @@ import { Loader2, ArrowLeft, ArrowRight, CheckCircle2, Clock, MapPin, ShieldChec
 import Swal from 'sweetalert2';
 import { fetchPoolPublic, formatArs, formatTiempoRestante, resolvePoolMediaUrl } from '../utils/poolApi';
 import { resolverEstadoVisualCampana, getToneBadgeStyle } from '../utils/poolUiHelper';
-import PoolPrecioPlanoCard from '../components/PoolPrecioPlanoCard';
+import PoolEscalonesPrecioSelector from '../components/PoolEscalonesPrecioSelector';
+import PoolMediaAcordeon from '../components/PoolMediaAcordeon';
+import PoolConsultasAcordeon from '../components/PoolConsultasAcordeon';
 import PoolTrackingStepper from '../components/PoolTrackingStepper';
 
 export default function PoolProspectoPublico({ path }) {
@@ -34,6 +36,8 @@ export default function PoolProspectoPublico({ path }) {
   const [direccion, setDireccion] = useState('');
   const [geoResult, setGeoResult] = useState(null);
   const [cantidadCajas, setCantidadCajas] = useState(1);
+  const [modalidadPago, setModalidadPago] = useState('PAGO_ANTICIPADO_TOTAL');
+  const [enviandoConsulta, setEnviandoConsulta] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [otpEnviado, setOtpEnviado] = useState(false);
   const [debugOtpLab, setDebugOtpLab] = useState('');
@@ -51,6 +55,8 @@ export default function PoolProspectoPublico({ path }) {
         const qs = invToken ? `?inv=${encodeURIComponent(invToken)}` : '';
         const res = await fetchPoolPublic(`/campana/${encodeURIComponent(campanaSlug)}${qs}`);
         setCampanaData(res.data);
+        const firstEsc = (res.data?.campana?.escalones || []).find(e => e.habilitado);
+        if (firstEsc) setModalidadPago(firstEsc.key);
         if (res.data?.invitacion?.destinatario_label) {
           setNombreFantasia(res.data.invitacion.destinatario_label);
         }
@@ -171,7 +177,8 @@ export default function PoolProspectoPublico({ path }) {
           entrega_localidad: geoResult?.localidad || 'La Plata',
           entrega_latitud: geoResult?.lat ?? null,
           entrega_longitud: geoResult?.lng ?? null,
-          cantidad_cajas: Number(cantidadCajas)
+          cantidad_cajas: Number(cantidadCajas),
+          modalidad_pago: modalidadPago
         })
       });
       const tok = res.data?.tracking_token;
@@ -186,15 +193,34 @@ export default function PoolProspectoPublico({ path }) {
     }
   };
 
-  const subirComprobantePublico = async ({ file, referencia }) => {
+  const subirComprobantePublico = async ({ file, referencia, hito_id }) => {
     const fd = new FormData();
     fd.append('archivo', file);
     if (referencia) fd.append('referencia', referencia);
+    if (hito_id) fd.append('hito_id', String(hito_id));
     await fetchPoolPublic(`/tracking/${encodeURIComponent(trackingTokenActivo)}/comprobante`, {
       method: 'POST',
       body: fd
     });
     await cargarVista();
+  };
+
+  const enviarConsultaPublica = async (texto) => {
+    try {
+      setEnviandoConsulta(true);
+      await fetchPoolPublic(`/campana/${encodeURIComponent(campanaSlug)}/consultas-publicas`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pregunta_texto: texto, inv_token: invToken || undefined })
+      });
+      await cargarVista();
+      return true;
+    } catch (err) {
+      Swal.fire('Error', err.message, 'error');
+      return false;
+    } finally {
+      setEnviandoConsulta(false);
+    }
   };
 
   const modificarReservaPublica = async (_orden, payload) => {
@@ -300,38 +326,47 @@ export default function PoolProspectoPublico({ path }) {
                 {vis.badgeTexto}
               </span>
             </div>
-            <h1 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 900 }}>{c.titulo_comercial}</h1>
-            <div style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
-              {c.calibre_categoria} · {c.tipo_envase} · {c.cosecha}
-            </div>
-
             <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px', gap: '0.5rem', flexWrap: 'wrap' }}>
-                <span>{vis.textoCupo}</span>
-                {vis.mostrarReloj && (
-                  <span style={{ color: '#fbbf24', display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 700 }}>
-                    <Clock size={13} /> {formatTiempoRestante(c.fecha_corte_efectiva)}
-                  </span>
+              <h1 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 900 }}>{c.titulo_comercial}</h1>
+              <div style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                {c.tipo_envase} · Llega a La Plata:{' '}
+                <strong style={{ color: '#e2e8f0' }}>
+                  {c.fecha_llegada_estimada ? new Date(c.fecha_llegada_estimada).toLocaleDateString('es-AR', { day: '2-digit', month: 'short' }) : 'A confirmar'}
+                </strong>
+                {c.disponibles_hasta_maximo !== null && (
+                  <> · Quedan <strong style={{ color: '#6ee7b7' }}>{c.disponibles_hasta_maximo}</strong> cajas</>
                 )}
               </div>
-              <div style={{ height: '10px', background: 'rgba(255,255,255,0.08)', borderRadius: '999px', overflow: 'hidden' }}>
-                <div style={{ width: `${c.porcentaje_cupo_minimo}%`, height: '100%', background: 'linear-gradient(90deg, #8b5cf6, #10b981)' }} />
+            </div>
+
+            <PoolEscalonesPrecioSelector
+              escalones={c.escalones || []}
+              selectedModalidad={modalidadPago}
+              onSelect={setModalidadPago}
+              pesoCajaKg={c.peso_neto_caja_kg}
+            />
+
+            <PoolMediaAcordeon
+              fotos={c.fotos || []}
+              videos={c.videos || []}
+              audios={c.audios || []}
+              certificados={c.certificados || []}
+            />
+            <PoolConsultasAcordeon
+              consultas={c.consultas || []}
+              submitting={enviandoConsulta}
+              onEnviarPregunta={enviarConsultaPublica}
+            />
+            <details style={{ borderRadius: '10px', border: '1px solid rgba(255,255,255,0.1)', background: 'rgba(15,23,42,0.45)', padding: '0.6rem 0.75rem' }}>
+              <summary style={{ fontSize: '0.78rem', fontWeight: 700, color: '#cbd5e1', cursor: 'pointer' }}>
+                📋 Ficha técnica y condiciones del envío
+              </summary>
+              <div style={{ marginTop: '0.5rem', fontSize: '0.76rem', color: '#94a3b8', display: 'grid', gap: '0.25rem' }}>
+                <div>{c.calibre_categoria || c.producto_nombre} · Cosecha {c.cosecha || 'Actual'}</div>
+                <div>Estiba: {c.condiciones_estiba || 'Carga seca alimentaria'}</div>
+                <div>Pagás directo al productor · Entrega en tu local con logística LAMDA.</div>
               </div>
-              {vis.textoSecundarioCupo && (
-                <div style={{ fontSize: '0.75rem', color: '#94a3b8', marginTop: '4px' }}>
-                  {vis.textoSecundarioCupo}
-                </div>
-              )}
-            </div>
-
-            <PoolPrecioPlanoCard precioPlano={c.precio_plano} />
-
-            {/* Cómo funciona en 3 puntos */}
-            <div style={{ background: 'rgba(124,58,237,0.08)', border: '1px solid rgba(167,139,250,0.25)', borderRadius: '10px', padding: '0.75rem', fontSize: '0.78rem', color: '#cbd5e1', display: 'grid', gap: '0.3rem' }}>
-              <div><strong style={{ color: '#c4b5fd' }}>1.</strong> Reservás tus cajas sin transferir dinero ahora.</div>
-              <div><strong style={{ color: '#6ee7b7' }}>2.</strong> Al confirmarse el lote, transferís directo al productor (te factura a tu CUIT).</div>
-              <div><strong style={{ color: '#93c5fd' }}>3.</strong> LAMDA recibe, controla calidad y entrega en tu local con flete incluido.</div>
-            </div>
+            </details>
 
             {vis.puedeReservar ? (
               <button
@@ -534,14 +569,19 @@ export default function PoolProspectoPublico({ path }) {
               <button type="button" onClick={() => setCantidadCajas(q => q + 1)} style={{ width: '48px', height: '48px', borderRadius: '12px', border: '1px solid var(--border-glass)', background: '#0f172a', color: '#fff', fontSize: '1.4rem', cursor: 'pointer' }}>+</button>
             </div>
 
-            <div style={{ background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.35)', borderRadius: '12px', padding: '0.9rem' }}>
-              <div style={{ fontSize: '0.84rem', color: '#cbd5e1' }}>
-                Neto: <strong>{formatArs(cantidadCajas * c.precio_plano.neto_caja)}</strong> + IVA {c.precio_plano.alicuota_iva}%
-              </div>
-              <div style={{ fontSize: '1.15rem', fontWeight: 900, color: '#6ee7b7', marginTop: '4px' }}>
-                Total Final: {formatArs(cantidadCajas * c.precio_plano.final_caja)}
-              </div>
-            </div>
+            {(() => {
+              const escSel = (c.escalones || []).find(e => e.key === modalidadPago) || { titulo: 'Precio elegido', final_caja: c.precio_plano.final_caja };
+              return (
+                <div style={{ background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.35)', borderRadius: '12px', padding: '0.9rem' }}>
+                  <div style={{ fontSize: '0.8rem', color: '#cbd5e1' }}>
+                    {escSel.titulo} · IVA {c.precio_plano.alicuota_iva}% incluido
+                  </div>
+                  <div style={{ fontSize: '1.15rem', fontWeight: 900, color: '#6ee7b7', marginTop: '4px' }}>
+                    Total Final: {formatArs(cantidadCajas * Number(escSel.final_caja || c.precio_plano.final_caja))}
+                  </div>
+                </div>
+              );
+            })()}
 
             {reqOtp && (
               <div style={{ background: 'rgba(124,58,237,0.12)', border: '1px solid rgba(167,139,250,0.35)', borderRadius: '12px', padding: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
