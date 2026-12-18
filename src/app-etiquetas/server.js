@@ -5,6 +5,11 @@ const path = require('path');
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 const fs = require('fs');
 const { createProxyMiddleware } = require('http-proxy-middleware');
+const {
+  NODOS_PROXY_PREFIXES,
+  NODOS_READ_ONLY_PREFIXES,
+  registerSharedFrontendAssets
+} = require('../shared/nodosGatewayRoutesConfig');
 const cors = require('cors');
 const app = express();
 const port = parseInt(process.env.PORT || '3000', 10);
@@ -48,9 +53,11 @@ app.use((req, res, next) => {
   next();
 });
 
+const PRODUCCION_PROXY_TARGET = String(process.env.PRODUCCION_PROXY_TARGET || 'http://127.0.0.1:3002').replace(/\/+$/, '');
+
 // Configurar proxy para el servidor de producción
 app.use('/api/produccion', createProxyMiddleware({
-  target: 'http://localhost:3002',
+  target: PRODUCCION_PROXY_TARGET,
   changeOrigin: true,
   pathRewrite: (path, req) => {
     // Restaurar el prefijo que Express elimina
@@ -58,19 +65,41 @@ app.use('/api/produccion', createProxyMiddleware({
   }
 }));
 
+// Alias /api/nodos/* (ej. /api/nodos/admin/imagenes-base) hacia módulo de Producción (:3002)
+app.use('/api/nodos', createProxyMiddleware({
+  target: PRODUCCION_PROXY_TARGET,
+  changeOrigin: true,
+  xfwd: true,
+  pathRewrite: (_pathUrl, req) => '/api/nodos' + (req.url === '/' ? '' : req.url),
+  on: {
+    error: (err, _req, res) => {
+      console.error('❌ [NODOS-API-PROXY :3000] Error en /api/nodos:', err.message);
+      if (!res.headersSent) res.status(503).json({ ok: false, error: 'Módulo de Nodos Barriales (3002) fuera de línea.' });
+    }
+  }
+}));
+
 // 🏘️ Proxy para vistas móviles y operativas de Nodos Barriales (puerto 3002) desde :3000
-['/tienda', '/gestor', '/gestor-nodo', '/seguimiento', '/img/nodos', '/deposito-nodos', '/liquidacion-nodos', '/centro-nodos'].forEach((nodoPrefix) => {
-  app.use(nodoPrefix, createProxyMiddleware({
-    target: 'http://127.0.0.1:3002',
+NODOS_PROXY_PREFIXES.forEach((nodoPrefix) => {
+  app.use(nodoPrefix, (req, res, next) => {
+    if (NODOS_READ_ONLY_PREFIXES.includes(nodoPrefix) && req.method !== 'GET' && req.method !== 'HEAD') {
+      return res.status(405).end();
+    }
+    return next();
+  }, createProxyMiddleware({
+    target: PRODUCCION_PROXY_TARGET,
     changeOrigin: true,
-    pathRewrite: (pathUrl, req) => {
+    xfwd: true,
+    pathRewrite: (_pathUrl, req) => {
       if (req.url === '/') return nodoPrefix;
       if (req.url.startsWith('/?')) return nodoPrefix + req.url.slice(1);
       return nodoPrefix + req.url;
     },
-    onError: (err, req, res) => {
-      console.error(`❌ [NODOS-PROXY :3000] Error en ${nodoPrefix}:`, err.message);
-      res.status(503).send('Módulo de Nodos Barriales (3002) fuera de línea.');
+    on: {
+      error: (err, _req, res) => {
+        console.error(`❌ [NODOS-PROXY :3000] Error en ${nodoPrefix}:`, err.message);
+        if (!res.headersSent) res.status(503).send('Módulo de Nodos Barriales (3002) fuera de línea.');
+      }
     }
   }));
 });
@@ -166,14 +195,7 @@ const staticNoCacheOpts = {
 
 // Servir archivos compartidos (/shared) y configuración dinámica del Portal B2B
 const { getPortalB2BUrl } = require('../shared/portalUrlHelper');
-app.get('/shared/politica-comercial-texto-helper.js', (_req, res) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-  res.sendFile(path.join(__dirname, '../shared/politicaComercialTextoHelper.js'));
-});
-app.get('/shared/retiro-deposito-modal.js', (_req, res) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-  res.sendFile(path.join(__dirname, '../shared/retiroDepositoModal.js'));
-});
+registerSharedFrontendAssets(app, { noCacheAll: true });
 app.get('/env-config.js', (_req, res) => {
   res.type('.js');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -190,6 +212,33 @@ app.use(express.static(staticPath, staticNoCacheOpts));
 app.use('/css', express.static(path.join(staticPath, 'css')));
 app.use('/js', express.static(path.join(staticPath, 'js'), staticNoCacheOpts));
 app.use('/pages', express.static(path.join(staticPath, 'pages'), staticNoCacheOpts));
+
+// Resolver automático de páginas cruzadas /pages/*.html hacia su microservicio dueño (3002..3005)
+const CROSS_MODULE_PAGES_DIRS = [
+  { port: 3002, dir: path.join(__dirname, '../produccion/pages') },
+  { port: 3003, dir: path.join(__dirname, '../presupuestos/pages') },
+  { port: 3004, dir: path.join(__dirname, '../facturacion/pages') },
+  { port: 3005, dir: path.join(__dirname, '../logistica/pages') }
+];
+app.get('/pages/:fileName', (req, res, next) => {
+  const fileName = path.basename(String(req.params.fileName || ''));
+  if (!/\.html$/i.test(fileName)) return next();
+  const matched = CROSS_MODULE_PAGES_DIRS.find(mod => fs.existsSync(path.join(mod.dir, fileName)));
+  if (!matched) return next();
+  const rawUrl = req.originalUrl || req.url || '';
+  const qIdx = rawUrl.indexOf('?');
+  const qs = qIdx !== -1 ? rawUrl.slice(qIdx) : '';
+  const hostHdr = String(req.headers.host || '');
+  const isLocalDirect =
+    !req.headers['x-forwarded-proto'] &&
+    !req.headers['cf-connecting-ip'] &&
+    /^(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|100\.\d+\.\d+\.\d+)(:\d+)?$/i.test(hostHdr);
+  if (!isLocalDirect) {
+    return res.redirect(302, matched.port === 3005 ? `/pages/${fileName}${qs}` : `/gw/${matched.port}/pages/${fileName}${qs}`);
+  }
+  const hostName = req.hostname || 'localhost';
+  return res.redirect(302, `http://${hostName}:${matched.port}/pages/${fileName}${qs}`);
+});
 
 // Configurar index.html como página principal sin caché (evita versiones viejas tras despliegues)
 app.get('/', (req, res) => {

@@ -19,6 +19,11 @@ const {
     limpiarCookieSesionCloud
 } = require('../shared/lamdaCloudAuthGuard');
 const { getPortalB2BUrl, ALLOWED_PORTAL_B2B_ORIGINS } = require('../shared/portalUrlHelper');
+const {
+    NODOS_PROXY_PREFIXES,
+    NODOS_READ_ONLY_PREFIXES,
+    registerSharedFrontendAssets
+} = require('../shared/nodosGatewayRoutesConfig');
 
 console.log('[LOGISTICA] Configurando middleware...');
 
@@ -331,43 +336,7 @@ app.use((req, res, next) => {
         }
     }));
 });
-app.get('/shared/busqueda-articulo-helper.js', (_req, res) => {
-    res.sendFile(path.join(__dirname, '../shared/busquedaArticuloHelper.js'));
-});
-app.get('/shared/politica-comercial-texto-helper.js', (_req, res) => {
-    res.sendFile(path.join(__dirname, '../shared/politicaComercialTextoHelper.js'));
-});
-app.get('/shared/api-safe-parser.js', (_req, res) => {
-    res.sendFile(path.join(__dirname, '../shared/apiSafeParser.js'));
-});
-app.get('/shared/geo-poligono-helper.js', (_req, res) => {
-    res.sendFile(path.join(__dirname, '../shared/geoPoligonoHelper.js'));
-});
-app.get('/shared/rutas-maestras-calendario-helper.js', (_req, res) => {
-    res.sendFile(path.join(__dirname, '../shared/rutasMaestrasCalendarioHelper.js'));
-});
-app.get('/shared/franja-horaria-helper.js', (_req, res) => {
-    res.sendFile(path.join(__dirname, '../shared/franjaHorariaHelper.js'));
-});
-app.get('/shared/retiros-evidencias-lightbox.js', (_req, res) => {
-    res.sendFile(path.join(__dirname, '../shared/retirosEvidenciasLightbox.js'));
-});
-app.get('/shared/apariencia-tienda-schema.js', (_req, res) => {
-    res.sendFile(path.join(__dirname, '../shared/aparienciaTiendaSchema.js'));
-});
-app.get('/shared/cobertura-barrial-helper.js', (_req, res) => {
-    res.sendFile(path.join(__dirname, '../shared/coberturaBarrialHelper.js'));
-});
-app.get('/shared/cobertura-barrial-editor.js', (_req, res) => {
-    res.sendFile(path.join(__dirname, '../shared/coberturaBarrialEditor.js'));
-});
-app.get('/shared/retiro-deposito-modal.js', (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    res.sendFile(path.join(__dirname, '../shared/retiroDepositoModal.js'));
-});
-app.get('/shared/nodos-retiro-mapa-helper.js', (_req, res) => {
-    res.sendFile(path.join(__dirname, '../shared/nodosRetiroMapaHelper.js'));
-});
+registerSharedFrontendAssets(app);
 app.use(express.static(staticPath));
 app.use('/pages', express.static(path.join(staticPath, 'pages')));
 app.use('/js', express.static(path.join(staticPath, 'js')));
@@ -509,9 +478,9 @@ app.use('/api/nodos/admin/imagenes-base', createProxyMiddleware({
 }));
 
 // Proxy para vistas móviles y operativas de Nodos (puerto 3002)
-['/tienda', '/gestor', '/gestor-nodo', '/seguimiento', '/sw-nodo-pwa.js', '/vendor/jsQR.js', '/img/nodos', '/media/nodos', '/deposito-nodos', '/liquidacion-nodos', '/centro-nodos', '/clientes-nodos'].forEach((nodoPrefix) => {
+NODOS_PROXY_PREFIXES.forEach((nodoPrefix) => {
     app.use(nodoPrefix, (req, res, next) => {
-        if ((nodoPrefix === '/img/nodos' || nodoPrefix === '/media/nodos' || nodoPrefix === '/vendor/jsQR.js') && req.method !== 'GET' && req.method !== 'HEAD') {
+        if (NODOS_READ_ONLY_PREFIXES.includes(nodoPrefix) && req.method !== 'GET' && req.method !== 'HEAD') {
             return res.status(405).end();
         }
         return next();
