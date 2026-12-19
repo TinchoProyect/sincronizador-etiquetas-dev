@@ -1664,11 +1664,19 @@ function generarEtiquetaZplParSimpleAsimetrico(params = {}) {
         const microRefText = copias > 1
             ? `#${pedidoCodigo.substring(0, 14)} | BULTO ${numPar}/${copias}`
             : `#${pedidoCodigo.substring(0, 18)}`;
+        const tieneReservaLocal = Boolean(params.tiene_reserva_local);
+        const etiquetaReservaLocal = tieneReservaLocal
+            ? (sanitizarCaraClienteSinLamda(params.etiqueta_reserva_local || '+ RESERVA LOCAL').toUpperCase().substring(0, 22) || '+ RESERVA LOCAL')
+            : '';
         const rightLines = [
             ...nombreLinesZpl,
             ...telLinesZpl,
             `^FO475,${layoutNombre.sepYZpl}^GB300,2,2^FS`,
-            `^FO425,${layoutNombre.refYZpl}^FB400,1,0,C^A0N,${copias > 1 ? '20,18' : '22,20'}^FD${microRefText}^FS`
+            `^FO425,${layoutNombre.refYZpl}^FB400,1,0,C^A0N,${copias > 1 ? '20,18' : '22,20'}^FD${microRefText}^FS`,
+            ...(tieneReservaLocal ? [
+                `^FO445,166^GB360,28,28,B^FS`,
+                `^FO445,171^FR^FB360,1,0,C^A0N,20,18^FD${etiquetaReservaLocal}^FS`
+            ] : [])
         ];
 
         bloquesIzq.push(leftLines.join('\n'));
@@ -1810,6 +1818,18 @@ async function generarPreviewVisualEtiquetaSimpleAsimetrica(params = {}) {
             ? `#${pedidoCodigo} | BULTO ${numPar}/${copias}`
             : `#${pedidoCodigo}`;
         ctx.fillText(microRefCanvas, centerRightX, rowY + layoutNombre.pxCanvasRefY);
+
+        if (Boolean(params.tiene_reserva_local)) {
+            const labelRes = sanitizarCaraClienteSinLamda(params.etiqueta_reserva_local || '+ RESERVA LOCAL').toUpperCase().substring(0, 22) || '+ RESERVA LOCAL';
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(rightX + 20, rowY + 166, 360, 28);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 16px Arial';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(labelRes, centerRightX, rowY + 180);
+            ctx.textBaseline = 'top';
+        }
     }
 
     return {

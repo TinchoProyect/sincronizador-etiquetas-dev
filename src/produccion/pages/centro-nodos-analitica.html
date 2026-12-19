@@ -4238,6 +4238,12 @@
               </button>
             </div>
             <input type="url" id="abm-local-google-maps-url" data-testid="abm-local-google-maps-url" value="${esc(cfgLocalRef.google_maps_url || '')}" placeholder="Link personalizado Google Maps (opcional — vacío usa lat/lng exactas)" style="width:100%; margin-top:7px; padding:7px 9px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.8rem;" />
+            <div style="margin-top:9px; padding:9px 11px; border-radius:9px; background:#fffbeb; border:1px solid #f59e0b;">
+              <label style="display:flex; align-items:flex-start; gap:8px; font-size:0.8rem; font-weight:800; color:#78350f; cursor:pointer;">
+                <input type="checkbox" id="abm-permite-productos-locales-retiro" data-testid="abm-permite-productos-locales-retiro" ${editNodo?.permite_productos_locales_retiro ? 'checked' : ''} style="margin-top:2px;" />
+                <span>🍯 Permitir productos propios del anfitrión ("Reserva local al retirar")<br><small style="font-weight:500; color:#92400e;">Los ítems locales (ej. miel del productor) se reservan online y se abonan directo al anfitrión al retirar. Quedan 100% aislados de Galicia, stock LAMDA, Factura B y liquidaciones.</small></span>
+              </label>
+            </div>
           </div>
 
           <div id="abm-centro-paqueteria-box" style="display:${modBase.envio_paqueteria ? 'block' : 'none'}; background:#fffbeb; border:1px solid #fcd34d; border-radius:12px; padding:12px 14px; margin-bottom:12px;">
@@ -5901,6 +5907,7 @@
         },
         cobro_efectivo_entrega: Boolean(modulos.cobro_efectivo_entrega),
         permitir_retiro_nodo: Boolean(modulos.retiro_punto),
+        permite_productos_locales_retiro: Boolean(document.getElementById('abm-permite-productos-locales-retiro')?.checked),
         permitir_reparto_propio: Boolean(modulos.reparto_zonal),
         permitir_envio_barrial: Boolean(modulos.reparto_zonal),
         permitir_encomienda: Boolean(modulos.envio_paqueteria),

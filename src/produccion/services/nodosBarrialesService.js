@@ -43,6 +43,7 @@ const {
     registrarEventoTelemetriaTienda
 } = require('./nodosAnaliticaService');
 const nodosStockRespaldoService = require('./nodosStockRespaldoService');
+const nodosProductosLocalesService = require('./nodosProductosLocalesService');
 const nodosAyudaService = require('./nodosAyudaService');
 const nodosPostventaService = require('./nodosPostventaService');
 const nodosAuthOtpService = require('./nodosAuthOtpService');
@@ -621,6 +622,7 @@ function resolverModulosActivosNodo(nodoLike = {}, overridesRaw = null) {
     if (resultado.bloquear_efectivo_gestor === true) {
         resultado.cobro_efectivo_entrega = false;
     }
+    resultado.productos_locales_retiro = Boolean(nodoLike?.permite_productos_locales_retiro);
     return resultado;
 }
 
@@ -1840,6 +1842,73 @@ const LOGO_ZPL_CONFIG_AGAPE_OFICIAL = {
 
 function leerLogoZebraAgapeDataUrl() {
     const p = path.join(__dirname, '..', 'img', 'nodos', 'agape', 'logo-termico-bn.png');
+    try {
+        if (fs.existsSync(p)) {
+            return `data:image/png;base64,${fs.readFileSync(p).toString('base64')}`;
+        }
+    } catch (_) {}
+    return null;
+}
+
+// Paleta oficial Colmenares Magdalena extraída fielmente de las etiquetas reales de los frascos
+// (#6E341F Marrón tostado · #4E2314 Marrón oscuro · #C4831D Ámbar miel · #E0A52B Dorado · #F8F2E4 Crema pergamino)
+const TEMA_VISUAL_COLMENARES_MAGDALENA_OFICIAL = {
+    paleta: {
+        primario: '#6E341F',
+        primario_oscuro: '#4E2314',
+        terracota: '#6E341F',
+        terracota_oscuro: '#4E2314',
+        ocre: '#C4831D',
+        coral: '#B86E1B',
+        malva: '#8C5B42',
+        pistacho: '#6E341F',
+        pistacho_texto: '#3B1E12',
+        pistacho_suave: '#F3E8CE',
+        amarillo_sol: '#E0A52B',
+        fondo: '#F8F2E4',
+        fondo_icono_tienda: '#F4E9CC',
+        superficie_calida: '#EFE4CA',
+        tarjeta: '#FFFDF8',
+        texto: '#3B1E12',
+        texto_secundario: '#6B4A37',
+        borde: '#DECDA8'
+    },
+    tipografia: {
+        familia: "'Plus Jakarta Sans', 'Nunito', sans-serif",
+        google_font: 'Plus+Jakarta+Sans:wght@500;600;700;800'
+    },
+    logo_incluye_texto: true,
+    logos: {
+        isotipo: '/img/nodos/colmenares-magdalena/isotipo.svg',
+        isotipo_png: '/img/nodos/colmenares-magdalena/isotipo.png',
+        horizontal: '/img/nodos/colmenares-magdalena/logo-horizontal.svg',
+        horizontal_png: '/img/nodos/colmenares-magdalena/logo-horizontal.png',
+        principal_png: '/img/nodos/colmenares-magdalena/logo-principal.png',
+        cuadrado: '/img/nodos/colmenares-magdalena/logo-cuadrado.svg',
+        cuadrado_png: '/img/nodos/colmenares-magdalena/logo-cuadrado.png',
+        termico_bn: '/img/nodos/colmenares-magdalena/logo-termico-bn.png',
+        favicon_svg: '/img/nodos/colmenares-magdalena/favicon.svg',
+        favicon_32: '/img/nodos/colmenares-magdalena/favicon-32.png',
+        apple_touch_icon: '/img/nodos/colmenares-magdalena/apple-touch-icon.png',
+        icon_192: '/img/nodos/colmenares-magdalena/icon-192.png',
+        icon_512: '/img/nodos/colmenares-magdalena/icon-512.png',
+        og_share: '/img/nodos/colmenares-magdalena/og-share.png'
+    }
+};
+
+const LOGO_ZPL_CONFIG_COLMENARES_MAGDALENA_OFICIAL = {
+    width: 368,
+    height: 92,
+    threshold: 145,
+    mode: 'threshold',
+    padding: 4,
+    invert: false,
+    modo_cabecera: 'banner_completo',
+    iniciales: 'CM'
+};
+
+function leerLogoZebraColmenaresMagdalenaDataUrl() {
+    const p = path.join(__dirname, '..', 'img', 'nodos', 'colmenares-magdalena', 'logo-termico-bn.png');
     try {
         if (fs.existsSync(p)) {
             return `data:image/png;base64,${fs.readFileSync(p).toString('base64')}`;
@@ -8892,6 +8961,8 @@ async function obtenerEstadoCompletoNodos(opciones = {}) {
            nm.config_ventanas_corte, nm.mostrar_ingredientes_tienda, nm.color_primario, nm.activo,
            nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local,
            nm.config_empaque, nm.config_envio_barrial,
+           COALESCE(nm.permite_productos_locales_retiro, false) AS permite_productos_locales_retiro,
+           COALESCE(nm.config_productos_locales, '{}'::jsonb) AS config_productos_locales,
            nm.diccionario_textos, nm.plantilla_origen_id, nm.tema_visual, nm.logo_zpl_config,
            (nm.logo_original_base64 IS NOT NULL AND LENGTH(nm.logo_original_base64) > 0) AS tiene_logo_imagen,
            (nm.logo_zpl_gfa IS NOT NULL AND LENGTH(nm.logo_zpl_gfa) > 0) AS tiene_logo_zpl`;
@@ -9533,6 +9604,21 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
             configEnvioBarrialEfectivo = valCobAdmin.config;
         }
 
+        const permiteProductosLocalesEfectivo = payload.permite_productos_locales_retiro !== undefined
+            ? Boolean(payload.permite_productos_locales_retiro)
+            : Boolean(existenteRow?.permite_productos_locales_retiro);
+        const configProdLocPrev = (existenteRow?.config_productos_locales && typeof existenteRow.config_productos_locales === 'object' && !Array.isArray(existenteRow.config_productos_locales))
+            ? existenteRow.config_productos_locales
+            : {};
+        const configProductosLocalesEfectivo = payload.config_productos_locales !== undefined
+            ? nodosProductosLocalesService.normalizarConfigProductosLocales(
+                { ...configProdLocPrev, ...(payload.config_productos_locales || {}) },
+                { nombre_marca: nombreMarca }
+            )
+            : (idExistente
+                ? configProdLocPrev
+                : nodosProductosLocalesService.normalizarConfigProductosLocales({}, { nombre_marca: nombreMarca }));
+
         let nodoGuardado;
         if (idExistente) {
             const upd = await client.query(
@@ -9590,6 +9676,8 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     config_empaque = $52::jsonb,
                     modo_vidriera_tienda = $53,
                     config_envio_barrial = $54::jsonb,
+                    permite_productos_locales_retiro = $55,
+                    config_productos_locales = $56::jsonb,
                     updated_at = NOW()
                 WHERE id = $32
                 RETURNING *`,
@@ -9656,7 +9744,9 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     clienteOperativo.cliente_operativo_id,
                     JSON.stringify(configEmpaqueEfectivo),
                     modoVidrieraEfectivo,
-                    JSON.stringify(configEnvioBarrialEfectivo || {})
+                    JSON.stringify(configEnvioBarrialEfectivo || {}),
+                    permiteProductosLocalesEfectivo,
+                    JSON.stringify(configProductosLocalesEfectivo || {})
                 ]
             );
             nodoGuardado = upd.rows[0];
@@ -9729,9 +9819,10 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     bajada_marca, slug_historico, tema_visual,
                     perfil_operativo, modulos_activos, config_paqueteria, diccionario_textos, plantilla_origen_id,
                     alicuota_iva_margen_pct, alicuota_iibb_margen_pct, cobro_efectivo_entrega, config_retiro_local,
-                    config_perfil_publico, lista_precio_bunker_id, cliente_operativo_id, config_empaque, modo_vidriera_tienda, config_envio_barrial
+                    config_perfil_publico, lista_precio_bunker_id, cliente_operativo_id, config_empaque, modo_vidriera_tienda, config_envio_barrial,
+                    permite_productos_locales_retiro, config_productos_locales
                 ) VALUES (
-                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$38,$14,$15,$16,$17,$18,$19,$32,$33,$34,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$35,$36,$37::jsonb,$39,$40::jsonb,$41::jsonb,$42::jsonb,$43,$44,$45,$46,$47::jsonb,$48::jsonb,$49,$50,$51::jsonb,$52,$53::jsonb
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$38,$14,$15,$16,$17,$18,$19,$32,$33,$34,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$35,$36,$37::jsonb,$39,$40::jsonb,$41::jsonb,$42::jsonb,$43,$44,$45,$46,$47::jsonb,$48::jsonb,$49,$50,$51::jsonb,$52,$53::jsonb,$54,$55::jsonb
                 ) RETURNING *`,
                 [
                     codigoNodo,
@@ -9795,7 +9886,9 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     clienteOperativo.cliente_operativo_id,
                     JSON.stringify(configEmpaqueEfectivo),
                     modoVidrieraEfectivo,
-                    JSON.stringify(configEnvioBarrialEfectivo || {})
+                    JSON.stringify(configEnvioBarrialEfectivo || {}),
+                    permiteProductosLocalesEfectivo,
+                    JSON.stringify(configProductosLocalesEfectivo || {})
                 ]
             );
             nodoGuardado = ins.rows[0];
@@ -13362,7 +13455,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
         });
     }
 
-    const [cfgCanalActiva, mapaPagosGestor] = await Promise.all([
+    const [cfgCanalActiva, mapaPagosGestor, productosLocalesNodo, reservasLocalesPurasNodo, mapaReservasLocalesPedidos] = await Promise.all([
         pagosBancariosService.obtenerConfiguracionBancariaCanalNodos(),
         esVistaGestor && pedidosRes.rows.length > 0
             ? pagosBancariosService.obtenerResumenPagosPorPedidosIds(
@@ -13370,6 +13463,15 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                 null,
                 { incluirTokenComprobante: true }
             )
+            : Promise.resolve(new Map()),
+        nodo.permite_productos_locales_retiro
+            ? nodosProductosLocalesService.listarProductosLocalesNodo(db, nodo.id, { soloPublicables: !esVistaGestor })
+            : Promise.resolve([]),
+        (esVistaGestor && nodo.permite_productos_locales_retiro)
+            ? nodosProductosLocalesService.listarReservasLocalesNodo(db, nodo.id, { soloPuras: true })
+            : Promise.resolve([]),
+        (esVistaGestor && nodo.permite_productos_locales_retiro && pedidosRes.rows.length > 0)
+            ? nodosProductosLocalesService.obtenerMapaReservasLocalesPorPedidoIds(db, pedidosRes.rows.map(r => Number(r.id)))
             : Promise.resolve(new Map())
     ]);
 
@@ -13425,6 +13527,8 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             calificacion_estrellas: p.calificacion_estrellas != null ? Number(p.calificacion_estrellas) : null,
             calificacion_comentario: p.calificacion_comentario || null,
             calificacion_at: p.calificacion_at || null,
+            reserva_local: mapaReservasLocalesPedidos.get(Number(p.id)) || null,
+            tiene_reserva_local: Boolean(mapaReservasLocalesPedidos.get(Number(p.id))),
             items: itemsPorPedido.get(Number(p.id)) || []
         };
     });
@@ -13757,6 +13861,8 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
     const configVideoBienvenidaNodo = normalizarConfigVideoBienvenida(nodo.config_video_bienvenida);
     const configPerfilGestorNodo = normalizarConfigPerfilPublico(nodo.config_perfil_publico);
     const configEnvioBarrialNodo = coberturaBarrialHelper.normalizarConfigEnvioBarrial(nodo.config_envio_barrial, nodo);
+    const configProductosLocalesNodo = nodosProductosLocalesService.normalizarConfigProductosLocales(nodo.config_productos_locales, nodo);
+    const permiteProductosLocalesNodo = Boolean(nodo.permite_productos_locales_retiro);
     const perfilPublicoTienda = construirPerfilContactoPublicoTienda(nodo);
     const aparienciaTiendaNodo = aparienciaSchema.resolverAparienciaTiendaNodo({
         ...nodo,
@@ -13832,6 +13938,8 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             config_video_bienvenida: configVideoBienvenidaNodo,
             config_perfil_publico: configPerfilGestorNodo,
             config_envio_barrial: configEnvioBarrialNodo,
+            permite_productos_locales_retiro: permiteProductosLocalesNodo,
+            config_productos_locales: configProductosLocalesNodo,
             nombre_contacto_efectivo: perfilPublicoTienda.nombre_contacto_efectivo,
             whatsapp_tienda_efectivo: perfilPublicoTienda.whatsapp_tienda_efectivo,
             diccionario_textos: diccionarioTextosNodo,
@@ -13890,6 +13998,8 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             config_video_bienvenida: configVideoBienvenidaPublico,
             config_perfil_publico: perfilPublicoTienda,
             config_envio_barrial: configEnvioBarrialNodo,
+            permite_productos_locales_retiro: permiteProductosLocalesNodo,
+            config_productos_locales: configProductosLocalesNodo,
             diccionario_textos: diccionarioTextosNodo,
             permitir_envio_barrial: puedeRepartoPropio,
             permitir_retiro_nodo: puedeRetiroNodo,
@@ -13979,6 +14089,8 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
         proxima_entrega: proximaEntrega,
         rutas_locales: rutasLocalesInfo,
         ofertas_publicadas: ofertasPublicadas,
+        productos_locales: permiteProductosLocalesNodo ? productosLocalesNodo : [],
+        reservas_locales_puras: (esVistaGestor && permiteProductosLocalesNodo) ? reservasLocalesPurasNodo : [],
         todas_ofertas_gestor: esVistaGestor ? ofertasConDesglose : [],
         catalogo_base_disponible: esVistaGestor
             ? catDisponibleRes.rows
@@ -15269,6 +15381,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
     const vecinoNombre = valNombre.nombreLimpio || String(payload.vecino_nombre || '').trim();
     const vecinoTelefonoRaw = String(payload.vecino_telefono || '').trim();
     const itemsCarrito = Array.isArray(payload.items) ? payload.items : [];
+    const itemsLocalesReq = Array.isArray(payload.items_locales) ? payload.items_locales : [];
 
     if (!vecinoNombre || !vecinoTelefonoRaw) {
         const errBasico = new Error('Por favor ingresá tu nombre y apellido y tu número de WhatsApp para coordinar la entrega.');
@@ -15288,7 +15401,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
     }
     const telNormVecino = valWa.local10;
     const vecinoTelefono = telNormVecino;
-    if (itemsCarrito.length === 0) {
+    if (itemsCarrito.length === 0 && itemsLocalesReq.length === 0) {
         throw new Error('Tu carrito está vacío. Agregá al menos un producto para confirmar el pedido.');
     }
 
@@ -15311,6 +15424,127 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             throw new Error('Esta tienda se encuentra temporalmente pausada o archivada y no recibe pedidos.');
         }
         const esSimulacion = Boolean(nodo.modo_prueba);
+
+        // Validar ítems locales (Alternativa 2) de forma aislada antes de procesar catálogo LAMDA
+        const { itemsLocalesValidados, subtotalLocal } = await nodosProductosLocalesService.validarYPrepararItemsLocalesTx(
+            client,
+            nodo,
+            itemsLocalesReq
+        );
+        const esSoloReservaLocal = itemsCarrito.length === 0 && itemsLocalesValidados.length > 0;
+        const cfgProductosLocalesNodo = nodosProductosLocalesService.normalizarConfigProductosLocales(nodo.config_productos_locales, nodo);
+
+        // CASO B — Solo productos locales (ej. solo miel): 0 paso por Banco Galicia, ARCA, presupuestos ni depósito LAMDA
+        if (esSoloReservaLocal) {
+            const proximaLocal = calcularProximaEntregaNodo(nodo.config_ventanas_corte, payload.fecha_hora_simulada || null);
+            const entregaAsigLocal = proximaLocal.asignada;
+            const cfgRetLoc = normalizarConfigRetiroLocal(nodo.config_retiro_local, nodo);
+            const fechaRetiroLabelLoc = cfgRetLoc.horario_resumen
+                ? `Retiro en ${cfgRetLoc.nombre_punto || nodo.nombre_marca}`
+                : (entregaAsigLocal?.label_completo || 'A coordinar con el punto de retiro');
+            const ventanaRetiroLabelLoc = cfgRetLoc.horario_resumen || entregaAsigLocal?.ventana_retiro || '';
+
+            const portalTokenReqLoc = String(payload.portal_token || '').trim();
+            const vecPrevLocRes = await client.query(
+                `SELECT id, portal_token, portal_token_emitido_at, ultimo_acceso_at, telefono_normalizado, created_at, updated_at
+                 FROM public.nodos_vecinos
+                 WHERE nodo_id = $1::int AND telefono_normalizado = $2
+                 LIMIT 1
+                 FOR UPDATE`,
+                [nodo.id, telNormVecino]
+            );
+            const vecPrevLoc = vecPrevLocRes.rows[0] || null;
+            let vecIdLoc;
+            let portalTokLoc;
+            if (vecPrevLoc) {
+                const tokCoinc = Boolean(portalTokenReqLoc && vecPrevLoc.portal_token && portalTokenReqLoc === String(vecPrevLoc.portal_token).trim());
+                const sesVig = tokCoinc && esSesionPortalTokenVigente(vecPrevLoc);
+                if (!sesVig && nodo.otp_requerido_alta !== false) {
+                    const errAuth = new Error(
+                        tokCoinc
+                            ? 'Tu sesión venció por inactividad. Validá tu WhatsApp con un código de 6 dígitos para continuar.'
+                            : 'Ese WhatsApp ya tiene una cuenta en esta tienda. Ingresá el código de 6 dígitos para proteger tus datos.'
+                    );
+                    errAuth.statusCode = 401;
+                    errAuth.code = tokCoinc ? 'SESION_EXPIRADA_OTP_REQUERIDO' : 'OTP_REQUERIDO_CUENTA_EXISTENTE';
+                    throw errAuth;
+                }
+                const updV = await client.query(
+                    `UPDATE public.nodos_vecinos
+                     SET nombre_completo = $2,
+                         telefono_whatsapp = $3,
+                         ultimo_acceso_at = NOW(),
+                         activo = true,
+                         updated_at = NOW()
+                     WHERE id = $1::int
+                     RETURNING id, portal_token`,
+                    [vecPrevLoc.id, vecinoNombre, vecinoTelefono]
+                );
+                vecIdLoc = Number(updV.rows[0].id);
+                portalTokLoc = String(updV.rows[0].portal_token || '').trim() || generarPortalTokenVecinoNodo();
+                if (!updV.rows[0].portal_token) {
+                    await client.query('UPDATE public.nodos_vecinos SET portal_token = $2 WHERE id = $1::int', [vecIdLoc, portalTokLoc]);
+                }
+            } else {
+                portalTokLoc = generarPortalTokenVecinoNodo();
+                const insV = await client.query(
+                    `INSERT INTO public.nodos_vecinos (
+                        nodo_id, nombre_completo, telefono_whatsapp, telefono_normalizado,
+                        activo, es_simulacion, portal_token, portal_token_emitido_at, ultimo_acceso_at,
+                        pendiente_verificacion_otp, auth_provider
+                     ) VALUES ($1,$2,$3,$4,true,$5,$6,NOW(),NOW(),false,'TIENDA_ALTA')
+                     RETURNING id`,
+                    [nodo.id, vecinoNombre, vecinoTelefono, telNormVecino, esSimulacion, portalTokLoc]
+                );
+                vecIdLoc = Number(insV.rows[0].id);
+                const codVecLoc = formatearCodigoVecinoNodo(nodo.id, vecIdLoc);
+                await client.query('UPDATE public.nodos_vecinos SET codigo_vecino = $2 WHERE id = $1::int', [vecIdLoc, codVecLoc]);
+            }
+
+            const reservaLocalCreada = await nodosProductosLocalesService.crearReservaLocalTx(client, {
+                nodo,
+                vecinoId: vecIdLoc,
+                pedidoVecinoId: null,
+                vecinoNombre,
+                vecinoTelefono,
+                vecinoEmail: String(payload.vecino_email || '').trim().slice(0, 160) || null,
+                fechaRetiroLabel: fechaRetiroLabelLoc,
+                ventanaHorariaLabel: ventanaRetiroLabelLoc,
+                itemsLocalesValidados,
+                subtotalLocal,
+                observaciones: payload.observaciones_vecino || '',
+                esSimulacion
+            });
+
+            await client.query('COMMIT');
+            return {
+                solo_reserva_local: true,
+                fallback_wa_offline: false,
+                requiere_aprobacion_envio: false,
+                pago_bloqueado_por_envio: false,
+                pedido: null,
+                reserva_local: {
+                    ...reservaLocalCreada,
+                    portal_token: portalTokLoc,
+                    telefono_normalizado: telNormVecino
+                },
+                nodo_pago_info: {
+                    solo_reserva_local: true,
+                    nombre_marca: nodo.nombre_marca,
+                    config_productos_locales: cfgProductosLocalesNodo,
+                    alias: '',
+                    cbu: '',
+                    banco: '',
+                    titular: '',
+                    es_cuenta_simulada: false,
+                    modo_prueba: Boolean(nodo.modo_prueba),
+                    gestor_nombre: construirPerfilContactoPublicoTienda(nodo).nombre_contacto_efectivo,
+                    gestor_telefono: construirPerfilContactoPublicoTienda(nodo).whatsapp_tienda_efectivo,
+                    direccion_retiro: nodo.direccion_retiro,
+                    maps_como_llegar_url: nodosRetiroMapaHelper.construirUrlComoLlegarRetiro(nodo)
+                }
+            };
+        }
 
         const modulosNodo = resolverModulosActivosNodo(nodo);
         const configPaqNodo = normalizarConfigPaqueteria(nodo.config_paqueteria);
@@ -15357,6 +15591,13 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             } else {
                 throw new Error('Esta tienda no tiene modalidades de entrega habilitadas.');
             }
+        }
+
+        if (itemsLocalesValidados.length > 0 && modalidad !== 'RETIRO_NODO') {
+            const errMod = new Error('Los productos locales reservados solo se retiran personalmente en el punto de retiro.');
+            errMod.statusCode = 400;
+            errMod.code = 'RESERVA_LOCAL_SOLO_RETIRO';
+            throw errMod;
         }
 
         const esPedidoPostal = modalidad === 'PAQUETERIA_DOMICILIO' || modalidad === 'PAQUETERIA_SUCURSAL';
@@ -16654,6 +16895,25 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             );
         }
 
+        // CASO A (Mixto): crear reserva local vinculada al pedido LAMDA dentro de la misma transacción
+        let reservaLocalAdjunta = null;
+        if (itemsLocalesValidados.length > 0) {
+            reservaLocalAdjunta = await nodosProductosLocalesService.crearReservaLocalTx(client, {
+                nodo,
+                vecinoId,
+                pedidoVecinoId: Number(pedidoRow.id),
+                vecinoNombre,
+                vecinoTelefono,
+                vecinoEmail: datosPostalesValidados?.email_contacto || String(payload.vecino_email || '').trim().slice(0, 160) || null,
+                fechaRetiroLabel: fechaEntregaLabelEfectiva,
+                ventanaHorariaLabel: ventanaLabelEfectiva,
+                itemsLocalesValidados,
+                subtotalLocal,
+                observaciones: payload.observaciones_vecino || '',
+                esSimulacion
+            });
+        }
+
         let loteCanastoId = null;
         if (!esFueraZonaCoordinar) {
             await sincronizarCanastosEstacionNodos(client);
@@ -16772,6 +17032,8 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         const pedidoPublicoRet = {
             ...pedidoRow,
             es_simulacion: esSimulacion,
+            reserva_local: reservaLocalAdjunta || null,
+            tiene_reserva_local: Boolean(reservaLocalAdjunta),
             sin_stock_real_modo_prueba: Boolean(esSimulacion && huboItemsSinStockRealModoPrueba),
             fecha_entrega_label: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(pedidoRow.fecha_entrega_label || ''),
             ventana_horaria_label: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(pedidoRow.ventana_horaria_label || ''),
@@ -16832,8 +17094,11 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             requiere_aprobacion_envio: esFueraZonaCoordinar,
             pago_bloqueado_por_envio: esFueraZonaCoordinar,
             pedido: pedidoPublicoRet,
+            reserva_local: reservaLocalAdjunta || null,
+            solo_reserva_local: false,
             nodo_pago_info: {
                 nombre_marca: nodo.nombre_marca,
+                config_productos_locales: nodo.permite_productos_locales_retiro ? cfgProductosLocalesNodo : null,
                 banco: bcoPedSeguro.banco,
                 alias: bcoPedSeguro.alias,
                 cbu: bcoPedSeguro.cbu,
@@ -16977,10 +17242,13 @@ async function generarEtiquetaFulfillmentMarcaBlanca(pedidoId, opts = {}) {
         throw new Error('Pedido no encontrado.');
     }
     const ped = pedRes.rows[0];
-    const itemsRes = await db.query(
-        `SELECT id FROM public.nodos_pedidos_items WHERE pedido_id = $1`,
-        [ped.id]
-    );
+    const [itemsRes, reservaLocalEtq] = await Promise.all([
+        db.query(
+            `SELECT id FROM public.nodos_pedidos_items WHERE pedido_id = $1`,
+            [ped.id]
+        ),
+        nodosProductosLocalesService.obtenerReservaLocalPorPedidoId(db, ped.id)
+    ]);
     const perfilContactoNodo = construirPerfilContactoPublicoTienda(ped);
     const telefonoNodo = perfilContactoNodo.mostrar_whatsapp_tienda
         ? (perfilContactoNodo.whatsapp_tienda_display || perfilContactoNodo.whatsapp_tienda_efectivo || '')
@@ -16998,6 +17266,8 @@ async function generarEtiquetaFulfillmentMarcaBlanca(pedidoId, opts = {}) {
         pedido_codigo: ped.codigo_pedido,
         destinatario_nombre: ped.postal_destinatario || ped.vecino_nombre,
         destinatario_telefono: ped.vecino_telefono || '',
+        tiene_reserva_local: Boolean(reservaLocalEtq),
+        etiqueta_reserva_local: '+ RESERVA LOCAL',
         copias,
         items: itemsRes.rows
     });
@@ -26243,6 +26513,32 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
             [ped.id]
         );
 
+        // Si tenía una reserva local vinculada aún no entregada, anularla y reintegrar su stock local
+        const rlAnulRes = await client.query(
+            `SELECT id, estado_reserva, es_simulacion
+             FROM public.nodos_reservas_locales
+             WHERE pedido_vecino_id = $1::int
+               AND estado_reserva NOT IN ('ANULADO', 'ENTREGADO')
+             FOR UPDATE`,
+            [ped.id]
+        );
+        for (const rlRow of rlAnulRes.rows) {
+            if (!rlRow.es_simulacion) {
+                await nodosProductosLocalesService.reintegrarStockLocalReservaTx(client, rlRow.id);
+            }
+            await client.query(
+                `UPDATE public.nodos_reservas_locales
+                 SET estado_reserva = 'ANULADO',
+                     observaciones = CASE
+                         WHEN COALESCE(TRIM(observaciones), '') = '' THEN $2
+                         ELSE observaciones || ' · ' || $2
+                     END,
+                     updated_at = NOW()
+                 WHERE id = $1::int`,
+                [rlRow.id, `Anulada junto con pedido #${ped.codigo_pedido}`]
+            );
+        }
+
         await sincronizarCanastosEstacionNodos(client);
         await client.query('COMMIT');
     } catch (err) {
@@ -28861,6 +29157,21 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
         qr_retiro: qrRetiroSeg
     };
 
+    let reservaLocalSeg = null;
+    if (nodoRow.permite_productos_locales_retiro) {
+        try {
+            reservaLocalSeg = await nodosProductosLocalesService.obtenerReservaLocalPorPedidoId(db, pedidoRow.id);
+        } catch (_) {}
+    }
+    const pedidoEnriquecidoFinalSeg = {
+        ...pedidoEnriquecido,
+        reserva_local: reservaLocalSeg || null,
+        tiene_reserva_local: Boolean(reservaLocalSeg)
+    };
+    const cfgProdLocSeg = nodoRow.permite_productos_locales_retiro
+        ? nodosProductosLocalesService.normalizarConfigProductosLocales(nodoRow.config_productos_locales, nodoRow)
+        : null;
+
     const perfilPubSeg = construirPerfilContactoPublicoTienda(nodoRow);
     const rutasLocSeg = await nodosRutasMaestrasService.obtenerResumenRutasMaestrasParaNodo(db, {
         id: nodoRow.id || pedidoRow.nodo_id,
@@ -28933,9 +29244,11 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
             cobertura_nacional_activa: cobNacionalSeg,
             zona_centro_lat: rutasLocSeg?.centro_mapa?.lat ?? (nodoRow.latitud != null ? Number(nodoRow.latitud) : null),
             zona_centro_lng: rutasLocSeg?.centro_mapa?.lng ?? (nodoRow.longitud != null ? Number(nodoRow.longitud) : null),
+            permite_productos_locales_retiro: Boolean(nodoRow.permite_productos_locales_retiro),
+            config_productos_locales: cfgProdLocSeg,
             modo_prueba: Boolean(nodoRow.modo_prueba)
         },
-        pedido: pedidoEnriquecido,
+        pedido: pedidoEnriquecidoFinalSeg,
         items: itemsRes.rows.map(it => ({
             articulo_catalogo_id: it.articulo_catalogo_id ? Number(it.articulo_catalogo_id) : null,
             oferta_id: it.oferta_id ? Number(it.oferta_id) : null,
@@ -28994,6 +29307,8 @@ async function obtenerSeguimientoPublicoPedidoVecino(slug, trackingToken) {
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
                 nm.modo_vidriera_tienda,
                 COALESCE(nm.modo_prueba, false) AS modo_prueba,
+                COALESCE(nm.permite_productos_locales_retiro, false) AS permite_productos_locales_retiro,
+                COALESCE(nm.config_productos_locales, '{}'::jsonb) AS config_productos_locales,
                 COALESCE(nm.config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
@@ -29006,6 +29321,10 @@ async function obtenerSeguimientoPublicoPedidoVecino(slug, trackingToken) {
     );
 
     if (res.rows.length === 0) {
+        const resLocal = await nodosProductosLocalesService.obtenerSeguimientoReservaLocalPublica(cleanSlug, cleanToken);
+        if (resLocal) {
+            return resLocal;
+        }
         throw new Error('No encontramos un pedido asociado a este enlace de seguimiento.');
     }
 
@@ -29218,6 +29537,8 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
                 nm.modo_vidriera_tienda,
                 COALESCE(nm.modo_prueba, false) AS modo_prueba,
+                COALESCE(nm.permite_productos_locales_retiro, false) AS permite_productos_locales_retiro,
+                COALESCE(nm.config_productos_locales, '{}'::jsonb) AS config_productos_locales,
                 COALESCE(nm.config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
@@ -29573,6 +29894,8 @@ async function buscarSeguimientoPublicoPorTelefonoYPedido(slug, payload = {}) {
                 nm.cobro_efectivo_entrega, nm.permitir_transferencia,
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
                 COALESCE(nm.modo_prueba, false) AS modo_prueba,
+                COALESCE(nm.permite_productos_locales_retiro, false) AS permite_productos_locales_retiro,
+                COALESCE(nm.config_productos_locales, '{}'::jsonb) AS config_productos_locales,
                 COALESCE(nm.config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
@@ -29894,6 +30217,7 @@ async function actualizarEstadoEntregaVecinoPorGestor(nodoId, pedidoId, payload 
         `SELECT npv.*, nm.nombre_marca, nm.gestor_nombre, nm.slug, nm.activo AS nodo_activo,
                 nm.direccion_retiro AS nodo_direccion_retiro,
                 nm.perfil_operativo, nm.modulos_activos, nm.permitir_retiro_nodo, nm.permitir_envio_barrial,
+                COALESCE(nm.permite_productos_locales_retiro, false) AS permite_productos_locales_retiro,
                 ep.id AS envio_postal_id, ep.operador_postal AS postal_operador
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
@@ -30094,6 +30418,36 @@ async function actualizarEstadoEntregaVecinoPorGestor(nodoId, pedidoId, payload 
         const pagoConfirmadoEnt = pagosBancariosService.esPedidoPagoConfirmadoNodos(ped);
         if (!pagoConfirmadoEnt && !(esPedEfectivoEnt && Boolean(payload.registrar_cobro_efectivo))) {
             throw new Error(`El pedido #${ped.codigo_pedido} aún no tiene la transferencia acreditada en Banco Galicia. Debe estar conciliado antes de registrar la entrega.`);
+        }
+        // Candado anti-olvido: si tiene reserva local activa sin entregar, exigir confirmación explícita
+        const resLocalPendEnt = ped.permite_productos_locales_retiro
+            ? await nodosProductosLocalesService.obtenerReservaLocalPorPedidoId(db, pid)
+            : null;
+        if (resLocalPendEnt && resLocalPendEnt.estado_reserva !== 'ENTREGADO' && resLocalPendEnt.estado_reserva !== 'ANULADO') {
+            if (payload.confirmar_reserva_local !== true) {
+                const errRl = new Error(
+                    `Este pedido incluye reserva local pendiente: ${resLocalPendEnt.resumen_items_texto} ($${Number(resLocalPendEnt.subtotal_local).toLocaleString('es-AR')}). Confirmá la casilla antes de entregar.`
+                );
+                errRl.statusCode = 400;
+                errRl.code = 'RESERVA_LOCAL_CONFIRMACION_REQUERIDA';
+                errRl.reserva_local = resLocalPendEnt;
+                throw errRl;
+            }
+            const clientRl = await db.connect();
+            try {
+                await clientRl.query('BEGIN');
+                await nodosProductosLocalesService.entregarReservaLocalTx(clientRl, nid, resLocalPendEnt.id, {
+                    confirmado_entrega_check: true,
+                    medio_cobro_local: payload.medio_cobro_local || 'EFECTIVO',
+                    entregado_por: actor
+                });
+                await clientRl.query('COMMIT');
+            } catch (eRl) {
+                await clientRl.query('ROLLBACK');
+                throw eRl;
+            } finally {
+                clientRl.release();
+            }
         }
         if (ped.ausente_pasa_retirar) {
             await db.query(
@@ -30507,12 +30861,20 @@ async function validarQrRetiroMostradorGestor(nodoId, payload = {}) {
         throw err;
     }
 
+    const parsedLocal = nodosProductosLocalesService.extraerCodigoReservaLocalDesdeQr(rawCode);
+    if (parsedLocal.es_reserva_local) {
+        return nodosProductosLocalesService.validarQrReservaLocalMostrador(nid, parsedLocal);
+    }
+
     const parsed = extraerCodigoPedidoDesdeQrRetiro(rawCode);
     let pedRes = { rows: [] };
     if (parsed.tracking_token) {
         pedRes = await db.query(
             `SELECT npv.*, nm.nombre_marca, nm.cobro_efectivo_entrega, nm.modulos_activos, nm.perfil_operativo,
-                    nm.permitir_retiro_nodo, ep.id AS envio_postal_id, ep.operador_postal AS postal_operador
+                    nm.permitir_retiro_nodo,
+                    COALESCE(nm.permite_productos_locales_retiro, false) AS permite_productos_locales_retiro,
+                    COALESCE(nm.config_productos_locales, '{}'::jsonb) AS config_productos_locales,
+                    ep.id AS envio_postal_id, ep.operador_postal AS postal_operador
              FROM public.nodos_pedidos_vecinos npv
              JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
              LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
@@ -30523,7 +30885,10 @@ async function validarQrRetiroMostradorGestor(nodoId, payload = {}) {
     } else if (parsed.codigo_pedido) {
         pedRes = await db.query(
             `SELECT npv.*, nm.nombre_marca, nm.cobro_efectivo_entrega, nm.modulos_activos, nm.perfil_operativo,
-                    nm.permitir_retiro_nodo, ep.id AS envio_postal_id, ep.operador_postal AS postal_operador
+                    nm.permitir_retiro_nodo,
+                    COALESCE(nm.permite_productos_locales_retiro, false) AS permite_productos_locales_retiro,
+                    COALESCE(nm.config_productos_locales, '{}'::jsonb) AS config_productos_locales,
+                    ep.id AS envio_postal_id, ep.operador_postal AS postal_operador
              FROM public.nodos_pedidos_vecinos npv
              JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
              LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
@@ -30614,11 +30979,18 @@ async function validarQrRetiroMostradorGestor(nodoId, payload = {}) {
         }
     }
 
+    const reservaLocalQr = await nodosProductosLocalesService.obtenerReservaLocalPorPedidoId(db, ped.id);
     return {
+        es_reserva_local_pura: false,
+        tiene_reserva_local: Boolean(reservaLocalQr),
         estado_validacion: estadoValidacion,
         puede_entregar: puedeEntregar,
         requiere_cobro_efectivo: requiereCobroEfectivo,
         motivo_bloqueo: motivoBloqueo,
+        config_productos_locales: ped.permite_productos_locales_retiro
+            ? nodosProductosLocalesService.normalizarConfigProductosLocales(ped.config_productos_locales, ped)
+            : null,
+        reserva_local: reservaLocalQr || null,
         pedido: {
             id: Number(ped.id),
             codigo_pedido: ped.codigo_pedido,
@@ -30632,6 +31004,8 @@ async function validarQrRetiroMostradorGestor(nodoId, payload = {}) {
             hito_tracking_actual: hito,
             total_vecino: Number(ped.total_vecino || 0),
             fecha_entrega_label: ped.fecha_entrega_label || '',
+            reserva_local: reservaLocalQr || null,
+            tiene_reserva_local: Boolean(reservaLocalQr),
             items: itemsRes.rows.map(it => ({
                 sku_nodo: it.sku_nodo || '',
                 nombre_publico: it.nombre_publico,
@@ -32630,6 +33004,8 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
                 nm.modo_vidriera_tienda,
                 COALESCE(nm.modo_prueba, false) AS modo_prueba,
+                COALESCE(nm.permite_productos_locales_retiro, false) AS permite_productos_locales_retiro,
+                COALESCE(nm.config_productos_locales, '{}'::jsonb) AS config_productos_locales,
                 COALESCE(nm.config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_vecinos nv
          JOIN public.nodos_maestro nm ON nm.id = nv.nodo_id
@@ -32872,6 +33248,12 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
         null,
         { incluirTokenComprobante: true }
     );
+    const [reservasLocalesMixtasMap, reservasLocalesPurasVecino] = row.permite_productos_locales_retiro
+        ? await Promise.all([
+            nodosProductosLocalesService.obtenerMapaReservasLocalesPorPedidoIds(db, pedsRes.rows.map(p => Number(p.id))),
+            nodosProductosLocalesService.listarReservasLocalesNodo(db, Number(row.nodo_id), { soloPuras: true, vecinoId: vid })
+        ])
+        : [new Map(), []];
 
     let totalPendienteTransferencia = 0;
     let totalPendienteEfectivo = 0;
@@ -32988,6 +33370,8 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
             reclamo_pago_fecha: pEnr.reclamo_pago_fecha,
             avisos_pago: pEnr.avisos_pago,
             cobros_banco: pEnr.cobros_banco,
+            reserva_local: reservasLocalesMixtasMap.get(pid) || null,
+            tiene_reserva_local: Boolean(reservasLocalesMixtasMap.get(pid)),
             saldo_favor_aplicado_lamda: Number(p.saldo_favor_aplicado_lamda || 0),
             es_simulacion: Boolean(p.es_simulacion),
             anulado: esAnulado,
@@ -33085,7 +33469,8 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
         historial_reintegros: reintegrosHistorialMc,
         pedido_en_curso: pedidoEnCurso,
         pedido_destacado: pedidoDestacado,
-        historial_pedidos: historialPedidos
+        historial_pedidos: historialPedidos,
+        reservas_locales_puras: reservasLocalesPurasVecino
     };
 }
 
@@ -33919,6 +34304,7 @@ async function purgarDatosSimulacionNodoTx(client, nid, opciones = {}) {
     );
 
     const delPeds = await client.query('DELETE FROM public.nodos_pedidos_vecinos WHERE nodo_id = $1::int AND es_simulacion = true', [nid]);
+    await client.query('DELETE FROM public.nodos_reservas_locales WHERE nodo_id = $1::int AND es_simulacion = true', [nid]);
     const delLiqs = await client.query('DELETE FROM public.nodos_liquidaciones_lote WHERE nodo_id = $1::int AND es_simulacion = true', [nid]);
     const delCans = await client.query('DELETE FROM public.nodos_lotes_estacion WHERE nodo_id = $1::int AND es_simulacion = true', [nid]);
 
@@ -36331,9 +36717,9 @@ module.exports = {
     TEMA_VISUAL_AGAPE_OFICIAL,
     LOGO_ZPL_CONFIG_AGAPE_OFICIAL,
     leerLogoZebraAgapeDataUrl,
-    TEMA_VISUAL_AGAPE_OFICIAL,
-    LOGO_ZPL_CONFIG_AGAPE_OFICIAL,
-    leerLogoZebraAgapeDataUrl,
+    TEMA_VISUAL_COLMENARES_MAGDALENA_OFICIAL,
+    LOGO_ZPL_CONFIG_COLMENARES_MAGDALENA_OFICIAL,
+    leerLogoZebraColmenaresMagdalenaDataUrl,
     versionarUrlAssetNodo,
     enriquecerTemaVisualConVersionAssets,
     obtenerFamiliasComercialesBunkerOficiales,

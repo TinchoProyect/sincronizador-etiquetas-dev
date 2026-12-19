@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" width="960" height="300">
+  <rect x="0" y="0" width="960" height="300" rx="28" fill="#F8F2E4"/>
+  <rect x="10" y="10" width="940" height="280" rx="22" fill="none" stroke="#DECDA8" stroke-width="2.5"/>
+  <!-- Cartela fiel a la etiqueta real -->
+  <g transform="translate(26,18) scale(0.98,1.02)">
+    <path d="M12,68 Q215,8 418,68 L418,196 Q215,248 12,196 Z" fill="#6E341F" stroke="#C4831D" stroke-width="2.5"/>
+    <path d="M22,74 Q215,18 408,74 L408,190 Q215,238 22,190 Z" fill="none" stroke="#F8F2E4" stroke-width="1.8" opacity="0.88"/>
+    <text x="215" y="70" text-anchor="middle"
+      font-family="'Brush Script MT','Segoe Script','Georgia',serif"
+      font-style="italic" font-weight="600" font-size="34" fill="#F8F2E4" letter-spacing="1.2">miel</text>
+    <rect x="88" y="79" width="254" height="28" rx="14" fill="#F8F2E4"/>
+    <text x="215" y="99" text-anchor="middle"
+      font-family="'Georgia','Times New Roman',serif" font-weight="700" font-size="22"
+      fill="#6E341F" letter-spacing="1.4">colmenares</text>
+    
+      <g transform="translate(40,145) scale(-0.82,0.82)" fill="#F8F2E4" stroke="#F8F2E4" stroke-width="1.2" stroke-linecap="round">
+        <path d="M0,26 Q6,8 2,-18" fill="none" stroke-width="1.8"/>
+        <ellipse cx="-6" cy="14" rx="5.5" ry="2.6" transform="rotate(-35 -6 14)"/>
+        <ellipse cx="7" cy="10" rx="5.5" ry="2.6" transform="rotate(30 7 10)"/>
+        <ellipse cx="-5" cy="0" rx="5" ry="2.4" transform="rotate(-38 -5 0)"/>
+        <ellipse cx="7" cy="-4" rx="5" ry="2.4" transform="rotate(32 7 -4)"/>
+        <ellipse cx="2" cy="-21" rx="3.2" ry="5.2" transform="rotate(6 2 -21)"/>
+      </g>
+    
+    
+      <g transform="translate(390,145) scale(0.82,0.82)" fill="#F8F2E4" stroke="#F8F2E4" stroke-width="1.2" stroke-linecap="round">
+        <path d="M0,26 Q6,8 2,-18" fill="none" stroke-width="1.8"/>
+        <ellipse cx="-6" cy="14" rx="5.5" ry="2.6" transform="rotate(-35 -6 14)"/>
+        <ellipse cx="7" cy="10" rx="5.5" ry="2.6" transform="rotate(30 7 10)"/>
+        <ellipse cx="-5" cy="0" rx="5" ry="2.4" transform="rotate(-38 -5 0)"/>
+        <ellipse cx="7" cy="-4" rx="5" ry="2.4" transform="rotate(32 7 -4)"/>
+        <ellipse cx="2" cy="-21" rx="3.2" ry="5.2" transform="rotate(6 2 -21)"/>
+      </g>
+    
+    <text x="215" y="154" text-anchor="middle"
+      font-family="'Georgia','Times New Roman',serif" font-weight="700" font-size="36"
+      fill="#F8F2E4" letter-spacing="1.5">MAGDALENA</text>
+    
+      <g transform="translate(215,190) scale(1.08)" fill="none" stroke="#F8F2E4" stroke-linecap="round">
+        <path d="M-86,-10 Q-56,22 0,24 Q56,22 86,-10" stroke-width="2.2"/>
+        <path d="M-74,-6 Q-44,14 0,15 Q44,14 74,-6" stroke-width="1.2" opacity="0.8"/>
+        <!-- Flor central sobria -->
+        <circle cx="0" cy="16" r="4.2" fill="#F8F2E4" stroke="none"/>
+        <ellipse cx="-8" cy="12" rx="4.5" ry="2.5" transform="rotate(-25 -8 12)" fill="#F8F2E4" stroke="none"/>
+        <ellipse cx="8" cy="12" rx="4.5" ry="2.5" transform="rotate(25 8 12)" fill="#F8F2E4" stroke="none"/>
+        <!-- Hojitas simétricas -->
+        <ellipse cx="-26" cy="15" rx="6" ry="2.8" transform="rotate(-12 -26 15)" fill="#F8F2E4" stroke="none"/>
+        <ellipse cx="26" cy="15" rx="6" ry="2.8" transform="rotate(12 26 15)" fill="#F8F2E4" stroke="none"/>
+        <ellipse cx="-48" cy="9" rx="6" ry="2.7" transform="rotate(-28 -48 9)" fill="#F8F2E4" stroke="none"/>
+        <ellipse cx="48" cy="9" rx="6" ry="2.7" transform="rotate(28 48 9)" fill="#F8F2E4" stroke="none"/>
+        <ellipse cx="-68" cy="-1" rx="5.5" ry="2.5" transform="rotate(-42 -68 -1)" fill="#F8F2E4" stroke="none"/>
+        <ellipse cx="68" cy="-1" rx="5.5" ry="2.5" transform="rotate(42 68 -1)" fill="#F8F2E4" stroke="none"/>
+        <!-- Puntos decorativos -->
+        <circle cx="-15" cy="18" r="1.9" fill="#F8F2E4" stroke="none"/>
+        <circle cx="15" cy="18" r="1.9" fill="#F8F2E4" stroke="none"/>
+        <circle cx="-38" cy="14" r="1.8" fill="#F8F2E4" stroke="none"/>
+        <circle cx="38" cy="14" r="1.8" fill="#F8F2E4" stroke="none"/>
+        <circle cx="-59" cy="6" r="1.7" fill="#F8F2E4" stroke="none"/>
+        <circle cx="59" cy="6" r="1.7" fill="#F8F2E4" stroke="none"/>
+      </g>
+    
+  </g>
+
+  <!-- Bloque tipográfico lateral complementario -->
+  <line x1="474" y1="54" x2="474" y2="246" stroke="#DECDA8" stroke-width="2"/>
+  <text x="506" y="102" font-family="'Georgia','Times New Roman',serif" font-style="italic" font-size="28" fill="#C4831D" letter-spacing="0.8">miel pura · producción propia</text>
+  <text x="506" y="156" font-family="'Georgia','Times New Roman',serif" font-weight="700" font-size="44" fill="#6E341F" letter-spacing="1.4">Colmenares</text>
+  <text x="506" y="204" font-family="'Georgia','Times New Roman',serif" font-weight="700" font-size="44" fill="#4E2314" letter-spacing="2.2">MAGDALENA</text>
+  <text x="506" y="242" font-family="'Plus Jakarta Sans','Segoe UI',sans-serif" font-weight="600" font-size="18" fill="#6B4A37" letter-spacing="0.4">Ruta 11 km 30 · B° Los Naranjos · Magdalena</text>
+</svg>

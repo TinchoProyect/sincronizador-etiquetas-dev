@@ -3426,6 +3426,8 @@
       simuladorAccionBusy: '',
       proximaEntrega: null,
       ofertas: [],
+      productosLocales: [],
+      reservasLocalesPuras: [],
       catalogoBaseDisponible: [],
       propuestas: [],
       propuestasCombos: [],
@@ -4335,6 +4337,12 @@
       GSTATE.telefonoPruebas = String(data.telefono_whatsapp_pruebas || '5492216615746');
       GSTATE.proximaEntrega = data.proxima_entrega;
       GSTATE.ofertas = data.todas_ofertas_gestor || [];
+      GSTATE.productosLocales = (Boolean(GSTATE.nodo?.permite_productos_locales_retiro) && Array.isArray(data.productos_locales))
+        ? data.productos_locales
+        : [];
+      GSTATE.reservasLocalesPuras = (Boolean(GSTATE.nodo?.permite_productos_locales_retiro) && Array.isArray(data.reservas_locales_puras))
+        ? data.reservas_locales_puras
+        : [];
       GSTATE.catalogoBaseDisponible = Array.isArray(data.catalogo_base_disponible) ? data.catalogo_base_disponible : [];
       GSTATE.propuestas = data.propuestas_nodo || [];
       GSTATE.propuestasCombos = Array.isArray(data.propuestas_combos_nodo) ? data.propuestas_combos_nodo : [];
@@ -7632,6 +7640,200 @@
       refrescarControlesOfertasEnDom();
     }
 
+    function renderBloqueProductosLocalesGestorHtml() {
+      if (!Boolean(GSTATE.nodo?.permite_productos_locales_retiro)) return '';
+      const cfg = (GSTATE.nodo?.config_productos_locales && typeof GSTATE.nodo.config_productos_locales === 'object')
+        ? GSTATE.nodo.config_productos_locales
+        : {};
+      const lista = Array.isArray(GSTATE.productosLocales) ? GSTATE.productosLocales : [];
+      return `
+        <div class="card" data-testid="card-productos-locales-gestor" style="margin-top:14px; border:1.5px solid #d97706; background:linear-gradient(180deg,#fffbeb 0%,#ffffff 100%);">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+            <div>
+              <h3 style="margin:0; font-size:0.98rem; color:#4e2212;">🍯 Mis Productos Locales (Mostrador / Reserva al Retirar)</h3>
+              <p style="margin:3px 0 0 0; font-size:0.79rem; color:#78350f;">
+                100% independientes del catálogo y caja de LAMDA. El comprador los reserva online y te los abona directo al retirar.
+              </p>
+            </div>
+            <button type="button" class="btn-primary" data-testid="btn-nuevo-prod-local-gestor"
+              style="background:#6e341f; border-color:#6e341f; min-height:36px; font-size:0.8rem; padding:6px 12px;"
+              onclick="abrirModalProductoLocalGestor(null)">
+              + Agregar producto local
+            </button>
+          </div>
+          ${lista.length === 0 ? `
+            <div style="padding:14px; border-radius:10px; border:1px dashed #d97706; text-align:center; color:#92400e; font-size:0.83rem; font-weight:700;">
+              Todavía no cargaste productos locales de mostrador.
+            </div>
+          ` : `
+            <div style="display:flex; flex-direction:column; gap:8px;">
+              ${lista.map(p => `
+                <div data-testid="row-prod-local-gestor-${p.id}" style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:9px 11px; border-radius:11px; border:1px solid #f5d08a; background:#fffdf7;">
+                  <div style="display:flex; align-items:center; gap:10px; min-width:200px; flex:1;">
+                    ${p.foto_url ? `<img src="${esc(p.foto_url)}" alt="${esc(p.nombre)}" style="width:46px; height:46px; border-radius:8px; object-fit:cover; border:1px solid #f5d08a;" />` : `<div style="width:46px; height:46px; border-radius:8px; background:#fef3c7; display:flex; align-items:center; justify-content:center; font-size:1.25rem;">🍯</div>`}
+                    <div>
+                      <div style="font-weight:900; font-size:0.89rem; color:#4e2212;">
+                        ${esc(p.nombre)} ${p.presentacion ? `<span style="color:#92400e;">· ${esc(p.presentacion)}</span>` : ''}
+                        ${!p.disponible_flag ? `<span style="margin-left:5px; font-size:0.7rem; padding:1px 6px; border-radius:999px; background:#fee2e2; color:#b91c1c;">Pausado</span>` : ''}
+                      </div>
+                      <div style="font-size:0.77rem; color:#78350f; font-weight:700;">
+                        Precio: <strong>${fmt(p.precio_local)}</strong> · Stock: <strong>${p.stock_local_cantidad === null || p.stock_local_cantidad === undefined ? 'Sin límite' : `${p.stock_local_cantidad} u.`}</strong>
+                      </div>
+                    </div>
+                  </div>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button type="button" class="btn-soft" style="min-height:32px; padding:4px 9px; font-size:0.75rem;"
+                      onclick="abrirModalProductoLocalGestor(${p.id})">Editar</button>
+                    <button type="button" class="btn-soft" style="min-height:32px; padding:4px 9px; font-size:0.75rem; border-color:#fecaca; color:#b91c1c;"
+                      onclick="eliminarProductoLocalDesdeGestor(${p.id})">Quitar</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `}
+
+          <div style="margin-top:12px; padding-top:12px; border-top:1px dashed #d97706;">
+            <div style="font-size:0.82rem; font-weight:900; color:#4e2212; margin-bottom:7px;">💳 Datos propios para tus reservas locales (opcional)</div>
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:8px;">
+              <input type="text" id="cfg-loc-alias" value="${esc(cfg.alias_anfitrion || '')}" placeholder="Tu alias bancario propio (ej: miel.magdalena)" style="padding:8px 10px; border-radius:8px; border:1px solid #d97706; font-size:0.82rem;" />
+              <input type="text" id="cfg-loc-titular" value="${esc(cfg.titular_anfitrion || '')}" placeholder="Titular de tu cuenta" style="padding:8px 10px; border-radius:8px; border:1px solid #d97706; font-size:0.82rem;" />
+              <input type="text" id="cfg-loc-etiqueta" value="${esc(cfg.etiqueta_seccion_vidriera || '')}" placeholder="Título sección (ej: Directo de Colmenares)" style="padding:8px 10px; border-radius:8px; border:1px solid #d97706; font-size:0.82rem;" />
+            </div>
+            <input type="text" id="cfg-loc-subtitulo" value="${esc(cfg.subtitulo_seccion_vidriera || '')}" placeholder="Subtítulo breve de la sección en la tienda" style="width:100%; margin-top:7px; padding:8px 10px; border-radius:8px; border:1px solid #d97706; font-size:0.82rem;" />
+            <input type="text" id="cfg-loc-nota" value="${esc(cfg.nota_retiro_local || '')}" placeholder="Nota de pago al retirar (efectivo o transferencia a tu alias)" style="width:100%; margin-top:7px; padding:8px 10px; border-radius:8px; border:1px solid #d97706; font-size:0.82rem;" />
+            <div style="margin-top:8px; display:flex; justify-content:flex-end;">
+              <button type="button" class="btn-soft" data-testid="btn-guardar-cfg-prod-local"
+                style="border-color:#d97706; color:#92400e; background:#fffbeb; font-weight:900; min-height:34px; padding:5px 12px; font-size:0.79rem;"
+                onclick="guardarConfigProductosLocalesDesdeGestor()">
+                💾 Guardar datos locales
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function abrirModalProductoLocalGestor(productoId = null) {
+      const prod = productoId
+        ? (GSTATE.productosLocales || []).find(x => Number(x.id) === Number(productoId))
+        : null;
+      const modal = document.getElementById('modal-recibo-gestor');
+      const body = document.getElementById('modal-recibo-gestor-body');
+      if (!modal || !body) return;
+      body.innerHTML = `
+        <div style="padding:18px; color:var(--text);">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+            <strong style="font-size:1.02rem; color:#4e2212;">${prod ? 'Editar producto local' : 'Nuevo producto local'}</strong>
+            <button type="button" class="btn-soft" style="min-height:30px; padding:3px 9px;" onclick="cerrarModalReciboGestor()">✕</button>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            <input type="text" id="inp-ploc-nombre" value="${esc(prod?.nombre || '')}" placeholder="Nombre (ej: Miel Pura Colmenares Magdalena)" style="padding:9px 11px; border-radius:9px; border:1px solid var(--border-strong); font-size:0.86rem;" />
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <input type="text" id="inp-ploc-pres" value="${esc(prod?.presentacion || '')}" placeholder="Presentación (ej: 500 g)" style="padding:9px 11px; border-radius:9px; border:1px solid var(--border-strong); font-size:0.86rem;" />
+              <input type="number" id="inp-ploc-precio" min="0" step="0.01" value="${prod ? Number(prod.precio_local || 0) : ''}" placeholder="Precio ($)" style="padding:9px 11px; border-radius:9px; border:1px solid var(--border-strong); font-size:0.86rem;" />
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; align-items:center;">
+              <input type="number" id="inp-ploc-stock" min="0" step="1" value="${prod && prod.stock_local_cantidad !== null && prod.stock_local_cantidad !== undefined ? Number(prod.stock_local_cantidad) : ''}" placeholder="Stock (vacío = sin límite)" style="padding:9px 11px; border-radius:9px; border:1px solid var(--border-strong); font-size:0.86rem;" />
+              <label style="display:flex; align-items:center; gap:7px; font-size:0.84rem; font-weight:800; cursor:pointer;">
+                <input type="checkbox" id="inp-ploc-disp" ${!prod || prod.disponible_flag !== false ? 'checked' : ''} />
+                <span>Disponible</span>
+              </label>
+            </div>
+            <input type="text" id="inp-ploc-desc" value="${esc(prod?.descripcion || '')}" placeholder="Descripción breve (opcional)" style="padding:9px 11px; border-radius:9px; border:1px solid var(--border-strong); font-size:0.86rem;" />
+            <input type="text" id="inp-ploc-foto" value="${esc(prod?.foto_url || '')}" placeholder="URL de foto (opcional)" style="padding:9px 11px; border-radius:9px; border:1px solid var(--border-strong); font-size:0.82rem;" />
+          </div>
+          <div style="display:flex; gap:8px; margin-top:14px;">
+            <button type="button" class="btn-soft" style="flex:1;" onclick="cerrarModalReciboGestor()">Cancelar</button>
+            <button type="button" class="btn-primary" style="flex:1.4; background:#6e341f; border-color:#6e341f;"
+              onclick="guardarProductoLocalDesdeGestor(${prod ? Number(prod.id) : 'null'})">
+              💾 Guardar
+            </button>
+          </div>
+        </div>
+      `;
+      modal.style.display = 'flex';
+    }
+
+    async function guardarProductoLocalDesdeGestor(productoId = null) {
+      if (!GSTATE.nodo?.id) return;
+      const stockVal = document.getElementById('inp-ploc-stock')?.value;
+      const payload = {
+        nombre: document.getElementById('inp-ploc-nombre')?.value?.trim() || '',
+        presentacion: document.getElementById('inp-ploc-pres')?.value?.trim() || '',
+        precio_local: Number(document.getElementById('inp-ploc-precio')?.value || 0),
+        stock_local_cantidad: stockVal === '' || stockVal === undefined ? null : Number(stockVal),
+        disponible: Boolean(document.getElementById('inp-ploc-disp')?.checked),
+        descripcion: document.getElementById('inp-ploc-desc')?.value?.trim() || '',
+        foto_url: document.getElementById('inp-ploc-foto')?.value?.trim() || ''
+      };
+      try {
+        const url = productoId
+          ? `/api/produccion/nodos/gestor/${GSTATE.nodo.id}/productos-locales/${productoId}`
+          : `/api/produccion/nodos/gestor/${GSTATE.nodo.id}/productos-locales`;
+        const resp = await fetchGestor(url, {
+          method: productoId ? 'PUT' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          mostrarAvisoPantallaGestor(data.error || 'No se pudo guardar el producto local.', 'error');
+          return;
+        }
+        cerrarModalReciboGestor();
+        await cargarPanelGestor();
+        mostrarAvisoPantallaGestor('✓ Producto local guardado.', 'ok');
+      } catch (_) {
+        mostrarAvisoPantallaGestor('Error de red al guardar el producto local.', 'error');
+      }
+    }
+
+    async function eliminarProductoLocalDesdeGestor(productoId) {
+      if (!GSTATE.nodo?.id || !productoId) return;
+      if (!window.confirm('¿Querés quitar este producto local de tu vidriera?')) return;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/productos-locales/${productoId}`, {
+          method: 'DELETE'
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          mostrarAvisoPantallaGestor(data.error || 'No se pudo quitar el producto local.', 'error');
+          return;
+        }
+        await cargarPanelGestor();
+        mostrarAvisoPantallaGestor('Producto local quitado de la vidriera.', 'ok');
+      } catch (_) {
+        mostrarAvisoPantallaGestor('Error de red al quitar el producto local.', 'error');
+      }
+    }
+
+    async function guardarConfigProductosLocalesDesdeGestor() {
+      if (!GSTATE.nodo?.id) return;
+      const payload = {
+        alias_anfitrion: document.getElementById('cfg-loc-alias')?.value?.trim() || '',
+        titular_anfitrion: document.getElementById('cfg-loc-titular')?.value?.trim() || '',
+        etiqueta_seccion_vidriera: document.getElementById('cfg-loc-etiqueta')?.value?.trim() || '',
+        subtitulo_seccion_vidriera: document.getElementById('cfg-loc-subtitulo')?.value?.trim() || '',
+        nota_retiro_local: document.getElementById('cfg-loc-nota')?.value?.trim() || ''
+      };
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/productos-locales-config`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          mostrarAvisoPantallaGestor(data.error || 'No se pudo guardar la configuración local.', 'error');
+          return;
+        }
+        await cargarPanelGestor();
+        mostrarAvisoPantallaGestor('✓ Configuración de productos locales guardada.', 'ok');
+      } catch (_) {
+        mostrarAvisoPantallaGestor('Error de red al guardar la configuración local.', 'error');
+      }
+    }
+
     function renderSeccionOfertas() {
       asegurarEstadoFiltrosOfertasGestor();
       const disponiblesCatHtml = (GSTATE.catalogoBaseDisponible || []).length > 0 ? `
@@ -7679,6 +7881,7 @@
               Ir a Pedir Nueva Fracción →
             </button>
           </div>
+          ${renderBloqueProductosLocalesGestorHtml()}
           ${disponiblesCatHtml}
         `;
       }
@@ -7717,6 +7920,7 @@
           </div>
           ${renderizarDatalistFamiliasOficialesHtml()}
         </div>
+        ${renderBloqueProductosLocalesGestorHtml()}
         ${disponiblesCatHtml}
       `;
     }
@@ -12540,6 +12744,14 @@
                       <div style="font-size:0.84rem; font-weight:700; color:var(--text); margin-top:4px; line-height:1.35;">
                         ${lineaEntregaHtml}
                       </div>
+                      ${(p.reserva_local && p.reserva_local.estado_reserva !== 'ANULADO') ? `
+                        <div data-testid="badge-reserva-local-pedido-${p.id}"
+                          style="margin-top:6px; padding:7px 10px; border-radius:9px; background:${p.reserva_local.estado_reserva === 'ENTREGADO' ? '#ecfdf5' : '#fffbeb'}; border:1.5px solid ${p.reserva_local.estado_reserva === 'ENTREGADO' ? '#16a34a' : '#d97706'}; color:${p.reserva_local.estado_reserva === 'ENTREGADO' ? '#166534' : '#4e2212'}; font-size:0.8rem; font-weight:800;">
+                          ${p.reserva_local.estado_reserva === 'ENTREGADO'
+                            ? `✅ Reserva local #${esc(p.reserva_local.codigo_reserva)} entregada y abonada (${fmt(p.reserva_local.subtotal_local || 0)})`
+                            : `🍯 + RESERVA LOCAL #${esc(p.reserva_local.codigo_reserva)} · ${esc(p.reserva_local.resumen_items_texto || '')} · <strong>Cobrar ${fmt(p.reserva_local.subtotal_local || 0)} al retirar</strong>`}
+                        </div>
+                      ` : ''}
                       ${(p.ventana_estimada_label && !['ENTREGADO', 'ENTREGADO_VECINO', 'ANULADO'].includes(String(p.estado_operativo || '').toUpperCase())) ? `
                         <div style="margin-top:4px;">
                           <span style="display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.74rem; font-weight:800; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;">🕒 Ventana estimada: ${esc(p.ventana_estimada_label)}</span>
@@ -12687,6 +12899,56 @@
             }).join('')}
           </div>
         </div>
+        ${Boolean(GSTATE.nodo?.permite_productos_locales_retiro) ? (() => {
+          const resPuras = Array.isArray(GSTATE.reservasLocalesPuras) ? GSTATE.reservasLocalesPuras : [];
+          return `
+            <div class="card" data-testid="card-reservas-locales-puras-gestor" style="margin-top:14px; border:1.5px solid #d97706; background:#fffdf7;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+                <div>
+                  <h3 style="margin:0; font-size:0.96rem; color:#4e2212;">🍯 Reservas Locales Directas (Solo productos propios)</h3>
+                  <div style="font-size:0.78rem; color:#78350f;">Reservas que no pasan por depósito ni banco LAMDA. Se entregan y cobran directo en tu mostrador.</div>
+                </div>
+                <span style="padding:3px 9px; border-radius:999px; background:#fef3c7; border:1px solid #d97706; color:#92400e; font-size:0.76rem; font-weight:900;">${resPuras.length}</span>
+              </div>
+              ${resPuras.length === 0 ? `
+                <div style="padding:14px; border-radius:10px; border:1px dashed #d97706; text-align:center; color:#92400e; font-size:0.82rem; font-weight:700;">
+                  No hay reservas solo-locales registradas todavía.
+                </div>
+              ` : `
+                <div style="display:flex; flex-direction:column; gap:8px;">
+                  ${resPuras.map(rl => {
+                    const estRl = String(rl.estado_reserva || 'RESERVADO').toUpperCase();
+                    return `
+                      <div data-testid="row-reserva-local-pura-${rl.id}" style="padding:10px 12px; border-radius:11px; border:1px solid #f5d08a; background:#ffffff; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+                        <div style="flex:1; min-width:200px;">
+                          <div style="font-weight:900; font-size:0.9rem; color:#4e2212;">
+                            #${esc(rl.codigo_reserva)} · ${esc(rl.vecino_nombre)}
+                            <span style="margin-left:6px; font-size:0.71rem; padding:2px 7px; border-radius:999px; background:${estRl === 'ENTREGADO' ? '#dcfce7' : (estRl === 'ANULADO' ? '#fee2e2' : '#fef3c7')}; color:${estRl === 'ENTREGADO' ? '#15803d' : (estRl === 'ANULADO' ? '#b91c1c' : '#92400e')};">${esc(estRl)}</span>
+                          </div>
+                          <div style="font-size:0.8rem; color:#78350f; font-weight:700; margin-top:2px;">${esc(rl.resumen_items_texto || '')}</div>
+                          <div style="font-size:0.75rem; color:var(--muted); margin-top:2px;">Tel: ${esc(rl.vecino_telefono || '')} · <strong>${fmt(rl.subtotal_local || 0)}</strong> a cobrar al retirar</div>
+                        </div>
+                        ${estRl === 'RESERVADO' ? `
+                          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                            <button type="button" data-testid="btn-entregar-reserva-local-${rl.id}"
+                              style="padding:7px 11px; border-radius:9px; border:none; background:#16a34a; color:#fff; font-weight:900; font-size:0.79rem; cursor:pointer;"
+                              onclick="abrirModalConfirmarEntregaConReservaLocal({ tipo: 'SOLO_LOCAL', reservaId: ${rl.id} })">
+                              ✅ Entregar
+                            </button>
+                            <button type="button" class="btn-soft" style="padding:7px 10px; font-size:0.78rem; border-color:#fecaca; color:#b91c1c;"
+                              onclick="anularReservaLocalDesdeGestor(${rl.id})">
+                              Anular
+                            </button>
+                          </div>
+                        ` : ''}
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              `}
+            </div>
+          `;
+        })() : ''}
       `;
     }
 
@@ -12744,6 +13006,126 @@
       });
     }
 
+    function abrirModalConfirmarEntregaConReservaLocal({ tipo = 'MIXTO', pedidoId = null, reservaId = null } = {}) {
+      const ped = pedidoId ? (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId)) : null;
+      const rl = tipo === 'SOLO_LOCAL'
+        ? (GSTATE.reservasLocalesPuras || []).find(x => Number(x.id) === Number(reservaId))
+        : (ped?.reserva_local || null);
+      if (!rl || !GSTATE.nodo) return;
+      const modal = document.getElementById('modal-recibo-gestor');
+      const body = document.getElementById('modal-recibo-gestor-body');
+      if (!modal || !body) return;
+      const cfgLoc = (GSTATE.nodo.config_productos_locales && typeof GSTATE.nodo.config_productos_locales === 'object') ? GSTATE.nodo.config_productos_locales : {};
+      const aliasProp = String(cfgLoc.alias_anfitrion || '').trim();
+      const titulo = tipo === 'SOLO_LOCAL'
+        ? `Entregar Reserva Local #${rl.codigo_reserva}`
+        : `Pedido #${ped?.codigo_pedido || ''} + Reserva Local #${rl.codigo_reserva}`;
+      body.innerHTML = `
+        <div style="background:#92400e; color:#fffbeb; padding:15px 18px; display:flex; justify-content:space-between; align-items:center;">
+          <div>
+            <div style="font-size:0.72rem; text-transform:uppercase; font-weight:900; opacity:0.9;">⚠️ Candado Anti-Olvido · Productos Locales</div>
+            <div style="font-size:1.05rem; font-weight:900; margin-top:2px;">${esc(titulo)}</div>
+          </div>
+          <button type="button" onclick="cerrarModalReciboGestor()" style="background:rgba(0,0,0,0.2); border:none; color:#fff; width:32px; height:32px; border-radius:999px; font-weight:900; cursor:pointer;">✕</button>
+        </div>
+        <div style="padding:18px; color:var(--text);">
+          <div style="background:#fffbeb; border:1.5px solid #d97706; border-radius:12px; padding:12px 13px; margin-bottom:12px; color:#4e2212; font-size:0.86rem; line-height:1.45;">
+            <div style="font-weight:900; margin-bottom:4px;">Sumar productos locales reservados:</div>
+            <div style="font-weight:800;">🍯 ${esc(rl.resumen_items_texto || '')}</div>
+            <div style="margin-top:6px;">
+              💰 Cobrar <strong>${fmt(rl.subtotal_local || 0)}</strong> directo al cliente (efectivo${aliasProp ? ` o a tu alias <strong>${esc(aliasProp)}</strong>` : ' o transferencia a tu cuenta'}).
+            </div>
+          </div>
+          <label style="display:block; font-size:0.79rem; font-weight:800; color:var(--muted); margin-bottom:4px;">Medio de cobro de la reserva local</label>
+          <select id="sel-medio-cobro-local" style="width:100%; padding:9px 10px; border-radius:9px; border:1px solid var(--border-strong); font-size:0.86rem; margin-bottom:12px;">
+            <option value="EFECTIVO">💵 Efectivo</option>
+            <option value="TRANSFERENCIA_ANFITRION">🏦 Transferencia a mi alias${aliasProp ? ` (${esc(aliasProp)})` : ''}</option>
+            <option value="OTRO">Otro</option>
+          </select>
+          <label style="display:flex; align-items:flex-start; gap:8px; padding:10px 11px; border-radius:10px; border:1.5px solid #d97706; background:#fffdf7; cursor:pointer; font-size:0.84rem; font-weight:800; color:#4e2212; margin-bottom:14px;">
+            <input type="checkbox" id="chk-confirmar-reserva-local" data-testid="chk-confirmar-reserva-local"
+              onchange="const b=document.getElementById('btn-confirmar-entrega-res-local'); if(b) b.disabled=!this.checked;" style="margin-top:2px;" />
+            <span>Confirmo que sumé los productos locales reservados y coordiné el cobro directo (${fmt(rl.subtotal_local || 0)}).</span>
+          </label>
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="btn-soft" style="flex:1;" onclick="cerrarModalReciboGestor()">Cancelar</button>
+            <button type="button" id="btn-confirmar-entrega-res-local" data-testid="btn-confirmar-entrega-res-local" disabled
+              style="flex:1.6; padding:11px 13px; border-radius:11px; border:none; background:#16a34a; color:#fff; font-weight:900; font-size:0.88rem; cursor:pointer;"
+              onclick="confirmarEntregaReservaLocalDesdeModal('${tipo}', ${pedidoId ? Number(pedidoId) : 'null'}, ${Number(rl.id)})">
+              ✅ Confirmar Entrega
+            </button>
+          </div>
+        </div>
+      `;
+      modal.style.display = 'flex';
+    }
+
+    async function confirmarEntregaReservaLocalDesdeModal(tipo, pedidoId, reservaId) {
+      const chk = document.getElementById('chk-confirmar-reserva-local');
+      if (!chk || !chk.checked) {
+        mostrarAvisoPantallaGestor('Marcá la casilla de confirmación de productos locales antes de entregar.', 'error');
+        return;
+      }
+      const medio = document.getElementById('sel-medio-cobro-local')?.value || 'EFECTIVO';
+      if (tipo === 'SOLO_LOCAL') {
+        await entregarReservaLocalDesdeGestor(reservaId, medio);
+        cerrarModalReciboGestor();
+        return;
+      }
+      const ok = await avanzarEstadoEntregaGestor(pedidoId, 'ENTREGADO', false, {
+        confirmarReservaLocal: true,
+        medioCobroLocal: medio
+      });
+      if (ok) cerrarModalReciboGestor();
+    }
+
+    async function entregarReservaLocalDesdeGestor(reservaId, medioCobroLocal = 'EFECTIVO') {
+      if (!GSTATE.nodo?.id || !reservaId) return false;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/reservas-locales/${reservaId}/entregar`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            confirmar_reserva_local: true,
+            medio_cobro_local: medioCobroLocal,
+            entregado_por: GSTATE.nodo.gestor_nombre || 'Anfitrión del punto'
+          })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          mostrarAvisoPantallaGestor(data.error || 'No se pudo entregar la reserva local.', 'error');
+          return false;
+        }
+        mostrarAvisoPantallaGestor('✅ Reserva local marcada como entregada y abonada.', 'ok');
+        await cargarPanelGestor();
+        return true;
+      } catch (_) {
+        mostrarAvisoPantallaGestor('Error de red al confirmar la reserva local.', 'error');
+        return false;
+      }
+    }
+
+    async function anularReservaLocalDesdeGestor(reservaId) {
+      if (!GSTATE.nodo?.id || !reservaId) return;
+      if (!window.confirm('¿Confirmás anular esta reserva local y reintegrar el stock?')) return;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/reservas-locales/${reservaId}/anular`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ motivo: 'Anulada desde panel gestor' })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          mostrarAvisoPantallaGestor(data.error || 'No se pudo anular la reserva local.', 'error');
+          return;
+        }
+        mostrarAvisoPantallaGestor('Reserva local anulada.', 'ok');
+        await cargarPanelGestor();
+      } catch (_) {
+        mostrarAvisoPantallaGestor('Error de red al anular la reserva local.', 'error');
+      }
+    }
+
     function tocarBotonEntregadoGestor(pedidoId) {
       const p = (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId));
       if (!p || !GSTATE.nodo) return;
@@ -12758,6 +13140,10 @@
         return;
       }
       if (p.pago_confirmado) {
+        if (p.reserva_local && String(p.reserva_local.estado_reserva || '').toUpperCase() === 'RESERVADO') {
+          abrirModalConfirmarEntregaConReservaLocal({ tipo: 'MIXTO', pedidoId: p.id });
+          return;
+        }
         avanzarEstadoEntregaGestor(p.id, 'ENTREGADO', false);
         return;
       }
@@ -12935,6 +13321,8 @@
             origen_entrega: opciones.origenEntrega || '',
             motivo: opciones.motivo || '',
             salir_a_reparto: Boolean(opciones.salirAReparto),
+            ...(opciones.confirmarReservaLocal !== undefined ? { confirmar_reserva_local: Boolean(opciones.confirmarReservaLocal) } : {}),
+            ...(opciones.medioCobroLocal ? { medio_cobro_local: String(opciones.medioCobroLocal) } : {}),
             actor: GSTATE.nodo.gestor_nombre || 'Referente comercial'
           })
         });
@@ -18835,8 +19223,45 @@
           resBox.innerHTML = `<div data-testid="alerta-qr-mostrador-error" style="padding:12px 14px; border-radius:12px; background:#fef2f2; border:1.5px solid #fca5a5; color:#991b1b; font-size:0.86rem; font-weight:800;">${esc(data.error || `Error HTTP ${resp.status}`)}</div>`;
           return;
         }
+        if (data.es_reserva_local_pura && data.reserva_local) {
+          const rl = data.reserva_local;
+          const cfgLocQr = data.config_productos_locales || {};
+          if (!data.puede_entregar) {
+            resBox.innerHTML = `<div data-testid="alerta-qr-mostrador-bloqueado" style="padding:13px 14px; border-radius:12px; background:#fef2f2; border:1.5px solid #dc2626; color:#991b1b; font-weight:800;">${esc(data.motivo_bloqueo || 'Reserva local no disponible para entregar.')}</div>`;
+            return;
+          }
+          resBox.innerHTML = `
+            <div data-testid="card-qr-reserva-local-pura" style="padding:14px; border-radius:13px; background:#fffbeb; border:2px solid #d97706; color:#4e2212;">
+              <div style="font-size:0.75rem; font-weight:900; text-transform:uppercase; color:#92400e;">🍯 Reserva Local Directa · #${esc(rl.codigo_reserva)}</div>
+              <div style="font-size:1rem; font-weight:900; margin:4px 0;">${esc(rl.vecino_nombre)} · Cobrar ${fmt(rl.subtotal_local || 0)}</div>
+              <div style="background:#fff; border:1px solid #f5d08a; border-radius:9px; padding:8px 10px; font-size:0.83rem; font-weight:800; margin-bottom:10px;">
+                ${esc(rl.resumen_items_texto || '')}
+              </div>
+              <select id="qr-medio-cobro-local" style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid #d97706; margin-bottom:9px; font-size:0.84rem;">
+                <option value="EFECTIVO">💵 Efectivo</option>
+                <option value="TRANSFERENCIA_ANFITRION">🏦 Transferencia a mi alias${cfgLocQr.alias_anfitrion ? ` (${esc(cfgLocQr.alias_anfitrion)})` : ''}</option>
+                <option value="OTRO">Otro</option>
+              </select>
+              <label style="display:flex; align-items:flex-start; gap:8px; font-size:0.82rem; font-weight:800; cursor:pointer; margin-bottom:10px;">
+                <input type="checkbox" id="chk-confirmar-reserva-local" data-testid="chk-confirmar-reserva-local"
+                  onchange="const b=document.getElementById('btn-confirmar-entrega-qr-res-local'); if(b) b.disabled=!this.checked;" style="margin-top:2px;" />
+                <span>Sumar productos locales reservados y cobrar ${fmt(rl.subtotal_local || 0)} directo al cliente.</span>
+              </label>
+              <button type="button" id="btn-confirmar-entrega-qr-res-local" data-testid="btn-confirmar-entrega-qr-res-local" disabled
+                onclick="entregarReservaLocalDesdeQrMostrador(${Number(rl.id)})"
+                style="width:100%; min-height:44px; border-radius:11px; border:none; background:#16a34a; color:#fff; font-weight:900; font-size:0.92rem; cursor:pointer;">
+                Confirmar entrega y cobro local
+              </button>
+            </div>
+          `;
+          return;
+        }
         const ped = data.pedido || {};
         _ultimoPedidoQrMostrador = ped;
+        const resLocMix = (ped.reserva_local && String(ped.reserva_local.estado_reserva || '').toUpperCase() === 'RESERVADO')
+          ? ped.reserva_local
+          : null;
+        const cfgLocMixQr = data.config_productos_locales || {};
         const itemsHtml = (ped.items || []).map(it =>
           `<div style="display:flex; justify-content:space-between; gap:8px; padding:3px 0; font-size:0.82rem;">
             <span><strong>${Number(it.cantidad || 1)}x</strong> ${esc(it.nombre_publico)}${it.presentacion_etiqueta ? ` (${esc(it.presentacion_etiqueta)})` : ''}</span>
@@ -18870,8 +19295,25 @@
             <div style="background:#ffffff; border:1px solid #bbf7d0; border-radius:10px; padding:9px 11px; margin-bottom:12px;">
               ${itemsHtml || '<div style="font-size:0.82rem; color:var(--muted);">Sin detalle de ítems</div>'}
             </div>
+            ${resLocMix ? `
+              <div data-testid="alerta-qr-mixto-reserva-local" style="background:#fffbeb; border:1.5px solid #d97706; border-radius:11px; padding:10px 12px; margin-bottom:12px; color:#4e2212; font-size:0.83rem;">
+                <div style="font-weight:900; color:#92400e;">⚠️ SUMAR PRODUCTOS LOCALES RESERVADOS (#${esc(resLocMix.codigo_reserva)})</div>
+                <div style="font-weight:800; margin-top:3px;">🍯 ${esc(resLocMix.resumen_items_texto || '')} · Cobrar <strong>${fmt(resLocMix.subtotal_local || 0)}</strong> directo${cfgLocMixQr.alias_anfitrion ? ` (efectivo o alias ${esc(cfgLocMixQr.alias_anfitrion)})` : ' al cliente'}</div>
+                <select id="qr-medio-cobro-local" style="width:100%; margin-top:7px; padding:7px 9px; border-radius:8px; border:1px solid #d97706; font-size:0.82rem;">
+                  <option value="EFECTIVO">💵 Efectivo</option>
+                  <option value="TRANSFERENCIA_ANFITRION">🏦 Transferencia a mi alias</option>
+                  <option value="OTRO">Otro</option>
+                </select>
+                <label style="display:flex; align-items:flex-start; gap:7px; margin-top:7px; font-weight:800; cursor:pointer;">
+                  <input type="checkbox" id="chk-confirmar-reserva-local" data-testid="chk-confirmar-reserva-local"
+                    onchange="const b=document.getElementById('btn-confirmar-entrega-qr-mostrador'); if(b) b.disabled=!this.checked;" style="margin-top:2px;" />
+                  <span>Confirmo que sumé los productos locales reservados y coordiné el cobro directo.</span>
+                </label>
+              </div>
+            ` : ''}
             <button type="button" id="btn-confirmar-entrega-qr-mostrador" data-testid="btn-confirmar-entrega-qr-mostrador"
-              onclick="confirmarEntregaDesdeQrMostrador(${Number(ped.id)}, ${Boolean(data.requiere_cobro_efectivo)})"
+              ${resLocMix ? 'disabled' : ''}
+              onclick="confirmarEntregaDesdeQrMostrador(${Number(ped.id)}, ${Boolean(data.requiere_cobro_efectivo)}, ${Boolean(resLocMix)})"
               style="width:100%; min-height:44px; padding:11px 14px; border-radius:11px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.94rem; cursor:pointer;">
               Confirmar entrega en mostrador
             </button>
@@ -18979,8 +19421,24 @@
     window.abrirModalValidarPagoManualGestor = abrirModalValidarPagoManualGestor;
     window.confirmarValidacionPagoManualGestor = confirmarValidacionPagoManualGestor;
 
-    async function confirmarEntregaDesdeQrMostrador(pedidoId, requiereCobroEfectivo = false) {
+    async function entregarReservaLocalDesdeQrMostrador(reservaId) {
+      const chk = document.getElementById('chk-confirmar-reserva-local');
+      if (!chk || !chk.checked) return;
+      const medio = document.getElementById('qr-medio-cobro-local')?.value || 'EFECTIVO';
+      const ok = await entregarReservaLocalDesdeGestor(reservaId, medio);
+      if (ok) cerrarModalEscanerQrMostrador();
+    }
+
+    async function confirmarEntregaDesdeQrMostrador(pedidoId, requiereCobroEfectivo = false, tieneReservaLocal = false) {
       const btn = document.getElementById('btn-confirmar-entrega-qr-mostrador');
+      const chkRes = tieneReservaLocal ? document.getElementById('chk-confirmar-reserva-local') : null;
+      if (tieneReservaLocal && (!chkRes || !chkRes.checked)) {
+        mostrarAvisoPantallaGestor('Marcá la casilla de confirmación de productos locales antes de entregar.', 'error');
+        return;
+      }
+      const medioCobroLocal = tieneReservaLocal
+        ? (document.getElementById('qr-medio-cobro-local')?.value || 'EFECTIVO')
+        : undefined;
       if (btn) {
         btn.disabled = true;
         btn.textContent = 'Registrando entrega...';
@@ -18989,7 +19447,8 @@
         const ok = await avanzarEstadoEntregaGestor(pedidoId, 'ENTREGADO', Boolean(requiereCobroEfectivo), {
           origenEntrega: 'QR_MOSTRADOR',
           omitirRecibo: true,
-          pedidoFallback: _ultimoPedidoQrMostrador
+          pedidoFallback: _ultimoPedidoQrMostrador,
+          ...(tieneReservaLocal ? { confirmarReservaLocal: true, medioCobroLocal } : {})
         });
         if (ok) {
           cerrarModalEscanerQrMostrador();

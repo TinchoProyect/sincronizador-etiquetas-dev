@@ -4332,6 +4332,8 @@
       nodosDisponibles: [],
       proximaEntrega: null,
       productos: [],
+      productosLocales: [],
+      carritoLocal: {}, // { producto_local_id: cantidad } (aislado de carrito principal)
       categoriaActiva: 'TODAS',
       familiasAbiertas: new Set(),
       subRamasColapsadas: new Set(),
@@ -6958,6 +6960,12 @@
       STATE.proximaEntrega = data.proxima_entrega;
       STATE.rutasLocales = data.rutas_locales || null;
       STATE.productos = data.ofertas_publicadas || [];
+      STATE.productosLocales = (Boolean(STATE.nodo?.permite_productos_locales_retiro) && Array.isArray(data.productos_locales))
+        ? data.productos_locales
+        : [];
+      if (!Boolean(STATE.nodo?.permite_productos_locales_retiro)) {
+        STATE.carritoLocal = {};
+      }
       if (data.auth_challenge) STATE.authChallenge = data.auth_challenge;
       if (data.auth_config) STATE.authConfig = data.auth_config;
       if (data.auth_canales) STATE.authCanales = data.auth_canales;
@@ -9302,11 +9310,11 @@
           catsMap.set(key, rawLabel);
         }
       });
-      if (STATE.categoriaActiva !== 'TODAS' && !catsMap.has(STATE.categoriaActiva)) {
+      if (STATE.categoriaActiva !== 'TODAS' && STATE.categoriaActiva !== 'LOCAL_DIRECTO' && !catsMap.has(STATE.categoriaActiva)) {
         STATE.categoriaActiva = 'TODAS';
       }
       const row = document.getElementById('cats-row');
-      if (STATE.productos.length === 0) {
+      if (STATE.productos.length === 0 && !tieneProductosLocalesTienda()) {
         row.innerHTML = '';
         return;
       }
@@ -9316,6 +9324,17 @@
           Todos los productos
         </button>`
       ];
+      if (tieneProductosLocalesTienda()) {
+        const cfgLocCat = obtenerConfigProductosLocalesTienda();
+        const lblLocCat = cfgLocCat.etiqueta_seccion_vidriera || 'Directo del productor';
+        botones.push(`
+          <button type="button" class="cat-btn ${STATE.categoriaActiva === 'LOCAL_DIRECTO' ? 'active' : ''}" data-cat-key="LOCAL_DIRECTO"
+            style="${STATE.categoriaActiva === 'LOCAL_DIRECTO' ? 'background:#92400e; border-color:#92400e; color:#fffbeb;' : 'border-color:#d97706; color:#92400e; background:#fffbeb;'}"
+            onclick="seleccionarCategoriaTienda('LOCAL_DIRECTO', decodeURIComponent('${encodeURIComponent(lblLocCat)}'))">
+            🍯 ${esc(lblLocCat)}
+          </button>
+        `);
+      }
       const ordenadas = Array.from(catsMap.entries()).sort((a, b) => a[1].localeCompare(b[1], 'es'));
       ordenadas.forEach(([key, label]) => {
         botones.push(`
@@ -9711,6 +9730,162 @@
       ));
     }
 
+    function tieneProductosLocalesTienda() {
+      return Boolean(STATE.nodo?.permite_productos_locales_retiro) && Array.isArray(STATE.productosLocales) && STATE.productosLocales.length > 0;
+    }
+
+    function obtenerConfigProductosLocalesTienda(nodoObj = STATE.nodo) {
+      const n = nodoObj || {};
+      const cfg = (n.config_productos_locales && typeof n.config_productos_locales === 'object') ? n.config_productos_locales : {};
+      const marca = String(n.nombre_marca || 'esta tienda').trim();
+      return {
+        alias_anfitrion: String(cfg.alias_anfitrion || '').trim(),
+        titular_anfitrion: String(cfg.titular_anfitrion || '').trim(),
+        cbu_anfitrion: String(cfg.cbu_anfitrion || '').trim(),
+        nota_retiro_local: String(cfg.nota_retiro_local || `Se abona directamente a ${marca} al retirar (efectivo o transferencia a su cuenta).`).trim(),
+        etiqueta_seccion_vidriera: String(cfg.etiqueta_seccion_vidriera || `Directo de ${marca}`).trim(),
+        subtitulo_seccion_vidriera: String(cfg.subtitulo_seccion_vidriera || 'Reservás hoy online y abonás directamente al retirar.').trim()
+      };
+    }
+
+    function modificarCarritoLocal(productoLocalId, delta) {
+      const pid = Number(productoLocalId || 0);
+      const prod = (STATE.productosLocales || []).find(x => Number(x.id) === pid);
+      if (!prod) return;
+      const actual = Number(STATE.carritoLocal[pid] || 0);
+      let next = actual + Number(delta || 0);
+      if (delta > 0 && !prod.disponible) {
+        mostrarToastTienda('Este producto se encuentra sin stock momentáneo.');
+        return;
+      }
+      if (delta > 0 && prod.stock_local_cantidad !== null && prod.stock_local_cantidad !== undefined) {
+        const maxStock = Math.max(0, Number(prod.stock_local_cantidad));
+        if (next > maxStock) {
+          mostrarToastTienda(`Solo quedan ${maxStock} u. disponibles de ${prod.nombre}${prod.presentacion ? ' ' + prod.presentacion : ''}.`);
+          next = maxStock;
+        }
+      }
+      if (next <= 0) {
+        delete STATE.carritoLocal[pid];
+      } else {
+        STATE.carritoLocal[pid] = next;
+      }
+      renderCatalogo();
+      actualizarBarraCarrito();
+    }
+
+    function renderBloqueProductosLocalesVidrieraHtml(terms = [], enBusqueda = false) {
+      if (!tieneProductosLocalesTienda()) return '';
+      const cfgLoc = obtenerConfigProductosLocalesTienda();
+      const marca = String(STATE.nodo?.nombre_marca || 'esta tienda').trim();
+      const itemsVisibles = (STATE.productosLocales || []).filter(p => {
+        if (!enBusqueda) return true;
+        const bolsa = normalizarTextoBusqueda([p.nombre, p.presentacion, p.categoria, p.descripcion, 'miel', 'productor', 'local', marca].join(' '));
+        return terms.every(t => bolsa.includes(t));
+      });
+      if (itemsVisibles.length === 0) return '';
+      return `
+        <section data-testid="seccion-productos-locales-vidriera"
+          style="margin:0 0 18px 0; padding:14px; border-radius:16px; background:linear-gradient(180deg, #fffbeb 0%, #fef3c7 100%); border:1.5px solid #d97706;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+            <div>
+              <div style="display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; background:#92400e; color:#fffbeb; font-size:0.72rem; font-weight:900; letter-spacing:0.02em; margin-bottom:5px;">
+                🍯 ${esc(cfgLoc.etiqueta_seccion_vidriera)} · Reservás hoy y abonás al retirar
+              </div>
+              <div style="font-size:0.84rem; color:#78350f; font-weight:700; line-height:1.35;">
+                ${esc(cfgLoc.subtitulo_seccion_vidriera)}
+              </div>
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:10px;">
+            ${itemsVisibles.map(p => {
+              const cant = Number(STATE.carritoLocal[p.id] || 0);
+              const sinStock = !p.disponible;
+              const stockLimit = (p.stock_local_cantidad !== null && p.stock_local_cantidad !== undefined) ? Number(p.stock_local_cantidad) : null;
+              const topeAlcanzado = stockLimit !== null && cant >= stockLimit;
+              return `
+                <article data-testid="card-prod-local-${p.id}"
+                  style="background:#fffdf7; border:1.5px solid ${cant > 0 ? '#b45309' : '#f5d08a'}; border-radius:13px; overflow:hidden; display:flex; flex-direction:column;">
+                  ${p.foto_url ? `
+                    <div style="aspect-ratio:1/1; background:#f8f2e4; overflow:hidden; position:relative;">
+                      <img src="${esc(p.foto_url)}" alt="${esc(p.nombre + (p.presentacion ? ' ' + p.presentacion : ''))}" loading="lazy"
+                        style="width:100%; height:100%; object-fit:cover; display:block;" />
+                      ${sinStock ? `<span style="position:absolute; top:8px; right:8px; background:rgba(120,53,15,0.9); color:#fffbeb; font-size:0.7rem; font-weight:900; padding:3px 8px; border-radius:999px;">Sin stock</span>` : ''}
+                    </div>
+                  ` : ''}
+                  <div style="padding:10px 11px; flex:1; display:flex; flex-direction:column; gap:6px;">
+                    <div style="font-size:0.9rem; font-weight:900; color:#4e2212; line-height:1.25;">${esc(p.nombre)}</div>
+                    ${p.presentacion ? `<div style="font-size:0.78rem; font-weight:800; color:#92400e;">${esc(p.presentacion)}</div>` : ''}
+                    ${p.descripcion ? `<div style="font-size:0.75rem; color:#78350f; line-height:1.3;">${esc(p.descripcion)}</div>` : ''}
+                    <div style="font-size:0.69rem; font-weight:800; color:#92400e; background:#fef3c7; border-radius:8px; padding:4px 7px; display:inline-block;">
+                      Pago directo al retirar en ${esc(marca)}
+                    </div>
+                    <div style="margin-top:auto; padding-top:6px; display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                      <div style="font-size:1.05rem; font-weight:900; color:#4e2212;">${fmt(p.precio_local)}</div>
+                      ${sinStock ? `
+                        <span style="font-size:0.74rem; font-weight:800; color:#9a3412;">Sin stock momentáneo</span>
+                      ` : (cant > 0 ? `
+                        <div style="display:inline-flex; align-items:center; gap:6px; background:#fef3c7; border:1px solid #d97706; border-radius:999px; padding:2px 4px;">
+                          <button type="button" onclick="modificarCarritoLocal(${p.id}, -1)"
+                            style="width:28px; height:28px; border-radius:999px; border:none; background:#fff; color:#6e341f; font-weight:900; font-size:1rem; cursor:pointer;">−</button>
+                          <span style="min-width:20px; text-align:center; font-weight:900; color:#4e2212; font-size:0.88rem;">${cant}</span>
+                          <button type="button" ${topeAlcanzado ? 'disabled' : ''} onclick="modificarCarritoLocal(${p.id}, 1)"
+                            style="width:28px; height:28px; border-radius:999px; border:none; background:${topeAlcanzado ? '#e5e7eb' : '#6e341f'}; color:${topeAlcanzado ? '#9ca3af' : '#fff'}; font-weight:900; font-size:1rem; cursor:${topeAlcanzado ? 'not-allowed' : 'pointer'};">+</button>
+                        </div>
+                      ` : `
+                        <button type="button" data-testid="btn-add-prod-local-${p.id}" onclick="modificarCarritoLocal(${p.id}, 1)"
+                          style="padding:7px 12px; border-radius:999px; border:none; background:#6e341f; color:#fffbeb; font-family:inherit; font-size:0.78rem; font-weight:900; cursor:pointer;">
+                          + Reservar
+                        </button>
+                      `)}
+                    </div>
+                  </div>
+                </article>
+              `;
+            }).join('')}
+          </div>
+        </section>
+      `;
+    }
+
+    function renderTarjetaReservaLocalHtml(reserva, cfgLocalObj = null, opts = {}) {
+      if (!reserva) return '';
+      const cfgLoc = cfgLocalObj || obtenerConfigProductosLocalesTienda();
+      const marca = String(opts.nombreMarca || STATE.nodo?.nombre_marca || 'la tienda').trim();
+      const items = Array.isArray(reserva.items) ? reserva.items : [];
+      const est = String(reserva.estado_reserva || 'RESERVADO').toUpperCase();
+      const estBadge = est === 'ENTREGADO'
+        ? '<span style="background:#dcfce7; color:#15803d; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:900;">✅ Retirada y abonada</span>'
+        : (est === 'ANULADO'
+          ? '<span style="background:#fee2e2; color:#b91c1c; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:900;">Anulada</span>'
+          : '<span style="background:#92400e; color:#fffbeb; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:900;">🍯 Abonar al retirar</span>');
+      return `
+        <div data-testid="card-reserva-local-separada"
+          style="background:#fffbeb; border:1.5px solid #d97706; border-radius:14px; padding:13px 15px; text-align:left; font-size:0.86rem; color:#4e2212; margin-top:12px; margin-bottom:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+            <div style="font-size:0.75rem; font-weight:900; text-transform:uppercase; color:#92400e;">
+              🍯 Reserva local ${reserva.codigo_reserva ? `#${esc(reserva.codigo_reserva)}` : ''} — Pago directo en ${esc(marca)}
+            </div>
+            ${estBadge}
+          </div>
+          ${items.map(it => `
+            <div style="display:flex; justify-content:space-between; gap:8px; padding:3px 0; border-bottom:1px dashed #f5d08a; font-size:0.84rem;">
+              <span><strong>${Number(it.cantidad || 1)}x</strong> ${esc(it.nombre_producto || it.nombre || 'Producto local')}${it.presentacion ? ` (${esc(it.presentacion)})` : ''}</span>
+              <strong style="white-space:nowrap;">${fmt(it.subtotal_local ?? it.subtotal ?? 0)}</strong>
+            </div>
+          `).join('')}
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:7px; font-size:0.98rem; font-weight:900; color:#4e2212;">
+            <span>Total a abonar al retirar</span>
+            <span>${fmt(reserva.subtotal_local ?? reserva.subtotal ?? 0)}</span>
+          </div>
+          <div style="margin-top:6px; font-size:0.79rem; color:#78350f; font-weight:700; line-height:1.38;">
+            ${esc(cfgLoc.nota_retiro_local)}
+            ${cfgLoc.alias_anfitrion ? `<div style="margin-top:4px; padding:5px 8px; border-radius:8px; background:#fef3c7; border:1px solid #f59e0b; color:#4e2212;">Alias propio de ${esc(marca)}: <strong>${esc(cfgLoc.alias_anfitrion)}</strong>${cfgLoc.titular_anfitrion ? ` · ${esc(cfgLoc.titular_anfitrion)}` : ''}</div>` : ''}
+          </div>
+        </div>
+      `;
+    }
+
     function renderCatalogo() {
       const grid = document.getElementById('products-grid');
       const apTienda = obtenerAparienciaTienda(STATE.nodo);
@@ -9724,7 +9899,25 @@
       grid.classList.toggle('modo-grilla-uniforme', esGrillaUniforme);
       grid.classList.toggle('modo-lista-compacta', modoVidriera === 'LISTA_COMPACTA');
 
+      const valBusqRaw = document.getElementById('search-box')?.value || '';
+      actualizarVisibilidadClearBuscador(valBusqRaw);
+      const qNorm = normalizarTextoBusqueda(valBusqRaw);
+      const terms = qNorm.split(/\s+/).filter(Boolean);
+      const enBusqueda = terms.length > 0;
+      const bloqueLocalHtml = (enBusqueda || STATE.categoriaActiva === 'TODAS' || STATE.categoriaActiva === 'LOCAL_DIRECTO')
+        ? renderBloqueProductosLocalesVidrieraHtml(terms, enBusqueda)
+        : '';
+
+      if (STATE.categoriaActiva === 'LOCAL_DIRECTO' && !enBusqueda) {
+        grid.innerHTML = bloqueLocalHtml || `<div style="text-align:center; padding:36px; color:var(--muted); font-weight:700;">No hay productos locales disponibles en este momento.</div>`;
+        return;
+      }
+
       if (STATE.productos.length === 0) {
+        if (bloqueLocalHtml) {
+          grid.innerHTML = bloqueLocalHtml;
+          return;
+        }
         const esEc = esPerfilEcommerceTienda(STATE.nodo);
         grid.innerHTML = `
           <div style="background:var(--card); border:1px solid var(--border); border-radius:16px; padding:34px 20px; text-align:center;">
@@ -9738,12 +9931,6 @@
         `;
         return;
       }
-
-      const valBusqRaw = document.getElementById('search-box')?.value || '';
-      actualizarVisibilidadClearBuscador(valBusqRaw);
-      const qNorm = normalizarTextoBusqueda(valBusqRaw);
-      const terms = qNorm.split(/\s+/).filter(Boolean);
-      const enBusqueda = terms.length > 0;
 
       const filtrados = STATE.productos.filter(p => {
         if (!enBusqueda && STATE.categoriaActiva !== 'TODAS' && claveCategoriaTienda(p.categoria_familiar) !== STATE.categoriaActiva) return false;
@@ -10232,7 +10419,7 @@
         </div>
       ` : '';
 
-      grid.innerHTML = resumenBusqHtml + familiasRender.map(fam => {
+      grid.innerHTML = bloqueLocalHtml + resumenBusqHtml + familiasRender.map(fam => {
         const esVacia = Number(fam.total_productos || 0) === 0;
         const famCerrada = esVacia || !STATE.familiasAbiertas.has(fam.familia_key);
         const listaClaseDir = resolverClaseListaProductos(fam.grupos_directos || [], '');
@@ -11100,21 +11287,48 @@
 
     function calcularResumenCarrito() {
       asegurarModalidadEntregaValida();
-      let unidades = 0;
-      let subtotal = 0;
+      let unidadesLamda = 0;
+      let subtotalLamda = 0;
       const detalle = [];
       for (const p of STATE.productos) {
         const c = Number(STATE.carrito[p.oferta_id] || 0);
         if (c > 0) {
-          unidades += c;
-          subtotal += c * Number(p.precio_venta_vecino);
+          unidadesLamda += c;
+          subtotalLamda += c * Number(p.precio_venta_vecino);
           detalle.push({ ...p, cantidad: c, subtotal: c * Number(p.precio_venta_vecino) });
         }
+      }
+      let unidadesLocal = 0;
+      let subtotalLocal = 0;
+      const detalleLocal = [];
+      if (tieneProductosLocalesTienda()) {
+        for (const pLoc of STATE.productosLocales) {
+          const cLoc = Number(STATE.carritoLocal[pLoc.id] || 0);
+          if (cLoc > 0) {
+            unidadesLocal += cLoc;
+            const subLoc = cLoc * Number(pLoc.precio_local || 0);
+            subtotalLocal += subLoc;
+            detalleLocal.push({
+              ...pLoc,
+              producto_local_id: pLoc.id,
+              nombre_producto: pLoc.nombre,
+              cantidad: cLoc,
+              subtotal_local: subLoc,
+              subtotal: subLoc
+            });
+          }
+        }
+      }
+      const soloLocal = unidadesLamda === 0 && unidadesLocal > 0;
+      const esMixto = unidadesLamda > 0 && unidadesLocal > 0;
+      const soloLamda = unidadesLamda > 0 && unidadesLocal === 0;
+      if (soloLocal || esMixto) {
+        STATE.modalidadEntrega = 'RETIRO_NODO';
       }
       const cap = obtenerCapacidadesEntregaTienda();
       let costoEnvio = 0;
       let cotizacionPostal = null;
-      if ((STATE.modalidadEntrega === 'PAQUETERIA_DOMICILIO' || STATE.modalidadEntrega === 'PAQUETERIA_SUCURSAL') && cap.puedeEncomienda) {
+      if (!soloLocal && !esMixto && (STATE.modalidadEntrega === 'PAQUETERIA_DOMICILIO' || STATE.modalidadEntrega === 'PAQUETERIA_SUCURSAL') && cap.puedeEncomienda) {
         const cpWiz = String(STATE.checkoutWiz?.cpPostal || '').replace(/\D+/g, '');
         const opSel = STATE.checkoutWiz?.opcionEnvioSeleccionada || null;
         const esLocalSel = Boolean(opSel && (opSel.es_ruta_local_programada || opSel.es_reparto_local_lamda || ['ENVIO_LOCAL_PROGRAMADO', 'LOGISTICA_LOCAL_LAMDA'].includes(String(opSel.proveedor_api || '').toUpperCase())));
@@ -11122,15 +11336,15 @@
           costoEnvio = Number(opSel.precio_final_cliente || 0);
           cotizacionPostal = STATE.checkoutWiz.cotizacionPostalApi || { ok: true, opciones: [opSel] };
         } else {
-          cotizacionPostal = cotizarEnvioPostalLocalTienda(cpWiz, subtotal);
+          cotizacionPostal = cotizarEnvioPostalLocalTienda(cpWiz, subtotalLamda);
           if (cotizacionPostal) {
             costoEnvio = STATE.modalidadEntrega === 'PAQUETERIA_SUCURSAL'
               ? Number(cotizacionPostal.costo_sucursal_efectivo || 0)
               : Number(cotizacionPostal.costo_domicilio_efectivo || 0);
           }
         }
-      } else if (STATE.modalidadEntrega === 'ENVIO_BARRIAL' && cap.puedeReparto) {
-        const evalCob = evaluarCoberturaBarrialCheckout(null, null, subtotal);
+      } else if (!soloLocal && !esMixto && STATE.modalidadEntrega === 'ENVIO_BARRIAL' && cap.puedeReparto) {
+        const evalCob = evaluarCoberturaBarrialCheckout(null, null, subtotalLamda);
         cotizacionPostal = { coberturaBarrialEval: evalCob };
         if (evalCob.restringido && evalCob.permitido && Number.isFinite(Number(evalCob.cargo_efectivo))) {
           costoEnvio = Number(evalCob.cargo_efectivo);
@@ -11138,12 +11352,22 @@
           costoEnvio = Number(STATE.nodo?.cargo_envio_barrial || 0);
         }
       }
+      const totalLamda = subtotalLamda + costoEnvio;
       return {
-        unidades,
-        subtotal,
+        unidades: unidadesLamda + unidadesLocal,
+        subtotal: subtotalLamda + subtotalLocal,
+        unidadesLamda,
+        subtotalLamda,
+        totalLamda,
+        unidadesLocal,
+        subtotalLocal,
+        detalleLocal,
+        esMixto,
+        soloLocal,
+        soloLamda,
         costoEnvio,
         cotizacionPostal,
-        total: subtotal + costoEnvio,
+        total: totalLamda,
         detalle
       };
     }
@@ -11205,8 +11429,14 @@
         } else {
           bar.style.display = 'flex';
           const contTxt = tMarca(STATE.nodo, 'carrito_contenedor');
-          document.getElementById('cart-count-label').textContent = `${res.unidades} ${res.unidades === 1 ? 'producto' : 'productos'} en tu ${contTxt}`;
-          document.getElementById('cart-total-label').textContent = fmt(res.subtotal);
+          document.getElementById('cart-count-label').textContent = res.esMixto
+            ? `${res.unidades} productos (${res.unidadesLamda} tienda + ${res.unidadesLocal} reserva local)`
+            : (res.soloLocal
+              ? `${res.unidadesLocal} ${res.unidadesLocal === 1 ? 'producto reservado' : 'productos reservados'} (abonás al retirar)`
+              : `${res.unidades} ${res.unidades === 1 ? 'producto' : 'productos'} en tu ${contTxt}`);
+          document.getElementById('cart-total-label').textContent = res.esMixto
+            ? `${fmt(res.subtotalLamda)} + ${fmt(res.subtotalLocal)} al retirar`
+            : fmt(res.subtotal);
         }
       }
 
@@ -11322,6 +11552,14 @@
     function obtenerPasosCheckoutWizard() {
       const cap = obtenerCapacidadesEntregaTienda();
       const w = STATE.checkoutWiz || {};
+      const resChkPre = (typeof calcularResumenCarrito === 'function') ? calcularResumenCarrito() : null;
+      if (resChkPre && (resChkPre.soloLocal || resChkPre.esMixto)) {
+        const pasosLoc = ['datos_entrega', 'pago_confirmar'];
+        if (requiereVerificacionOtpEnCheckout(w) || w.pasoActualKey === 'verificar_whatsapp') {
+          pasosLoc.splice(1, 0, 'verificar_whatsapp');
+        }
+        return pasosLoc;
+      }
       const soloRutaLoc = esSoloRutaLocalTienda();
       const esLocalLamda = soloRutaLoc || esOpcionLogisticaLocalLamda(w);
       const reqOtp = requiereVerificacionOtpEnCheckout(w) || w.pasoActualKey === 'verificar_whatsapp';
@@ -11691,7 +11929,9 @@
         return /^\d{6}$/.test(String(w.otpCodigo || '').replace(/\D+/g, '')) && !w.otpVerificando;
       }
       if (pasoKey === 'pago' || pasoKey === 'pago_confirmar') {
-        const sfVal = calcularDesgloseSaldoFavorCheckout(calcularResumenCarrito().total);
+        const resValPago = calcularResumenCarrito();
+        if (resValPago.soloLocal) return true;
+        const sfVal = calcularDesgloseSaldoFavorCheckout(resValPago.totalLamda ?? resValPago.total);
         if (sfVal.cubiertoTotal) return true;
         const codsHab = obtenerMediosPagoHabilitadosTienda(STATE.nodo).map(m => m.codigo);
         if (sfVal.cubiertoParcial && w.medioPagoElegido === 'EFECTIVO') return false;
@@ -15690,14 +15930,73 @@
           </div>
         `;
       } else if (w.pasoActualKey === 'pago_confirmar') {
+        const cfgLocChk = obtenerConfigProductosLocalesTienda(STATE.nodo);
+        const marcaChk = String(STATE.nodo?.nombre_marca || 'esta tienda').trim();
+        const esSoloLocalChk = Boolean(res.soloLocal);
+        const esMixtoChk = Boolean(res.esMixto);
+        if (esSoloLocalChk) {
+          const infoLocalSolo = obtenerInfoRetiroLocalTienda(STATE.nodo);
+          const dirSoloTxt = infoLocalSolo.direccion_completa || infoLocalSolo.direccion_corta || STATE.nodo?.direccion_retiro || '';
+          const horSoloTxt = infoLocalSolo.horario_resumen || [infoLocalSolo.dias_atencion, infoLocalSolo.horario_atencion].filter(Boolean).join(' · ') || 'Horario comercial';
+          const urlMapaSolo = obtenerUrlComoLlegarTienda(STATE.nodo);
+          const puedeConfSolo = !w.enviandoPedido;
+          stageHtml = `
+            <h2 class="chk-wiz-question">Confirmá tu reserva local</h2>
+            <p class="chk-wiz-lead">No necesitás transferir ahora. Reservás tus productos hoy y abonás directamente en <strong>${esc(marcaChk)}</strong> al retirar.</p>
+
+            <div data-testid="chk-bloque-solo-reserva-local"
+              style="background:#fffbeb; border:1.5px solid #d97706; border-radius:16px; padding:14px 15px; margin-bottom:12px; color:#4e2212;">
+              <div style="font-size:0.75rem; font-weight:900; text-transform:uppercase; color:#92400e; margin-bottom:6px;">
+                🍯 Reserva local · Pago al retirar (${res.unidadesLocal} ${res.unidadesLocal === 1 ? 'unidad' : 'unidades'})
+              </div>
+              ${res.detalleLocal.map(it => `
+                <div style="display:flex; justify-content:space-between; gap:10px; font-size:0.88rem; padding:4px 0; border-bottom:1px dashed #f5d08a;">
+                  <span><strong>${it.cantidad}x</strong> ${esc(it.nombre)}${it.presentacion ? ` (${esc(it.presentacion)})` : ''}</span>
+                  <strong style="white-space:nowrap;">${fmt(it.subtotal_local)}</strong>
+                </div>
+              `).join('')}
+              <div style="display:flex; justify-content:space-between; font-size:1.15rem; font-weight:900; margin-top:8px; padding-top:8px; border-top:1px solid #d97706;">
+                <span>Total a abonar al retirar</span>
+                <span>${fmt(res.subtotalLocal)}</span>
+              </div>
+              <div style="margin-top:8px; font-size:0.81rem; color:#78350f; font-weight:700; line-height:1.4;">
+                ${esc(cfgLocChk.nota_retiro_local)}
+                ${cfgLocChk.alias_anfitrion ? `<div style="margin-top:5px; padding:6px 9px; border-radius:8px; background:#fef3c7; border:1px solid #f59e0b; color:#4e2212;">Alias propio de ${esc(marcaChk)}: <strong>${esc(cfgLocChk.alias_anfitrion)}</strong>${cfgLocChk.titular_anfitrion ? ` · ${esc(cfgLocChk.titular_anfitrion)}` : ''}</div>` : ''}
+              </div>
+            </div>
+
+            <div style="background:var(--card); border:1.5px solid var(--border); border-radius:16px; padding:13px 15px; font-size:0.84rem; display:flex; flex-direction:column; gap:5px;">
+              <div><span style="color:var(--muted); font-weight:800;">Punto de retiro:</span> <strong>${esc(dirSoloTxt || marcaChk)}</strong></div>
+              <div><span style="color:var(--muted); font-weight:800;">Horarios:</span> <strong>${esc(horSoloTxt)}</strong></div>
+              <div><span style="color:var(--muted); font-weight:800;">Contacto:</span> <strong>${esc(w.nombre)} · 📱 ${esc(normalizarWhatsAppAr(w.telefono).display || w.telefono)}</strong></div>
+              ${urlMapaSolo ? `
+                <div style="margin-top:4px;">
+                  <a href="${esc(urlMapaSolo)}" target="_blank" rel="noopener noreferrer"
+                    onclick="registrarClicComoLlegarTienda('checkout_reserva_local')"
+                    style="display:inline-flex; align-items:center; gap:5px; padding:6px 11px; border-radius:9px; background:var(--ok-soft); border:1px solid var(--ok-border); color:var(--ok); font-size:0.78rem; font-weight:900; text-decoration:none;">
+                    📍 Cómo llegar al punto de retiro
+                  </a>
+                </div>
+              ` : ''}
+            </div>
+          `;
+          footerHtml = `
+            <button type="button" id="chk-btn-confirmar-pedido" data-testid="chk-btn-confirmar-pedido" class="chk-btn-primary"
+              ${puedeConfSolo ? '' : 'disabled'}
+              onclick="enviarPedidoVecinal()">
+              ${w.enviandoPedido ? 'Confirmando...' : 'Confirmar Reserva Local'}
+            </button>
+          `;
+        } else {
         const esCoordFueraZona = esCoordinarFueraZonaCheckout();
         const mediosHabilitados = obtenerMediosPagoHabilitadosTienda(STATE.nodo);
         if (w.medioPagoElegido && !mediosHabilitados.some(m => m.codigo === w.medioPagoElegido)) {
           w.medioPagoElegido = '';
         }
-        const sfChkRaw = calcularDesgloseSaldoFavorCheckout(res.total);
+        const totalOnlineChk = res.totalLamda ?? res.total;
+        const sfChkRaw = calcularDesgloseSaldoFavorCheckout(totalOnlineChk);
         const sfChk = esCoordFueraZona
-          ? { activo: false, aplicado: 0, restanteAPagar: res.total, cubiertoTotal: false, cubiertoParcial: false, remanenteAFavor: 0 }
+          ? { activo: false, aplicado: 0, restanteAPagar: totalOnlineChk, cubiertoTotal: false, cubiertoParcial: false, remanenteAFavor: 0 }
           : sfChkRaw;
         if (esCoordFueraZona) {
           w.medioPagoElegido = mediosHabilitados.some(m => m.codigo === 'TRANSFERENCIA')
@@ -15773,10 +16072,15 @@
                   <div style="font-size:0.82rem; font-weight:700; margin-top:4px; line-height:1.4;">Esta tienda se encuentra en entrenamiento. Al confirmar tu pedido vas a poder simular el aviso de pago sin transferir dinero real.</div>
                 </div>
               ` : `
-                <div style="margin-bottom:14px; padding:12px 14px; border-radius:14px; background:#eff6ff; border:1.5px solid #93c5fd; font-size:0.83rem; color:#0f172a;">
-                  <div style="font-size:0.73rem; font-weight:900; text-transform:uppercase; color:#1d4ed8;">Cuenta oficial de acreditación${sfChk.cubiertoParcial ? ` · Diferencia a transferir: ${fmt(sfChk.restanteAPagar)}` : ''}</div>
+                <div data-testid="chk-bloque-transferencia-online" style="margin-bottom:14px; padding:12px 14px; border-radius:14px; background:#eff6ff; border:1.5px solid #93c5fd; font-size:0.83rem; color:#0f172a;">
+                  <div style="font-size:0.73rem; font-weight:900; text-transform:uppercase; color:#1d4ed8;">Cuenta oficial de acreditación${esMixtoChk ? ` · Subtotal tienda: ${fmt(sfChk.restanteAPagar)}` : (sfChk.cubiertoParcial ? ` · Diferencia a transferir: ${fmt(sfChk.restanteAPagar)}` : '')}</div>
                   <div style="font-size:1.02rem; font-weight:900; margin:3px 0 2px 0;">Alias: <span>${esc(bcoChk.alias)}</span></div>
                   <div style="font-size:0.78rem; color:#334155; font-weight:700;">Titular: <strong>${esc(bcoChk.titular)}</strong> · ${esc(bcoChk.banco)}</div>
+                  ${esMixtoChk ? `
+                    <div data-testid="chk-aviso-no-incluir-local" style="margin-top:7px; padding:7px 9px; border-radius:9px; background:#fef2f2; border:1px solid #fca5a5; color:#991b1b; font-size:0.78rem; font-weight:900;">
+                      ⚠️ Transferí únicamente <strong>${fmt(sfChk.restanteAPagar)}</strong>. NO incluyas la reserva local (${fmt(res.subtotalLocal)}) en esta transferencia.
+                    </div>
+                  ` : ''}
                   ${corteLabelTxt ? `
                     <div style="margin-top:6px; padding:6px 9px; border-radius:9px; background:#fffbeb; border:1px solid #fcd34d; color:#92400e; font-size:0.76rem; font-weight:800;">
                       ⏰ Recordatorio: tu transferencia debe acreditarse antes de <strong>${esc(corteLabelTxt)}</strong> para salir en este ciclo.
@@ -15789,7 +16093,7 @@
 
           <div style="background:var(--card); border:1.5px solid var(--border); border-radius:16px; padding:14px 15px; margin-bottom:12px;">
             <div style="font-size:0.76rem; font-weight:900; text-transform:uppercase; color:var(--brand-dark); margin-bottom:6px;">
-              🛒 Resumen (${res.unidades} ${res.unidades === 1 ? 'unidad' : 'unidades'})
+              🛒 Resumen tienda (${res.unidadesLamda ?? res.unidades} ${(res.unidadesLamda ?? res.unidades) === 1 ? 'unidad' : 'unidades'})
             </div>
             ${res.detalle.map(it => `
               <div style="display:flex; justify-content:space-between; gap:10px; font-size:0.88rem; padding:4px 0; border-bottom:1px dashed var(--border);">
@@ -15815,8 +16119,8 @@
 
           <div style="background:var(--brand-dark, #3e2519); color:#fffdfb; border-radius:16px; padding:14px 16px;">
             <div style="display:flex; justify-content:space-between; font-size:0.86rem; color:#d9c8bb; font-weight:700;">
-              <span>Subtotal productos</span>
-              <span>${fmt(res.subtotal)}</span>
+              <span>${esMixtoChk ? 'Subtotal tienda (pago online)' : 'Subtotal productos'}</span>
+              <span>${fmt(res.subtotalLamda ?? res.subtotal)}</span>
             </div>
             <div style="display:flex; justify-content:space-between; font-size:0.86rem; color:#f5d0b5; margin-top:4px; font-weight:700;">
               <span>${esEnvio ? 'Envío a domicilio' : 'Retiro en punto de entrega'}</span>
@@ -15829,7 +16133,7 @@
               </div>
             ` : ''}
             <div style="display:flex; justify-content:space-between; font-size:1.22rem; font-weight:900; margin-top:8px; padding-top:8px; border-top:1px solid rgba(255,255,255,0.18);">
-              <span>${sfChk.activo && sfChk.aplicado > 0.01 ? (sfChk.cubiertoTotal ? 'Total a transferir / abonar' : 'Diferencia a abonar') : 'Total a abonar'}</span>
+              <span>${esMixtoChk ? 'A transferir ahora' : (sfChk.activo && sfChk.aplicado > 0.01 ? (sfChk.cubiertoTotal ? 'Total a transferir / abonar' : 'Diferencia a abonar') : 'Total a abonar')}</span>
               <span style="color:${sfChk.cubiertoTotal ? '#86efac' : '#fcd9bd'};">${fmt(sfChk.restanteAPagar)}</span>
             </div>
             ${sfChk.activo && sfChk.remanenteAFavor > 0.01 ? `
@@ -15838,15 +16142,22 @@
               </div>
             ` : ''}
           </div>
+          ${esMixtoChk ? renderTarjetaReservaLocalHtml({
+            codigo_reserva: '',
+            estado_reserva: 'RESERVADO',
+            items: res.detalleLocal,
+            subtotal_local: res.subtotalLocal
+          }, cfgLocChk, { nombreMarca: marcaChk }) : ''}
         `;
 
         footerHtml = `
           <button type="button" id="chk-btn-confirmar-pedido" data-testid="chk-btn-confirmar-pedido" class="chk-btn-primary"
             ${puedeConfirmar ? '' : 'disabled'}
             onclick="enviarPedidoVecinal()">
-            ${w.enviandoPedido ? 'Enviando...' : (esCoordFueraZona ? '📩 Enviar solicitud para coordinar envío' : 'Confirmar mi Pedido')}
+            ${w.enviandoPedido ? 'Enviando...' : (esCoordFueraZona ? '📩 Enviar solicitud para coordinar envío' : (esMixtoChk ? 'Confirmar pedido + reserva local' : 'Confirmar mi Pedido'))}
           </button>
         `;
+        }
       } else if (w.pasoActualKey === 'pago') {
         const mediosHabilitados = obtenerMediosPagoHabilitadosTienda(STATE.nodo);
         if (w.medioPagoElegido && !mediosHabilitados.some(m => m.codigo === w.medioPagoElegido)) {
@@ -16234,7 +16545,13 @@
         items: res.detalle.map(d => ({
           oferta_id: d.oferta_id,
           cantidad: d.cantidad
-        }))
+        })),
+        items_locales: (Array.isArray(res.detalleLocal) && res.detalleLocal.length > 0)
+          ? res.detalleLocal.map(d => ({
+              producto_local_id: d.id,
+              cantidad: d.cantidad
+            }))
+          : []
       };
 
       try {
@@ -16280,12 +16597,14 @@
         w.enviandoPedido = false;
         w.pedidoConfirmado = true;
         const ped = data.pedido;
-        const pagoInfo = data.nodo_pago_info;
+        const reservaLocalResp = data.reserva_local || null;
+        const pagoInfo = data.nodo_pago_info || {};
         const itemsConfirmados = (Array.isArray(ped?.items) && ped.items.length > 0)
           ? ped.items
           : res.detalle;
 
         STATE.carrito = {};
+        STATE.carritoLocal = {};
         if (ped && ped.saldo_custodia_lamda_restante !== undefined) {
           STATE.saldoCustodiaLamda = Math.max(0, Number(ped.saldo_custodia_lamda_restante || 0));
           actualizarIndicadorSaldoFavorTienda();
@@ -16293,12 +16612,86 @@
         renderCatalogo();
         actualizarBarraCarrito();
 
+        // CASO B — Confirmación dedicada de Solo Reserva Local (sin transferencia a cuenta principal)
+        if (data.solo_reserva_local && reservaLocalResp) {
+          guardarIdentidadVecinoLocal({
+            portal_token: reservaLocalResp.portal_token || STATE.portalToken || '',
+            telefono_normalizado: reservaLocalResp.telefono_normalizado || telEnviar || '',
+            telefono_display: (waRes.ok ? waRes.inputFormateado : '') || telefono || reservaLocalResp.vecino_telefono || '',
+            nombre_completo: reservaLocalResp.vecino_nombre || nombre || ''
+          });
+          const cfgLocPost = pagoInfo.config_productos_locales || obtenerConfigProductosLocalesTienda();
+          const urlMapaPost = pagoInfo.maps_como_llegar_url || obtenerUrlComoLlegarTienda(STATE.nodo) || '';
+          const linkSegRl = reservaLocalResp.tracking_token
+            ? `${window.location.origin}/seguimiento/${encodeURIComponent(reservaLocalResp.tracking_token)}`
+            : '';
+          const telWaPost = String(pagoInfo.gestor_telefono || obtenerWhatsappPublicoEfectivoTienda(STATE.nodo) || '').replace(/\D+/g, '');
+          const lineasWaRl = [
+            `🍯 *${pagoInfo.nombre_marca || STATE.nodo?.nombre_marca || 'Tienda'}* — Reserva Local #${reservaLocalResp.codigo_reserva}`,
+            `👤 Nombre: *${reservaLocalResp.vecino_nombre}*`,
+            ...(reservaLocalResp.items || []).map(it => `  • ${Number(it.cantidad || 1)}x ${it.nombre_producto}${it.presentacion ? ` (${it.presentacion})` : ''} (${fmt(it.subtotal_local || 0)})`),
+            `💰 *A abonar al retirar:* ${fmt(reservaLocalResp.subtotal_local || 0)}`,
+            cfgLocPost.alias_anfitrion ? `Alias directo del punto de retiro: ${cfgLocPost.alias_anfitrion}` : '',
+            pagoInfo.direccion_retiro ? `📍 Retiro: ${pagoInfo.direccion_retiro}` : '',
+            linkSegRl ? `🔎 Seguimiento y QR: ${linkSegRl}` : ''
+          ].filter(Boolean).join('\n');
+          const boxSolo = document.getElementById('checkout-card-content');
+          boxSolo.innerHTML = `
+            ${renderCabeceraMarcaCheckoutWizard(1, 1, true)}
+            <div class="chk-wiz-body">
+              <div class="chk-wiz-stage" style="text-align:center;" data-testid="pantalla-confirmacion-solo-local">
+                <div style="font-size:2.6rem;">🍯</div>
+                <h2 style="margin:6px 0; color:#92400e; font-size:1.35rem; font-weight:900;">¡Reserva Confirmada! (#${esc(reservaLocalResp.codigo_reserva)})</h2>
+                <p style="margin:4px 0 14px 0; color:#78350f; font-size:0.92rem; font-weight:700;">
+                  Gracias <strong>${esc(reservaLocalResp.vecino_nombre)}</strong>. Reservamos tus productos directos de <strong>${esc(pagoInfo.nombre_marca || STATE.nodo?.nombre_marca || '')}</strong>. No tenés que transferir ahora: abonás al retirar.
+                </p>
+                ${renderTarjetaReservaLocalHtml(reservaLocalResp, cfgLocPost, { nombreMarca: pagoInfo.nombre_marca })}
+                <div style="background:var(--card); border:1px solid var(--border); border-radius:14px; padding:12px 14px; text-align:left; font-size:0.84rem; margin-bottom:12px;">
+                  <div>📍 <strong>Retiro:</strong> ${esc(pagoInfo.direccion_retiro || STATE.nodo?.direccion_retiro || '')}</div>
+                  ${reservaLocalResp.ventana_horaria_label ? `<div style="margin-top:4px;">🕒 <strong>Horarios:</strong> ${esc(reservaLocalResp.ventana_horaria_label)}</div>` : ''}
+                  ${urlMapaPost ? `
+                    <div style="margin-top:8px;">
+                      <a href="${esc(urlMapaPost)}" target="_blank" rel="noopener noreferrer"
+                        style="display:inline-flex; align-items:center; gap:6px; padding:8px 13px; border-radius:10px; background:var(--brand); color:#fff; font-size:0.82rem; font-weight:900; text-decoration:none;">
+                        📍 Cómo llegar al punto de retiro
+                      </a>
+                    </div>
+                  ` : ''}
+                </div>
+                <div style="display:flex; flex-direction:column; gap:8px;">
+                  ${reservaLocalResp.tracking_token ? `
+                    <button type="button" onclick="cerrarModalCheckout(); abrirSeguimientoPorToken('${esc(reservaLocalResp.tracking_token)}');"
+                      style="width:100%; padding:13px 16px; border-radius:12px; border:1.5px solid #d97706; background:#fffbeb; color:#92400e; font-family:inherit; font-weight:900; font-size:0.92rem; cursor:pointer;">
+                      🍯 Ver mi Reserva y Código QR de retiro →
+                    </button>
+                  ` : ''}
+                  ${telWaPost ? `
+                    <a href="https://wa.me/${esc(telWaPost)}?text=${encodeURIComponent(lineasWaRl)}" target="_blank" rel="noopener"
+                      style="display:inline-flex; justify-content:center; align-items:center; gap:6px; padding:11px 14px; border-radius:12px; background:#15803d; color:#fff; font-weight:800; font-size:0.85rem; text-decoration:none;">
+                      📲 Avisar / Guardar por WhatsApp
+                    </a>
+                  ` : ''}
+                </div>
+              </div>
+            </div>
+            <footer class="chk-wiz-footer">
+              <div class="chk-wiz-footer-inner">
+                <button type="button" class="chk-btn-primary" onclick="cerrarModalCheckout()">
+                  Listo, volver a la tienda
+                </button>
+              </div>
+            </footer>
+          `;
+          return;
+        }
+
         if (ped) {
           STATE.ultimoPedidoConfirmado = {
             codigo_pedido: ped.codigo_pedido,
             tracking_token: ped.tracking_token || '',
             modalidad_entrega: ped.modalidad_entrega || '',
-            items: itemsConfirmados
+            items: itemsConfirmados,
+            reserva_local: reservaLocalResp
           };
           const latFinalMem = (ped.latitud != null && Number(ped.latitud) !== 0)
             ? Number(ped.latitud)
@@ -16409,12 +16802,13 @@
                     </a>
                   </div>
                 ` : ''}
-                <div style="margin-top:6px; padding-top:6px; border-top:1px solid #86efac;">💰 <strong>Total del pedido:</strong> ${fmt(ped.total_vecino)}</div>
+                <div style="margin-top:6px; padding-top:6px; border-top:1px solid #86efac;">💰 <strong>${reservaLocalResp ? 'Total pedido tienda (pago online):' : 'Total del pedido:'}</strong> ${fmt(ped.total_vecino)}</div>
                 ${Number(ped.saldo_favor_aplicado_lamda || 0) > 0.01 ? `
                   <div style="margin-top:4px; color:#15803d; font-weight:800;">🎁 <strong>Saldo a favor aplicado:</strong> -${fmt(ped.saldo_favor_aplicado_lamda)}</div>
                   <div style="margin-top:2px; font-weight:900; color:#0f172a;">💳 <strong>Diferencia pendiente:</strong> ${fmt(ped.saldo_pendiente_acreditar ?? Math.max(0, Number(ped.total_vecino) - Number(ped.saldo_favor_aplicado_lamda)))}</div>
                 ` : ''}
               </div>
+              ${reservaLocalResp ? renderTarjetaReservaLocalHtml(reservaLocalResp, pagoInfo.config_productos_locales || obtenerConfigProductosLocalesTienda(), { nombreMarca: pagoInfo.nombre_marca }) : ''}
 
               ${esPendAprobPost ? `
                 ${renderTarjetaPendienteAprobacionEnvioHtml(ped, pagoInfo)}
@@ -16524,8 +16918,18 @@
       }
       const esSandboxWa = esModoPruebaTiendaActivo() || String(aliasBancario || '') === 'MODO.PRUEBA.NO.TRANSFERIR';
       lineasMsg.push(
-        `💰 Total: *${fmt(totalVecino)}* (${medioPago === 'EFECTIVO' ? 'Efectivo al recibir' : (esSandboxWa ? 'Transferencia simulada (Modo Prueba)' : `Transferencia al alias ${aliasBancario}`)})`
+        `💰 Total${(STATE.ultimoPedidoConfirmado && STATE.ultimoPedidoConfirmado.codigo_pedido === codigoPedido && STATE.ultimoPedidoConfirmado.reserva_local) ? ' pagado tienda' : ''}: *${fmt(totalVecino)}* (${medioPago === 'EFECTIVO' ? 'Efectivo al recibir' : (esSandboxWa ? 'Transferencia simulada (Modo Prueba)' : `Transferencia al alias ${aliasBancario}`)})`
       );
+      const resLocWa = (STATE.ultimoPedidoConfirmado && STATE.ultimoPedidoConfirmado.codigo_pedido === codigoPedido)
+        ? STATE.ultimoPedidoConfirmado.reserva_local
+        : null;
+      if (resLocWa) {
+        lineasMsg.push(`\n🍯 *Reservado para abonar al retirar (#${resLocWa.codigo_reserva}):*`);
+        (resLocWa.items || []).forEach(it => {
+          lineasMsg.push(`  • ${Number(it.cantidad || 1)}x ${it.nombre_producto || 'Producto local'}${it.presentacion ? ` (${it.presentacion})` : ''} (${fmt(it.subtotal_local || 0)})`);
+        });
+        lineasMsg.push(`  💵 *Subtotal a abonar al retirar:* ${fmt(resLocWa.subtotal_local || 0)} (directo en ${nombreMarca})`);
+      }
       const modPedWa = String(STATE.ultimoPedidoConfirmado?.modalidad_entrega || '').toUpperCase();
       const esRetiroLocalWa = !esEcWa && (modPedWa === 'RETIRO_NODO' || (!modPedWa && !nodoUsaDomiciliosEntregaTienda(STATE.nodo)));
       if (esRetiroLocalWa && window.NodosRetiroMapaHelper && typeof window.NodosRetiroMapaHelper.construirLineasWhatsappRetiroLocal === 'function') {
@@ -18186,6 +18590,19 @@
           return { ok: false, error: data.error || `HTTP ${resp.status}` };
         }
 
+        if (data.es_reserva_local_pura && data.reserva_local) {
+          if (data.identidad_vecino) {
+            guardarIdentidadVecinoLocal({
+              portal_token: data.identidad_vecino.portal_token || '',
+              telefono_normalizado: data.identidad_vecino.telefono_normalizado || '',
+              telefono_display: data.identidad_vecino.telefono_whatsapp || '',
+              nombre_completo: data.identidad_vecino.nombre_completo || data.reserva_local.vecino_nombre || ''
+            });
+          }
+          renderVistaSeguimientoReservaLocalPura(data);
+          return { ok: true };
+        }
+
         if (data.identidad_vecino) {
           guardarIdentidadVecinoLocal({
             portal_token: data.identidad_vecino.portal_token || '',
@@ -18262,6 +18679,52 @@
           }
         }, 15000);
       }
+    }
+
+    function renderVistaSeguimientoReservaLocalPura(data) {
+      const box = document.getElementById('tracking-card-content');
+      if (!box) return;
+      const t = data.tienda || {};
+      const rl = data.reserva_local || {};
+      const cfgLoc = t.config_productos_locales || obtenerConfigProductosLocalesTienda(t);
+      const qrPayload = data.qr_retiro_payload || rl.qr_retiro_payload || '';
+      const qrImgUrl = qrPayload
+        ? `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(qrPayload)}`
+        : '';
+      const est = String(rl.estado_reserva || 'RESERVADO').toUpperCase();
+      box.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+          <div style="font-size:0.78rem; font-weight:900; text-transform:uppercase; color:#92400e;">🍯 Reserva Local · #${esc(rl.codigo_reserva || '')}</div>
+          <button type="button" onclick="cerrarModalSeguimiento()" aria-label="Cerrar"
+            style="width:32px; height:32px; border-radius:8px; border:none; background:var(--surface-warm); color:var(--muted); font-size:1.25rem; line-height:1; cursor:pointer;">&times;</button>
+        </div>
+        <div style="text-align:center; padding:8px 0 6px 0;">
+          <div style="font-size:1.2rem; font-weight:900; color:#4e2212;">${esc(t.nombre_marca || 'Punto de retiro')}</div>
+          <div style="font-size:0.86rem; font-weight:700; color:#78350f; margin-top:3px;">
+            ${est === 'ENTREGADO' ? '✅ Retirada y abonada' : (est === 'ANULADO' ? '🚫 Reserva anulada' : 'Reservada — Abonás directamente al retirar')}
+          </div>
+        </div>
+        ${renderTarjetaReservaLocalHtml(rl, cfgLoc, { nombreMarca: t.nombre_marca })}
+        ${(qrImgUrl && est === 'RESERVADO') ? `
+          <div style="text-align:center; background:#fffdf7; border:1px solid #f5d08a; border-radius:14px; padding:12px; margin-bottom:12px;">
+            <div style="font-size:0.78rem; font-weight:800; color:#92400e; margin-bottom:6px;">Mostrá este QR al retirar tu reserva</div>
+            <img src="${esc(qrImgUrl)}" alt="QR ${esc(rl.codigo_reserva)}" style="width:170px; height:170px; border-radius:8px; border:1px solid #e5e7eb;" />
+            <div style="font-size:0.72rem; color:#78350f; font-weight:700; margin-top:4px;">Código: <strong>${esc(rl.codigo_reserva)}</strong></div>
+          </div>
+        ` : ''}
+        <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:11px 13px; font-size:0.83rem;">
+          <div>📍 <strong>Dirección:</strong> ${esc(t.direccion_retiro || '')}</div>
+          ${rl.ventana_horaria_label ? `<div style="margin-top:4px;">🕒 <strong>Horarios:</strong> ${esc(rl.ventana_horaria_label)}</div>` : ''}
+          ${t.maps_como_llegar_url ? `
+            <div style="margin-top:8px;">
+              <a href="${esc(t.maps_como_llegar_url)}" target="_blank" rel="noopener noreferrer"
+                style="display:inline-flex; align-items:center; gap:5px; padding:7px 12px; border-radius:9px; background:var(--brand); color:#fff; font-size:0.8rem; font-weight:900; text-decoration:none;">
+                📍 Cómo llegar al punto de retiro
+              </a>
+            </div>
+          ` : ''}
+        </div>
+      `;
     }
 
     function renderizarVistaSeguimientoEnVivo(data, opciones = {}) {
@@ -18701,6 +19164,8 @@
             ` : ''}
           </div>
         </details>
+
+        ${ped.reserva_local ? renderTarjetaReservaLocalHtml(ped.reserva_local, nodo.config_productos_locales || obtenerConfigProductosLocalesTienda(nodo), { nombreMarca: nodo.nombre_marca }) : ''}
 
         ${(!esEnmascarado && !seg.anulado && ped.tracking_token && (Number(seg.hito_actual ?? seg.hito_tracking_actual ?? ped.hito_tracking_actual ?? 1) >= 4 || Boolean(ped.cliente_confirmo_recepcion_at) || ped.calificacion_estrellas != null || (Array.isArray(ped.postventa?.historial) && ped.postventa.historial.length > 0))) ? (() => {
           const pv = ped.postventa || {};
@@ -19196,6 +19661,7 @@
       const res = data.resumen_cuenta || {};
       const pedDest = data.pedido_destacado || null;
       const historial = Array.isArray(data.historial_pedidos) ? data.historial_pedidos : [];
+      const reservasLocalesPurasMc = Array.isArray(data.reservas_locales_puras) ? data.reservas_locales_puras : [];
 
       const alDia = Boolean(res.al_dia);
       const saldoPend = Number(res.saldo_pendiente || 0);
@@ -19659,6 +20125,11 @@
                               ? `<span style="font-size:0.74rem; font-weight:900; padding:2px 9px; border-radius:999px; background:#dcfce7; color:#15803d;">✅ Pagado</span>`
                               : `<span style="font-size:0.74rem; font-weight:900; padding:2px 9px; border-radius:999px; background:#fef3c7; color:#92400e;">${h.medio_pago === 'EFECTIVO' ? '💵 Efectivo al recibir' : '🏦 Pago pendiente'}</span>`
                           ) : ''}
+                          ${h.reserva_local && h.reserva_local.estado_reserva !== 'ANULADO' ? `
+                            <span style="font-size:0.73rem; font-weight:900; padding:2px 9px; border-radius:999px; background:#fffbeb; border:1px solid #d97706; color:#92400e;">
+                              🍯 + Reserva local ${esc(h.reserva_local.codigo_reserva)} (${fmt(h.reserva_local.subtotal_local || 0)})
+                            </span>
+                          ` : ''}
                         </div>
                         <div style="font-size:0.83rem; font-weight:700; color:var(--text); margin-top:5px;">
                           ${resumenItems || '—'}
@@ -19690,6 +20161,31 @@
               }).join('')}
             </div>
           `}
+
+          ${(reservasLocalesPurasMc.length > 0) ? `
+            <div data-testid="mc-reservas-locales-puras" style="margin-top:14px; padding-top:12px; border-top:1px dashed #d97706;">
+              <div style="font-size:0.86rem; font-weight:900; color:#92400e; margin-bottom:8px;">🍯 Mis Reservas Locales (Directo en punto de retiro)</div>
+              <div style="display:flex; flex-direction:column; gap:8px;">
+                ${reservasLocalesPurasMc.map(rl => `
+                  <div style="background:#fffbeb; border:1px solid #d97706; border-radius:12px; padding:10px 12px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <div style="font-size:0.82rem; color:#4e2212;">
+                      <div style="font-weight:900;">#${esc(rl.codigo_reserva)} · <span style="font-size:0.73rem; padding:1px 7px; border-radius:999px; background:${rl.estado_reserva === 'ENTREGADO' ? '#dcfce7' : (rl.estado_reserva === 'ANULADO' ? '#fee2e2' : '#fef3c7')}; color:${rl.estado_reserva === 'ENTREGADO' ? '#15803d' : (rl.estado_reserva === 'ANULADO' ? '#b91c1c' : '#92400e')};">${esc(rl.estado_reserva)}</span></div>
+                      <div style="font-weight:700; margin-top:2px;">${esc(rl.resumen_items_texto || '')}</div>
+                    </div>
+                    <div style="text-align:right;">
+                      <div style="font-weight:900; color:#4e2212;">${fmt(rl.subtotal_local || 0)}</div>
+                      ${rl.tracking_token ? `
+                        <button type="button" onclick="abrirSeguimientoPorToken('${esc(rl.tracking_token)}')"
+                          style="margin-top:4px; padding:4px 9px; border-radius:7px; border:1px solid #d97706; background:#fff; color:#92400e; font-size:0.74rem; font-weight:900; cursor:pointer;">
+                          Ver QR / detalle
+                        </button>
+                      ` : ''}
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
 
           <div style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border); text-align:center;">
             <button type="button" onclick="irACatalogoDesdeMiCuenta()"

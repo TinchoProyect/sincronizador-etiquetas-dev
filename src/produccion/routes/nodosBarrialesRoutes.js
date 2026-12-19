@@ -17,6 +17,7 @@ const nodosCatalogoBaseSeederService = require('../services/nodosCatalogoBaseSee
 const libretaDomiciliosService = require('../services/nodosLibretaDomiciliosService');
 const nodosAuthOtpService = require('../services/nodosAuthOtpService');
 const nodosAyudaService = require('../services/nodosAyudaService');
+const nodosProductosLocalesService = require('../services/nodosProductosLocalesService');
 const dbProduccion = require('../config/database');
 
 function extraerIpClienteNodos(req) {
@@ -2491,6 +2492,119 @@ router.post('/gestor/:nodoId/pedidos/:pedidoId/estado-entrega', autenticarGestor
         res.json({ ok: true, ...resultado });
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en estado-entrega de pedido vecinal:', error);
+        const errBody = { ok: false, error: error.message };
+        if (error.code) errBody.code = error.code;
+        if (error.reserva_local) errBody.reserva_local = error.reserva_local;
+        res.status(error.statusCode || 400).json(errBody);
+    }
+});
+
+/**
+ * ============================================================================
+ * PRODUCTOS Y RESERVAS LOCALES AL RETIRAR (ETAPA 15 — ALTERNATIVA 2)
+ * Rutas 100% aisladas de stock/facturación/liquidación de LAMDA.
+ * ============================================================================
+ */
+router.get('/gestor/:nodoId/productos-locales', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado para ver productos locales de otra tienda.' });
+        }
+        const productos = await nodosProductosLocalesService.listarProductosLocalesNodo(dbProduccion, req.params.nodoId);
+        const reservas = await nodosProductosLocalesService.listarReservasLocalesNodo(dbProduccion, req.params.nodoId, {
+            soloPuras: String(req.query?.solo_puras || '').toLowerCase() === 'true'
+        });
+        res.json({ ok: true, productos_locales: productos, reservas_locales: reservas });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET productos-locales:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.post('/gestor/:nodoId/productos-locales', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado para crear productos locales en otra tienda.' });
+        }
+        const producto = await nodosProductosLocalesService.guardarProductoLocalGestor(req.params.nodoId, req.body || {}, null);
+        res.json({ ok: true, producto });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST productos-locales:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.put('/gestor/:nodoId/productos-locales/:productoId', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado para editar productos locales de otra tienda.' });
+        }
+        const producto = await nodosProductosLocalesService.guardarProductoLocalGestor(req.params.nodoId, req.body || {}, req.params.productoId);
+        res.json({ ok: true, producto });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en PUT productos-locales/:productoId:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.delete('/gestor/:nodoId/productos-locales/:productoId', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado para eliminar productos locales de otra tienda.' });
+        }
+        const resultado = await nodosProductosLocalesService.eliminarProductoLocalGestor(req.params.nodoId, req.params.productoId);
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en DELETE productos-locales/:productoId:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.put('/gestor/:nodoId/productos-locales-config', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado para modificar la configuración local de otra tienda.' });
+        }
+        const config = await nodosProductosLocalesService.actualizarConfigProductosLocalesGestor(req.params.nodoId, req.body || {});
+        res.json({ ok: true, config_productos_locales: config });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en PUT productos-locales-config:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.post('/gestor/:nodoId/reservas-locales/:reservaId/entregar', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado para entregar reservas locales de otra tienda.' });
+        }
+        const resultado = await nodosProductosLocalesService.entregarReservaLocalGestor(
+            req.params.nodoId,
+            req.params.reservaId,
+            req.body || {}
+        );
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST reservas-locales/:reservaId/entregar:', error);
+        const errBody = { ok: false, error: error.message };
+        if (error.code) errBody.code = error.code;
+        res.status(error.statusCode || 400).json(errBody);
+    }
+});
+
+router.post('/gestor/:nodoId/reservas-locales/:reservaId/anular', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado para anular reservas locales de otra tienda.' });
+        }
+        const resultado = await nodosProductosLocalesService.anularReservaLocalGestor(
+            req.params.nodoId,
+            req.params.reservaId,
+            req.body || {}
+        );
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST reservas-locales/:reservaId/anular:', error);
         res.status(error.statusCode || 400).json({ ok: false, error: error.message });
     }
 });

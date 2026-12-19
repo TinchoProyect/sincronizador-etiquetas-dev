@@ -23,6 +23,7 @@ const {
     debeInterceptarComunicacionSandbox
 } = require('../utils/nodosSandboxPolicy');
 const nodosRetiroMapaHelper = require('../../shared/nodosRetiroMapaHelper');
+const nodosProductosLocalesService = require('./nodosProductosLocalesService');
 
 const _logoImageCache = new Map();
 
@@ -200,7 +201,9 @@ async function obtenerDatosReciboMarcaBlanca(pedidoId, runner = null) {
                 nm.latitud,
                 nm.longitud,
                 nm.permitir_retiro_nodo,
-                COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba
+                COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba,
+                COALESCE(nm.permite_productos_locales_retiro, false) AS permite_productos_locales_retiro,
+                COALESCE(nm.config_productos_locales, '{}'::jsonb) AS config_productos_locales
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
          WHERE npv.id = $1::int
@@ -289,6 +292,31 @@ async function obtenerDatosReciboMarcaBlanca(pedidoId, runner = null) {
         });
     }
 
+    let reservaLocalDatos = null;
+    if (ped.permite_productos_locales_retiro) {
+        try {
+            const rl = await nodosProductosLocalesService.obtenerReservaLocalPorPedidoId(q, pid);
+            if (rl) {
+                const cfgLocProd = nodosProductosLocalesService.normalizarConfigProductosLocales(ped.config_productos_locales, ped);
+                reservaLocalDatos = {
+                    codigo_reserva: rl.codigo_reserva,
+                    subtotal_local: Number(rl.subtotal_local || 0),
+                    estado_reserva: rl.estado_reserva,
+                    alias_anfitrion: sanitizarTextoMarcaBlancaRecibo(cfgLocProd.alias_anfitrion || ''),
+                    nota_retiro_local: sanitizarTextoMarcaBlancaRecibo(cfgLocProd.nota_retiro_local || ''),
+                    items: (rl.items || []).map(it => ({
+                        cantidad: Number(it.cantidad || 1),
+                        descripcion: sanitizarTextoMarcaBlancaRecibo(
+                            `${it.nombre_producto}${it.presentacion ? ` (${it.presentacion})` : ''}`
+                        ),
+                        precio_unitario: Number(it.precio_unitario_local || 0),
+                        subtotal: Number(it.subtotal_local || 0)
+                    }))
+                };
+            }
+        } catch (_) {}
+    }
+
     return {
         pedido_id: Number(ped.id),
         nodo_id: Number(ped.nodo_id),
@@ -329,7 +357,8 @@ async function obtenerDatosReciboMarcaBlanca(pedidoId, runner = null) {
             tema_visual: tv,
             logo_original_base64: ped.logo_original_base64 || null
         },
-        items
+        items,
+        reserva_local: reservaLocalDatos
     };
 }
 
@@ -371,8 +400,17 @@ async function renderizarPngReciboMarcaBlanca(datos) {
         + (datos.monto_ajuste > 0 ? 40 : 0)
         + 52;
     const altoTotalBox = 112;
+    const rlItemsMedidos = (datos.reserva_local && Array.isArray(datos.reserva_local.items))
+        ? datos.reserva_local.items.map(it => {
+            const lineas = envolverLineasCanvas(mctx, `${it.cantidad}x ${it.descripcion}`, INNER_W - 180);
+            return { ...it, lineas, alto: Math.max(30, lineas.length * 24 + 8) };
+        })
+        : [];
+    const altoReservaLocalBox = datos.reserva_local
+        ? (96 + rlItemsMedidos.reduce((acc, x) => acc + x.alto, 0) + 46)
+        : 0;
     const altoFooter = datos.punto_retiro_label ? (datos.punto_retiro_horario_label ? 116 : 96) : 72;
-    const H = 56 + altoHeader + altoMeta + altoItems + altoTotalBox + altoFooter;
+    const H = 56 + altoHeader + altoMeta + altoItems + altoTotalBox + altoReservaLocalBox + altoFooter;
 
     const canvas = createCanvas(W, H);
     const ctx = canvas.getContext('2d');
@@ -585,6 +623,55 @@ async function renderizarPngReciboMarcaBlanca(datos) {
 
     y += altoTotalBox;
 
+    // Bloque diferenciado de Reserva Local (se abona directo al retirar en el punto)
+    if (datos.reserva_local) {
+        const boxH = altoReservaLocalBox - 16;
+        trazarRectRedondeado(ctx, INNER_X, y, INNER_W, boxH, 16);
+        ctx.fillStyle = '#FFFBEB';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#C4831D';
+        ctx.stroke();
+
+        ctx.fillStyle = '#92400E';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.fillText(`RESERVA PARA ABONAR AL RETIRAR · ${datos.reserva_local.codigo_reserva}`, INNER_X + 20, y + 28);
+
+        ctx.fillStyle = '#78350F';
+        ctx.font = '600 13.5px sans-serif';
+        ctx.fillText('No incluido en el pago online. Abonás directo al retirar.', INNER_X + 20, y + 50);
+
+        let ry = y + 74;
+        for (const it of rlItemsMedidos) {
+            ctx.fillStyle = '#3B1E12';
+            ctx.font = 'bold 18px sans-serif';
+            it.lineas.forEach((ln, idx) => {
+                ctx.fillText(ln, INNER_X + 20, ry + idx * 24);
+            });
+            ctx.textAlign = 'right';
+            ctx.fillText(formatearMonedaAr(it.subtotal), INNER_X + INNER_W - 20, ry);
+            ctx.textAlign = 'left';
+            ry += it.alto;
+        }
+
+        ctx.strokeStyle = '#E0A52B';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(INNER_X + 20, ry - 4);
+        ctx.lineTo(INNER_X + INNER_W - 20, ry - 4);
+        ctx.stroke();
+
+        ctx.fillStyle = '#6E341F';
+        ctx.font = 'bold 16px sans-serif';
+        ctx.fillText('A ABONAR AL RETIRAR', INNER_X + 20, ry + 26);
+        ctx.textAlign = 'right';
+        ctx.font = 'bold 24px sans-serif';
+        ctx.fillText(formatearMonedaAr(datos.reserva_local.subtotal_local), INNER_X + INNER_W - 20, ry + 28);
+        ctx.textAlign = 'left';
+
+        y += altoReservaLocalBox;
+    }
+
     // Pie limpio de agradecimiento de la tienda
     ctx.textAlign = 'center';
     if (datos.punto_retiro_label) {
@@ -647,6 +734,12 @@ function construirMensajeWhatsAppReciboMarcaBlanca(datos) {
         datos.cargo_envio > 0 ? `• ${datos.cargo_envio_label}: ${formatearMonedaAr(datos.cargo_envio)}` : '',
         datos.monto_ajuste > 0 ? `• Bonificación: -${formatearMonedaAr(datos.monto_ajuste)}` : '',
         `✅ *${datos.etiqueta_total}: ${formatearMonedaAr(datos.total_cobrado)}*`,
+        ...(datos.reserva_local ? [
+            '',
+            `🍯 *RESERVA DIRECTA PARA ABONAR AL RETIRAR (#${datos.reserva_local.codigo_reserva}):*`,
+            ...datos.reserva_local.items.map(it => `• ${it.cantidad}x ${it.descripcion}: ${formatearMonedaAr(it.subtotal)}`),
+            `💵 *A abonar al retirar en ${datos.marca.nombre}: ${formatearMonedaAr(datos.reserva_local.subtotal_local)}* (efectivo o transferencia directa al punto${datos.reserva_local.alias_anfitrion ? ` · Alias: ${datos.reserva_local.alias_anfitrion}` : ''})`
+        ] : []),
         datos.punto_retiro_label ? `🏪 ${datos.punto_retiro_label}` : '',
         datos.punto_retiro_horario_label ? `🕒 ${datos.punto_retiro_horario_label}` : '',
         datos.maps_como_llegar_url ? `📍 Cómo llegar: ${datos.maps_como_llegar_url}` : '',
