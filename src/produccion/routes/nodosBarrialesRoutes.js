@@ -767,6 +767,24 @@ router.put('/maestro/:id', async (req, res) => {
 });
 
 /**
+ * PUT /api/produccion/nodos/maestro/:id/modalidad-contable
+ * Alterna de forma atómica e idempotente entre Cuenta Madre Unificada (archiva subcuenta CB-NODO-xxx)
+ * y Subcuenta Propia Autónoma.
+ */
+router.put('/maestro/:id/modalidad-contable', bloquearEnDominioPublicoTienda, bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const resultado = await nodosService.actualizarModalidadContableNodo(req.params.id, req.body || {});
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en PUT /maestro/:id/modalidad-contable:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * PUT /api/produccion/nodos/nodos/:id/config-empaque
  * PUT /api/produccion/nodos/maestro/:id/config-empaque
  * Configura la política de empaque por Nodo (Estándar LAMDA $300+IVA, Propio Gestor $0, Sin Empaque)

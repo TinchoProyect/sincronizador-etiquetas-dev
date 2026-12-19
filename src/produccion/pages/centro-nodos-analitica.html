@@ -1490,6 +1490,11 @@
                         🛡️ ${esc(cont.codigo_subcuenta_nodo)}: ${esc(cont.estado_subcuenta_nodo)} (oculta en Tesorería)
                       </span>
                     ` : ''}
+                    ${!cont.usar_cuenta_madre_unificada && cont.cliente_madre_bunker_id ? `
+                      <span class="badge-pill" style="background:#f5f3ff; color:#5b21b6; border:1px solid #c4b5fd;">
+                        Cliente Madre vinculado: ${esc(cont.codigo_cliente_madre || '')}${cont.nombre_cliente_madre ? ` (${esc(cont.nombre_cliente_madre)})` : ''}
+                      </span>
+                    ` : ''}
                   </div>
                   <div style="font-size:1.14rem; font-weight:900; margin-top:6px; color:var(--text);">
                     ${esc(cont.titular_cuenta_operativa || n.nombre_marca)}
@@ -1500,6 +1505,11 @@
                       : `Este nodo opera con cuenta corriente independiente propia (<strong>${esc(cont.codigo_cuenta_operativa)}</strong>) separada de otros clientes.`
                     }
                   </div>
+                  ${!cont.usar_cuenta_madre_unificada && cont.comparte_cuit_con_madre ? `
+                    <div data-testid="alerta-cuit-compartido-ficha-${Number(n.id)}" style="margin-top:8px; padding:7px 10px; border-radius:8px; background:#fffbeb; border:1px solid #fcd34d; color:#92400e; font-size:0.76rem; font-weight:700; line-height:1.35;">
+                      ⚠️ Comparte CUIT (<strong>${esc(cont.cuit_cliente_madre || cont.cuit_subcuenta_nodo || '')}</strong>) con <strong>${esc(cont.codigo_cliente_madre || 'la ficha madre')}</strong>: mientras siga separada, ambas fichas aparecen como CUIT duplicado en Conciliación Bancaria.
+                    </div>
+                  ` : ''}
                 </div>
 
                 <div style="text-align:right; min-width:190px;">
@@ -1513,7 +1523,26 @@
                         ? `A favor del Nodo: ${fmtMoneda(Math.abs(Number(cont.saldo_cuenta_operativa || 0)))}`
                         : 'Al día ($ 0,00)')}
                   </div>
-                  <div style="margin-top:6px; display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap;">
+                  <div style="margin-top:8px; display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap;">
+                    ${!cont.usar_cuenta_madre_unificada && cont.cliente_madre_bunker_id ? `
+                      <button type="button" class="btn" data-testid="btn-ficha-unificar-madre-${Number(n.id)}"
+                        onclick="gestionarModalidadContableNodoCentro(${Number(n.id)}, true)"
+                        style="padding:5px 10px; font-size:0.74rem; background:#7c3aed; border-color:#6d28d9; color:#ffffff; font-weight:800;">
+                        🔗 Unificar en Cuenta Madre (${esc(cont.codigo_cliente_madre || 'Madre')})
+                      </button>
+                    ` : (!cont.usar_cuenta_madre_unificada ? `
+                      <button type="button" class="btn" data-testid="btn-ficha-vincular-madre-${Number(n.id)}"
+                        onclick="abrirModalAbmTiendaCentro(${Number(n.id)}, null, { focusSeccion: 'contabilidad' })"
+                        style="padding:5px 10px; font-size:0.74rem; background:#f5f3ff; border-color:#c4b5fd; color:#5b21b6; font-weight:800;">
+                        🔗 Vincular Cliente Madre y Unificar
+                      </button>
+                    ` : `
+                      <button type="button" class="btn" data-testid="btn-ficha-desunificar-madre-${Number(n.id)}"
+                        onclick="gestionarModalidadContableNodoCentro(${Number(n.id)}, false)"
+                        style="padding:5px 10px; font-size:0.74rem; background:#f8fafc; border-color:#cbd5e1; color:#334155; font-weight:700;">
+                        🏢 Pasar a Subcuenta Propia
+                      </button>
+                    `)}
                     <a href="${esc(resolverUrlModuloLamda(3005, '/pages/listado-clientes.html'))}" class="btn" style="padding:5px 10px; font-size:0.74rem;">
                       📒 Ir a Clientes Búnker
                     </a>
@@ -3332,10 +3361,31 @@
       const cli = (CSTATE.clientesBunker || []).find(c => Number(c.id) === cliId) || null;
       const boxRes = document.getElementById('abm-centro-cliente-resumen');
       const boxDoms = document.getElementById('abm-centro-domicilios-chips');
+      const chkUnif = document.getElementById('abm-centro-usar-madre-unificada');
+      const hintUnif = document.getElementById('abm-centro-usar-madre-hint');
+      const editNodoActual = CSTATE.abmDraft?.editarId
+        ? (CSTATE.nodos || []).find(x => Number(x.id) === Number(CSTATE.abmDraft.editarId)) || null
+        : null;
       if (!cli) {
         if (boxRes) boxRes.innerHTML = '';
         if (boxDoms) boxDoms.innerHTML = '';
+        if (chkUnif) {
+          chkUnif.checked = false;
+          chkUnif.disabled = true;
+        }
+        if (hintUnif) {
+          hintUnif.textContent = 'Seleccioná primero un Cliente Titular Madre para poder unificar la cuenta corriente.';
+        }
         return;
+      }
+      if (chkUnif) {
+        chkUnif.disabled = false;
+        if (!editNodoActual || !editNodoActual.contabilidad?.cliente_madre_bunker_id) {
+          chkUnif.checked = true;
+        }
+      }
+      if (hintUnif) {
+        hintUnif.textContent = `Recomendado: evita CUIT duplicado en Conciliación Bancaria y archiva la subcuenta como ARCHIVADA_UNIFICADA.`;
       }
       if (boxRes) {
         boxRes.innerHTML = `<div style="margin-top:6px; padding:7px 10px; border-radius:8px; background:#eff6ff; border:1px solid #bfdbfe; font-size:0.76rem; color:#1e3a8a;">
@@ -3679,6 +3729,95 @@
       }
     }
 
+    async function gestionarModalidadContableNodoCentro(nodoId, activarUnificada) {
+      const n = (CSTATE.nodos || []).find(x => Number(x.id) === Number(nodoId));
+      if (!n) return alert('No se encontró el nodo seleccionado.');
+      const cont = n.contabilidad || {};
+      const subCod = cont.codigo_subcuenta_nodo || 'CB-NODO-xxx';
+      const madreCod = cont.codigo_cliente_madre || 'Madre';
+      const madreNom = cont.nombre_cliente_madre || '';
+      const saldoSub = Number(cont.saldo_subcuenta_nodo || 0);
+      const saldoMadre = cont.saldo_cuenta_madre !== null && cont.saldo_cuenta_madre !== undefined
+        ? Number(cont.saldo_cuenta_madre)
+        : null;
+
+      let confirmResult;
+      if (activarUnificada) {
+        confirmResult = await Swal.fire({
+          title: `¿Unificar ${n.nombre_marca} en ${madreCod}?`,
+          icon: 'question',
+          html: `
+            <div style="text-align:left; font-size:0.86rem; color:#334155; line-height:1.45;">
+              <p style="margin:0 0 10px 0;">Se aplicará la unificación oficial de Cuenta Corriente para <strong>${esc(n.nombre_marca)} (${esc(n.codigo_nodo)})</strong>:</p>
+              <div style="padding:10px 12px; border-radius:9px; background:#f5f3ff; border:1px solid #c4b5fd; margin-bottom:10px;">
+                <div><strong>Subcuenta a archivar:</strong> <code>${esc(subCod)}</code> · Saldo actual: <strong>${fmtMoneda(saldoSub)}</strong></div>
+                <div style="margin-top:4px;"><strong>Cuenta Madre destino:</strong> <code>${esc(madreCod)}</code> ${madreNom ? `(${esc(madreNom)})` : ''}${saldoMadre !== null ? ` · Saldo actual: <strong>${fmtMoneda(saldoMadre)}</strong>` : ''}</div>
+              </div>
+              <ul style="margin:0; padding-left:18px; font-size:0.82rem; color:#475569;">
+                <li>La subcuenta <code>${esc(subCod)}</code> pasará a estado <strong>ARCHIVADA_UNIFICADA</strong> (y dejará de aparecer duplicada en Tesorería y Conciliación Bancaria).</li>
+                <li>Si tuviera movimientos o saldo de apertura previos, se consolidarán automáticamente en <code>${esc(madreCod)}</code> con trazabilidad del nodo.</li>
+              </ul>
+            </div>
+          `,
+          showCancelButton: true,
+          confirmButtonText: `🔗 Sí, unificar en ${madreCod}`,
+          cancelButtonText: 'Cancelar',
+          confirmButtonColor: '#7c3aed',
+          cancelButtonColor: '#64748b'
+        });
+      } else {
+        const avisoCuit = cont.comparte_cuit_con_madre
+          ? `<div style="margin-top:10px; padding:8px 10px; border-radius:8px; background:#fffbeb; border:1px solid #fcd34d; color:#92400e; font-size:0.8rem; font-weight:700;">⚠️ Como ambas fichas comparten el CUIT <strong>${esc(cont.cuit_cliente_madre || cont.cuit_subcuenta_nodo || '')}</strong>, volverá a figurar como CUIT compartido en Conciliación Bancaria.</div>`
+          : '';
+        confirmResult = await Swal.fire({
+          title: `¿Pasar ${n.nombre_marca} a Subcuenta Propia?`,
+          icon: 'warning',
+          html: `
+            <div style="text-align:left; font-size:0.86rem; color:#334155; line-height:1.45;">
+              <p style="margin:0;">Se reactivará <code>${esc(subCod)}</code> como cuenta corriente autónoma separada de <code>${esc(madreCod)}</code>.</p>
+              ${avisoCuit}
+            </div>
+          `,
+          showCancelButton: true,
+          confirmButtonText: '🏢 Sí, separar en subcuenta',
+          cancelButtonText: 'Cancelar',
+          confirmButtonColor: '#0284c7',
+          cancelButtonColor: '#64748b'
+        });
+      }
+
+      if (!confirmResult || !confirmResult.isConfirmed) return;
+
+      try {
+        const resp = await fetch(`/api/produccion/nodos/maestro/${Number(nodoId)}/modalidad-contable`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ usar_cuenta_madre_unificada: Boolean(activarUnificada) })
+        });
+        const data = await resp.json().catch(() => null);
+        if (!resp.ok || !data?.ok) {
+          throw new Error(data?.error || `Error HTTP ${resp.status}`);
+        }
+        await cargarResumenNodos(false);
+        await seleccionarNodoFicha(Number(nodoId), false);
+        const movsCons = Number(data?.consolidacion?.movimientos_consolidados || 0);
+        await Swal.fire({
+          icon: 'success',
+          title: activarUnificada ? 'Cuenta Madre Unificada Activa' : 'Subcuenta Propia Reactivada',
+          html: activarUnificada
+            ? `La subcuenta <code>${esc(subCod)}</code> quedó en estado <strong>ARCHIVADA_UNIFICADA</strong> sobre <code>${esc(madreCod)}</code>${movsCons > 0 ? ` (${movsCons} movimiento(s) consolidado(s))` : ''}.`
+            : `La subcuenta <code>${esc(subCod)}</code> quedó nuevamente <strong>ACTIVA</strong> como cuenta independiente.`,
+          confirmButtonColor: '#7c3aed'
+        });
+      } catch (err) {
+        Swal.fire({
+          icon: 'error',
+          title: 'No se pudo cambiar la modalidad contable',
+          text: err?.message || 'Error de comunicación'
+        });
+      }
+    }
+
     async function abrirModalAbmTiendaCentro(editarNodoId = null, clonarOrigenId = null, opciones = {}) {
       const modal = document.getElementById('abm-tienda-centro-modal');
       const box = document.getElementById('abm-tienda-centro-content');
@@ -3907,10 +4046,19 @@
               </div>
               <div id="abm-centro-cliente-resumen"></div>
               <div id="abm-centro-domicilios-chips" style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;"></div>
-              <label style="display:inline-flex; align-items:center; gap:7px; margin-top:8px; font-size:0.79rem; font-weight:800; color:#4c1d95; cursor:pointer;">
-                <input type="checkbox" id="abm-centro-usar-madre-unificada" ${usarUnificadaPre ? 'checked' : ''} />
-                <span>🔗 Unificar Cuenta Corriente en el Cliente Madre (mantiene subcuenta <code>${esc(editNodo?.contabilidad?.codigo_subcuenta_nodo || 'CB-NODO-xxx')}</code> archivada)</span>
-              </label>
+              <div id="abm-centro-bloque-contabilidad" style="margin-top:10px; padding:10px 12px; border-radius:10px; border:1.5px solid #c4b5fd; background:#f5f3ff;">
+                <label style="display:flex; align-items:flex-start; gap:8px; font-size:0.8rem; font-weight:800; color:#4c1d95; cursor:pointer;">
+                  <input type="checkbox" id="abm-centro-usar-madre-unificada" ${usarUnificadaPre ? 'checked' : ''} ${clienteMadrePreId ? '' : 'disabled'} style="margin-top:2px;" />
+                  <span>
+                    🔗 Unificar Cuenta Corriente en el Cliente Madre (mantiene subcuenta <code>${esc(editNodo?.contabilidad?.codigo_subcuenta_nodo || 'CB-NODO-xxx')}</code> archivada)
+                    <span id="abm-centro-usar-madre-hint" style="display:block; font-size:0.72rem; font-weight:600; color:#5b21b6; margin-top:2px;">
+                      ${clienteMadrePreId
+                        ? 'Recomendado: evita CUIT duplicado en Conciliación Bancaria y archiva la subcuenta como ARCHIVADA_UNIFICADA.'
+                        : 'Seleccioná primero un Cliente Titular Madre para poder unificar la cuenta corriente.'}
+                    </span>
+                  </span>
+                </label>
+              </div>
             </div>
           </div>
         </div>
@@ -4349,6 +4497,12 @@
         sincronizarVisibilidadPanelesAbmCentro();
         if (opciones && opciones.tabInicial) {
           cambiarTabAbmCentro(opciones.tabInicial);
+        } else if (opciones && opciones.focusSeccion === 'contabilidad') {
+          cambiarTabAbmCentro('identidad');
+          const blqCont = document.getElementById('abm-centro-bloque-contabilidad');
+          if (blqCont && typeof blqCont.scrollIntoView === 'function') {
+            blqCont.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
         }
       }, 40);
     }

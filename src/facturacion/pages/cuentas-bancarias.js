@@ -1326,22 +1326,30 @@ async function vincularClienteConfirmado(movimientoId, clienteId, razonSocial) {
         ? clientesBunker.filter(c => c.cuit && String(c.cuit).replace(/\D/g, '') === cleanCuit) 
         : [];
 
+    let targetClienteId = parseInt(clienteId, 10);
+    let targetClientObj = clientObj;
+    let targetRazonSocial = razonSocial;
+    let vinoDeCuitDuplicado = false;
+
     if (duplicateCuitClients.length > 1) {
-        // Generar opciones del selector para CUITs compartidos
+        // Paso 1: Generar opciones del selector para CUITs compartidos incluyendo saldo actual de cada cuenta
         let optionsHtml = '';
         duplicateCuitClients.forEach(c => {
             const bunkerCode = c.codigo_bunker || 'Sin Cód.';
             const oldCode = c.lomas_soft_id || 'Sin Cód. Viejo';
             const name = c.cliente_nombre ? `${c.razon_social} (${c.cliente_nombre})` : c.razon_social;
+            const sVal = parseFloat(c.saldo_cuenta_corriente) || 0;
+            const sFmt = currencyFormatter.format(Math.abs(sVal));
+            const sLabel = sVal > 0.005 ? `DEBE ${sFmt}` : (sVal < -0.005 ? `A FAVOR ${sFmt}` : 'AL DÍA $0,00');
             const selectedAttr = c.id == clienteId ? 'selected' : '';
-            optionsHtml += `<option value="${c.id}" ${selectedAttr}>${name} [Búnker: ${bunkerCode}] [Histórico: ${oldCode}]</option>`;
+            optionsHtml += `<option value="${c.id}" ${selectedAttr}>${name} [Búnker: ${bunkerCode}] [Histórico: ${oldCode}] — ${sLabel}</option>`;
         });
 
-        const { value: selectedId, isDenied } = await Swal.fire({
+        const { value: selectedId, isDenied, isConfirmed } = await Swal.fire({
             title: 'CUIT Duplicado - Seleccionar Cuenta',
             html: `
                 <p style="text-align: left; margin-bottom: 12px; font-size: 14px; color: #cbd5e1;">
-                    El CUIT <strong>${clientObj.cuit}</strong> está registrado para múltiples clientes. Por favor, seleccione la cuenta corriente de destino:
+                    El CUIT <strong>${clientObj.cuit}</strong> está registrado para múltiples clientes. Seleccione la cuenta corriente de destino — en el siguiente paso verá el desglose de saldo antes de asentar el movimiento:
                 </p>
                 <div style="text-align: left;">
                     <select id="swal-cc-select" class="swal2-select" style="width: 100%; background: #1e293b; color: #f8fafc; border: 1px solid #475569; border-radius: 8px; padding: 10px; height: 45px; display: block; box-sizing: border-box;">
@@ -1360,7 +1368,7 @@ async function vincularClienteConfirmado(movimientoId, clienteId, razonSocial) {
             confirmButtonColor: '#8b5cf6',
             denyButtonColor: '#0284c7',
             cancelButtonColor: '#475569',
-            confirmButtonText: 'Sí, Vincular',
+            confirmButtonText: 'Continuar a Confirmación →',
             denyButtonText: '🔍 Seleccionar Otro Cliente',
             cancelButtonText: 'Cancelar',
             didOpen: () => {
@@ -1379,309 +1387,323 @@ async function vincularClienteConfirmado(movimientoId, clienteId, razonSocial) {
 
         if (isDenied) {
             abrirBuscadorClientes(movimientoId);
-        } else if (selectedId) {
-            ejecutarVinculacion(movimientoId, parseInt(selectedId, 10));
+            return;
         }
-    } else {
-        // Consultar en tiempo real si el cliente tiene Servicio de Financiación activo (> 14 días) contra la fecha real del movimiento bancario
-        const fechaCorteBancoYmd = (!esDebito && movObj?.fecha_movimiento) ? extraerFechaCorteYmd(movObj.fecha_movimiento) : null;
-        let infoFin = null;
-        if (!esDebito && montoMov > 0 && clientObj) {
-            infoFin = await consultarSimulacionFinanciacionBancaria(clientObj.codigo_bunker, clientObj.cuenta_corriente_id, montoMov, fechaCorteBancoYmd);
+        if (!isConfirmed || !selectedId) {
+            return;
         }
+        targetClienteId = parseInt(selectedId, 10);
+        targetClientObj = clientesBunker.find(c => String(c.id) === String(targetClienteId)) || clientObj;
+        targetRazonSocial = targetClientObj ? targetClientObj.razon_social : razonSocial;
+        vinoDeCuitDuplicado = true;
+    }
 
-        const sim = infoFin?.sim || null;
-        const salv = infoFin?.salv || null;
-        const comp = infoFin?.comp || null;
-        const finActivaConIva = parseFloat(sim?.financiacion_activa_con_iva ?? comp?.financiacion_activa_con_iva ?? comp?.totales?.financiacion_activa_con_iva ?? salv?.financiacion_total_con_iva ?? 0) || 0;
-        const finActivaNeta = parseFloat(sim?.financiacion_activa_neta ?? comp?.financiacion_activa_neta ?? comp?.totales?.financiacion_activa_neta ?? salv?.financiacion_total ?? 0) || 0;
-        const finActivaIva = parseFloat(sim?.financiacion_activa_iva ?? comp?.financiacion_activa_iva ?? comp?.totales?.financiacion_activa_iva ?? salv?.financiacion_iva ?? 0) || 0;
-        const finHistBonif = parseFloat(sim?.financiacion_historica_bonificada_total ?? comp?.financiacion_historica_bonificada_total ?? comp?.totales?.financiacion_historica_bonificada_total ?? 0) || 0;
-        const listaCompAbiertos = Array.isArray(comp?.comprobantes) ? comp.comprobantes : (comp?.movimientos || []);
-        const diasMaxMora = Math.max(
-            parseInt(comp?.antiguedad_maxima_dias || 0, 10),
-            ...listaCompAbiertos.filter(m => Number(m.pendiente_actual ?? m.pendiente ?? 1) > 0.01).map(m => parseInt(m.antiguedad_dias ?? m.dias_antiguedad ?? 0, 10))
-        );
+    // Paso 2 (OBLIGATORIO): Consultar en tiempo real si el cliente tiene Servicio de Financiación activo (> 14 días) contra la fecha real del movimiento bancario
+    const fechaCorteBancoYmd = (!esDebito && movObj?.fecha_movimiento) ? extraerFechaCorteYmd(movObj.fecha_movimiento) : null;
+    let infoFin = null;
+    if (!esDebito && montoMov > 0 && targetClientObj) {
+        infoFin = await consultarSimulacionFinanciacionBancaria(targetClientObj.codigo_bunker, targetClientObj.cuenta_corriente_id, montoMov, fechaCorteBancoYmd);
+    }
 
-        // Flujo de confirmación con Desglose Financiero, Servicio de Financiación y Ajuste Automático opcional
-        const saldo = parseFloat(sim?.saldo_capital_actual ?? (clientObj ? clientObj.saldo_cuenta_corriente : 0)) || 0;
-        const saldoTotalConFin = (!esDebito && finActivaConIva > 0) ? parseFloat((saldo + finActivaConIva).toFixed(2)) : saldo;
-        const saldoFmt = currencyFormatter.format(Math.abs(saldo));
-        const saldoTotalConFinFmt = currencyFormatter.format(Math.abs(saldoTotalConFin));
-        
-        // En Cuenta Corriente:
-        // - CRÉDITO bancario (cobro a cliente) RESTA saldo deudor: saldo - montoMov
-        // - DÉBITO bancario (pago emitido a cliente/colaborador) SUMA al saldo (cancela saldo a favor o suma deuda): saldo + montoMov
-        const saldoEst = esDebito ? (saldo + montoMov) : (saldo - montoMov);
-        const diferenciaAbs = parseFloat(Math.abs(saldoEst).toFixed(2));
+    const sim = infoFin?.sim || null;
+    const salv = infoFin?.salv || null;
+    const comp = infoFin?.comp || null;
+    const finActivaConIva = parseFloat(sim?.financiacion_activa_con_iva ?? comp?.financiacion_activa_con_iva ?? comp?.totales?.financiacion_activa_con_iva ?? salv?.financiacion_total_con_iva ?? 0) || 0;
+    const finActivaNeta = parseFloat(sim?.financiacion_activa_neta ?? comp?.financiacion_activa_neta ?? comp?.totales?.financiacion_activa_neta ?? salv?.financiacion_total ?? 0) || 0;
+    const finActivaIva = parseFloat(sim?.financiacion_activa_iva ?? comp?.financiacion_activa_iva ?? comp?.totales?.financiacion_activa_iva ?? salv?.financiacion_iva ?? 0) || 0;
+    const finHistBonif = parseFloat(sim?.financiacion_historica_bonificada_total ?? comp?.financiacion_historica_bonificada_total ?? comp?.totales?.financiacion_historica_bonificada_total ?? 0) || 0;
+    const listaCompAbiertos = Array.isArray(comp?.comprobantes) ? comp.comprobantes : (comp?.movimientos || []);
+    const diasMaxMora = Math.max(
+        parseInt(comp?.antiguedad_maxima_dias || 0, 10),
+        ...listaCompAbiertos.filter(m => Number(m.pendiente_actual ?? m.pendiente ?? 1) > 0.01).map(m => parseInt(m.antiguedad_dias ?? m.dias_antiguedad ?? 0, 10))
+    );
 
-        let saldoBg = 'rgba(148, 163, 184, 0.15)';
-        let saldoBorder = 'rgba(148, 163, 184, 0.3)';
-        let saldoColor = '#cbd5e1';
-        let statusBadge = '<span style="font-size: 11px; background: #64748b; color: #ffffff; padding: 2px 8px; border-radius: 4px; font-weight: 600;">CUENTA AL DÍA</span>';
-        let saldoLabel = '$0.00';
+    // Flujo de confirmación con Desglose Financiero, Servicio de Financiación y Ajuste Automático opcional
+    const saldo = parseFloat(sim?.saldo_capital_actual ?? (targetClientObj ? targetClientObj.saldo_cuenta_corriente : 0)) || 0;
+    const saldoTotalConFin = (!esDebito && finActivaConIva > 0) ? parseFloat((saldo + finActivaConIva).toFixed(2)) : saldo;
+    const saldoFmt = currencyFormatter.format(Math.abs(saldo));
+    const saldoTotalConFinFmt = currencyFormatter.format(Math.abs(saldoTotalConFin));
+    
+    // En Cuenta Corriente:
+    // - CRÉDITO bancario (cobro a cliente) RESTA saldo deudor: saldo - montoMov
+    // - DÉBITO bancario (pago emitido a cliente/colaborador) SUMA al saldo (cancela saldo a favor o suma deuda): saldo + montoMov
+    const saldoEst = esDebito ? (saldo + montoMov) : (saldo - montoMov);
+    const diferenciaAbs = parseFloat(Math.abs(saldoEst).toFixed(2));
 
-        if (saldo > 0) {
-            saldoBg = 'rgba(239, 68, 68, 0.15)';
-            saldoBorder = 'rgba(239, 68, 68, 0.4)';
-            saldoColor = '#fca5a5';
-            statusBadge = finActivaConIva > 0
-                ? `<span style="font-size: 11px; background: #d97706; color: #ffffff; padding: 2px 8px; border-radius: 4px; font-weight: 700;">FINANCIACIÓN ACTIVA (${diasMaxMora}d)</span>`
-                : '<span style="font-size: 11px; background: #ef4444; color: #ffffff; padding: 2px 8px; border-radius: 4px; font-weight: 700;">DEUDA PENDIENTE</span>';
-            saldoLabel = finActivaConIva > 0
-                ? `TOTAL ${saldoTotalConFinFmt}`
-                : `DEBE ${saldoFmt}`;
-        } else if (saldo < 0) {
-            saldoBg = 'rgba(34, 197, 94, 0.15)';
-            saldoBorder = 'rgba(34, 197, 94, 0.4)';
-            saldoColor = '#86efac';
-            statusBadge = '<span style="font-size: 11px; background: #22c55e; color: #ffffff; padding: 2px 8px; border-radius: 4px; font-weight: 700;">SALDO A FAVOR</span>';
-            saldoLabel = `A FAVOR ${saldoFmt}`;
-        }
+    let saldoBg = 'rgba(148, 163, 184, 0.15)';
+    let saldoBorder = 'rgba(148, 163, 184, 0.3)';
+    let saldoColor = '#cbd5e1';
+    let statusBadge = '<span style="font-size: 11px; background: #64748b; color: #ffffff; padding: 2px 8px; border-radius: 4px; font-weight: 600;">CUENTA AL DÍA</span>';
+    let saldoLabel = '$0.00';
 
-        // Saldo proyectado tras imputar el movimiento
-        const saldoEstFmt = currencyFormatter.format(Math.abs(saldoEst));
-        let saldoEstLabel = '$0.00 (Al Día)';
-        let saldoEstColor = '#4ade80';
-        if (saldoEst > 0.001) {
-            saldoEstLabel = `DEBE ${saldoEstFmt}`;
-            saldoEstColor = '#fca5a5';
-        } else if (saldoEst < -0.001) {
-            saldoEstLabel = `A FAVOR ${saldoEstFmt}`;
-            saldoEstColor = '#86efac';
-        }
+    if (saldo > 0) {
+        saldoBg = 'rgba(239, 68, 68, 0.15)';
+        saldoBorder = 'rgba(239, 68, 68, 0.4)';
+        saldoColor = '#fca5a5';
+        statusBadge = finActivaConIva > 0
+            ? `<span style="font-size: 11px; background: #d97706; color: #ffffff; padding: 2px 8px; border-radius: 4px; font-weight: 700;">FINANCIACIÓN ACTIVA (${diasMaxMora}d)</span>`
+            : '<span style="font-size: 11px; background: #ef4444; color: #ffffff; padding: 2px 8px; border-radius: 4px; font-weight: 700;">DEUDA PENDIENTE</span>';
+        saldoLabel = finActivaConIva > 0
+            ? `TOTAL ${saldoTotalConFinFmt}`
+            : `DEBE ${saldoFmt}`;
+    } else if (saldo < 0) {
+        saldoBg = 'rgba(34, 197, 94, 0.15)';
+        saldoBorder = 'rgba(34, 197, 94, 0.4)';
+        saldoColor = '#86efac';
+        statusBadge = '<span style="font-size: 11px; background: #22c55e; color: #ffffff; padding: 2px 8px; border-radius: 4px; font-weight: 700;">SALDO A FAVOR</span>';
+        saldoLabel = `A FAVOR ${saldoFmt}`;
+    }
 
-        const cbCode = clientObj ? (clientObj.codigo_bunker || 'Sin Cód.') : 'Sin Cód.';
-        const oldCode = clientObj ? (clientObj.lomas_soft_id || 'Sin Cód.') : 'Sin Cód.';
-        const cuitStr = clientObj ? (clientObj.cuit || 'Sin CUIT') : 'Sin CUIT';
+    // Saldo proyectado tras imputar el movimiento
+    const saldoEstFmt = currencyFormatter.format(Math.abs(saldoEst));
+    let saldoEstLabel = '$0.00 (Al Día)';
+    let saldoEstColor = '#4ade80';
+    if (saldoEst > 0.001) {
+        saldoEstLabel = `DEBE ${saldoEstFmt}`;
+        saldoEstColor = '#fca5a5';
+    } else if (saldoEst < -0.001) {
+        saldoEstLabel = `A FAVOR ${saldoEstFmt}`;
+        saldoEstColor = '#86efac';
+    }
 
-        const modalTitle = esDebito ? '¿Vincular Pago Emitido a Cliente?' : '¿Vincular Cobro a Cliente?';
-        const modalSub = esDebito 
-            ? '¿Desea registrar esta transferencia enviada (débito bancario) como pago en la Cuenta Corriente de este cliente/colaborador?'
-            : '¿Desea vincular formalmente este cobro recibido con la Cuenta Corriente del siguiente cliente?';
+    const cbCode = targetClientObj ? (targetClientObj.codigo_bunker || 'Sin Cód.') : 'Sin Cód.';
+    const oldCode = targetClientObj ? (targetClientObj.lomas_soft_id || 'Sin Cód.') : 'Sin Cód.';
+    const cuitStr = targetClientObj ? (targetClientObj.cuit || 'Sin CUIT') : 'Sin CUIT';
 
-        const badgeSentido = esDebito 
-            ? `<span style="font-size: 10px; background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); padding: 2px 8px; border-radius: 4px; font-weight: 700;"><i class="fa-solid fa-arrow-up-right-from-square"></i> PAGO EMITIDO (DÉBITO BANCARIO)</span>`
-            : `<span style="font-size: 10px; background: rgba(34, 197, 94, 0.2); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.4); padding: 2px 8px; border-radius: 4px; font-weight: 700;"><i class="fa-solid fa-arrow-down-left-and-up-right-to-ceiling"></i> COBRO RECIBIDO (CRÉDITO)</span>`;
+    const modalTitle = esDebito ? '¿Vincular Pago Emitido a Cliente?' : '¿Vincular Cobro a Cliente?';
+    const modalSub = esDebito 
+        ? '¿Desea registrar esta transferencia enviada (débito bancario) como pago en la Cuenta Corriente de este cliente/colaborador?'
+        : '¿Desea vincular formalmente este cobro recibido con la Cuenta Corriente del siguiente cliente?';
 
-        const explicacionImpacto = esDebito
-            ? (saldo < 0
-                ? `<div style="font-size: 11px; color: #86efac; margin-top: 6px;"><i class="fa-solid fa-circle-info"></i> Esta transferencia cancelará/reducirá el saldo a favor acumulado por trabajo/producción.</div>`
-                : `<div style="font-size: 11px; color: #cbd5e1; margin-top: 6px;"><i class="fa-solid fa-circle-info"></i> Esta salida bancaria sumará un débito a cargo del cliente en su cuenta corriente.</div>`)
-            : (saldo > 0
-                ? `<div style="font-size: 11px; color: #86efac; margin-top: 6px;"><i class="fa-solid fa-circle-info"></i> Este cobro cancelará o reducirá la deuda pendiente del cliente.</div>`
-                : `<div style="font-size: 11px; color: #cbd5e1; margin-top: 6px;"><i class="fa-solid fa-circle-info"></i> El cobro ingresará como saldo a favor en la cuenta del cliente.</div>`);
+    const badgeSentido = esDebito 
+        ? `<span style="font-size: 10px; background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); padding: 2px 8px; border-radius: 4px; font-weight: 700;"><i class="fa-solid fa-arrow-up-right-from-square"></i> PAGO EMITIDO (DÉBITO BANCARIO)</span>`
+        : `<span style="font-size: 10px; background: rgba(34, 197, 94, 0.2); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.4); padding: 2px 8px; border-radius: 4px; font-weight: 700;"><i class="fa-solid fa-arrow-down-left-and-up-right-to-ceiling"></i> COBRO RECIBIDO (CRÉDITO)</span>`;
 
-        const sugInfoHtml = (movObj && movObj.sugerencia_cliente && movObj.sugerencia_cliente.tipo === 'aprendido')
-            ? `<div style="margin-bottom: 10px; padding: 7px 10px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 6px; font-size: 11px; color: #38bdf8; display: flex; align-items: center; gap: 7px;">
-                <i class="fa-solid fa-brain" style="font-size: 13px;"></i>
-                <span><strong>Vínculo Aprendido:</strong> ${movObj.sugerencia_cliente.motivo} ${movObj.sugerencia_cliente.titular_detectado ? `· Titular detectado: <strong>${movObj.sugerencia_cliente.titular_detectado}</strong>` : ''}</span>
+    const badgeCuitDuplicadoHtml = vinoDeCuitDuplicado
+        ? `<div style="margin-bottom: 10px; padding: 7px 10px; background: rgba(139, 92, 246, 0.14); border: 1px solid rgba(139, 92, 246, 0.45); border-radius: 6px; font-size: 11px; color: #ddd6fe; display: flex; align-items: center; gap: 7px;">
+            <span>ℹ️</span>
+            <span>Cuenta elegida entre <strong>${duplicateCuitClients.length}</strong> perfiles con el mismo CUIT (<strong>${cuitStr}</strong>). Verificá el saldo resultante antes de confirmar.</span>
+           </div>`
+        : '';
+
+    const explicacionImpacto = esDebito
+        ? (saldo < 0
+            ? `<div style="font-size: 11px; color: #86efac; margin-top: 6px;"><i class="fa-solid fa-circle-info"></i> Esta transferencia cancelará/reducirá el saldo a favor acumulado por trabajo/producción.</div>`
+            : `<div style="font-size: 11px; color: #cbd5e1; margin-top: 6px;"><i class="fa-solid fa-circle-info"></i> Esta salida bancaria sumará un débito a cargo del cliente en su cuenta corriente.</div>`)
+        : (saldo > 0
+            ? `<div style="font-size: 11px; color: #86efac; margin-top: 6px;"><i class="fa-solid fa-circle-info"></i> Este cobro cancelará o reducirá la deuda pendiente del cliente.</div>`
+            : `<div style="font-size: 11px; color: #cbd5e1; margin-top: 6px;"><i class="fa-solid fa-circle-info"></i> El cobro ingresará como saldo a favor en la cuenta del cliente.</div>`);
+
+    const sugInfoHtml = (movObj && movObj.sugerencia_cliente && movObj.sugerencia_cliente.tipo === 'aprendido')
+        ? `<div style="margin-bottom: 10px; padding: 7px 10px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 6px; font-size: 11px; color: #38bdf8; display: flex; align-items: center; gap: 7px;">
+            <i class="fa-solid fa-brain" style="font-size: 13px;"></i>
+            <span><strong>Vínculo Aprendido:</strong> ${movObj.sugerencia_cliente.motivo} ${movObj.sugerencia_cliente.titular_detectado ? `· Titular detectado: <strong>${movObj.sugerencia_cliente.titular_detectado}</strong>` : ''}</span>
+           </div>`
+        : '';
+
+    // Bloque interactivo cuando el cliente tiene Servicio de Financiación activo (> 14 días)
+    const polFinModal1 = resolverPoliticaFinanciacionModalBanco(infoFin, targetClientObj, finActivaConIva);
+    const defaultModoFinModal1 = polFinModal1.modo_banco || 'BONIFICAR';
+    let bloqueFinanciacionHtml = '';
+    if (!esDebito && finActivaConIva > 0 && sim) {
+        const capSplit = currencyFormatter.format(sim.capital_cancelado_total || 0);
+        const intSplit = currencyFormatter.format(sim.financiacion_con_iva_cancelada || 0);
+        const remSplit = currencyFormatter.format(Math.max(0, saldo - (sim.capital_cancelado_total || 0)));
+        const urlPreviewPol = infoFin?.ccId
+            ? `${LOGISTICA_API_BASE}/api/logistica/bunker/cuentas-corrientes/${infoFin.ccId}/reporte-pdf?tipo_doc=politicas_financiacion&inline=1`
+            : '';
+        const esCobroOblig = Boolean(polFinModal1.debe_cobrar_financiacion);
+        const badgePoliticaHtml = esCobroOblig
+            ? `<div style="margin-bottom: 8px; padding: 5px 9px; background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.55); border-radius: 6px; font-size: 11px; font-weight: 800; color: #38bdf8;">
+                    ⚡ Salvavidas ACTIVO: se cobrará financiación (${polFinModal1.destino_fiscal === 'ARCA' ? 'ARCA Pto. Vta. 32' : 'Interna Pto. Vta. 90'})
                </div>`
             : '';
 
-        // Bloque interactivo cuando el cliente tiene Servicio de Financiación activo (> 14 días)
-        const polFinModal1 = resolverPoliticaFinanciacionModalBanco(infoFin, clientObj, finActivaConIva);
-        const defaultModoFinModal1 = polFinModal1.modo_banco || 'BONIFICAR';
-        let bloqueFinanciacionHtml = '';
-        if (!esDebito && finActivaConIva > 0 && sim) {
-            const capSplit = currencyFormatter.format(sim.capital_cancelado_total || 0);
-            const intSplit = currencyFormatter.format(sim.financiacion_con_iva_cancelada || 0);
-            const remSplit = currencyFormatter.format(Math.max(0, saldo - (sim.capital_cancelado_total || 0)));
-            const urlPreviewPol = infoFin?.ccId
-                ? `${LOGISTICA_API_BASE}/api/logistica/bunker/cuentas-corrientes/${infoFin.ccId}/reporte-pdf?tipo_doc=politicas_financiacion&inline=1`
-                : '';
-            const esCobroOblig = Boolean(polFinModal1.debe_cobrar_financiacion);
-            const badgePoliticaHtml = esCobroOblig
-                ? `<div style="margin-bottom: 8px; padding: 5px 9px; background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.55); border-radius: 6px; font-size: 11px; font-weight: 800; color: #38bdf8;">
-                        ⚡ Salvavidas ACTIVO: se cobrará financiación (${polFinModal1.destino_fiscal === 'ARCA' ? 'ARCA Pto. Vta. 32' : 'Interna Pto. Vta. 90'})
-                   </div>`
-                : '';
-
-            bloqueFinanciacionHtml = `
-                <div style="margin-top: 10px; padding: 11px 12px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 8px; text-align: left;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px;">
-                        <div style="font-size: 12px; font-weight: 800; color: #fbbf24;">
-                            ⏳ Servicio de Financiación Devengado (${diasMaxMora} días): ${currencyFormatter.format(finActivaConIva)}
-                        </div>
-                        ${urlPreviewPol ? `<a href="${urlPreviewPol}" target="_blank" style="font-size: 10.5px; background: #1e293b; color: #38bdf8; border: 1px solid #0284c7; padding: 3px 8px; border-radius: 5px; text-decoration: none; font-weight: 700;">👁️ Ver PDF Políticas</a>` : ''}
+        bloqueFinanciacionHtml = `
+            <div style="margin-top: 10px; padding: 11px 12px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 8px; text-align: left;">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px;">
+                    <div style="font-size: 12px; font-weight: 800; color: #fbbf24;">
+                        ⏳ Servicio de Financiación Devengado (${diasMaxMora} días): ${currencyFormatter.format(finActivaConIva)}
                     </div>
-                    ${badgePoliticaHtml}
-                    <div style="font-size: 11px; color: #e2e8f0; margin-bottom: 8px; line-height: 1.35;">
-                        Capital comprobante: <strong>${saldoFmt}</strong> + Financiación (${currencyFormatter.format(finActivaNeta)} neto + ${currencyFormatter.format(finActivaIva)} IVA): <strong>${currencyFormatter.format(finActivaConIva)}</strong> = Total exigible: <strong style="color:#fbbf24;">${saldoTotalConFinFmt}</strong>.
-                        ${finHistBonif > 0 ? `<br><span style="color:#94a3b8;">📊 Historial previo >14d absorbido por LAMDA: <strong>${currencyFormatter.format(finHistBonif)}</strong> (Total acumulado: <strong>${currencyFormatter.format(finHistBonif + finActivaConIva)}</strong>).</span>` : ''}
-                    </div>
-                    <div style="font-size: 11px; font-weight: 700; color: #cbd5e1; margin-bottom: 6px;">¿Cómo desea imputar esta transferencia de ${currencyFormatter.format(montoMov)}?</div>
-                    <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: ${defaultModoFinModal1 === 'BONIFICAR' ? 'rgba(34, 197, 94, 0.15)' : 'rgba(15, 23, 42, 0.75)'}; border: 1px solid ${defaultModoFinModal1 === 'BONIFICAR' ? 'rgba(34, 197, 94, 0.4)' : '#475569'}; border-radius: 6px; cursor: pointer; margin-bottom: 6px;">
-                        <input type="radio" name="swal-modo-fin-banco" value="BONIFICAR" ${defaultModoFinModal1 === 'BONIFICAR' ? 'checked' : ''} style="margin-top: 3px; accent-color: #22c55e;">
-                        <div style="font-size: 11.2px; color: #f8fafc; line-height: 1.3;">
-                            <strong style="color: #4ade80;">🎁 Bonificar 100% la Financiación (${currencyFormatter.format(finActivaConIva)}) en este pago → Dejar Cuenta en ${saldoEstLabel}</strong><br>
-                            <span style="color: #cbd5e1; font-size: 10.5px;">${esCobroOblig ? 'Elección manual excepcional: ' : ''}Imputa el 100% al capital y en el próximo paso adjunta el PDF de Políticas y Beneficio de Financiación con el caso práctico de su cuenta para las próximas órdenes.</span>
-                        </div>
-                    </label>
-                    <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: ${defaultModoFinModal1 === 'DESGLOSAR_INTERNA' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(15, 23, 42, 0.75)'}; border: ${defaultModoFinModal1 === 'DESGLOSAR_INTERNA' ? '2px solid #f59e0b' : '1px solid #475569'}; border-radius: 6px; cursor: pointer; margin-bottom: 4px;">
-                        <input type="radio" name="swal-modo-fin-banco" value="DESGLOSAR_INTERNA" ${defaultModoFinModal1 === 'DESGLOSAR_INTERNA' ? 'checked' : ''} style="margin-top: 3px; accent-color: #f59e0b;">
-                        <div style="font-size: 11.2px; color: #f8fafc; line-height: 1.3;">
-                            <strong style="color: #fbbf24;">📋 Cobrar Financiación y Enviar a Aprobación Interna (Pto. Vta. 0090 — Sin ARCA)</strong><br>
-                            <span style="color: #cbd5e1; font-size: 10.5px;">Cancela ${capSplit} de capital + ${intSplit} de interés (queda saldo de capital pendiente de ${remSplit}).</span>
-                        </div>
-                    </label>
-                    <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: ${defaultModoFinModal1 === 'DESGLOSAR_ARCA' ? 'rgba(56, 189, 248, 0.2)' : 'rgba(15, 23, 42, 0.75)'}; border: ${defaultModoFinModal1 === 'DESGLOSAR_ARCA' ? '2px solid #38bdf8' : '1px solid #475569'}; border-radius: 6px; cursor: pointer;">
-                        <input type="radio" name="swal-modo-fin-banco" value="DESGLOSAR_ARCA" ${defaultModoFinModal1 === 'DESGLOSAR_ARCA' ? 'checked' : ''} style="margin-top: 3px; accent-color: #38bdf8;">
-                        <div style="font-size: 11.2px; color: #f8fafc; line-height: 1.3;">
-                            <strong style="color: #38bdf8;">🏛️ Cobrar Financiación y Enviar Borrador a Facturación ARCA (Pto. Vta. 0032 — Emisión manual posterior)</strong><br>
-                            <span style="color: #cbd5e1; font-size: 10.5px;">Cancela ${capSplit} de capital + ${intSplit} de interés (queda saldo de capital pendiente de ${remSplit}). Genera borrador en Facturación para emitir CAE.</span>
-                        </div>
-                    </label>
+                    ${urlPreviewPol ? `<a href="${urlPreviewPol}" target="_blank" style="font-size: 10.5px; background: #1e293b; color: #38bdf8; border: 1px solid #0284c7; padding: 3px 8px; border-radius: 5px; text-decoration: none; font-weight: 700;">👁️ Ver PDF Políticas</a>` : ''}
                 </div>
-            `;
-        }
-
-        const result = await Swal.fire({
-            title: modalTitle,
-            width: (!esDebito && finActivaConIva > 0) ? 620 : 520,
-            html: `
-                <p style="font-size: 13px; color: #94a3b8; margin-bottom: 10px;">${modalSub}</p>
-                ${sugInfoHtml}
-                <div style="text-align: left; padding: 14px 16px; background: #0f172a; border: 1px solid #334155; border-radius: 10px; margin-top: 4px;">
-                    <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 6px;">
-                        <div>
-                            <div style="font-size: 15px; font-weight: 700; color: #a78bfa;">${clientObj ? clientObj.razon_social : razonSocial}</div>
-                            ${clientObj && clientObj.cliente_nombre ? `<div style="font-size: 12px; color: #cbd5e1;">Fantasía: ${clientObj.cliente_nombre}</div>` : ''}
-                        </div>
-                        <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px;">
-                            ${statusBadge}
-                            ${badgeSentido}
-                        </div>
+                ${badgePoliticaHtml}
+                <div style="font-size: 11px; color: #e2e8f0; margin-bottom: 8px; line-height: 1.35;">
+                    Capital comprobante: <strong>${saldoFmt}</strong> + Financiación (${currencyFormatter.format(finActivaNeta)} neto + ${currencyFormatter.format(finActivaIva)} IVA): <strong>${currencyFormatter.format(finActivaConIva)}</strong> = Total exigible: <strong style="color:#fbbf24;">${saldoTotalConFinFmt}</strong>.
+                    ${finHistBonif > 0 ? `<br><span style="color:#94a3b8;">📊 Historial previo >14d absorbido por LAMDA: <strong>${currencyFormatter.format(finHistBonif)}</strong> (Total acumulado: <strong>${currencyFormatter.format(finHistBonif + finActivaConIva)}</strong>).</span>` : ''}
+                </div>
+                <div style="font-size: 11px; font-weight: 700; color: #cbd5e1; margin-bottom: 6px;">¿Cómo desea imputar esta transferencia de ${currencyFormatter.format(montoMov)}?</div>
+                <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: ${defaultModoFinModal1 === 'BONIFICAR' ? 'rgba(34, 197, 94, 0.15)' : 'rgba(15, 23, 42, 0.75)'}; border: 1px solid ${defaultModoFinModal1 === 'BONIFICAR' ? 'rgba(34, 197, 94, 0.4)' : '#475569'}; border-radius: 6px; cursor: pointer; margin-bottom: 6px;">
+                    <input type="radio" name="swal-modo-fin-banco" value="BONIFICAR" ${defaultModoFinModal1 === 'BONIFICAR' ? 'checked' : ''} style="margin-top: 3px; accent-color: #22c55e;">
+                    <div style="font-size: 11.2px; color: #f8fafc; line-height: 1.3;">
+                        <strong style="color: #4ade80;">🎁 Bonificar 100% la Financiación (${currencyFormatter.format(finActivaConIva)}) en este pago → Dejar Cuenta en ${saldoEstLabel}</strong><br>
+                        <span style="color: #cbd5e1; font-size: 10.5px;">${esCobroOblig ? 'Elección manual excepcional: ' : ''}Imputa el 100% al capital y en el próximo paso adjunta el PDF de Políticas y Beneficio de Financiación con el caso práctico de su cuenta para las próximas órdenes.</span>
                     </div>
-                    <div style="font-size: 11px; color: #94a3b8; margin-bottom: 12px;">
-                        <span>Cód. Búnker: <strong style="color: #c084fc;">${cbCode}</strong></span> | 
-                        <span>Histórico: <strong style="color: #38bdf8;">${oldCode}</strong></span> | 
-                        <span>CUIT: <strong>${cuitStr}</strong></span>
-                        ${fechaCorteBancoYmd ? `<br><span style="color:#38bdf8;">📅 Corte evaluado por fecha bancaria: <strong>${formatearYmdALatam(fechaCorteBancoYmd)}</strong></span>` : ''}
+                </label>
+                <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: ${defaultModoFinModal1 === 'DESGLOSAR_INTERNA' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(15, 23, 42, 0.75)'}; border: ${defaultModoFinModal1 === 'DESGLOSAR_INTERNA' ? '2px solid #f59e0b' : '1px solid #475569'}; border-radius: 6px; cursor: pointer; margin-bottom: 4px;">
+                    <input type="radio" name="swal-modo-fin-banco" value="DESGLOSAR_INTERNA" ${defaultModoFinModal1 === 'DESGLOSAR_INTERNA' ? 'checked' : ''} style="margin-top: 3px; accent-color: #f59e0b;">
+                    <div style="font-size: 11.2px; color: #f8fafc; line-height: 1.3;">
+                        <strong style="color: #fbbf24;">📋 Cobrar Financiación y Enviar a Aprobación Interna (Pto. Vta. 0090 — Sin ARCA)</strong><br>
+                        <span style="color: #cbd5e1; font-size: 10.5px;">Cancela ${capSplit} de capital + ${intSplit} de interés (queda saldo de capital pendiente de ${remSplit}).</span>
                     </div>
-
-                    <!-- Desglose Financiero -->
-                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; font-size: 12px;">
-                        <div style="padding: 8px 10px; background: #1e293b; border: 1px solid #334155; border-radius: 6px;">
-                            <div style="color: #94a3b8; font-size: 10px; text-transform: uppercase;">${(!esDebito && finActivaConIva > 0) ? 'Saldo Total CC (c/Financiación)' : 'Saldo Actual CC'}</div>
-                            <div style="font-size: 14px; font-weight: 700; color: ${saldoColor};">${saldoLabel}</div>
-                            ${(!esDebito && finActivaConIva > 0) ? `<div style="font-size: 10.5px; color: #cbd5e1; margin-top: 2px;">Capital: ${saldoFmt} + Fin.: ${currencyFormatter.format(finActivaConIva)}</div>` : ''}
-                        </div>
-                        <div style="padding: 8px 10px; background: #1e293b; border: 1px solid #334155; border-radius: 6px;">
-                            <div style="color: ${esDebito ? '#f87171' : '#94a3b8'}; font-size: 10px; text-transform: uppercase;">${esDebito ? 'Monto Pago Enviado' : 'Monto Cobro Recibido'}</div>
-                            <div style="font-size: 14px; font-weight: 700; color: ${esDebito ? '#f87171' : '#38bdf8'};">${esDebito ? '- ' : '+ '}${currencyFormatter.format(montoMov)}</div>
-                        </div>
+                </label>
+                <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: ${defaultModoFinModal1 === 'DESGLOSAR_ARCA' ? 'rgba(56, 189, 248, 0.2)' : 'rgba(15, 23, 42, 0.75)'}; border: ${defaultModoFinModal1 === 'DESGLOSAR_ARCA' ? '2px solid #38bdf8' : '1px solid #475569'}; border-radius: 6px; cursor: pointer;">
+                    <input type="radio" name="swal-modo-fin-banco" value="DESGLOSAR_ARCA" ${defaultModoFinModal1 === 'DESGLOSAR_ARCA' ? 'checked' : ''} style="margin-top: 3px; accent-color: #38bdf8;">
+                    <div style="font-size: 11.2px; color: #f8fafc; line-height: 1.3;">
+                        <strong style="color: #38bdf8;">🏛️ Cobrar Financiación y Enviar Borrador a Facturación ARCA (Pto. Vta. 0032 — Emisión manual posterior)</strong><br>
+                        <span style="color: #cbd5e1; font-size: 10.5px;">Cancela ${capSplit} de capital + ${intSplit} de interés (queda saldo de capital pendiente de ${remSplit}). Genera borrador en Facturación para emitir CAE.</span>
                     </div>
+                </label>
+            </div>
+        `;
+    }
 
-                    <!-- Proyección de Saldo Resultante -->
-                    <div style="margin-top: 4px; padding: 8px 10px; background: rgba(15, 23, 42, 0.7); border: 1px solid #334155; border-radius: 6px; font-size: 12px;">
-                        <div style="display: flex; justify-content: space-between; align-items: center;">
-                            <span style="color: #94a3b8;">Saldo de Capital Resultante:</span>
-                            <strong id="swal-modal1-saldo-resultante" style="color: ${saldoEstColor}; font-size: 13px;">${saldoEstLabel}</strong>
-                        </div>
-                        <div id="swal-modal1-saldo-sub" style="display: none; font-size: 10.5px; color: #fbbf24; margin-top: 3px; text-align: right;"></div>
+    const result = await Swal.fire({
+        title: modalTitle,
+        width: (!esDebito && finActivaConIva > 0) ? 620 : 520,
+        html: `
+            <p style="font-size: 13px; color: #94a3b8; margin-bottom: 10px;">${modalSub}</p>
+            ${badgeCuitDuplicadoHtml}
+            ${sugInfoHtml}
+            <div style="text-align: left; padding: 14px 16px; background: #0f172a; border: 1px solid #334155; border-radius: 10px; margin-top: 4px;">
+                <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 6px;">
+                    <div>
+                        <div style="font-size: 15px; font-weight: 700; color: #a78bfa;">${targetClientObj ? targetClientObj.razon_social : targetRazonSocial}</div>
+                        ${targetClientObj && targetClientObj.cliente_nombre ? `<div style="font-size: 12px; color: #cbd5e1;">Fantasía: ${targetClientObj.cliente_nombre}</div>` : ''}
                     </div>
-                    ${explicacionImpacto}
-                    ${bloqueFinanciacionHtml}
+                    <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px;">
+                        ${statusBadge}
+                        ${badgeSentido}
+                    </div>
+                </div>
+                <div style="font-size: 11px; color: #94a3b8; margin-bottom: 12px;">
+                    <span>Cód. Búnker: <strong style="color: #c084fc;">${cbCode}</strong></span> | 
+                    <span>Histórico: <strong style="color: #38bdf8;">${oldCode}</strong></span> | 
+                    <span>CUIT: <strong>${cuitStr}</strong></span>
+                    ${fechaCorteBancoYmd ? `<br><span style="color:#38bdf8;">📅 Corte evaluado por fecha bancaria: <strong>${formatearYmdALatam(fechaCorteBancoYmd)}</strong></span>` : ''}
+                </div>
 
-                    <!-- Ajuste Automático Opcional / Banner de Capital Resultante -->
-                    <div id="swal-modal1-banner-ajuste">
-                    ${diferenciaAbs > 0.001 ? `
-                    <div style="margin-top: 10px; padding: 10px 12px; background: rgba(139, 92, 246, 0.12); border: 1px solid rgba(139, 92, 246, 0.35); border-radius: 8px;">
-                        <label style="display: flex; align-items: flex-start; gap: 10px; cursor: pointer; margin: 0;">
-                            <input type="checkbox" id="swal-chk-ajuste-auto" style="width: 18px; height: 18px; margin-top: 2px; accent-color: #8b5cf6; cursor: pointer;">
-                            <div style="flex: 1;">
-                                <div style="font-size: 12px; font-weight: 700; color: #c084fc;">⚡ Aplicar Ajuste Automático de Saldo</div>
-                                <div style="font-size: 11px; color: #cbd5e1; line-height: 1.3; margin-top: 2px;">
-                                    Generar un ajuste contable por <strong style="color: #f8fafc;">${currencyFormatter.format(diferenciaAbs)}</strong> para netear la cuenta corriente en <strong style="color: #4ade80;">$0.00 (en cero definitivo)</strong>.
-                                </div>
+                <!-- Desglose Financiero -->
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; font-size: 12px;">
+                    <div style="padding: 8px 10px; background: #1e293b; border: 1px solid #334155; border-radius: 6px;">
+                        <div style="color: #94a3b8; font-size: 10px; text-transform: uppercase;">${(!esDebito && finActivaConIva > 0) ? 'Saldo Total CC (c/Financiación)' : 'Saldo Actual CC'}</div>
+                        <div style="font-size: 14px; font-weight: 700; color: ${saldoColor};">${saldoLabel}</div>
+                        ${(!esDebito && finActivaConIva > 0) ? `<div style="font-size: 10.5px; color: #cbd5e1; margin-top: 2px;">Capital: ${saldoFmt} + Fin.: ${currencyFormatter.format(finActivaConIva)}</div>` : ''}
+                    </div>
+                    <div style="padding: 8px 10px; background: #1e293b; border: 1px solid #334155; border-radius: 6px;">
+                        <div style="color: ${esDebito ? '#f87171' : '#94a3b8'}; font-size: 10px; text-transform: uppercase;">${esDebito ? 'Monto Pago Enviado' : 'Monto Cobro Recibido'}</div>
+                        <div style="font-size: 14px; font-weight: 700; color: ${esDebito ? '#f87171' : '#38bdf8'};">${esDebito ? '- ' : '+ '}${currencyFormatter.format(montoMov)}</div>
+                    </div>
+                </div>
+
+                <!-- Proyección de Saldo Resultante -->
+                <div style="margin-top: 4px; padding: 8px 10px; background: rgba(15, 23, 42, 0.7); border: 1px solid #334155; border-radius: 6px; font-size: 12px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center;">
+                        <span style="color: #94a3b8;">Saldo de Capital Resultante:</span>
+                        <strong id="swal-modal1-saldo-resultante" style="color: ${saldoEstColor}; font-size: 13px;">${saldoEstLabel}</strong>
+                    </div>
+                    <div id="swal-modal1-saldo-sub" style="display: none; font-size: 10.5px; color: #fbbf24; margin-top: 3px; text-align: right;"></div>
+                </div>
+                ${explicacionImpacto}
+                ${bloqueFinanciacionHtml}
+
+                <!-- Ajuste Automático Opcional / Banner de Capital Resultante -->
+                <div id="swal-modal1-banner-ajuste">
+                ${diferenciaAbs > 0.001 ? `
+                <div style="margin-top: 10px; padding: 10px 12px; background: rgba(139, 92, 246, 0.12); border: 1px solid rgba(139, 92, 246, 0.35); border-radius: 8px;">
+                    <label style="display: flex; align-items: flex-start; gap: 10px; cursor: pointer; margin: 0;">
+                        <input type="checkbox" id="swal-chk-ajuste-auto" style="width: 18px; height: 18px; margin-top: 2px; accent-color: #8b5cf6; cursor: pointer;">
+                        <div style="flex: 1;">
+                            <div style="font-size: 12px; font-weight: 700; color: #c084fc;">⚡ Aplicar Ajuste Automático de Saldo</div>
+                            <div style="font-size: 11px; color: #cbd5e1; line-height: 1.3; margin-top: 2px;">
+                                Generar un ajuste contable por <strong style="color: #f8fafc;">${currencyFormatter.format(diferenciaAbs)}</strong> para netear la cuenta corriente en <strong style="color: #4ade80;">$0.00 (en cero definitivo)</strong>.
                             </div>
-                        </label>
-                    </div>
-                    ` : `
-                    <div style="margin-top: 8px; padding: 8px 12px; background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.3); border-radius: 8px; font-size: 12px; color: #4ade80; text-align: center;">
-                        <i class="fa-solid fa-circle-check"></i> Con este movimiento, el capital de la cuenta corriente quedará exactamente en <strong>$0.00 (Al Día)</strong>.
-                    </div>
-                    `}
-                    </div>
+                        </div>
+                    </label>
                 </div>
-
-                <!-- Botón secundario en el cuerpo del modal para seleccionar otro cliente -->
-                <div style="margin-top: 14px; text-align: center;">
-                    <button type="button" id="btn-swal-buscar-otro" style="background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); color: #38bdf8; font-weight: 600; font-size: 12px; padding: 8px 16px; border-radius: 8px; cursor: pointer; transition: all 0.2s ease; display: inline-flex; align-items: center; gap: 6px;">
-                        <i class="fa-solid fa-magnifying-glass"></i> ¿No es este cliente? Seleccionar otro cliente...
-                    </button>
+                ` : `
+                <div style="margin-top: 8px; padding: 8px 12px; background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.3); border-radius: 8px; font-size: 12px; color: #4ade80; text-align: center;">
+                    <i class="fa-solid fa-circle-check"></i> Con este movimiento, el capital de la cuenta corriente quedará exactamente en <strong>$0.00 (Al Día)</strong>.
                 </div>
-            `,
-            icon: 'question',
-            showCancelButton: true,
-            showDenyButton: true,
-            confirmButtonColor: '#8b5cf6',
-            denyButtonColor: '#0284c7',
-            cancelButtonColor: '#475569',
-            confirmButtonText: 'Sí, Vincular',
-            denyButtonText: '🔍 Seleccionar Otro Cliente',
-            cancelButtonText: 'Cancelar',
-            didOpen: () => {
-                const syncModal1Proy = (modoSel) => {
-                    aplicarProyeccionEnDomModalBanco({
-                        radioName: 'swal-modo-fin-banco',
-                        saldoElId: 'swal-modal1-saldo-resultante',
-                        subtituloElId: 'swal-modal1-saldo-sub',
-                        bannerElId: 'swal-modal1-banner-ajuste',
-                        chkAjusteId: 'swal-chk-ajuste-auto',
-                        saldo,
-                        montoMov,
-                        esDebito,
-                        sim,
-                        finActivaConIva,
-                        modoSeleccionado: modoSel,
-                        esUniversal: false
-                    });
-                };
-                syncModal1Proy(defaultModoFinModal1);
-                document.querySelectorAll('input[name="swal-modo-fin-banco"]').forEach(radio => {
-                    radio.addEventListener('change', () => syncModal1Proy(radio.value));
-                });
+                `}
+                </div>
+            </div>
 
-                const btnOtro = document.getElementById('btn-swal-buscar-otro');
-                if (btnOtro) {
-                    btnOtro.addEventListener('click', () => {
-                        Swal.close();
-                        abrirBuscadorClientes(movimientoId);
-                    });
-                }
-            },
-            preConfirm: () => {
-                const chk = document.getElementById('swal-chk-ajuste-auto');
-                const radioFin = document.querySelector('input[name="swal-modo-fin-banco"]:checked');
-                const modoFin = radioFin ? radioFin.value : defaultModoFinModal1;
-                const proyFinal = calcularProyeccionModalBanco({
+            <!-- Botón secundario en el cuerpo del modal para seleccionar otro cliente -->
+            <div style="margin-top: 14px; text-align: center;">
+                <button type="button" id="btn-swal-buscar-otro" style="background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); color: #38bdf8; font-weight: 600; font-size: 12px; padding: 8px 16px; border-radius: 8px; cursor: pointer; transition: all 0.2s ease; display: inline-flex; align-items: center; gap: 6px;">
+                    <i class="fa-solid fa-magnifying-glass"></i> ¿No es este cliente? Seleccionar otro cliente...
+                </button>
+            </div>
+        `,
+        icon: 'question',
+        showCancelButton: true,
+        showDenyButton: true,
+        confirmButtonColor: '#8b5cf6',
+        denyButtonColor: '#0284c7',
+        cancelButtonColor: '#475569',
+        confirmButtonText: 'Sí, Vincular',
+        denyButtonText: '🔍 Seleccionar Otro Cliente',
+        cancelButtonText: 'Cancelar',
+        didOpen: () => {
+            const syncModal1Proy = (modoSel) => {
+                aplicarProyeccionEnDomModalBanco({
+                    radioName: 'swal-modo-fin-banco',
+                    saldoElId: 'swal-modal1-saldo-resultante',
+                    subtituloElId: 'swal-modal1-saldo-sub',
+                    bannerElId: 'swal-modal1-banner-ajuste',
+                    chkAjusteId: 'swal-chk-ajuste-auto',
                     saldo,
                     montoMov,
                     esDebito,
                     sim,
                     finActivaConIva,
-                    modoSeleccionado: modoFin
+                    modoSeleccionado: modoSel,
+                    esUniversal: false
                 });
-                return {
-                    aplicarAjuste: proyFinal.permitirAjusteAuto && Boolean(chk && chk.checked),
-                    montoAjuste: proyFinal.permitirAjusteAuto ? proyFinal.diferenciaAbs : 0,
-                    modoFinanciacion: modoFin,
-                    ccId: infoFin?.ccId || null,
-                    finActivaConIva,
-                    finHistBonif,
-                    diasMaxMora,
-                    bonificado: Boolean(finActivaConIva > 0 && modoFin === 'BONIFICAR')
-                };
+            };
+            syncModal1Proy(defaultModoFinModal1);
+            document.querySelectorAll('input[name="swal-modo-fin-banco"]').forEach(radio => {
+                radio.addEventListener('change', () => syncModal1Proy(radio.value));
+            });
+
+            const btnOtro = document.getElementById('btn-swal-buscar-otro');
+            if (btnOtro) {
+                btnOtro.addEventListener('click', () => {
+                    Swal.close();
+                    abrirBuscadorClientes(movimientoId);
+                });
             }
-        });
-        
-        if (result.isConfirmed) {
-            ejecutarVinculacion(movimientoId, clienteId, result.value);
-        } else if (result.isDenied) {
-            abrirBuscadorClientes(movimientoId);
+        },
+        preConfirm: () => {
+            const chk = document.getElementById('swal-chk-ajuste-auto');
+            const radioFin = document.querySelector('input[name="swal-modo-fin-banco"]:checked');
+            const modoFin = radioFin ? radioFin.value : defaultModoFinModal1;
+            const proyFinal = calcularProyeccionModalBanco({
+                saldo,
+                montoMov,
+                esDebito,
+                sim,
+                finActivaConIva,
+                modoSeleccionado: modoFin
+            });
+            return {
+                aplicarAjuste: proyFinal.permitirAjusteAuto && Boolean(chk && chk.checked),
+                montoAjuste: proyFinal.permitirAjusteAuto ? proyFinal.diferenciaAbs : 0,
+                modoFinanciacion: modoFin,
+                ccId: infoFin?.ccId || null,
+                finActivaConIva,
+                finHistBonif,
+                diasMaxMora,
+                bonificado: Boolean(finActivaConIva > 0 && modoFin === 'BONIFICAR')
+            };
         }
+    });
+    
+    if (result.isConfirmed) {
+        ejecutarVinculacion(movimientoId, targetClienteId, result.value);
+    } else if (result.isDenied) {
+        abrirBuscadorClientes(movimientoId);
     }
 }
 

@@ -1499,6 +1499,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             bc_propia.codigo_bunker_cliente AS propia_codigo_bc,
             bc_propia.cliente_nombre AS propia_nombre_bc,
             bc_propia.razon_social AS propia_razon_social_bc,
+            bc_propia.cuit_cuil AS propia_cuit_bc,
             fcc_propia.id AS propia_cc_id,
             fcc_propia.saldo AS propia_cc_saldo,
             fcc_propia.estado AS propia_cc_estado,
@@ -1506,6 +1507,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             bc_madre.codigo_bunker_cliente AS madre_codigo_bc,
             bc_madre.cliente_nombre AS madre_nombre_bc,
             bc_madre.razon_social AS madre_razon_social_bc,
+            bc_madre.cuit_cuil AS madre_cuit_bc,
             fcc_madre.id AS madre_cc_id,
             fcc_madre.saldo AS madre_cc_saldo,
             fcc_madre.estado AS madre_cc_estado,
@@ -1700,6 +1702,14 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
 
     const nodos = nodosRes.rows.map((r) => {
         const usaMadre = Boolean(r.usar_cuenta_madre_unificada && r.madre_bc_id);
+        const cuitPropiaDig = String(r.propia_cuit_bc || '').replace(/\D/g, '');
+        const cuitMadreDig = String(r.madre_cuit_bc || '').replace(/\D/g, '');
+        const comparteCuitConMadre = Boolean(
+            r.madre_bc_id &&
+            Number(r.madre_bc_id) !== Number(r.bunker_cliente_id) &&
+            cuitPropiaDig.length >= 7 &&
+            cuitPropiaDig === cuitMadreDig
+        );
         const proximaEntrega = typeof calcularProximaEntregaFn === 'function'
             ? calcularProximaEntregaFn(r.config_ventanas_corte)
             : null;
@@ -1851,7 +1861,12 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
                 estado_subcuenta_nodo: r.propia_cc_estado || (usaMadre ? 'ARCHIVADA_UNIFICADA' : 'ACTIVA'),
                 cliente_madre_bunker_id: r.madre_bc_id ? Number(r.madre_bc_id) : null,
                 codigo_cliente_madre: r.madre_codigo_bc || null,
-                nombre_cliente_madre: r.madre_nombre_bc || r.madre_razon_social_bc || null
+                nombre_cliente_madre: r.madre_nombre_bc || r.madre_razon_social_bc || null,
+                saldo_cuenta_madre: r.madre_cc_id ? Number(r.madre_cc_saldo || 0) : null,
+                saldo_subcuenta_nodo: r.propia_cc_id ? Number(r.propia_cc_saldo || 0) : 0,
+                cuit_subcuenta_nodo: r.propia_cuit_bc || null,
+                cuit_cliente_madre: r.madre_cuit_bc || null,
+                comparte_cuit_con_madre: comparteCuitConMadre
             },
             comercial: {
                 pedidos_activos: Number(r.pedidos_activos || 0),

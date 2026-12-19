@@ -4297,6 +4297,101 @@ async function activarCuentaMadreUnificadaNodo(runnerOrNull = null, opciones = {
     }
 }
 
+/**
+ * Alterna de forma atómica e idempotente la modalidad contable de un Nodo entre
+ * Cuenta Madre Unificada (archiva subcuenta CB-NODO-xxx y consolida si hubo movimientos)
+ * y Subcuenta Propia Autónoma.
+ */
+async function actualizarModalidadContableNodo(nodoId, payload = {}) {
+    const idNum = Number(nodoId);
+    if (!Number.isInteger(idNum) || idNum <= 0) {
+        const err = new Error('ID de nodo inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+    if (typeof payload.usar_cuenta_madre_unificada !== 'boolean') {
+        const err = new Error('Debe especificar usar_cuenta_madre_unificada como valor booleano.');
+        err.statusCode = 400;
+        throw err;
+    }
+    const usarUnificada = payload.usar_cuenta_madre_unificada;
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+
+        const nodoRes = await client.query(
+            `SELECT id, codigo_nodo, nombre_marca, bunker_cliente_id, codigo_bunker_cliente,
+                    cliente_madre_bunker_id, codigo_bunker_cliente_madre, usar_cuenta_madre_unificada
+             FROM public.nodos_maestro
+             WHERE id = $1::int
+             FOR UPDATE`,
+            [idNum]
+        );
+        if (nodoRes.rows.length === 0) {
+            const err = new Error(`Nodo ID ${idNum} no encontrado.`);
+            err.statusCode = 404;
+            throw err;
+        }
+        const nodo = nodoRes.rows[0];
+
+        if (usarUnificada) {
+            const madreIdObjetivo = Number(payload.cliente_madre_bunker_id || nodo.cliente_madre_bunker_id || 0);
+            if (!Number.isInteger(madreIdObjetivo) || madreIdObjetivo <= 0 || madreIdObjetivo === Number(nodo.bunker_cliente_id || 0)) {
+                const err = new Error('Para activar Cuenta Madre Unificada el nodo debe estar vinculado a un Cliente Titular Madre válido.');
+                err.statusCode = 400;
+                throw err;
+            }
+            const madreRes = await client.query(
+                `SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social
+                 FROM public.bunker_clientes
+                 WHERE id = $1::int
+                 LIMIT 1`,
+                [madreIdObjetivo]
+            );
+            if (madreRes.rows.length === 0) {
+                const err = new Error(`No se encontró el Cliente Titular Madre ID ${madreIdObjetivo} en public.bunker_clientes.`);
+                err.statusCode = 404;
+                throw err;
+            }
+            const madre = madreRes.rows[0];
+            await client.query(
+                `UPDATE public.nodos_maestro
+                 SET cliente_madre_bunker_id = $1,
+                     codigo_bunker_cliente_madre = $2,
+                     usar_cuenta_madre_unificada = true,
+                     updated_at = NOW()
+                 WHERE id = $3::int`,
+                [madre.id, madre.codigo_bunker_cliente, nodo.id]
+            );
+        } else {
+            await client.query(
+                `UPDATE public.nodos_maestro
+                 SET usar_cuenta_madre_unificada = false,
+                     updated_at = NOW()
+                 WHERE id = $1::int`,
+                [nodo.id]
+            );
+        }
+
+        const consolidacion = await sincronizarArchivoYConsolidacionSubcuentaNodo(client, nodo.id);
+        await client.query('COMMIT');
+
+        return {
+            nodo_id: Number(nodo.id),
+            codigo_nodo: nodo.codigo_nodo,
+            nombre_marca: nodo.nombre_marca,
+            usar_cuenta_madre_unificada: usarUnificada,
+            consolidacion
+        };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
 function validarDireccionBarrialVecino(rawDir = '', sinNumero = false) {
     let dir = String(rawDir || '').trim().replace(/\s+/g, ' ');
     if (sinNumero && dir.length >= 2 && !/\b(s\s*\/\s*n|sin\s+n[uú]mero)\b/i.test(dir)) {
@@ -9379,9 +9474,15 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
         const lngVal = payload.longitud !== undefined && payload.longitud !== null && payload.longitud !== ''
             ? Number(payload.longitud)
             : null;
+        const tieneClienteMadreValido = Boolean(
+            vinculoContable.cliente_madre_bunker_id &&
+            (!vinculoContable.bunker_cliente_id || Number(vinculoContable.cliente_madre_bunker_id) !== Number(vinculoContable.bunker_cliente_id))
+        );
         const usarCuentaMadreUnificada = payload.usar_cuenta_madre_unificada !== undefined
             ? Boolean(payload.usar_cuenta_madre_unificada)
-            : (existenteRow ? Boolean(existenteRow.usar_cuenta_madre_unificada) : false);
+            : (existenteRow
+                ? Boolean(existenteRow.usar_cuenta_madre_unificada)
+                : tieneClienteMadreValido);
 
         if (usarCuentaMadreUnificada && !vinculoContable.cliente_madre_bunker_id) {
             throw new Error('Para activar Cuenta Madre Unificada debe seleccionar un Cliente Titular Madre válido.');
@@ -9867,6 +9968,10 @@ async function clonarNodoMaestro(origenId, payload = {}) {
             : {}
     };
 
+    const tieneMadreEnPayload = Boolean(
+        (payload.cliente_madre_bunker_id && Number(payload.cliente_madre_bunker_id) > 0) ||
+        (payload.codigo_bunker_cliente_madre && String(payload.codigo_bunker_cliente_madre).trim())
+    );
     const nodoCreado = await guardarNodoMaestro({
         nombre_marca: nombreMarcaNueva,
         slug: slugCandidato,
@@ -9887,7 +9992,7 @@ async function clonarNodoMaestro(origenId, payload = {}) {
         codigo_bunker_cliente_madre: payload.codigo_bunker_cliente_madre,
         usar_cuenta_madre_unificada: payload.usar_cuenta_madre_unificada !== undefined
             ? Boolean(payload.usar_cuenta_madre_unificada)
-            : Boolean(origen.usar_cuenta_madre_unificada),
+            : (tieneMadreEnPayload ? true : Boolean(origen.usar_cuenta_madre_unificada)),
         usa_cuenta_compartida: payload.usa_cuenta_compartida !== undefined
             ? Boolean(payload.usa_cuenta_compartida)
             : (origen.usa_cuenta_compartida !== false),
@@ -36176,6 +36281,7 @@ module.exports = {
     resolverCuentaContableOperativaNodo,
     sincronizarArchivoYConsolidacionSubcuentaNodo,
     activarCuentaMadreUnificadaNodo,
+    actualizarModalidadContableNodo,
     obtenerTableroConciliadorGaliciaNodos,
     ingestarExtractoGaliciaParaNodos,
     conciliarCreditosBancariosNodos,
