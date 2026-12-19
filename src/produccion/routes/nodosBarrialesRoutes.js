@@ -506,6 +506,42 @@ router.get('/ping-movil', (req, res) => {
     res.json({ ok: true, ts: Date.now() });
 });
 
+function aplicarCorsDirectorioPublicoLamda(req, res) {
+    const origin = String(req.headers.origin || '').trim();
+    const permitido = /^https:\/\/(www\.)?lamdaser\.com$/i.test(origin)
+        || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+    if (permitido) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
+    return permitido;
+}
+
+router.options('/publico/directorio-activo', (req, res) => {
+    aplicarCorsDirectorioPublicoLamda(req, res);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    return res.status(204).end();
+});
+
+router.get('/publico/directorio-activo', async (req, res) => {
+    aplicarCorsDirectorioPublicoLamda(req, res);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    try {
+        const nodos = await nodosService.obtenerDirectorioPublicoNodosActivos();
+        return res.json({
+            ok: true,
+            generado_en: new Date().toISOString(),
+            total: nodos.length,
+            nodos
+        });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error obteniendo directorio público de tiendas activas:', error);
+        return res.status(500).json({ ok: false, error: 'No se pudo obtener el directorio de tiendas activas.' });
+    }
+});
+
 async function obtenerBaseUrlAccesibleCelular(req) {
     const publicBaseEnv = String(process.env.NODOS_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
     if (publicBaseEnv) {

@@ -18028,6 +18028,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "'{}'::jsonb"
+      },
+      "mostrar_en_web_lamda": {
+        "ordinal_position": 72,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "true"
       }
     },
     "nodos_movimientos_cta_cte": {

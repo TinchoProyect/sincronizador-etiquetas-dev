@@ -121,6 +121,7 @@ async function obtenerResumenNodosEscalable(runner = null) {
                 COALESCE(nm.cargo_envio_barrial, 0)::numeric(12,2) AS cargo_envio_barrial,
                 COALESCE(nm.config_envio_barrial, '{}'::jsonb) AS config_envio_barrial,
                 COALESCE(nm.mostrar_ingredientes_tienda, true) AS mostrar_ingredientes_tienda,
+                COALESCE(nm.mostrar_en_web_lamda, true) AS mostrar_en_web_lamda,
                 (nm.logo_original_base64 IS NOT NULL AND LENGTH(nm.logo_original_base64) > 0) AS tiene_logo_imagen,
                 (nm.logo_zpl_gfa IS NOT NULL AND LENGTH(nm.logo_zpl_gfa) > 0) AS tiene_logo_zpl,
                 bc_madre.cliente_nombre AS cliente_madre_nombre,
@@ -1414,7 +1415,7 @@ async function obtenerBrandingNodoPorId(nodoId, runner = null) {
     }
     const res = await q.query(`
         SELECT id, codigo_nodo, slug, slug_historico, nombre_marca, bajada_marca, subtitulo_marca,
-               color_primario, mostrar_ingredientes_tienda,
+               color_primario, mostrar_ingredientes_tienda, COALESCE(mostrar_en_web_lamda, true) AS mostrar_en_web_lamda,
                latitud, longitud, barrio_zona, direccion_retiro,
                logo_original_base64, logo_mono_preview_base64, logo_zpl_gfa, logo_zpl_config,
                tema_visual, config_ventanas_corte, config_envio_barrial,
@@ -1441,6 +1442,7 @@ async function obtenerBrandingNodoPorId(nodoId, runner = null) {
             latitud: r.latitud != null ? Number(r.latitud) : null,
             longitud: r.longitud != null ? Number(r.longitud) : null,
             mostrar_ingredientes_tienda: r.mostrar_ingredientes_tienda !== false,
+            mostrar_en_web_lamda: r.mostrar_en_web_lamda !== false,
             usa_cuenta_compartida: r.usa_cuenta_compartida !== false,
             tema_visual: r.tema_visual || {},
             logo_zpl_config: r.logo_zpl_config || {},

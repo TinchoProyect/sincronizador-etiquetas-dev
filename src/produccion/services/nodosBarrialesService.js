@@ -6018,6 +6018,7 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
                 permitir_reparto_propio BOOLEAN NOT NULL DEFAULT true,
                 permitir_encomienda BOOLEAN NOT NULL DEFAULT false,
                 mostrar_ingredientes_tienda BOOLEAN DEFAULT true,
+                mostrar_en_web_lamda BOOLEAN NOT NULL DEFAULT true,
                 cargo_envio_barrial NUMERIC(12,2) DEFAULT 0.00,
                 margen_gestor_default_pct NUMERIC(8,2) DEFAULT 28.00,
                 config_ventanas_corte JSONB DEFAULT '[]'::jsonb,
@@ -8219,7 +8220,8 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
         await client.query(`
             ALTER TABLE public.nodos_maestro
                 ADD COLUMN IF NOT EXISTS alicuota_iva_margen_pct NUMERIC(5,2) NOT NULL DEFAULT 21.00,
-                ADD COLUMN IF NOT EXISTS alicuota_iibb_margen_pct NUMERIC(5,2) NOT NULL DEFAULT 4.00;
+                ADD COLUMN IF NOT EXISTS alicuota_iibb_margen_pct NUMERIC(5,2) NOT NULL DEFAULT 4.00,
+                ADD COLUMN IF NOT EXISTS mostrar_en_web_lamda BOOLEAN NOT NULL DEFAULT true;
 
             ALTER TABLE public.nodos_pedidos_vecinos
                 ADD COLUMN IF NOT EXISTS alicuota_iva_margen_pct NUMERIC(5,2) NOT NULL DEFAULT 21.00,
@@ -8958,7 +8960,7 @@ async function obtenerEstadoCompletoNodos(opciones = {}) {
            nm.usa_cuenta_compartida, nm.permitir_retiro_nodo, nm.permitir_reparto_propio, nm.permitir_envio_barrial,
            nm.permitir_encomienda, nm.cargo_envio_barrial, nm.margen_gestor_default_pct,
            nm.alicuota_iva_margen_pct, nm.alicuota_iibb_margen_pct, nm.cobro_efectivo_entrega,
-           nm.config_ventanas_corte, nm.mostrar_ingredientes_tienda, nm.color_primario, nm.activo,
+           nm.config_ventanas_corte, nm.mostrar_ingredientes_tienda, COALESCE(nm.mostrar_en_web_lamda, true) AS mostrar_en_web_lamda, nm.color_primario, nm.activo,
            nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local,
            nm.config_empaque, nm.config_envio_barrial,
            COALESCE(nm.permite_productos_locales_retiro, false) AS permite_productos_locales_retiro,
@@ -9619,6 +9621,10 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                 ? configProdLocPrev
                 : nodosProductosLocalesService.normalizarConfigProductosLocales({}, { nombre_marca: nombreMarca }));
 
+        const mostrarEnWebLamdaEfectivo = payload.mostrar_en_web_lamda !== undefined
+            ? Boolean(payload.mostrar_en_web_lamda)
+            : (idExistente ? (existenteRow?.mostrar_en_web_lamda !== false) : true);
+
         let nodoGuardado;
         if (idExistente) {
             const upd = await client.query(
@@ -9678,6 +9684,7 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     config_envio_barrial = $54::jsonb,
                     permite_productos_locales_retiro = $55,
                     config_productos_locales = $56::jsonb,
+                    mostrar_en_web_lamda = $57,
                     updated_at = NOW()
                 WHERE id = $32
                 RETURNING *`,
@@ -9746,7 +9753,8 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     modoVidrieraEfectivo,
                     JSON.stringify(configEnvioBarrialEfectivo || {}),
                     permiteProductosLocalesEfectivo,
-                    JSON.stringify(configProductosLocalesEfectivo || {})
+                    JSON.stringify(configProductosLocalesEfectivo || {}),
+                    mostrarEnWebLamdaEfectivo
                 ]
             );
             nodoGuardado = upd.rows[0];
@@ -9825,9 +9833,10 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     alicuota_iva_margen_pct, alicuota_iibb_margen_pct, cobro_efectivo_entrega, config_retiro_local,
                     config_perfil_publico, lista_precio_bunker_id, cliente_operativo_id, config_empaque, modo_vidriera_tienda, config_envio_barrial,
                     permite_productos_locales_retiro, config_productos_locales,
-                    modo_prueba, modo_prueba_activado_at, modo_prueba_activado_por
+                    modo_prueba, modo_prueba_activado_at, modo_prueba_activado_por,
+                    mostrar_en_web_lamda
                 ) VALUES (
-                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$38,$14,$15,$16,$17,$18,$19,$32,$33,$34,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$35,$36,$37::jsonb,$39,$40::jsonb,$41::jsonb,$42::jsonb,$43,$44,$45,$46,$47::jsonb,$48::jsonb,$49,$50,$51::jsonb,$52,$53::jsonb,$54,$55::jsonb,$56,$57,$58
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$38,$14,$15,$16,$17,$18,$19,$32,$33,$34,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$35,$36,$37::jsonb,$39,$40::jsonb,$41::jsonb,$42::jsonb,$43,$44,$45,$46,$47::jsonb,$48::jsonb,$49,$50,$51::jsonb,$52,$53::jsonb,$54,$55::jsonb,$56,$57,$58,$59
                 ) RETURNING *`,
                 [
                     codigoNodo,
@@ -9896,7 +9905,8 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     JSON.stringify(configProductosLocalesEfectivo || {}),
                     modoPruebaInicial,
                     modoPruebaInicial ? new Date() : null,
-                    modoPruebaActivadoPor
+                    modoPruebaActivadoPor,
+                    mostrarEnWebLamdaEfectivo
                 ]
             );
             nodoGuardado = ins.rows[0];
@@ -36491,6 +36501,69 @@ async function migrarOFusionarTelefonoClienteFinalNodo(vecinoId, payload = {}) {
     }
 }
 
+/**
+ * Directorio público read-only de Tiendas / Nodos ACTIVOS fuera de Modo Prueba
+ * para hidratación en vivo de `https://lamdaser.com` (cero datos sensibles internos).
+ */
+async function obtenerDirectorioPublicoNodosActivos() {
+    await asegurarEsquemaNodosBarriales();
+    const res = await db.query(`
+        SELECT id, slug, nombre_marca, subtitulo_marca, bajada_marca, barrio_zona,
+               permitir_retiro_nodo, permitir_reparto_propio, permitir_encomienda,
+               color_primario, tema_visual,
+               (logo_original_base64 IS NOT NULL AND LENGTH(logo_original_base64) > 20) AS tiene_logo_base64
+        FROM public.nodos_maestro
+        WHERE activo = true
+          AND COALESCE(modo_prueba, false) = false
+          AND COALESCE(mostrar_en_web_lamda, true) = true
+        ORDER BY id ASC
+    `);
+
+    const basePublica = 'https://tienda.lamdaser.com';
+    const resolverUrlPublicaAsset = (raw) => {
+        const val = String(raw || '').trim();
+        if (!val) return null;
+        if (/^https?:\/\//i.test(val)) return val;
+        if (val.startsWith('/')) return `${basePublica}${val}`;
+        return `${basePublica}/${val}`;
+    };
+
+    return (res.rows || []).map((r) => {
+        const slug = String(r.slug || '').trim();
+        const tema = (r.tema_visual && typeof r.tema_visual === 'object') ? r.tema_visual : {};
+        const paleta = (tema.paleta && typeof tema.paleta === 'object') ? tema.paleta : {};
+        const logos = (tema.logos && typeof tema.logos === 'object') ? tema.logos : {};
+
+        const retiro = Boolean(r.permitir_retiro_nodo);
+        const reparto = Boolean(r.permitir_reparto_propio);
+        const encomienda = Boolean(r.permitir_encomienda);
+        const modalidadesLabels = [];
+        if (retiro) modalidadesLabels.push('Retiro sin cargo');
+        if (reparto) modalidadesLabels.push('Reparto propio');
+        if (encomienda) modalidadesLabels.push('Envíos por correo / encomienda');
+
+        const logoRaw = logos.horizontal || logos.horizontal_png || logos.principal || logos.principal_png || logos.cuadrado || logos.cuadrado_png || logos.isotipo || logos.isotipo_png || null;
+        const isotipoRaw = logos.isotipo || logos.isotipo_png || logos.cuadrado || logos.cuadrado_png || null;
+
+        return {
+            slug,
+            nombre_marca: String(r.nombre_marca || '').trim(),
+            subtitulo_marca: String(r.subtitulo_marca || '').trim(),
+            bajada_marca: String(r.bajada_marca || '').trim(),
+            barrio_zona: String(r.barrio_zona || '').trim(),
+            modalidades: { retiro, reparto, encomienda },
+            modalidades_labels: modalidadesLabels,
+            color_primario: String(paleta.primario || r.color_primario || '#82467E').trim(),
+            fondo_tarjeta: String(paleta.fondo || '#FFFFFF').trim(),
+            borde_color: String(paleta.borde || '#E5E5E3').trim(),
+            logo_incluye_texto: Boolean(tema.logo_incluye_texto),
+            logo_url: resolverUrlPublicaAsset(logoRaw),
+            isotipo_url: resolverUrlPublicaAsset(isotipoRaw),
+            url_tienda: `${basePublica}/tienda/${encodeURIComponent(slug)}`
+        };
+    }).filter((n) => Boolean(n.slug && n.nombre_marca));
+}
+
 module.exports = {
     esModoLaboratorioNodos,
     registrarConsultaStockTiendaPublica,
@@ -36787,5 +36860,6 @@ module.exports = {
     listarBandejaPostventaGestor: (...args) => nodosPostventaService.listarBandejaPostventaGestor(...args),
     listarBandejaPostventaAdmin: (...args) => nodosPostventaService.listarBandejaPostventaAdmin(...args),
     actualizarEstadoPostventa: (...args) => nodosPostventaService.actualizarEstadoPostventa(...args),
-    obtenerResumenPostventaPorNodo: (...args) => nodosPostventaService.obtenerResumenPostventaPorNodo(...args)
+    obtenerResumenPostventaPorNodo: (...args) => nodosPostventaService.obtenerResumenPostventaPorNodo(...args),
+    obtenerDirectorioPublicoNodosActivos
 };

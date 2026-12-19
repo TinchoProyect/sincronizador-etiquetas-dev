@@ -109,9 +109,17 @@ function esContactoProveedorPorNombre(pushname, contactoNombre) {
     return /\b(logistica|transporte|flete|fletes|expreso|mayorista|distribuidora|proveedor|kennilar|dicomere|villares|rtc|molino|frigorifico|importadora)\b/i.test(comb);
 }
 
+function esMensajeConsultaWebLamda(cuerpo = '') {
+    const c = normalizarTextoSimple(cuerpo || '');
+    if (!c) return false;
+    return /(vi su pagina web|establecer contacto comercial|les escribo desde su pagina oficial|desde su pagina oficial|consulta desde el portal b2b|desde lamdaser com|vi en lamdaser com|te escribo desde lamdaser|abastecimiento mayorista|compra minorista|consumo personal|rondas de compra conjunta|pool de compras|productor proveedor|productor\s*\/\s*proveedor|modelo de nodos|tienda marca blanca)/i.test(c);
+}
+
 function esContactoProspectoPorTexto(pushname, contactoNombre, cuerpo = '', mediaFilename = '') {
     const fn = normalizarTextoSimple(mediaFilename || '');
     if (/(cotizacion|lista.*precio|presupuesto|prospecto|catalogo)/i.test(fn)) return true;
+
+    if (esMensajeConsultaWebLamda(cuerpo)) return true;
 
     const c = normalizarTextoSimple(cuerpo || '');
     if (/(cotizacion_consulta_de_precios|prospecto|lista de precios lamda|portal b2b|invitacion.*portal)/i.test(c)) return true;
@@ -231,6 +239,12 @@ async function determinarCategoriaContactoAutomatica({
     // 2b. Señal explícita de Captación de Nodos (contacto externo sin ficha Búnker) -> PROSPECTO_NODO activo
     if (nodosCaptacionCrm.esTextoSenalNodosParaCategoria(cuerpo, mediaFilename)) {
         return 'PROSPECTO_NODO';
+    }
+
+    // 2c. Consulta entrante desde lamdaser.com (plantillas nuevas guiadas y viejas) -> PROSPECTO activo
+    // Prioridad sobre modoPrivacidad='OCULTO' y sobre PROVEEDOR (para no silenciar productores/pool del interior)
+    if (esMensajeConsultaWebLamda(cuerpo) && !coincidePersonaAisladaPorNombre(aislados.gruposTokensPersona, pushname, contactoNombre)) {
+        return 'PROSPECTO';
     }
 
     // 3. Propagación por nombre a 2dos teléfonos de personas marcadas como OCULTO / PERSONAL (ej. Edit Agustina)
@@ -742,10 +756,14 @@ async function registrarMensajeWhatsapp({
             let nuevaCategoria = chatActual.categoria_contacto || 'SIN_CLASIFICAR';
             let nuevoModoPriv = chatActual.modo_privacidad || 'ACTIVO';
             const esSenalNodosMsg = nodosCaptacionCrm.esTextoSenalNodosParaCategoria(textoResumenEfectivo, mediaFilename);
+            const esConsultaWebMsg = esMensajeConsultaWebLamda(textoResumenEfectivo);
             const esPdfComercialEnvio = Boolean(fromMe) && esContactoProspectoPorTexto('', '', textoResumenEfectivo, mediaFilename);
             if (!chatActual.categoria_manual) {
-                if (!bunkerIdFinal && esSenalNodosMsg && ['SIN_CLASIFICAR', 'PERSONAL', 'PROSPECTO'].includes(nuevaCategoria)) {
+                if (!bunkerIdFinal && esSenalNodosMsg && ['SIN_CLASIFICAR', 'PERSONAL', 'PROSPECTO', 'PROVEEDOR'].includes(nuevaCategoria)) {
                     nuevaCategoria = 'PROSPECTO_NODO';
+                    nuevoModoPriv = 'ACTIVO';
+                } else if (!bunkerIdFinal && esConsultaWebMsg && ['SIN_CLASIFICAR', 'PERSONAL', 'PROVEEDOR'].includes(nuevaCategoria)) {
+                    nuevaCategoria = 'PROSPECTO';
                     nuevoModoPriv = 'ACTIVO';
                 } else if (nuevaCategoria === 'SIN_CLASIFICAR' || (bunkerIdFinal && nuevaCategoria !== 'CLIENTE_BUNKER' && nuevaCategoria !== 'PERSONAL') || (esPdfComercialEnvio && nuevaCategoria === 'PERSONAL' && !bunkerIdFinal)) {
                     nuevaCategoria = await determinarCategoriaContactoAutomatica({
@@ -762,7 +780,7 @@ async function registrarMensajeWhatsapp({
                 }
                 if (nuevaCategoria === 'IGNORADO_BOT') {
                     nuevoModoPriv = 'OCULTO';
-                } else if ((nuevaCategoria === 'PROSPECTO' && esPdfComercialEnvio && nuevoModoPriv === 'OCULTO')
+                } else if ((nuevaCategoria === 'PROSPECTO' && (esPdfComercialEnvio || esConsultaWebMsg) && nuevoModoPriv === 'OCULTO')
                     || (nuevaCategoria === 'PROSPECTO_NODO' && nuevoModoPriv === 'OCULTO')) {
                     nuevoModoPriv = 'ACTIVO';
                 }
@@ -1390,12 +1408,26 @@ async function clasificarChatsExistentesIdempotente() {
     `);
     const chatsConPdfComercial = new Set(pdfComRes.rows.map(r => r.chat_id));
 
+    // 2b. Identificar chats con mensajes entrantes provenientes de lamdaser.com (plantillas nuevas y viejas)
+    const webLeadRes = await pool.query(`
+        SELECT DISTINCT chat_id, cuerpo
+        FROM public.crm_whatsapp_mensajes
+        WHERE from_me = false
+          AND LOWER(COALESCE(cuerpo, '')) ~ '(vi su p.gina web|establecer contacto comercial|p.gina oficial|lamdaser\\.com|abastecimiento mayorista|compra minorista|consumo personal|pool de compras|compra conjunta|marca blanca|modelo de nodos)'
+    `);
+    const chatsConConsultaWeb = new Map();
+    for (const r of webLeadRes.rows) {
+        if (!chatsConConsultaWeb.has(r.chat_id)) {
+            chatsConConsultaWeb.set(r.chat_id, r.cuerpo || '');
+        }
+    }
+
     // 3. Evaluar chats no manuales (o SIN_CLASIFICAR), preservando siempre PROSPECTO_NODO activos
     const chatsRes = await pool.query(`
         SELECT id, chat_id, telefono_normalizado, bunker_cliente_id, es_cliente_bunker,
                cliente_nombre, contacto_nombre, pushname_wa, modo_privacidad,
-               categoria_contacto, categoria_manual, ultimo_mensaje_texto, esperando_respuesta,
-               frente_activo, nodo_captacion_json
+               categoria_contacto, categoria_manual, ultimo_mensaje_texto, ultimo_mensaje_from_me,
+               esperando_respuesta, frente_activo, nodo_captacion_json
         FROM public.crm_whatsapp_chats
         WHERE (categoria_manual = false OR categoria_contacto = 'SIN_CLASIFICAR')
           AND categoria_contacto <> 'PROSPECTO_NODO'
@@ -1407,6 +1439,8 @@ async function clasificarChatsExistentesIdempotente() {
     const resumen = { CLIENTE_BUNKER: 0, PROSPECTO: 0, PROSPECTO_NODO: 0, PROVEEDOR: 0, PERSONAL: 0, IGNORADO_BOT: 0 };
 
     for (const ch of chatsRes.rows) {
+        const textoConsultaWeb = chatsConConsultaWeb.get(ch.chat_id) || '';
+        const cuerpoEval = ch.ultimo_mensaje_texto || textoConsultaWeb || '';
         const catNueva = await determinarCategoriaContactoAutomatica({
             telefono: ch.telefono_normalizado || ch.chat_id,
             pushname: ch.pushname_wa,
@@ -1414,7 +1448,9 @@ async function clasificarChatsExistentesIdempotente() {
             bunkerClienteId: ch.bunker_cliente_id,
             esClienteBunker: Boolean(ch.es_cliente_bunker),
             modoPrivacidad: ch.modo_privacidad || 'ACTIVO',
-            cuerpo: ch.ultimo_mensaje_texto || '',
+            cuerpo: textoConsultaWeb && !esMensajeConsultaWebLamda(cuerpoEval) && !nodosCaptacionCrm.esTextoSenalNodosParaCategoria(cuerpoEval)
+                ? `${cuerpoEval}\n${textoConsultaWeb}`
+                : cuerpoEval,
             mediaFilename: '',
             tienePdfComercial: chatsConPdfComercial.has(ch.chat_id)
         });
@@ -1424,12 +1460,24 @@ async function clasificarChatsExistentesIdempotente() {
         let nuevoEsp = Boolean(ch.esperando_respuesta);
         let limpiarNoLeidos = false;
 
+        const veniaOcultoWeb = Boolean(textoConsultaWeb || esMensajeConsultaWebLamda(ch.ultimo_mensaje_texto || ''))
+            && !ch.bunker_cliente_id
+            && (ch.categoria_contacto === 'PERSONAL' || ch.modo_privacidad === 'OCULTO');
+
         if (catNueva === 'IGNORADO_BOT') {
             nuevoModo = 'OCULTO';
             nuevoEsp = false;
             limpiarNoLeidos = true;
         } else if (catNueva === 'PROSPECTO_NODO') {
             nuevoModo = 'ACTIVO';
+            if (veniaOcultoWeb && !ch.ultimo_mensaje_from_me) {
+                nuevoEsp = true;
+            }
+        } else if (catNueva === 'PROSPECTO' && veniaOcultoWeb) {
+            nuevoModo = 'ACTIVO';
+            if (!ch.ultimo_mensaje_from_me) {
+                nuevoEsp = true;
+            }
         } else if (catNueva === 'PERSONAL') {
             nuevoModo = 'OCULTO';
             if (!ch.bunker_cliente_id) {
@@ -2050,6 +2098,8 @@ module.exports = {
     CATEGORIAS_CONTACTO_VALIDAS,
     ROLES_OPERATIVOS_VALIDOS,
     esTipoMensajeProtocoloIgnorado,
+    esMensajeConsultaWebLamda,
+    esContactoProspectoPorTexto,
     invalidarCacheCategoriasCrm,
     analizarTelefono,
     asegurarTablasCrmWhatsapp,

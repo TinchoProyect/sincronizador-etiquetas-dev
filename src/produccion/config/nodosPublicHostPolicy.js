@@ -10,6 +10,7 @@
 const PUBLIC_NODOS_API_ALLOWLIST = [
     // Salud y PWA
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/ping-movil\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['GET', 'HEAD', 'OPTIONS'], pattern: /^\/api\/produccion\/nodos\/publico\/directorio-activo\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['GET', 'HEAD'], pattern: /^\/api\/produccion\/nodos\/pwa\/[^/]+\/(?:(?:tienda|gestor)\.webmanifest|icon-(?:tienda|gestor)-(?:180|192|512)\.png)\/?$/i, scope: 'PUBLIC_TIENDA' },
 
     // Portal Tienda / Gestor y Seguimiento Público

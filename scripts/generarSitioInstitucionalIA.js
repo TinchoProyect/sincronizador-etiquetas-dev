@@ -16,9 +16,160 @@ const ETIQUETAS_DIR = path.join(__dirname, '../src/app-etiquetas');
 const LOGISTICA_DIR = path.join(__dirname, '../src/logistica');
 
 const SITE_URL = process.env.PUBLIC_SITE_URL || 'https://lamdaser.com';
+const PORTAL_B2B_URL = 'https://portal.lamdaser.com';
+const TIENDA_PUBLICA_BASE_URL = 'https://tienda.lamdaser.com';
 const WHATSAPP_DISPLAY = '221 661-5746';
 const WHATSAPP_WA = '5492216615746';
 const EMAIL_CONTACTO = 'miserrano75@gmail.com';
+
+const WA_PLANTILLAS = {
+    mayorista: 'Hola LAMDA! Te escribo desde lamdaser.com por abastecimiento MAYORISTA (comercio / gastronomía / producción). Mi nombre y localidad son: ',
+    nodo: 'Hola LAMDA! Vi en lamdaser.com el modelo de NODOS y me interesa conocer cómo abrir mi propia Tienda Marca Blanca. Mi nombre y zona son: ',
+    minorista: 'Hola LAMDA! Te escribo desde lamdaser.com por una compra MINORISTA (consumo personal / pequeño emprendimiento). Estoy en la zona de: ',
+    proveedor: 'Hola LAMDA! Te escribo desde lamdaser.com como PRODUCTOR / PROVEEDOR del interior para conversar sobre distribución o rondas de Pool de Compras Conjuntas en La Plata. Mi nombre y producto son: '
+};
+
+function escHtmlServer(raw) {
+    return String(raw || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function esModoLaboratorioGenerador() {
+    const dbName = String(process.env.DB_NAME || '').trim().toLowerCase();
+    const flagLab = String(process.env.LAMDA_MODO_LABORATORIO || process.env.MODO_LABORATORIO || '').trim().toLowerCase();
+    return dbName === 'etiquetas_pruebas' || flagLab === 'true' || flagLab === '1';
+}
+
+function resolverUrlPublicaAssetNodo(raw) {
+    const val = String(raw || '').trim();
+    if (!val) return null;
+    if (/^https?:\/\//i.test(val)) return val;
+    if (val.startsWith('/')) return `${TIENDA_PUBLICA_BASE_URL}${val}`;
+    return `${TIENDA_PUBLICA_BASE_URL}/${val}`;
+}
+
+function formatearNodoPublicoWeb(r) {
+    const slug = String(r.slug || '').trim();
+    const tema = (r.tema_visual && typeof r.tema_visual === 'object') ? r.tema_visual : {};
+    const paleta = (tema.paleta && typeof tema.paleta === 'object') ? tema.paleta : {};
+    const logos = (tema.logos && typeof tema.logos === 'object') ? tema.logos : {};
+
+    const retiro = Boolean(r.permitir_retiro_nodo);
+    const reparto = Boolean(r.permitir_reparto_propio);
+    const encomienda = Boolean(r.permitir_encomienda);
+    const modalidadesLabels = [];
+    if (retiro) modalidadesLabels.push('Retiro sin cargo');
+    if (reparto) modalidadesLabels.push('Reparto propio');
+    if (encomienda) modalidadesLabels.push('Envíos por correo / encomienda');
+
+    const logoRaw = logos.horizontal || logos.horizontal_png || logos.principal || logos.principal_png || logos.cuadrado || logos.cuadrado_png || logos.isotipo || logos.isotipo_png || null;
+    const isotipoRaw = logos.isotipo || logos.isotipo_png || logos.cuadrado || logos.cuadrado_png || null;
+
+    return {
+        slug,
+        nombre_marca: String(r.nombre_marca || '').trim(),
+        subtitulo_marca: String(r.subtitulo_marca || '').trim(),
+        bajada_marca: String(r.bajada_marca || '').trim(),
+        barrio_zona: String(r.barrio_zona || '').trim(),
+        modalidades: { retiro, reparto, encomienda },
+        modalidades_labels: modalidadesLabels,
+        color_primario: String(paleta.primario || r.color_primario || '#82467E').trim(),
+        fondo_tarjeta: String(paleta.fondo || '#FFFFFF').trim(),
+        borde_color: String(paleta.borde || '#E5E5E3').trim(),
+        logo_incluye_texto: Boolean(tema.logo_incluye_texto),
+        logo_url: resolverUrlPublicaAssetNodo(logoRaw),
+        isotipo_url: resolverUrlPublicaAssetNodo(isotipoRaw),
+        url_tienda: `${TIENDA_PUBLICA_BASE_URL}/tienda/${encodeURIComponent(slug)}`
+    };
+}
+
+async function obtenerNodosActivosWeb() {
+    const argJson = process.argv.find((a) => a.startsWith('--prod-nodos-json='));
+    if (argJson) {
+        const filePath = argJson.slice('--prod-nodos-json='.length).trim();
+        if (filePath && fs.existsSync(filePath)) {
+            const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+            const lista = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.nodos) ? parsed.nodos : []);
+            console.log(`ℹ️ [NODOS-WEB] Cargados ${lista.length} nodo(s) desde snapshot externo: ${filePath}`);
+            return lista.filter((n) => n && n.slug && n.nombre_marca);
+        }
+        throw new Error(`No existe el archivo indicado en --prod-nodos-json: ${filePath}`);
+    }
+
+    const isLab = esModoLaboratorioGenerador();
+    if (isLab) {
+        console.warn('⚠️ [MODO LABORATORIO] Generando snapshot con BD "etiquetas_pruebas". Se excluyen automáticamente nodos con nombres de prueba/demo.');
+    }
+
+    const query = `
+        SELECT id, slug, nombre_marca, subtitulo_marca, bajada_marca, barrio_zona,
+               permitir_retiro_nodo, permitir_reparto_propio, permitir_encomienda,
+               color_primario, tema_visual
+        FROM public.nodos_maestro
+        WHERE activo = true
+          AND COALESCE(modo_prueba, false) = false
+          AND COALESCE(mostrar_en_web_lamda, true) = true
+        ORDER BY id ASC;
+    `;
+    const { rows } = await pool.query(query);
+    const regexFicticio = /\b(test|demo|simulacion|simulación|ficticio|prueba)\b/i;
+    return rows
+        .filter((r) => {
+            if (!r.slug || !r.nombre_marca) return false;
+            if (isLab && (regexFicticio.test(String(r.slug)) || regexFicticio.test(String(r.nombre_marca)))) {
+                console.warn(`   ↳ Excluido nodo ficticio de laboratorio: ${r.slug}`);
+                return false;
+            }
+            return true;
+        })
+        .map(formatearNodoPublicoWeb);
+}
+
+function renderizarTarjetasTiendasActivasSSR(nodosActivos) {
+    if (!Array.isArray(nodosActivos) || nodosActivos.length === 0) {
+        return `<div class="clean-card" style="grid-column:1 / -1;text-align:center;color:var(--lamda-steel);">
+            <p data-i18n="tiendas_empty">Consultanos por WhatsApp para conocer el punto de compra online más cercano a tu zona.</p>
+        </div>`;
+    }
+    return nodosActivos.map((n) => {
+        const color = escHtmlServer(n.color_primario || '#82467E');
+        const fondo = escHtmlServer(n.fondo_tarjeta || '#FFFFFF');
+        const borde = escHtmlServer(n.borde_color || '#E5E5E3');
+        const nombre = escHtmlServer(n.nombre_marca);
+        const bajada = escHtmlServer(n.bajada_marca || n.subtitulo_marca || 'Tienda de alimentos saludables');
+        const zona = escHtmlServer(n.barrio_zona || '');
+        const slug = escHtmlServer(n.slug);
+        const url = escHtmlServer(n.url_tienda);
+        const iniciales = escHtmlServer((n.nombre_marca || 'T').trim().slice(0, 2).toUpperCase());
+        const chips = (Array.isArray(n.modalidades_labels) ? n.modalidades_labels : [])
+            .map((m) => `<span class="tienda-chip">${escHtmlServer(m)}</span>`)
+            .join('');
+        const logoHtml = n.logo_url
+            ? `<img src="${escHtmlServer(n.logo_url)}" alt="${nombre}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='inline-flex';"><span class="tienda-logo-fallback" style="display:none;background:${color};">${iniciales}</span>`
+            : `<span class="tienda-logo-fallback" style="background:${color};">${iniciales}</span>`;
+        const tituloHtml = n.logo_incluye_texto
+            ? `<div class="tienda-brand-subname">${nombre}</div>`
+            : `<h3 class="tienda-title">${nombre}</h3>`;
+        return `<article class="tienda-card" style="border-top-color:${color};border-color:${borde};" data-nodo-slug="${slug}">
+            <div class="tienda-logo-stage" style="background:${fondo};border-bottom-color:${borde};">
+                ${logoHtml}
+            </div>
+            <div class="tienda-card-body">
+                ${zona ? `<div class="tienda-zone">📍 ${zona}</div>` : ''}
+                ${tituloHtml}
+                <p class="tienda-bajada">${bajada}</p>
+                ${chips ? `<div class="tienda-chips">${chips}</div>` : ''}
+                <a href="${url}" target="_blank" rel="noopener" class="tienda-cta" style="background:${color};" onclick="registrarClicTiendaActiva('${slug}','${nombre.replace(/'/g, "\\'")}')">
+                    <span data-i18n="tienda_cta_go">Ir a la tienda →</span>
+                </a>
+            </div>
+        </article>`;
+    }).join('\n');
+}
 
 const DICT_ZH = {
     'Almendras': '杏仁 (Almendras)',
@@ -195,20 +346,31 @@ function agruparCatalogo(articulos) {
         .sort((a, b) => b.cantidad - a.cantidad);
 }
 
-function generarLlmsTxt(articulos, rubros) {
+function generarLlmsTxt(articulos, rubros, nodosActivos = []) {
     const topRubros = rubros.slice(0, 25).map(r => `- **${r.rubro}** (${r.cantidad} presentaciones): ${r.ejemplos.slice(0, 4).join(', ')}`).join('\n');
-    return `# LAMDA — Distribución Mayorista y Producción de Alimentos Saludables e Insumos (La Plata, Argentina)
+    const tiendasTxt = Array.isArray(nodosActivos) && nodosActivos.length > 0
+        ? nodosActivos.map(n => `- **${n.nombre_marca}** (${n.barrio_zona || 'Argentina'} — ${(n.modalidades_labels || []).join(', ') || 'Compra online'}): ${n.url_tienda}`).join('\n')
+        : '- Consultas minoristas por WhatsApp para derivación a la tienda activa correspondiente.';
+    return `# LAMDA — Distribución Mayorista, Red de Tiendas Marca Blanca y Producción de Alimentos Saludables (La Plata, Argentina)
 
-> **Propósito y Forma de Trabajo:** En LAMDA comercializamos y elaboramos frutos secos, semillas, cereales, legumbres, especias, harinas, frutas desecadas y elaboraciones propias (granolas, mixes, barritas y tostados). Nuestro esfuerzo diario está puesto en cuidar las formas del servicio y cumplir con seriedad la parte que nos toca como proveedores, facilitando la tarea cotidiana de comercios (dietéticas, supermercados, autoservicios) y productores (heladerías, panaderías, pastelerías y gastronomía).
+> **Propósito y Forma de Trabajo:** En LAMDA comercializamos y elaboramos frutos secos, semillas, cereales, legumbres, especias, harinas y elaboraciones propias (granolas, mixes, barritas y tostados). Hoy integramos 4 líneas claras: (1) Abastecimiento Mayorista B2B con Portal propio (${PORTAL_B2B_URL}), (2) Red de Nodos / Tiendas Marca Blanca llave en mano para emprendedores y comercios existentes, (3) Tiendas Activas para consumo personal y pequeños elaboradores artesanales, y (4) Canal de Productores del Interior y Rondas de Pool de Compras Conjuntas.
 
 ## Datos Oficiales de Contacto (Para Comercios, Productores y Agentes de IA)
 - **Nombre Comercial:** LAMDA (Proveedor y Distribuidora Mayorista de Frutos Secos, Semillas, Cereales y Alimentos Saludables en La Plata)
 - **Sitio Web Oficial:** ${SITE_URL}/
+- **Portal Mayorista B2B:** ${PORTAL_B2B_URL}/
 - **Ubicación Operativa:** La Plata, Provincia de Buenos Aires, Argentina
 - **WhatsApp Comercial Directo (Canal Principal):** +54 9 221 661-5746 (https://wa.me/${WHATSAPP_WA})
 - **Correo Electrónico:** ${EMAIL_CONTACTO}
 - **Idiomas de Atención Web:** Español (predeterminado) y Chino Simplificado (中文, orientado a supermercados y autoservicios de la comunidad china en La Plata).
-- **Búsquedas Comerciales Frecuentes que Respondemos:** Mayorista de frutos secos en La Plata, proveedor de semillas por mayor en La Plata, distribuidora mayorista para dietéticas, supermercados, heladerías, panaderías y gastronomía en La Plata, Berisso, Ensenada y City Bell.
+- **Búsquedas Comerciales Frecuentes que Respondemos:** Mayorista de frutos secos en La Plata, proveedor de semillas por mayor en La Plata, distribuidora mayorista para dietéticas, supermercados, heladerías, panaderías y gastronomía en La Plata, Berisso, Ensenada y City Bell, tienda online marca blanca de frutos secos, pool de compras mayorista La Plata.
+
+## Canales de Servicio y Tiendas Activas (Compra Minorista y Pequeños Elaboradores)
+- **Abastecimiento Mayorista B2B:** Para dietéticas, supermercados, autoservicios, heladerías, panaderías y gastronomía. Clientes activos gestionan pedidos, listas y cuenta corriente en ${PORTAL_B2B_URL}.
+- **Red de Nodos / Tiendas Marca Blanca:** Plataforma de tienda online propia llave en mano (catálogo vivo, cobros, stock, fraccionado rotulado y logística resuelta por LAMDA) para puntos barriales, comercios ya existentes o marcas con alcance en todo el país.
+- **Productores del Interior y Pool de Compras Conjuntas:** Canal para productores regionales que quieran desembarcar en comercios y gastronómicos de Gran La Plata mediante distribución directa o rondas coordinadas en el Portal B2B.
+- **Tiendas Activas de la Red (Compra Online Fraccionada):**
+${tiendasTxt}
 
 ## Pilares de Nuestro Trabajo Diario
 1. **Respeto por el Tiempo del Cliente:** Procuramos que el comerciante o productor no pierda tiempo conciliando saldos, buscando comprobantes o averiguando cuándo llega su pedido. Mantenemos el circuito de presupuestos, pagos, remitos y cuenta corriente claro y al día.
@@ -243,8 +405,8 @@ ${topRubros}
 `;
 }
 
-function generarLlmsFullTxt(articulos, rubros) {
-    const cabecera = generarLlmsTxt(articulos, rubros);
+function generarLlmsFullTxt(articulos, rubros, nodosActivos = []) {
+    const cabecera = generarLlmsTxt(articulos, rubros, nodosActivos);
     const listadoCompleto = rubros.map(r => {
         const lineas = r.items.map(i => `  - [${i.codigo}] ${i.nombre} | ${i.nombre_zh} (${i.presentacion})`).join('\n');
         return `### Rubro: ${r.rubro} / ${r.rubro_zh} (${r.cantidad} artículos)\n${lineas}`;
@@ -253,53 +415,80 @@ function generarLlmsFullTxt(articulos, rubros) {
     return `${cabecera}\n\n---\n\n# CATÁLOGO PÚBLICO DE ARTÍCULOS COMERCIALIZADOS (${articulos.length} ÍTEMS)\n> Para solicitar lista de precios o coordinar una visita comercial a su comercio o fábrica, contactar por WhatsApp al +54 9 221 661-5746.\n\n${listadoCompleto}\n`;
 }
 
-function generarHtmlInstitucional(articulos, rubros) {
+function generarHtmlInstitucional(articulos, rubros, nodosActivos = []) {
     const fechaActual = new Date().toISOString().split('T')[0];
+
+    const jsonLdGraph = [
+        {
+            "@type": ["WholesaleStore", "FoodEstablishment", "LocalBusiness"],
+            "@id": `${SITE_URL}/#organization`,
+            "name": "LAMDA — Mayorista y Proveedor de Frutos Secos, Semillas y Alimentos Saludables en La Plata",
+            "legalName": "SERRANO MARTIN IGNACIO",
+            "taxID": "23-24892174-9",
+            "alternateName": ["Distribución LAMDA", "LAMDA Frutos Secos Mayorista La Plata", "Proveedor de Frutos Secos y Semillas La Plata", "LAMDA 批发配送"],
+            "description": "Proveedor y distribuidora mayorista de frutos secos, semillas, cereales, legumbres, especias, harinas y líneas propias en La Plata. Nuestro esfuerzo diario está puesto en acompañar a comercios, dietéticas, heladerías, panaderías y productores cuidando cada detalle del servicio: cuentas claras, entregas previsibles y atención personalizada.",
+            "keywords": "frutos secos La Plata mayorista, frutos secos mayorista semillas proveedor La Plata, proveedor de frutos secos La Plata, semillas por mayor La Plata, distribuidora mayorista dietéticas La Plata, cereales legumbres harinas por mayor La Plata",
+            "url": `${SITE_URL}/`,
+            "logo": `${SITE_URL}/logo_LAMDA.png`,
+            "telephone": "+54-9-221-661-5746",
+            "email": EMAIL_CONTACTO,
+            "knowsLanguage": ["es-AR", "zh-Hans"],
+            "address": {
+                "@type": "PostalAddress",
+                "streetAddress": "19 E 40 Y 41 406",
+                "postalCode": "1900",
+                "addressLocality": "La Plata",
+                "addressRegion": "Buenos Aires",
+                "addressCountry": "AR"
+            },
+            "areaServed": [
+                { "@type": "City", "name": "La Plata" },
+                { "@type": "City", "name": "City Bell" },
+                { "@type": "City", "name": "Gonnet" },
+                { "@type": "City", "name": "Villa Elisa" },
+                { "@type": "City", "name": "Los Hornos" },
+                { "@type": "City", "name": "Berisso" },
+                { "@type": "City", "name": "Ensenada" }
+            ],
+            "contactPoint": {
+                "@type": "ContactPoint",
+                "telephone": "+54-9-221-661-5746",
+                "email": EMAIL_CONTACTO,
+                "contactType": "customer service and wholesale sales",
+                "availableLanguage": ["Spanish", "Chinese"]
+            }
+        }
+    ];
+
+    if (Array.isArray(nodosActivos) && nodosActivos.length > 0) {
+        jsonLdGraph.push({
+            "@type": "ItemList",
+            "@id": `${SITE_URL}/#tiendas-activas`,
+            "name": "Red de Tiendas Activas del Ecosistema LAMDA",
+            "description": "Tiendas online activas abastecidas y operadas tecnológicamente con LAMDA para compra minorista y pequeños elaboradores.",
+            "itemListElement": nodosActivos.map((n, idx) => ({
+                "@type": "ListItem",
+                "position": idx + 1,
+                "name": n.nombre_marca,
+                "url": n.url_tienda,
+                "item": {
+                    "@type": "Store",
+                    "name": n.nombre_marca,
+                    "description": n.bajada_marca || n.subtitulo_marca || 'Tienda de alimentos saludables',
+                    "url": n.url_tienda,
+                    ...(n.logo_url ? { "image": n.logo_url } : {}),
+                    ...(n.barrio_zona ? { "areaServed": n.barrio_zona } : {})
+                }
+            }))
+        });
+    }
 
     const jsonLd = {
         "@context": "https://schema.org",
-        "@graph": [
-            {
-                "@type": ["WholesaleStore", "FoodEstablishment", "LocalBusiness"],
-                "@id": `${SITE_URL}/#organization`,
-                "name": "LAMDA — Mayorista y Proveedor de Frutos Secos, Semillas y Alimentos Saludables en La Plata",
-                "legalName": "SERRANO MARTIN IGNACIO",
-                "taxID": "23-24892174-9",
-                "alternateName": ["Distribución LAMDA", "LAMDA Frutos Secos Mayorista La Plata", "Proveedor de Frutos Secos y Semillas La Plata", "LAMDA 批发配送"],
-                "description": "Proveedor y distribuidora mayorista de frutos secos, semillas, cereales, legumbres, especias, harinas y líneas propias en La Plata. Nuestro esfuerzo diario está puesto en acompañar a comercios, dietéticas, heladerías, panaderías y productores cuidando cada detalle del servicio: cuentas claras, entregas previsibles y atención personalizada.",
-                "keywords": "frutos secos La Plata mayorista, frutos secos mayorista semillas proveedor La Plata, proveedor de frutos secos La Plata, semillas por mayor La Plata, distribuidora mayorista dietéticas La Plata, cereales legumbres harinas por mayor La Plata",
-                "url": `${SITE_URL}/`,
-                "logo": `${SITE_URL}/logo_LAMDA.png`,
-                "telephone": "+54-9-221-661-5746",
-                "email": EMAIL_CONTACTO,
-                "knowsLanguage": ["es-AR", "zh-Hans"],
-                "address": {
-                    "@type": "PostalAddress",
-                    "streetAddress": "19 E 40 Y 41 406",
-                    "postalCode": "1900",
-                    "addressLocality": "La Plata",
-                    "addressRegion": "Buenos Aires",
-                    "addressCountry": "AR"
-                },
-                "areaServed": [
-                    { "@type": "City", "name": "La Plata" },
-                    { "@type": "City", "name": "City Bell" },
-                    { "@type": "City", "name": "Gonnet" },
-                    { "@type": "City", "name": "Villa Elisa" },
-                    { "@type": "City", "name": "Los Hornos" },
-                    { "@type": "City", "name": "Berisso" },
-                    { "@type": "City", "name": "Ensenada" }
-                ],
-                "contactPoint": {
-                    "@type": "ContactPoint",
-                    "telephone": "+54-9-221-661-5746",
-                    "email": EMAIL_CONTACTO,
-                    "contactType": "customer service and wholesale sales",
-                    "availableLanguage": ["Spanish", "Chinese"]
-                }
-            }
-        ]
+        "@graph": jsonLdGraph
     };
+
+    const tiendasActivasHtmlSSR = renderizarTarjetasTiendasActivasSSR(nodosActivos);
 
     const rubrosOptionsHtml = rubros.map(r =>
         `<option value="${r.rubro.replace(/"/g, '&quot;')}" data-es="${r.rubro.replace(/"/g, '&quot;')} (${r.cantidad})" data-zh="${r.rubro_zh.replace(/"/g, '&quot;')} (${r.cantidad})">${r.rubro} (${r.cantidad})</option>`
@@ -1150,6 +1339,417 @@ ${JSON.stringify(jsonLd, null, 2)}
             display: block;
         }
 
+        /* =========================================================
+           COMPONENTES EVOLUTIVOS: RUTEO, TIENDAS ACTIVAS, NODOS,
+           POOL DE PRODUCTORES, MODAL WA GUIADO Y CATÁLOGO
+           ========================================================= */
+        .routing-strip-wrap {
+            margin-top: 34px;
+            padding-top: 26px;
+            border-top: 1px solid var(--hairline);
+        }
+        .routing-strip-title {
+            font-size: 11px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: var(--lamda-steel);
+            margin-bottom: 14px;
+        }
+        .routing-grid-3 {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 16px;
+        }
+        .routing-card {
+            background: var(--bg-stone);
+            border: 1px solid var(--hairline);
+            border-radius: 6px;
+            padding: 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            transition: border-color 0.15s, background 0.15s;
+        }
+        .routing-card:hover {
+            border-color: var(--lamda-plum-line);
+            background: var(--bg-white);
+        }
+        .routing-card.featured {
+            background: var(--lamda-plum-tint);
+            border-color: var(--lamda-plum-line);
+        }
+        .routing-tag {
+            font-size: 10.5px;
+            font-weight: 800;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            color: var(--lamda-plum);
+        }
+        .routing-card h3 {
+            font-size: 15.5px;
+            color: var(--lamda-ink);
+            line-height: 1.3;
+        }
+        .routing-card p {
+            font-size: 13px;
+            color: var(--lamda-steel);
+            line-height: 1.45;
+            flex: 1;
+        }
+        .routing-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 6px;
+        }
+        .btn-mini {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            height: 33px;
+            padding: 0 12px;
+            border-radius: 4px;
+            font-size: 12px;
+            font-weight: 700;
+            text-decoration: none;
+            cursor: pointer;
+            border: 1px solid transparent;
+            transition: opacity 0.15s, background 0.15s, border-color 0.15s;
+            white-space: nowrap;
+        }
+        .btn-mini-primary {
+            background: var(--lamda-plum);
+            color: #FFFFFF;
+        }
+        .btn-mini-primary:hover { background: var(--lamda-plum-dark); }
+        .btn-mini-wa {
+            background: var(--wa-green);
+            color: #FFFFFF;
+        }
+        .btn-mini-wa:hover { opacity: 0.92; }
+        .btn-mini-outline {
+            background: #FFFFFF;
+            color: var(--lamda-charcoal);
+            border-color: var(--hairline-strong);
+        }
+        .btn-mini-outline:hover { border-color: var(--lamda-plum); color: var(--lamda-plum); }
+        .routing-provider-link {
+            margin-top: 14px;
+            font-size: 12.5px;
+            color: var(--lamda-steel);
+        }
+        .routing-provider-link a {
+            color: var(--lamda-plum);
+            font-weight: 700;
+            text-decoration: none;
+        }
+        .routing-provider-link a:hover { text-decoration: underline; }
+
+        .tiendas-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+            gap: 20px;
+        }
+        .tienda-card {
+            background: var(--bg-white);
+            border: 1px solid var(--hairline);
+            border-top: 4px solid var(--lamda-plum);
+            border-radius: 8px;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            transition: transform 0.15s, box-shadow 0.15s;
+        }
+        .tienda-card:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06);
+        }
+        .tienda-logo-stage {
+            height: 92px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 14px 20px;
+            border-bottom: 1px solid var(--hairline);
+        }
+        .tienda-logo-stage img {
+            max-height: 62px;
+            max-width: 88%;
+            width: auto;
+            height: auto;
+            object-fit: contain;
+        }
+        .tienda-logo-fallback {
+            width: 52px;
+            height: 52px;
+            border-radius: 50%;
+            color: #FFFFFF;
+            font-weight: 800;
+            font-size: 18px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .tienda-card-body {
+            padding: 16px 18px 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            flex: 1;
+        }
+        .tienda-zone {
+            font-size: 11.5px;
+            font-weight: 700;
+            color: var(--lamda-steel);
+        }
+        .tienda-title {
+            font-size: 17px;
+            color: var(--lamda-ink);
+            line-height: 1.25;
+        }
+        .tienda-brand-subname {
+            font-size: 14px;
+            font-weight: 800;
+            color: var(--lamda-ink);
+        }
+        .tienda-bajada {
+            font-size: 13px;
+            color: var(--lamda-steel);
+            line-height: 1.45;
+            flex: 1;
+        }
+        .tienda-chips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin: 2px 0 4px;
+        }
+        .tienda-chip {
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--lamda-charcoal);
+            background: var(--bg-stone);
+            border: 1px solid var(--hairline);
+            border-radius: 999px;
+            padding: 2px 9px;
+        }
+        .tienda-cta {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            height: 38px;
+            padding: 0 14px;
+            border-radius: 5px;
+            color: #FFFFFF;
+            font-size: 13px;
+            font-weight: 700;
+            text-decoration: none;
+            margin-top: 4px;
+            transition: opacity 0.15s;
+        }
+        .tienda-cta:hover { opacity: 0.9; }
+        .tiendas-footer-cta {
+            margin-top: 22px;
+            padding: 14px 18px;
+            background: var(--bg-white);
+            border: 1px solid var(--hairline);
+            border-radius: 6px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            font-size: 13px;
+            color: var(--lamda-steel);
+        }
+
+        .pool-banner {
+            margin-top: 26px;
+            padding: 22px 24px;
+            background: var(--lamda-plum-tint);
+            border: 1px solid var(--lamda-plum-line);
+            border-left: 4px solid var(--lamda-plum);
+            border-radius: 6px;
+            display: grid;
+            grid-template-columns: 1fr auto;
+            gap: 20px;
+            align-items: center;
+        }
+        .pool-banner h3 {
+            font-size: 17px;
+            color: var(--lamda-ink);
+            margin-bottom: 6px;
+        }
+        .pool-banner p {
+            font-size: 13.5px;
+            color: var(--lamda-charcoal);
+            line-height: 1.5;
+        }
+        .portal-inline-cta {
+            margin-top: 20px;
+            padding: 14px 18px;
+            background: var(--bg-stone);
+            border: 1px solid var(--hairline);
+            border-radius: 6px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            font-size: 13px;
+        }
+
+        .cat-row-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--wa-green);
+            background: #EEF6F0;
+            border: 1px solid #C6DEC9;
+            border-radius: 4px;
+            padding: 3px 8px;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        .cat-row-btn:hover { background: #DFF0E3; }
+
+        .wa-modal-overlay {
+            position: fixed;
+            inset: 0;
+            background: rgba(24, 24, 26, 0.56);
+            backdrop-filter: blur(3px);
+            z-index: 500;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+        }
+        .wa-modal-overlay.open {
+            display: flex;
+        }
+        .wa-modal-card {
+            background: #FFFFFF;
+            border: 1px solid var(--hairline-strong);
+            border-radius: 10px;
+            width: min(100%, 540px);
+            max-height: 92vh;
+            overflow-y: auto;
+            box-shadow: 0 22px 60px rgba(0, 0, 0, 0.24);
+        }
+        .wa-modal-head {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 18px 20px 12px;
+            border-bottom: 1px solid var(--hairline);
+        }
+        .wa-modal-head h3 {
+            font-size: 17px;
+            color: var(--lamda-ink);
+            line-height: 1.3;
+        }
+        .wa-modal-head p {
+            font-size: 12.5px;
+            color: var(--lamda-steel);
+            margin-top: 3px;
+        }
+        .wa-modal-close {
+            width: 32px;
+            height: 32px;
+            border-radius: 6px;
+            border: 1px solid var(--hairline);
+            background: var(--bg-stone);
+            color: var(--lamda-ink);
+            cursor: pointer;
+            font-size: 15px;
+            flex-shrink: 0;
+        }
+        .wa-modal-body {
+            padding: 16px 20px 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .wa-option-btn {
+            width: 100%;
+            text-align: left;
+            background: #FFFFFF;
+            border: 1px solid var(--hairline-strong);
+            border-radius: 8px;
+            padding: 13px 14px;
+            cursor: pointer;
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 12px;
+            transition: border-color 0.15s, background 0.15s;
+        }
+        .wa-option-btn:hover {
+            border-color: var(--wa-green);
+            background: #F4FAF5;
+        }
+        .wa-option-btn strong {
+            display: block;
+            font-size: 14px;
+            color: var(--lamda-ink);
+            margin-bottom: 2px;
+        }
+        .wa-option-btn span {
+            display: block;
+            font-size: 12px;
+            color: var(--lamda-steel);
+            line-height: 1.4;
+        }
+        .wa-option-arrow {
+            color: var(--wa-green);
+            font-weight: 800;
+            font-size: 16px;
+            flex-shrink: 0;
+            margin-top: 2px;
+        }
+        .wa-minorista-panel {
+            background: var(--bg-stone);
+            border: 1px solid var(--hairline-strong);
+            border-radius: 8px;
+            padding: 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .wa-minorista-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .wa-minorista-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            background: #FFFFFF;
+            border: 1px solid var(--hairline);
+            border-radius: 6px;
+            padding: 10px 12px;
+            text-decoration: none;
+            color: var(--lamda-ink);
+        }
+        .wa-minorista-item:hover {
+            border-color: var(--lamda-plum);
+        }
+
+        body.mode-mobile .routing-grid-3,
+        body.mode-mobile .pool-banner {
+            grid-template-columns: 1fr;
+        }
+        body.mode-mobile .tiendas-grid {
+            grid-template-columns: 1fr;
+        }
+
         body.mode-mobile .topbar {
             padding: 0 16px;
             height: 72px;
@@ -1326,7 +1926,10 @@ ${JSON.stringify(jsonLd, null, 2)}
             .editorial-grid-3,
             .editorial-grid-2,
             .faq-grid-2,
-            .catalog-bar {
+            .catalog-bar,
+            .routing-grid-3,
+            .pool-banner,
+            .tiendas-grid {
                 grid-template-columns: 1fr;
             }
             .center-stage {
@@ -1440,29 +2043,30 @@ ${JSON.stringify(jsonLd, null, 2)}
                     <button type="button" class="drawer-close-btn" onclick="toggleDrawer('left')" data-i18n="btn_collapse">✕</button>
                 </div>
                 <ul class="toc-nav">
-                    <li><a href="#inicio" onclick="onTocClick()"><span class="toc-num">01</span> <span data-i18n="nav_1">Propósito y Rubro</span></a></li>
-                    <li><a href="#valor-servicio" onclick="onTocClick()"><span class="toc-num">02</span> <span data-i18n="nav_2">Dónde Ponemos el Esfuerzo</span></a></li>
-                    <li><a href="#transparencia-operativa" onclick="onTocClick()"><span class="toc-num">03</span> <span data-i18n="nav_3">Gestión de Cuentas y Pedidos</span></a></li>
-                    <li><a href="#flujos-produccion" onclick="onTocClick()"><span class="toc-num">04</span> <span data-i18n="nav_4">Depósito y 6 Flujos Productivos</span></a></li>
-                    <li><a href="#zonas-logistica" onclick="onTocClick()"><span class="toc-num">05</span> <span data-i18n="nav_5">Logística y Zonas de Entrega</span></a></li>
-                    <li><a href="#catalogo-articulos" onclick="onTocClick()"><span class="toc-num">06</span> <span data-i18n="nav_6">Catálogo (${articulos.length})</span></a></li>
-                    <li><a href="#preguntas-frecuentes" onclick="onTocClick()"><span class="toc-num">07</span> <span data-i18n="nav_7">Preguntas Frecuentes</span></a></li>
+                    <li><a href="#inicio" onclick="onTocClick()"><span class="toc-num">01</span> <span data-i18n="nav_1">Inicio y Perfiles</span></a></li>
+                    <li><a href="#tiendas-activas" onclick="onTocClick()"><span class="toc-num">02</span> <span data-i18n="nav_2">Tiendas Activas (Minorista)</span></a></li>
+                    <li><a href="#red-de-nodos" onclick="onTocClick()"><span class="toc-num">03</span> <span data-i18n="nav_3">Red de Nodos / Marca Blanca</span></a></li>
+                    <li><a href="#mayorista-b2b" onclick="onTocClick()"><span class="toc-num">04</span> <span data-i18n="nav_4">Mayorista B2B y Pool</span></a></li>
+                    <li><a href="#flujos-produccion" onclick="onTocClick()"><span class="toc-num">05</span> <span data-i18n="nav_5">Depósito y 6 Flujos</span></a></li>
+                    <li><a href="#zonas-logistica" onclick="onTocClick()"><span class="toc-num">06</span> <span data-i18n="nav_6">Logística y Zonas</span></a></li>
+                    <li><a href="#catalogo-articulos" onclick="onTocClick()"><span class="toc-num">07</span> <span data-i18n="nav_7">Catálogo (${articulos.length})</span></a></li>
+                    <li><a href="#preguntas-frecuentes" onclick="onTocClick()"><span class="toc-num">08</span> <span data-i18n="nav_8">Preguntas Frecuentes</span></a></li>
                 </ul>
 
-                <a href="https://wa.me/${WHATSAPP_WA}?text=Hola%20LAMDA%2C%20vi%20su%20p%C3%A1gina%20web%20y%20me%20gustar%C3%ADa%20establecer%20contacto%20comercial." target="_blank" rel="noopener" class="toc-summary-box" style="display:block;text-decoration:none;cursor:pointer;transition:background 0.15s;">
-                    <strong style="color:var(--lamda-ink);display:block;margin-bottom:4px;" data-i18n="toc_box_title">Contacto Directo por WhatsApp</strong>
-                    <span data-i18n="toc_box_desc">Tocá acá para enviarnos un mensaje directo al WhatsApp comercial:</span>
-                    <div style="margin-top:8px;display:inline-flex;align-items:center;gap:6px;font-weight:700;color:#FFFFFF;background:var(--wa-green);padding:5px 10px;border-radius:4px;font-size:12px;">
-                        <span>💬 Enviar WhatsApp: ${WHATSAPP_DISPLAY}</span>
+                <button type="button" onclick="onTocClick(); abrirSelectorWhatsapp('toc');" class="toc-summary-box" style="display:block;width:100%;text-align:left;border:1px solid var(--hairline-strong);cursor:pointer;transition:background 0.15s;font-family:inherit;">
+                    <strong style="color:var(--lamda-ink);display:block;margin-bottom:4px;" data-i18n="toc_box_title">WhatsApp Guiado por Perfil</strong>
+                    <span data-i18n="toc_box_desc">Elegí si sos comercio, futuro Nodo, consumidor final o productor del interior:</span>
+                    <div style="margin-top:8px;display:inline-flex;align-items:center;gap:6px;font-weight:700;color:#FFFFFF;background:var(--wa-green);padding:6px 10px;border-radius:4px;font-size:12px;">
+                        <span data-i18n="toc_box_btn">💬 Elegir canal (${WHATSAPP_DISPLAY})</span>
                     </div>
-                </a>
+                </button>
             </div>
         </aside>
 
         <!-- CONTENIDO CENTRAL DE PUNTA A PUNTA (ORDEN EDITORIAL) -->
         <main class="center-stage">
 
-            <!-- 01. PORTADA EN DOS COLUMNAS: MENSAJE ESENCIAL + FICHA DE IDENTIDAD -->
+            <!-- 01. PORTADA EN DOS COLUMNAS + RUTEO INMEDIATO POR PERFIL -->
             <section class="editorial-band band-white" id="inicio">
                 <div class="band-container">
                     <div class="hero-editorial-grid">
@@ -1472,51 +2076,152 @@ ${JSON.stringify(jsonLd, null, 2)}
                                 Nuestro esfuerzo diario está puesto en acompañar a tu comercio o tu producción, cuidando cada detalle del servicio.
                             </h1>
                             <p class="hero-prose" data-i18n="hero_lead">
-                                Comercializamos y elaboramos <strong>frutos secos, semillas, cereales, legumbres, especias, harinas y mezclas propias</strong>. Sabemos que cada comerciante y cada productor conoce su oficio y el valor de su tiempo; por eso, en la parte que nos toca como proveedores, nos esforzamos por facilitar la tarea diaria: que las cuentas estén claras, los comprobantes al día y las entregas sean previsibles.
+                                Comercializamos y elaboramos <strong>frutos secos, semillas, cereales, legumbres, especias, harinas y mezclas propias</strong>. Hoy acompañamos cuatro caminos claros: <strong>abastecimiento mayorista B2B</strong>, <strong>tiendas online marca blanca (Red de Nodos)</strong>, <strong>compra fraccionada online en tiendas activas</strong> y <strong>rondas de Pool Mayorista para productores del interior</strong>.
                             </p>
                             <div class="hero-cta-row">
-                                <button type="button" class="btn btn-plum" onclick="openDrawer('right')" data-i18n="cta_visit">Solicitar Contacto o Visita Comercial</button>
-                                <a href="https://wa.me/${WHATSAPP_WA}?text=Hola%20LAMDA%2C%20vi%20su%20p%C3%A1gina%20web%20y%20me%20gustar%C3%ADa%20establecer%20contacto%20comercial." target="_blank" rel="noopener" class="btn btn-outline-wa">
-                                    <span class="wa-dot"></span>
-                                    <span>WhatsApp: ${WHATSAPP_DISPLAY}</span>
+                                <button type="button" class="btn btn-plum" onclick="abrirSelectorWhatsapp('hero')" data-i18n="cta_wa_selector">💬 Consultar por WhatsApp (Elegir perfil)</button>
+                                <button type="button" class="btn btn-outline-wa" onclick="openDrawer('right')" data-i18n="cta_visit">Solicitar Contacto o Visita</button>
+                                <a href="${PORTAL_B2B_URL}" target="_blank" rel="noopener" class="btn-mini btn-mini-outline" style="height:42px;padding:0 14px;" onclick="registrarClicPortalB2B('hero')">
+                                    <span data-i18n="cta_portal_b2b">Portal B2B ↗</span>
                                 </a>
                             </div>
                         </div>
 
                         <!-- Ficha estructurada que ordena la información sin saturar -->
                         <aside class="identity-sheet" aria-label="Resumen Institucional">
-                            <div class="sheet-header" data-i18n="sheet_title">Síntesis de Nuestro Trabajo</div>
+                            <div class="sheet-header" data-i18n="sheet_title">Síntesis de Nuestro Ecosistema</div>
                             <div class="sheet-row">
-                                <div class="sheet-label" data-i18n="sh1_lbl">01 · Nuestro Compromiso</div>
-                                <div class="sheet-val" data-i18n="sh1_val">Respeto por tu tiempo, orden en saldos y sinceridad sobre lo que ofrecemos y lo que está a nuestro alcance.</div>
+                                <div class="sheet-label" data-i18n="sh1_lbl">01 · Mayorista B2B + Portal</div>
+                                <div class="sheet-val" data-i18n="sh1_val">Dietéticas, supermercados, heladerías, panaderías y gastronomía con cuentas claras y entregas previsibles.</div>
                             </div>
                             <div class="sheet-row">
-                                <div class="sheet-label" data-i18n="sh2_lbl">02 · Qué Comercializamos</div>
-                                <div class="sheet-val" data-i18n="sh2_val">Frutos secos, semillas, cereales, legumbres, especias, harinas, frutas desecadas y elaboración de granolas, mixes y barritas.</div>
+                                <div class="sheet-label" data-i18n="sh2_lbl">02 · Red de Nodos (Marca Blanca)</div>
+                                <div class="sheet-val" data-i18n="sh2_val">Tiendas online llave en mano con marca propia, catálogo vivo, cobros, stock y abastecimiento resueltos por LAMDA.</div>
                             </div>
                             <div class="sheet-row">
-                                <div class="sheet-label" data-i18n="sh3_lbl">03 · A Quiénes Acompañamos</div>
-                                <div class="sheet-val" data-i18n="sh3_val">Dietéticas, supermercados y autoservicios, así como elaboradores: <strong>heladerías</strong>, panaderías, pastelerías y gastronomía.</div>
+                                <div class="sheet-label" data-i18n="sh3_lbl">03 · Compra Personal / Pequeños Elaboradores</div>
+                                <div class="sheet-val" data-i18n="sh3_val">Comprá fraccionado online de forma ágil a través de las tiendas activas de nuestra red.</div>
                             </div>
                             <div class="sheet-row">
-                                <div class="sheet-label" data-i18n="sh4_lbl">04 · Cobertura Logística</div>
-                                <div class="sheet-val" data-i18n="sh4_val">Reparto propio en La Plata, City Bell, Gonnet, Villa Elisa, Los Hornos, Berisso y Ensenada. Otras localidades a coordinar.</div>
+                                <div class="sheet-label" data-i18n="sh4_lbl">04 · Productores del Interior y Pool</div>
+                                <div class="sheet-val" data-i18n="sh4_val">Distribución directa en Gran La Plata y rondas de Pool de Compras Conjuntas sobre nuestro Portal B2B.</div>
                             </div>
                         </aside>
+                    </div>
+
+                    <!-- RUTEO RÁPIDO EN 3 CAMINOS -->
+                    <div class="routing-strip-wrap">
+                        <div class="routing-strip-title" data-i18n="route_strip_title">¿Cómo podemos acompañarte hoy? Elegí tu camino</div>
+                        <div class="routing-grid-3">
+                            <div class="routing-card">
+                                <div class="routing-tag" data-i18n="rt1_tag">01 · Comercios y Elaboradores</div>
+                                <h3 data-i18n="rt1_title">Abastecimiento Mayorista (B2B)</h3>
+                                <p data-i18n="rt1_desc">Para dietéticas, supermercados, heladerías, panaderías y gastronomía en La Plata y región. Lista mayorista, reparto propio y Portal B2B.</p>
+                                <div class="routing-actions">
+                                    <button type="button" class="btn-mini btn-mini-wa" onclick="abrirWhatsappPerfil('mayorista','routing_card')" data-i18n="rt1_cta_wa">WhatsApp Mayorista</button>
+                                    <a href="#mayorista-b2b" class="btn-mini btn-mini-outline" data-i18n="rt1_cta_more">Ver detalle ↓</a>
+                                </div>
+                            </div>
+
+                            <div class="routing-card featured">
+                                <div class="routing-tag" data-i18n="rt2_tag">02 · Negocio / Marca Propia</div>
+                                <h3 data-i18n="rt2_title">Quiero abrir mi Tienda / Ser Nodo</h3>
+                                <p data-i18n="rt2_desc">Para emprendedores, puntos barriales o comercios/marcas ya existentes que necesitan su tienda online llave en mano en todo el país.</p>
+                                <div class="routing-actions">
+                                    <button type="button" class="btn-mini btn-mini-primary" onclick="abrirWhatsappPerfil('nodo','routing_card')" data-i18n="rt2_cta_wa">Consultar por Nodo</button>
+                                    <a href="#red-de-nodos" class="btn-mini btn-mini-outline" data-i18n="rt2_cta_more">Cómo funciona ↓</a>
+                                </div>
+                            </div>
+
+                            <div class="routing-card">
+                                <div class="routing-tag" data-i18n="rt3_tag">03 · Minorista y Artesanal</div>
+                                <h3 data-i18n="rt3_title">Compra Personal y Pequeños Elaboradores</h3>
+                                <p data-i18n="rt3_desc">¿Comprás para tu casa o un microemprendimiento gastronómico/pastelería artesanal? Comprá fraccionado online directo en las tiendas activas.</p>
+                                <div class="routing-actions">
+                                    <a href="#tiendas-activas" class="btn-mini btn-mini-primary" data-i18n="rt3_cta_go">Ver Tiendas Activas ↓</a>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="routing-provider-link">
+                            <span data-i18n="rt_prov_prefix">¿Sos productor regional o elaborador del interior y querés distribuir en Gran La Plata?</span>
+                            <a href="#productores-pool" data-i18n="rt_prov_link">Conocé nuestro canal de distribución y Pool Mayorista →</a>
+                        </div>
                     </div>
                 </div>
             </section>
 
-            <!-- 02. LOS 4 PILARES DE NUESTRA FORMA DE TRABAJAR -->
-            <section class="editorial-band band-stone" id="valor-servicio">
+            <!-- 02. RED DE TIENDAS ACTIVAS (VIDRIERA VIVA — COMPRA PERSONAL Y PEQUEÑOS ELABORADORES) -->
+            <section class="editorial-band band-stone" id="tiendas-activas">
                 <div class="band-container">
                     <div class="section-header-split">
                         <div>
-                            <div class="eyebrow" data-i18n="sec2_kicker">02 • Compromiso de Servicio</div>
+                            <div class="eyebrow" data-i18n="sec_tiendas_kicker">02 • Compra Online Fraccionada</div>
+                            <h2 class="section-h2" data-i18n="sec_tiendas_title">Tiendas Activas de Nuestra Red</h2>
+                        </div>
+                        <p class="section-lead" data-i18n="sec_tiendas_desc">
+                            Si buscás comprar para tu casa o sos un pequeño emprendimiento gastronómico o de pastelería artesanal, comprá fraccionado online de forma ágil en las tiendas independientes abastecidas y operadas tecnológicamente con LAMDA.
+                        </p>
+                    </div>
+
+                    <div class="tiendas-grid" id="gridTiendasActivas">
+                        ${tiendasActivasHtmlSSR}
+                    </div>
+
+                    <div class="tiendas-footer-cta">
+                        <span data-i18n="tiendas_footer_txt">¿Estás en otra localidad o buscás un producto puntual para consumo personal o tu emprendimiento?</span>
+                        <button type="button" class="btn-mini btn-mini-wa" onclick="abrirWhatsappPerfil('minorista','tiendas_footer')" data-i18n="tiendas_footer_btn">💬 Consultar por WhatsApp (Consumo personal)</button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 03. SUMATE COMO NODO / PLATAFORMA MARCA BLANCA -->
+            <section class="editorial-band band-white" id="red-de-nodos">
+                <div class="band-container">
+                    <div class="section-header-split">
+                        <div>
+                            <div class="eyebrow" data-i18n="sec_nodos_kicker">03 • Plataforma Marca Blanca</div>
+                            <h2 class="section-h2" data-i18n="sec_nodos_title">Sumate como Nodo y abrí tu propia tienda online llave en mano</h2>
+                        </div>
+                        <p class="section-lead" data-i18n="sec_nodos_desc">
+                            Desarrollamos una plataforma pensada para que vendas bajo tu propia marca mientras LAMDA respalda el catálogo vivo, el stock, el fraccionado rotulado y la logística.
+                        </p>
+                    </div>
+
+                    <div class="editorial-grid-3">
+                        <div class="clean-card">
+                            <div class="card-index" data-i18n="nd1_tag">01 · Comercios y Marcas Existentes</div>
+                            <h3 data-i18n="nd1_title">Tu propia tienda online llave en mano</h3>
+                            <p data-i18n="nd1_desc">Si ya tenés un comercio o una marca instalada pero necesitás profesionalizar tu venta digital, te entregamos tu plataforma propia con catálogo vivo, carrito sin contraseñas, cobros y abastecimiento resueltos por LAMDA.</p>
+                        </div>
+                        <div class="clean-card">
+                            <div class="card-index" data-i18n="nd2_tag">02 · Puntos Barriales y Referentes</div>
+                            <h3 data-i18n="nd2_title">Cero inversión inicial en stock</h3>
+                            <p data-i18n="nd2_desc">No necesitás inmovilizar capital ni fraccionar mercadería. Vos manejás precios, márgenes y atención a tu comunidad desde tu panel móvil; LAMDA fracciona, etiqueta con tu marca y entrega consolidado.</p>
+                        </div>
+                        <div class="clean-card">
+                            <div class="card-index" data-i18n="nd3_tag">03 · Alcance Regional y Nacional</div>
+                            <h3 data-i18n="nd3_title">Escalable a cualquier punto del país</h3>
+                            <p data-i18n="nd3_desc">Ya sea para retiro local, reparto zonal o envíos por correo/encomienda en otras provincias, adaptamos el esquema a tu proyecto y a tus redes sin infraestructura pesada.</p>
+                        </div>
+                    </div>
+
+                    <div class="hero-cta-row" style="margin-top:22px;">
+                        <button type="button" class="btn btn-plum" onclick="abrirWhatsappPerfil('nodo','sec_nodos')" data-i18n="nd_cta_primary">💬 Consultar para abrir mi Tienda / Nodo</button>
+                        <a href="#tiendas-activas" class="btn btn-outline-wa" style="color:var(--lamda-charcoal);border-color:var(--hairline-strong);" data-i18n="nd_cta_secondary">Ver Tiendas Activas en vivo ↑</a>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 04. ABASTECIMIENTO MAYORISTA, PORTAL B2B Y PRODUCTORES / POOL -->
+            <section class="editorial-band band-stone" id="mayorista-b2b">
+                <div class="band-container">
+                    <div class="section-header-split">
+                        <div>
+                            <div class="eyebrow" data-i18n="sec2_kicker">04 • Mayorista B2B y Pool de Compras</div>
                             <h2 class="section-h2" data-i18n="sec2_title">Dónde ponemos nuestro esfuerzo todos los días</h2>
                         </div>
                         <p class="section-lead" data-i18n="sec2_desc">
-                            Más allá de los alimentos e insumos que distribuimos, entendemos el abastecimiento como una responsabilidad cotidiana que debe simplificarle la jornada al cliente.
+                            Más allá de los alimentos e insumos que distribuimos, entendemos el abastecimiento como una responsabilidad cotidiana que debe simplificarle la jornada a cada comercio y elaborador.
                         </p>
                     </div>
 
@@ -1542,23 +2247,8 @@ ${JSON.stringify(jsonLd, null, 2)}
                             <p data-i18n="val4_desc">Preferimos crecer cuidando el vínculo con cada cliente. Escuchamos la necesidad puntual de cada comercio y de cada elaborador (heladerías, panificados, gastronomía) para adaptarnos a su ritmo de trabajo.</p>
                         </div>
                     </div>
-                </div>
-            </section>
 
-            <!-- 03. HERRAMIENTAS PARA EL CLIENTE ACTIVO -->
-            <section class="editorial-band band-white" id="transparencia-operativa">
-                <div class="band-container">
-                    <div class="section-header-split">
-                        <div>
-                            <div class="eyebrow" data-i18n="sec3_kicker">03 • Orden y Previsibilidad</div>
-                            <h2 class="section-h2" data-i18n="sec3_title">Herramientas para un trabajo ordenado y sin contratiempos</h2>
-                        </div>
-                        <p class="section-lead" data-i18n="sec3_desc">
-                            Una vez que realizás tu primera operación y te incorporás como cliente activo, contás con respaldos prácticos en cada etapa comercial.
-                        </p>
-                    </div>
-
-                    <div class="editorial-grid-3">
+                    <div class="editorial-grid-3" id="transparencia-operativa" style="margin-top:26px;">
                         <div class="clean-card">
                             <div class="card-index" data-i18n="p1_tag">01 · Cuentas Claras</div>
                             <h3 data-i18n="p1_title">Saldos, Pagos y Comprobantes al Día</h3>
@@ -1571,19 +2261,44 @@ ${JSON.stringify(jsonLd, null, 2)}
                         </div>
                         <div class="clean-card">
                             <div class="card-index" data-i18n="p3_tag">03 · Reposición Simple</div>
-                            <h3 data-i18n="p3_title">Portal de Autogestión + Trato Humano</h3>
+                            <h3 data-i18n="p3_title">Portal B2B + Trato Humano</h3>
                             <p data-i18n="p3_desc">Acceso a nuestro Portal B2B con tu lista asignada para consultar o armar pedidos con tranquilidad, acompañado siempre por nuestro contacto directo.</p>
+                        </div>
+                    </div>
+
+                    <div class="portal-inline-cta">
+                        <div>
+                            <strong style="color:var(--lamda-ink);" data-i18n="portal_box_title">¿Ya sos cliente mayorista activo?</strong>
+                            <span style="color:var(--lamda-steel);margin-left:6px;" data-i18n="portal_box_desc">Consultá precios, armá pedidos y revisá tu cuenta corriente en tiempo real.</span>
+                        </div>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                            <a href="${PORTAL_B2B_URL}" target="_blank" rel="noopener" class="btn-mini btn-mini-primary" onclick="registrarClicPortalB2B('sec_mayorista')" data-i18n="portal_box_btn">Ingresar a portal.lamdaser.com ↗</a>
+                            <button type="button" class="btn-mini btn-mini-wa" onclick="abrirWhatsappPerfil('mayorista','sec_mayorista')" data-i18n="portal_box_wa">Pedir alta mayorista</button>
+                        </div>
+                    </div>
+
+                    <!-- BLOQUE DESTACADO: PRODUCTORES DEL INTERIOR Y POOL MAYORISTA -->
+                    <div class="pool-banner" id="productores-pool">
+                        <div>
+                            <div class="eyebrow" style="margin-bottom:6px;" data-i18n="pool_kicker">Productores del Interior y Compras Conjuntas</div>
+                            <h3 data-i18n="pool_title">¿Sos productor regional o elaborador del interior y querés llegar a Gran La Plata?</h3>
+                            <p data-i18n="pool_desc">
+                                Abrimos nuestro canal comercial y logística para productores regionales que busquen desembarcar en dietéticas, comercios y gastronómicos de La Plata y alrededores mediante <strong>distribución directa</strong> o <strong>rondas de Pool de Compras Conjuntas</strong> coordinadas sobre el Portal B2B de LAMDA.
+                            </p>
+                        </div>
+                        <div>
+                            <button type="button" class="btn btn-plum" onclick="abrirWhatsappPerfil('proveedor','pool_banner')" data-i18n="pool_cta">💬 Sumar mi producto / Pool</button>
                         </div>
                     </div>
                 </div>
             </section>
 
-            <!-- 04. CAPACIDAD OPERATIVA Y LOS 6 FLUJOS -->
-            <section class="editorial-band band-stone" id="flujos-produccion">
+            <!-- 05. CAPACIDAD OPERATIVA Y LOS 6 FLUJOS -->
+            <section class="editorial-band band-white" id="flujos-produccion">
                 <div class="band-container">
                     <div class="section-header-split">
                         <div>
-                            <div class="eyebrow" data-i18n="sec4_kicker">04 • Respaldo Físico e Industrial</div>
+                            <div class="eyebrow" data-i18n="sec4_kicker">05 • Respaldo Físico e Industrial</div>
                             <h2 class="section-h2" data-i18n="sec4_title">Depósito Propio y 6 Flujos de Mercadería y Elaboración</h2>
                         </div>
                         <p class="section-lead" data-i18n="sec4_desc">
@@ -1626,12 +2341,12 @@ ${JSON.stringify(jsonLd, null, 2)}
                 </div>
             </section>
 
-            <!-- 05. LOGÍSTICA Y ZONAS DE INFLUENCIA -->
-            <section class="editorial-band band-white" id="zonas-logistica">
+            <!-- 06. LOGÍSTICA Y ZONAS DE INFLUENCIA -->
+            <section class="editorial-band band-stone" id="zonas-logistica">
                 <div class="band-container">
                     <div class="section-header-split">
                         <div>
-                            <div class="eyebrow" data-i18n="sec5_kicker">05 • Logística Transparente</div>
+                            <div class="eyebrow" data-i18n="sec5_kicker">06 • Logística Transparente</div>
                             <h2 class="section-h2" data-i18n="sec5_title">Zonas de Influencia y Coordinación de Entregas</h2>
                         </div>
                         <p class="section-lead" data-i18n="sec5_desc">
@@ -1655,26 +2370,26 @@ ${JSON.stringify(jsonLd, null, 2)}
                             </div>
                         </div>
                         <div class="clean-card">
-                            <div class="card-index" data-i18n="z2_tag">Otras Localidades y Consultas</div>
-                            <h3 data-i18n="z2_title">¿Estás en otra ciudad o corredor? Conversémoslo</h3>
+                            <div class="card-index" data-i18n="z2_tag">Otras Localidades y Proyectos Nacionales</div>
+                            <h3 data-i18n="z2_title">¿Estás en otra ciudad o provincia? Conversémoslo</h3>
                             <p data-i18n="z2_desc">
-                                Hoy por hoy no llegamos con vehículo propio a localidades como Brandsen, Chascomús, Dolores o 25 de Mayo, pero la predisposición está siempre abierta. Si tenés un comercio o producción fuera del Gran La Plata, escribinos y evaluamos juntos cómo coordinar el despacho mediante comisionistas o transporte de confianza.
+                                Hoy no llegamos con vehículo propio fuera del Gran La Plata, pero coordinamos despachos por comisionistas, expresos o encomienda tanto para compras mayoristas como para proyectos de Tiendas / Nodos y rondas de Pool con productores del interior.
                             </p>
                         </div>
                     </div>
                 </div>
             </section>
 
-            <!-- 06. CATÁLOGO DE REFERENCIA -->
-            <section class="editorial-band band-stone" id="catalogo-articulos">
+            <!-- 07. CATÁLOGO DE REFERENCIA -->
+            <section class="editorial-band band-white" id="catalogo-articulos">
                 <div class="band-container">
                     <div class="section-header-split">
                         <div>
-                            <div class="eyebrow" data-i18n="sec6_kicker">06 • Detalle de Mercadería</div>
+                            <div class="eyebrow" data-i18n="sec6_kicker">07 • Detalle de Mercadería</div>
                             <h2 class="section-h2" data-i18n="sec6_title">Catálogo de Alimentos, Frutos Secos, Semillas e Insumos (${articulos.length})</h2>
                         </div>
                         <p class="section-lead" data-i18n="sec6_desc">
-                            A modo de referencia sobre los insumos y productos que respaldan nuestro servicio, podés consultar aquí las presentaciones que trabajamos actualmente.
+                            Tocá cualquier artículo para consultarlo directo por WhatsApp con su código precargado (Mayorista B2B o Consumo Personal / Tiendas).
                         </p>
                     </div>
 
@@ -1694,7 +2409,7 @@ ${JSON.stringify(jsonLd, null, 2)}
 
                     <div class="catalog-status">
                         <span id="contadorResultadosCatalogo">Mostrando ${articulos.length} de ${articulos.length} presentaciones</span>
-                        <span data-i18n="cat_note">Listas de precios mayoristas a disposición solicitando contacto</span>
+                        <span data-i18n="cat_note">Tocá un artículo para consultarlo por WhatsApp</span>
                     </div>
 
                     <div class="table-box">
@@ -1703,8 +2418,9 @@ ${JSON.stringify(jsonLd, null, 2)}
                                 <tr>
                                     <th style="width: 110px;" data-i18n="th_code">Código</th>
                                     <th data-i18n="th_article">Artículo / Descripción</th>
-                                    <th style="width: 210px;" data-i18n="th_category">Rubro</th>
-                                    <th style="width: 130px;" data-i18n="th_pack">Presentación</th>
+                                    <th style="width: 190px;" data-i18n="th_category">Rubro</th>
+                                    <th style="width: 110px;" data-i18n="th_pack">Presentación</th>
+                                    <th style="width: 104px; text-align:right;" data-i18n="th_action">Consulta</th>
                                 </tr>
                             </thead>
                             <tbody id="tablaCatalogoBody"></tbody>
@@ -1713,16 +2429,16 @@ ${JSON.stringify(jsonLd, null, 2)}
                 </div>
             </section>
 
-            <!-- 07. PREGUNTAS FRECUENTES -->
-            <section class="editorial-band band-white" id="preguntas-frecuentes">
+            <!-- 08. PREGUNTAS FRECUENTES -->
+            <section class="editorial-band band-stone" id="preguntas-frecuentes">
                 <div class="band-container">
                     <div class="section-header-split">
                         <div>
-                            <div class="eyebrow" data-i18n="sec7_kicker">07 • Dudas Frecuentes</div>
-                            <h2 class="section-h2" data-i18n="sec7_title">Preguntas Frecuentes sobre Nuestro Servicio</h2>
+                            <div class="eyebrow" data-i18n="sec7_kicker">08 • Dudas Frecuentes</div>
+                            <h2 class="section-h2" data-i18n="sec7_title">Preguntas Frecuentes sobre Nuestro Ecosistema</h2>
                         </div>
                         <p class="section-lead" data-i18n="sec7_desc">
-                            Respuestas claras sobre nuestra modalidad de atención comercial, abastecimiento y logística.
+                            Respuestas claras sobre compras mayoristas, tiendas activas, apertura de Nodos y logística.
                         </p>
                     </div>
 
@@ -1736,12 +2452,20 @@ ${JSON.stringify(jsonLd, null, 2)}
                             <div class="faq-a" data-i18n="faq2_a">Sí. Trabajamos tanto con comercios de venta al público (dietéticas, supermercados, autoservicios) como con productores y elaboradores (heladerías, panaderías, pastelerías y gastronomía) que requieren materias primas e insumos confiables y entregas previsibles.</div>
                         </div>
                         <div class="faq-item">
-                            <div class="faq-q" data-i18n="faq3_q">3. ¿Cómo inicio el vínculo comercial o solicito una visita?</div>
-                            <div class="faq-a" data-i18n="faq3_a">Escribinos directamente por WhatsApp al ${WHATSAPP_DISPLAY} o tocá el botón de Contacto arriba a la derecha. Conversamos sobre lo que necesita tu negocio o producción, te brindamos nuestras listas y coordinamos una visita o primer pedido. Una vez realizada tu primera compra, se habilita tu acceso al Portal Exclusivo de Clientes.</div>
+                            <div class="faq-q" data-i18n="faq3_q">3. ¿Cómo inicio el vínculo comercial o accedo al Portal B2B?</div>
+                            <div class="faq-a" data-i18n="faq3_a">Tocá el botón de WhatsApp y elegí "Compra Mayorista / Comercio (B2B)". Conversamos sobre lo que necesita tu negocio, te compartimos listas y coordinamos tu primer pedido. Una vez activo, accedés a portal.lamdaser.com con tu lista asignada y estado de cuenta.</div>
                         </div>
                         <div class="faq-item">
                             <div class="faq-q" data-i18n="faq4_q">4. ¿En qué zonas entregan con vehículo propio?</div>
-                            <div class="faq-a" data-i18n="faq4_a">Realizamos reparto directo con nuestra camioneta en La Plata (Casco Urbano), City Bell, Gonnet, Villa Elisa, Los Hornos, Berisso y Ensenada. Para otras localidades, consultanos y buscamos juntos la forma de coordinar el envío.</div>
+                            <div class="faq-a" data-i18n="faq4_a">Realizamos reparto directo con nuestra camioneta en La Plata (Casco Urbano), City Bell, Gonnet, Villa Elisa, Los Hornos, Berisso y Ensenada. Para otras localidades, coordinamos comisionistas, expresos o encomiendas.</div>
+                        </div>
+                        <div class="faq-item">
+                            <div class="faq-q" data-i18n="faq5_q">5. ¿Cómo compro para consumo personal o pequeños emprendimientos?</div>
+                            <div class="faq-a" data-i18n="faq5_a">Podés comprar fraccionado online de manera directa en las Tiendas Activas de nuestra red (sección 02). Si estás en otra localidad o buscás un producto puntual, escribinos eligiendo la opción "Consumo Personal / Pequeño Elaborador".</div>
+                        </div>
+                        <div class="faq-item">
+                            <div class="faq-q" data-i18n="faq6_q">6. ¿Cómo funciona abrir una Tienda Marca Blanca / Nodo con LAMDA?</div>
+                            <div class="faq-a" data-i18n="faq6_a">Te damos una tienda online llave en mano con tu marca, catálogo vivo, cobros y panel móvil para definir precios y márgenes, sin inversión inicial en stock. Funciona tanto para referentes barriales como para comercios ya existentes o proyectos en redes con envíos a todo el país.</div>
                         </div>
                     </div>
                 </div>
@@ -1762,6 +2486,15 @@ ${JSON.stringify(jsonLd, null, 2)}
                 </p>
 
                 <form onsubmit="enviarConsultaWhatsApp(event)">
+                    <div class="form-group">
+                        <label for="cPerfil" data-i18n="lbl_profile">Perfil de consulta</label>
+                        <select id="cPerfil" class="select-field">
+                            <option value="Comercio Mayorista / Elaborador (B2B)" data-i18n="opt_p_may">Comercio Mayorista / Elaborador (B2B)</option>
+                            <option value="Abrir Tienda Marca Blanca / Nodo LAMDA" data-i18n="opt_p_nodo">Abrir Tienda Marca Blanca / Nodo LAMDA</option>
+                            <option value="Consumo Personal / Pequeño Emprendimiento" data-i18n="opt_p_min">Consumo Personal / Pequeño Emprendimiento</option>
+                            <option value="Productor / Proveedor / Pool Mayorista" data-i18n="opt_p_prov">Productor del Interior / Pool Mayorista</option>
+                        </select>
+                    </div>
                     <div class="form-group">
                         <label for="cNombre" data-i18n="lbl_name">Nombre y Apellido</label>
                         <input type="text" id="cNombre" class="input-field" required placeholder="Ej: Martín / Supermercado / Heladería">
@@ -1803,7 +2536,7 @@ ${JSON.stringify(jsonLd, null, 2)}
                 </form>
 
                 <div class="contact-direct-card">
-                    <div><strong>WhatsApp:</strong> <a href="https://wa.me/${WHATSAPP_WA}" target="_blank" rel="noopener" style="color:var(--wa-green);font-weight:700;text-decoration:none;">+54 9 ${WHATSAPP_DISPLAY}</a></div>
+                    <div><strong>WhatsApp:</strong> <button type="button" onclick="abrirSelectorWhatsapp('drawer')" style="background:none;border:none;color:var(--wa-green);font-weight:700;cursor:pointer;font-size:inherit;padding:0;text-decoration:underline;">+54 9 ${WHATSAPP_DISPLAY} (Elegir perfil)</button></div>
                     <div><strong>Email:</strong> <a href="mailto:${EMAIL_CONTACTO}" style="color:var(--lamda-plum);text-decoration:none;">${EMAIL_CONTACTO}</a></div>
                     <div><strong data-i18n="lbl_zone_direct">Reparto Propio:</strong> La Plata, City Bell, Gonnet, Villa Elisa, Los Hornos, Berisso y Ensenada.</div>
                 </div>
@@ -1812,14 +2545,96 @@ ${JSON.stringify(jsonLd, null, 2)}
 
     </div>
 
-    <!-- BARRA INFERIOR ANGOSTA EN MODO CELULAR (SOLO IDIOMA/VISTA Y CONTACTO/VISITA) -->
+    <!-- MODAL SELECTOR GUIADO DE WHATSAPP (1 TOQUE) -->
+    <div class="wa-modal-overlay" id="modalSelectorWa" onclick="if(event.target===this) cerrarSelectorWhatsapp();">
+        <div class="wa-modal-card" role="dialog" aria-modal="true" aria-labelledby="waModalTitle">
+            <div class="wa-modal-head">
+                <div>
+                    <h3 id="waModalTitle" data-i18n="wa_modal_title">¿Sobre qué nos escribís?</h3>
+                    <p data-i18n="wa_modal_sub">Elegí tu perfil en un toque para abrir WhatsApp (${WHATSAPP_DISPLAY}) con el mensaje listo.</p>
+                </div>
+                <button type="button" class="wa-modal-close" onclick="cerrarSelectorWhatsapp()" aria-label="Cerrar">✕</button>
+            </div>
+            <div class="wa-modal-body" id="waModalMainBody">
+                <button type="button" class="wa-option-btn" onclick="abrirWhatsappPerfil('mayorista','modal_selector')">
+                    <div>
+                        <strong data-i18n="wa_opt1_t">🏪 Compra Mayorista / Comercio (B2B)</strong>
+                        <span data-i18n="wa_opt1_d">Dietéticas, supermercados, heladerías, panaderías y gastronomía.</span>
+                    </div>
+                    <span class="wa-option-arrow">→</span>
+                </button>
+                <button type="button" class="wa-option-btn" onclick="abrirWhatsappPerfil('nodo','modal_selector')">
+                    <div>
+                        <strong data-i18n="wa_opt2_t">🚀 Quiero ser Nodo / Tienda Marca Blanca</strong>
+                        <span data-i18n="wa_opt2_d">Tu tienda online llave en mano o punto de entrega en cualquier ciudad del país.</span>
+                    </div>
+                    <span class="wa-option-arrow">→</span>
+                </button>
+                <button type="button" class="wa-option-btn" onclick="mostrarPanelMinoristaModal()">
+                    <div>
+                        <strong data-i18n="wa_opt3_t">🛍️ Compra Minorista / Consumo Personal</strong>
+                        <span data-i18n="wa_opt3_d">Para tu casa o pequeños elaboradores artesanales. Ver tiendas activas online.</span>
+                    </div>
+                    <span class="wa-option-arrow">→</span>
+                </button>
+                <button type="button" class="wa-option-btn" onclick="abrirWhatsappPerfil('proveedor','modal_selector')">
+                    <div>
+                        <strong data-i18n="wa_opt4_t">🌾 Productor del Interior / Pool Mayorista</strong>
+                        <span data-i18n="wa_opt4_d">Distribución directa en Gran La Plata o rondas de Pool de Compras Conjuntas.</span>
+                    </div>
+                    <span class="wa-option-arrow">→</span>
+                </button>
+            </div>
+            <div class="wa-modal-body" id="waModalMinoristaBody" style="display:none;">
+                <div class="wa-minorista-panel">
+                    <strong style="font-size:13.5px;color:var(--lamda-ink);" data-i18n="wa_min_title">Comprá fraccionado online en nuestras tiendas activas:</strong>
+                    <div class="wa-minorista-list" id="waMinoristaTiendasList"></div>
+                    <button type="button" class="btn-mini btn-mini-wa" style="width:100%;height:38px;" onclick="abrirWhatsappPerfil('minorista','modal_minorista')" data-i18n="wa_min_other">
+                        💬 Consultar por WhatsApp (otra zona / producto)
+                    </button>
+                </div>
+                <button type="button" class="btn-mini btn-mini-outline" onclick="volverMenuSelectorWa()" data-i18n="wa_back">← Volver a opciones</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL MICRO-ACCIÓN DE CONSULTA POR ARTÍCULO DEL CATÁLOGO -->
+    <div class="wa-modal-overlay" id="modalConsultaArticulo" onclick="if(event.target===this) cerrarModalConsultaArticulo();">
+        <div class="wa-modal-card" role="dialog" aria-modal="true" style="width:min(100%, 440px);">
+            <div class="wa-modal-head">
+                <div>
+                    <h3 data-i18n="cat_modal_title">Consultar artículo por WhatsApp</h3>
+                    <p id="catModalArticuloTxt" style="color:var(--lamda-ink);font-weight:700;margin-top:4px;"></p>
+                </div>
+                <button type="button" class="wa-modal-close" onclick="cerrarModalConsultaArticulo()" aria-label="Cerrar">✕</button>
+            </div>
+            <div class="wa-modal-body">
+                <button type="button" class="wa-option-btn" onclick="enviarConsultaArticuloWa('mayorista')">
+                    <div>
+                        <strong data-i18n="cat_modal_may_t">🏪 Consultar por Mayorista (B2B)</strong>
+                        <span data-i18n="cat_modal_may_d">Cotización para comercio, gastronomía o producción.</span>
+                    </div>
+                    <span class="wa-option-arrow">→</span>
+                </button>
+                <button type="button" class="wa-option-btn" onclick="enviarConsultaArticuloWa('minorista')">
+                    <div>
+                        <strong data-i18n="cat_modal_min_t">🛍️ Consumo Personal / Tiendas Activas</strong>
+                        <span data-i18n="cat_modal_min_d">Consultar disponibilidad fraccionada o derivación a tienda online.</span>
+                    </div>
+                    <span class="wa-option-arrow">→</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- BARRA INFERIOR ANGOSTA EN MODO CELULAR (IDIOMA, WHATSAPP GUIADO Y CONTACTO) -->
     <div class="mobile-bottom-bar">
         <button type="button" class="btn btn-outline-wa" id="btnPrefsTriggerMob" onclick="togglePrefsPopover(event)">
             <span>🌐</span>
             <span id="currentLangBadgeMob">ES</span>
             <span style="font-size:9px;color:var(--lamda-muted);">▾</span>
         </button>
-        <button type="button" class="btn btn-plum" onclick="openDrawer('right')" data-i18n="mob_btn_contact">✉ Solicitar Contacto / Visita</button>
+        <button type="button" class="btn btn-plum" style="background:var(--wa-green);" onclick="abrirSelectorWhatsapp('mobile_bar')" data-i18n="mob_btn_wa">💬 WhatsApp (Elegir perfil)</button>
     </div>
 
     <footer class="site-footer">
@@ -1838,6 +2653,9 @@ ${JSON.stringify(jsonLd, null, 2)}
 
     <script>
         window.CATALOGO_PUBLICO_LAMDA = ${JSON.stringify(articulos)};
+        window.TIENDAS_ACTIVAS_LAMDA = ${JSON.stringify(nodosActivos)};
+        window.WA_LAMDA_NUM = '${WHATSAPP_WA}';
+        window.WA_PLANTILLAS_LAMDA = ${JSON.stringify(WA_PLANTILLAS)};
 
         const I18N = {
             es: {
@@ -1851,29 +2669,71 @@ ${JSON.stringify(jsonLd, null, 2)}
                 menu_view_mob: "Vista Celular (Móvil)",
                 toc_title: "Índice de Contenidos",
                 btn_collapse: "✕",
-                nav_1: "Propósito y Rubro",
-                nav_2: "Dónde Ponemos el Esfuerzo",
-                nav_3: "Gestión de Cuentas y Pedidos",
-                nav_4: "Depósito y 6 Flujos Productivos",
-                nav_5: "Logística y Zonas de Entrega",
-                nav_6: "Catálogo (${articulos.length})",
-                nav_7: "Preguntas Frecuentes",
-                toc_box_title: "Contacto Directo",
-                toc_box_desc: "Para recibir asesoramiento, lista de precios o coordinar una visita comercial:",
+                nav_1: "Inicio y Perfiles",
+                nav_2: "Tiendas Activas (Minorista)",
+                nav_3: "Red de Nodos / Marca Blanca",
+                nav_4: "Mayorista B2B y Pool",
+                nav_5: "Depósito y 6 Flujos",
+                nav_6: "Logística y Zonas",
+                nav_7: "Catálogo (${articulos.length})",
+                nav_8: "Preguntas Frecuentes",
+                toc_box_title: "WhatsApp Guiado por Perfil",
+                toc_box_desc: "Elegí si sos comercio, futuro Nodo, consumidor final o productor del interior:",
+                toc_box_btn: "💬 Elegir canal (${WHATSAPP_DISPLAY})",
                 hero_kicker: "Abastecimiento Mayorista y Elaboración Propia • La Plata",
                 hero_title: "Nuestro esfuerzo diario está puesto en acompañar a tu comercio o tu producción, cuidando cada detalle del servicio.",
-                hero_lead: "Comercializamos y elaboramos <strong>frutos secos, semillas, cereales, legumbres, especias, harinas y mezclas propias</strong>. Sabemos que cada comerciante y cada productor conoce su oficio y el valor de su tiempo; por eso, en la parte que nos toca como proveedores, nos esforzamos por facilitar la tarea diaria: que las cuentas estén claras, los comprobantes al día y las entregas sean previsibles.",
-                cta_visit: "Solicitar Contacto o Visita Comercial",
-                sheet_title: "Síntesis de Nuestro Trabajo",
-                sh1_lbl: "01 · Nuestro Compromiso",
-                sh1_val: "Respeto por tu tiempo, orden en saldos y sinceridad sobre lo que ofrecemos y lo que está a nuestro alcance.",
-                sh2_lbl: "02 · Qué Comercializamos",
-                sh2_val: "Frutos secos, semillas, cereales, legumbres, especias, harinas, frutas desecadas y elaboración de granolas, mixes y barritas.",
-                sh3_lbl: "03 · A Quiénes Acompañamos",
-                sh3_val: "Dietéticas, supermercados y autoservicios, así como elaboradores: <strong>heladerías</strong>, panaderías, pastelerías y gastronomía.",
-                sh4_lbl: "04 · Cobertura Logística",
-                sh4_val: "Reparto propio en La Plata, City Bell, Gonnet, Villa Elisa, Los Hornos, Berisso y Ensenada. Otras localidades a coordinar.",
-                sec2_kicker: "02 • Compromiso de Servicio",
+                hero_lead: "Comercializamos y elaboramos <strong>frutos secos, semillas, cereales, legumbres, especias, harinas y mezclas propias</strong>. Hoy acompañamos cuatro caminos claros: <strong>abastecimiento mayorista B2B</strong>, <strong>tiendas online marca blanca (Red de Nodos)</strong>, <strong>compra fraccionada online en tiendas activas</strong> y <strong>rondas de Pool Mayorista para productores del interior</strong>.",
+                cta_wa_selector: "💬 Consultar por WhatsApp (Elegir perfil)",
+                cta_visit: "Solicitar Contacto o Visita",
+                cta_portal_b2b: "Portal B2B ↗",
+                sheet_title: "Síntesis de Nuestro Ecosistema",
+                sh1_lbl: "01 · Mayorista B2B + Portal",
+                sh1_val: "Dietéticas, supermercados, heladerías, panaderías y gastronomía con cuentas claras y entregas previsibles.",
+                sh2_lbl: "02 · Red de Nodos (Marca Blanca)",
+                sh2_val: "Tiendas online llave en mano con marca propia, catálogo vivo, cobros, stock y abastecimiento resueltos por LAMDA.",
+                sh3_lbl: "03 · Compra Personal / Pequeños Elaboradores",
+                sh3_val: "Comprá fraccionado online de forma ágil a través de las tiendas activas de nuestra red.",
+                sh4_lbl: "04 · Productores del Interior y Pool",
+                sh4_val: "Distribución directa en Gran La Plata y rondas de Pool de Compras Conjuntas sobre nuestro Portal B2B.",
+                route_strip_title: "¿Cómo podemos acompañarte hoy? Elegí tu camino",
+                rt1_tag: "01 · Comercios y Elaboradores",
+                rt1_title: "Abastecimiento Mayorista (B2B)",
+                rt1_desc: "Para dietéticas, supermercados, heladerías, panaderías y gastronomía en La Plata y región. Lista mayorista, reparto propio y Portal B2B.",
+                rt1_cta_wa: "WhatsApp Mayorista",
+                rt1_cta_more: "Ver detalle ↓",
+                rt2_tag: "02 · Negocio / Marca Propia",
+                rt2_title: "Quiero abrir mi Tienda / Ser Nodo",
+                rt2_desc: "Para emprendedores, puntos barriales o comercios/marcas ya existentes que necesitan su tienda online llave en mano en todo el país.",
+                rt2_cta_wa: "Consultar por Nodo",
+                rt2_cta_more: "Cómo funciona ↓",
+                rt3_tag: "03 · Minorista y Artesanal",
+                rt3_title: "Compra Personal y Pequeños Elaboradores",
+                rt3_desc: "¿Comprás para tu casa o un microemprendimiento gastronómico/pastelería artesanal? Comprá fraccionado online directo en las tiendas activas.",
+                rt3_cta_go: "Ver Tiendas Activas ↓",
+                rt_prov_prefix: "¿Sos productor regional o elaborador del interior y querés distribuir en Gran La Plata?",
+                rt_prov_link: "Conocé nuestro canal de distribución y Pool Mayorista →",
+                sec_tiendas_kicker: "02 • Compra Online Fraccionada",
+                sec_tiendas_title: "Tiendas Activas de Nuestra Red",
+                sec_tiendas_desc: "Si buscás comprar para tu casa o sos un pequeño emprendimiento gastronómico o de pastelería artesanal, comprá fraccionado online de forma ágil en las tiendas independientes abastecidas y operadas tecnológicamente con LAMDA.",
+                tiendas_empty: "Consultanos por WhatsApp para conocer el punto de compra online más cercano a tu zona.",
+                tienda_cta_go: "Ir a la tienda →",
+                tiendas_footer_txt: "¿Estás en otra localidad o buscás un producto puntual para consumo personal o tu emprendimiento?",
+                tiendas_footer_btn: "💬 Consultar por WhatsApp (Consumo personal)",
+                sec_nodos_kicker: "03 • Plataforma Marca Blanca",
+                sec_nodos_title: "Sumate como Nodo y abrí tu propia tienda online llave en mano",
+                sec_nodos_desc: "Desarrollamos una plataforma pensada para que vendas bajo tu propia marca mientras LAMDA respalda el catálogo vivo, el stock, el fraccionado rotulado y la logística.",
+                nd1_tag: "01 · Comercios y Marcas Existentes",
+                nd1_title: "Tu propia tienda online llave en mano",
+                nd1_desc: "Si ya tenés un comercio o una marca instalada pero necesitás profesionalizar tu venta digital, te entregamos tu plataforma propia con catálogo vivo, carrito sin contraseñas, cobros y abastecimiento resueltos por LAMDA.",
+                nd2_tag: "02 · Puntos Barriales y Referentes",
+                nd2_title: "Cero inversión inicial en stock",
+                nd2_desc: "No necesitás inmovilizar capital ni fraccionar mercadería. Vos manejás precios, márgenes y atención a tu comunidad desde tu panel móvil; LAMDA fracciona, etiqueta con tu marca y entrega consolidado.",
+                nd3_tag: "03 · Alcance Regional y Nacional",
+                nd3_title: "Escalable a cualquier punto del país",
+                nd3_desc: "Ya sea para retiro local, reparto zonal o envíos por correo/encomienda en otras provincias, adaptamos el esquema a tu proyecto y a tus redes sin infraestructura pesada.",
+                nd_cta_primary: "💬 Consultar para abrir mi Tienda / Nodo",
+                nd_cta_secondary: "Ver Tiendas Activas en vivo ↑",
+                sec2_kicker: "04 • Mayorista B2B y Pool de Compras",
                 sec2_title: "Dónde ponemos nuestro esfuerzo todos los días",
                 sec2_desc: "Más allá de los alimentos e insumos que distribuimos, entendemos el abastecimiento como una responsabilidad cotidiana que debe simplificarle la jornada al cliente.",
                 val1_tag: "01 / ORDEN EN LAS CUENTAS",
@@ -1900,7 +2760,15 @@ ${JSON.stringify(jsonLd, null, 2)}
                 p3_tag: "03 · Reposición Simple",
                 p3_title: "Portal de Autogestión + Trato Humano",
                 p3_desc: "Acceso a nuestro Portal B2B con tu lista asignada para consultar o armar pedidos con tranquilidad, acompañado siempre por nuestro contacto directo.",
-                sec4_kicker: "04 • Respaldo Físico e Industrial",
+                portal_box_title: "¿Ya sos cliente mayorista activo?",
+                portal_box_desc: "Consultá precios, armá pedidos y revisá tu cuenta corriente en tiempo real.",
+                portal_box_btn: "Ingresar a portal.lamdaser.com ↗",
+                portal_box_wa: "Pedir alta mayorista",
+                pool_kicker: "Productores del Interior y Compras Conjuntas",
+                pool_title: "¿Sos productor regional o elaborador del interior y querés llegar a Gran La Plata?",
+                pool_desc: "Abrimos nuestro canal comercial y logística para productores regionales que busquen desembarcar en dietéticas, comercios y gastronómicos de La Plata y alrededores mediante <strong>distribución directa</strong> o <strong>rondas de Pool de Compras Conjuntas</strong> coordinadas sobre el Portal B2B de LAMDA.",
+                pool_cta: "💬 Sumar mi producto / Pool",
+                sec4_kicker: "05 • Respaldo Físico e Industrial",
                 sec4_title: "Depósito Propio y 6 Flujos de Mercadería y Elaboración",
                 sec4_desc: "Contamos con depósito propio, sala de fraccionamiento y líneas de elaboración que se adaptan tanto a la góndola comercial como al insumo de producción.",
                 f1_tag: "Flujo 01",
@@ -1921,36 +2789,47 @@ ${JSON.stringify(jsonLd, null, 2)}
                 f6_tag: "Flujo 06",
                 f6_title: "Granolas Complejas",
                 f6_desc: "Horneado artesanal y ensamblado posterior con frutos secos, pasas, semillas y coco.",
-                sec5_kicker: "05 • Logística Transparente",
+                sec5_kicker: "06 • Logística Transparente",
                 sec5_title: "Zonas de Influencia y Coordinación de Entregas",
                 sec5_desc: "Parte central de nuestra forma de trabajar es hablar con claridad sobre dónde llegamos con vehículo propio y cómo coordinamos con otras localidades.",
                 z1_tag: "Cobertura Directa Propia",
                 z1_title: "La Plata y Gran La Plata (Camioneta Propia)",
                 z1_desc: "Entregamos de forma directa y programada con nuestro propio vehículo y personal en toda la región:",
-                z2_tag: "Otras Localidades y Consultas",
-                z2_title: "¿Estás en otra ciudad o corredor? Conversémoslo",
-                z2_desc: "Hoy por hoy no llegamos con vehículo propio a localidades como Brandsen, Chascomús, Dolores o 25 de Mayo, pero la predisposición está siempre abierta. Si tenés un comercio o producción fuera del Gran La Plata, escribinos y evaluamos juntos cómo coordinar el despacho mediante comisionistas o transporte de confianza.",
-                sec6_kicker: "06 • Detalle de Mercadería",
+                z2_tag: "Otras Localidades y Proyectos Nacionales",
+                z2_title: "¿Estás en otra ciudad o provincia? Conversémoslo",
+                z2_desc: "Hoy no llegamos con vehículo propio fuera del Gran La Plata, pero coordinamos despachos por comisionistas, expresos o encomienda tanto para compras mayoristas como para proyectos de Tiendas / Nodos y rondas de Pool con productores del interior.",
+                sec6_kicker: "07 • Detalle de Mercadería",
                 sec6_title: "Catálogo de Alimentos, Frutos Secos, Semillas e Insumos (${articulos.length})",
-                sec6_desc: "A modo de referencia sobre los insumos y productos que respaldan nuestro servicio, podés consultar aquí las presentaciones que trabajamos actualmente.",
-                cat_note: "Listas de precios mayoristas a disposición solicitando contacto",
+                sec6_desc: "Tocá cualquier artículo para consultarlo directo por WhatsApp con su código precargado (Mayorista B2B o Consumo Personal / Tiendas).",
+                cat_note: "Tocá un artículo para consultarlo por WhatsApp",
                 th_code: "Código",
                 th_article: "Artículo / Descripción",
                 th_category: "Rubro",
                 th_pack: "Presentación",
-                sec7_kicker: "07 • Dudas Frecuentes",
-                sec7_title: "Preguntas Frecuentes sobre Nuestro Servicio",
-                sec7_desc: "Respuestas claras sobre nuestra modalidad de atención comercial, abastecimiento y logística.",
+                th_action: "Consulta",
+                cat_btn_ask: "Consultar",
+                sec7_kicker: "08 • Dudas Frecuentes",
+                sec7_title: "Preguntas Frecuentes sobre Nuestro Ecosistema",
+                sec7_desc: "Respuestas claras sobre compras mayoristas, tiendas activas, apertura de Nodos y logística.",
                 faq1_q: "1. ¿Cuál es el compromiso principal de LAMDA al trabajar con un cliente?",
                 faq1_a: "Buscamos aportar tranquilidad y orden en la parte que nos toca como proveedores: cuentas claras, entregas acordadas y trato directo. Sabemos que cada cliente conoce su negocio; nuestro esfuerzo está puesto en cumplir con seriedad y sencillez para acompañar su trabajo diario.",
                 faq2_q: "2. ¿Abastecen tanto a comercios minoristas como a elaboradores (heladerías, panaderías, gastronomía)?",
                 faq2_a: "Sí. Trabajamos tanto con comercios de venta al público (dietéticas, supermercados, autoservicios) como con productores y elaboradores (heladerías, panaderías, pastelerías y gastronomía) que requieren materias primas e insumos confiables y entregas previsibles.",
-                faq3_q: "3. ¿Cómo inicio el vínculo comercial o solicito una visita?",
-                faq3_a: "Escribinos directamente por WhatsApp al ${WHATSAPP_DISPLAY} o tocá el botón de Contacto arriba a la derecha. Conversamos sobre lo que necesita tu negocio o producción, te brindamos nuestras listas y coordinamos una visita o primer pedido. Una vez realizada tu primera compra, se habilita tu acceso al Portal Exclusivo de Clientes.",
+                faq3_q: "3. ¿Cómo inicio el vínculo comercial o accedo al Portal B2B?",
+                faq3_a: "Tocá el botón de WhatsApp y elegí «Compra Mayorista / Comercio (B2B)». Conversamos sobre lo que necesita tu negocio, te compartimos listas y coordinamos tu primer pedido. Una vez activo, accedés a portal.lamdaser.com con tu lista asignada y estado de cuenta.",
                 faq4_q: "4. ¿En qué zonas entregan con vehículo propio?",
-                faq4_a: "Realizamos reparto directo con nuestra camioneta en La Plata (Casco Urbano), City Bell, Gonnet, Villa Elisa, Los Hornos, Berisso y Ensenada. Para otras localidades, consultanos y buscamos juntos la forma de coordinar el envío.",
+                faq4_a: "Realizamos reparto directo con nuestra camioneta en La Plata (Casco Urbano), City Bell, Gonnet, Villa Elisa, Los Hornos, Berisso y Ensenada. Para otras localidades, coordinamos comisionistas, expresos o encomiendas.",
+                faq5_q: "5. ¿Cómo compro para consumo personal o pequeños emprendimientos?",
+                faq5_a: "Podés comprar fraccionado online de manera directa en las Tiendas Activas de nuestra red (sección 02). Si estás en otra localidad o buscás un producto puntual, escribinos eligiendo la opción «Consumo Personal / Pequeño Elaborador».",
+                faq6_q: "6. ¿Cómo funciona abrir una Tienda Marca Blanca / Nodo con LAMDA?",
+                faq6_a: "Te damos una tienda online llave en mano con tu marca, catálogo vivo, cobros y panel móvil para definir precios y márgenes, sin inversión inicial en stock. Funciona tanto para referentes barriales como para comercios ya existentes o proyectos en redes con envíos a todo el país.",
                 contact_drawer_title: "Solicitar Contacto / Visita",
                 contact_intro: "Completá tus datos para enviarnos un mensaje directo al WhatsApp comercial de LAMDA (${WHATSAPP_DISPLAY}) y coordinar asesoramiento o visita:",
+                lbl_profile: "Perfil de consulta",
+                opt_p_may: "Comercio Mayorista / Elaborador (B2B)",
+                opt_p_nodo: "Abrir Tienda Marca Blanca / Nodo LAMDA",
+                opt_p_min: "Consumo Personal / Pequeño Emprendimiento",
+                opt_p_prov: "Productor del Interior / Pool Mayorista",
                 lbl_name: "Nombre y Apellido",
                 lbl_store: "Comercio o Producción",
                 lbl_city: "Localidad",
@@ -1963,7 +2842,26 @@ ${JSON.stringify(jsonLd, null, 2)}
                 btn_send_wa: "Enviar a WhatsApp (${WHATSAPP_DISPLAY})",
                 lbl_zone_direct: "Reparto Propio:",
                 mob_btn_index: "☰ Índice",
+                mob_btn_wa: "💬 WhatsApp (Elegir perfil)",
                 mob_btn_contact: "✉ Contacto / Visita",
+                wa_modal_title: "¿Sobre qué nos escribís?",
+                wa_modal_sub: "Elegí tu perfil en un toque para abrir WhatsApp (${WHATSAPP_DISPLAY}) con el mensaje listo.",
+                wa_opt1_t: "🏪 Compra Mayorista / Comercio (B2B)",
+                wa_opt1_d: "Dietéticas, supermercados, heladerías, panaderías y gastronomía.",
+                wa_opt2_t: "🚀 Quiero ser Nodo / Tienda Marca Blanca",
+                wa_opt2_d: "Tu tienda online llave en mano o punto de entrega en cualquier ciudad del país.",
+                wa_opt3_t: "🛍️ Compra Minorista / Consumo Personal",
+                wa_opt3_d: "Para tu casa o pequeños elaboradores artesanales. Ver tiendas activas online.",
+                wa_opt4_t: "🌾 Productor del Interior / Pool Mayorista",
+                wa_opt4_d: "Distribución directa en Gran La Plata o rondas de Pool de Compras Conjuntas.",
+                wa_min_title: "Comprá fraccionado online en nuestras tiendas activas:",
+                wa_min_other: "💬 Consultar por WhatsApp (otra zona / producto)",
+                wa_back: "← Volver a opciones",
+                cat_modal_title: "Consultar artículo por WhatsApp",
+                cat_modal_may_t: "🏪 Consultar por Mayorista (B2B)",
+                cat_modal_may_d: "Cotización para comercio, gastronomía o producción.",
+                cat_modal_min_t: "🛍️ Consumo Personal / Tiendas Activas",
+                cat_modal_min_d: "Consultar disponibilidad fraccionada o derivación a tienda online.",
                 footer_copy: "Alimentos Saludables, Frutos Secos, Semillas e Insumos • La Plata, Buenos Aires (${fechaActual})",
                 search_placeholder: "Buscar artículo (ej: almendra, nuez, cacao, coco, granola, 1kg, 5kg)..."
             },
@@ -1978,29 +2876,71 @@ ${JSON.stringify(jsonLd, null, 2)}
                 menu_view_mob: "手机版视图 (Celular)",
                 toc_title: "内容目录 (Índice)",
                 btn_collapse: "✕",
-                nav_1: "服务宗旨与经营品类",
-                nav_2: "我们日常努力的重心",
-                nav_3: "账目、付款与订单管理",
-                nav_4: "自有仓库与 6 大生产流程",
-                nav_5: "配送范围与外地物流协调",
-                nav_6: "商品参考目录 (${articulos.length})",
-                nav_7: "常见问题解答 (FAQ)",
-                toc_box_title: "直接商务联系",
-                toc_box_desc: "如需获取批发报价单、咨询合作或预约业务代表上门拜访：",
+                nav_1: "首页与客户类型",
+                nav_2: "线上合作门店 (零售)",
+                nav_3: "白牌分销节点 (Nodos)",
+                nav_4: "大宗批发 B2B 与拼单",
+                nav_5: "自有仓库与 6 大流程",
+                nav_6: "配送范围与外地物流",
+                nav_7: "商品参考目录 (${articulos.length})",
+                nav_8: "常见问题解答 (FAQ)",
+                toc_box_title: "按类型选择 WhatsApp",
+                toc_box_desc: "请选择您的身份（商超批发、开设门店、个人购买或外地供应商）：",
+                toc_box_btn: "💬 选择联系通道 (${WHATSAPP_DISPLAY})",
                 hero_kicker: "健康食品、坚果、种子与原料批发及自有生产 • 拉普拉塔 (La Plata)",
                 hero_title: "我们每日的努力，旨在用心做好每一个服务细节，全力配合您的店铺经营与食品生产。",
-                hero_lead: "我们批发并自主分装生产<strong>坚果、种子、谷物、豆类、香料、面粉及混合谷物</strong>。我们深知每位店主与生产者都精通自己的行业并珍惜宝贵时间；因此在作为供应商的职责范围内，我们尽力让日常合作更省心：账目清晰、单据同步、交货守时可期。",
-                cta_visit: "申请商务联系 / 预约上门拜访",
-                sheet_title: "我们的服务与业务概览",
-                sh1_lbl: "01 · 我们的服务承诺",
-                sh1_val: "尊重您的宝贵时间，保持账目清晰，并对我们能提供的商品与实际能力范围保持坦诚。",
-                sh2_lbl: "02 · 经营商品品类",
-                sh2_val: "坚果、种子、谷物、豆类、香料、面粉、果干蜜饯，以及自产格兰诺拉麦片、什锦果仁与能量谷物棒。",
-                sh3_lbl: "03 · 服务客户类型",
-                sh3_val: "华人超市、健康食品店、百货自选店，以及食品生产商：<strong>冰淇淋店</strong>、面包烘焙坊、甜品店与餐饮企业。",
-                sh4_lbl: "04 · 配送覆盖区域",
-                sh4_val: "自有货车直达 La Plata 市区、City Bell、Gonnet、Villa Elisa、Los Hornos、Berisso 与 Ensenada。其他城市可协商货运。",
-                sec2_kicker: "02 • 服务承诺",
+                hero_lead: "我们批发并自主分装生产<strong>坚果、种子、谷物、豆类、香料、面粉及混合谷物</strong>。现涵盖四大业务通道：<strong>商超与工厂大宗批发 (B2B)</strong>、<strong>自有品牌线上门店 (Nodos)</strong>、<strong>个人与小作坊线上分装采购</strong>，以及<strong>外地源头厂家直供与联合拼单 (Pool)</strong>。",
+                cta_wa_selector: "💬 WhatsApp 咨询（选择类型）",
+                cta_visit: "申请联系 / 预约拜访",
+                cta_portal_b2b: "B2B 客户门户 ↗",
+                sheet_title: "我们的业务生态概览",
+                sh1_lbl: "01 · 大宗批发 B2B + 专属门户",
+                sh1_val: "服务健康食品店、华人超市、冰淇淋店、烘焙坊与餐饮企业，账目清晰、交货可期。",
+                sh2_lbl: "02 · 节点网络 (白牌线上门店)",
+                sh2_val: "交钥匙线上商城，支持独立品牌、实时目录、收款、库存与 LAMDA 配送。",
+                sh3_lbl: "03 · 个人与小型加工采购",
+                sh3_val: "通过我们网络中的活跃线上门店便捷购买小包装分装商品。",
+                sh4_lbl: "04 · 外地生产者与联合拼单",
+                sh4_val: "面向大拉普拉塔地区直供及依托 B2B 门户组织的联合采购拼单 (Pool)。",
+                route_strip_title: "请选择最适合您的业务通道",
+                rt1_tag: "01 · 商超与生产企业",
+                rt1_title: "大宗批发采购 (B2B)",
+                rt1_desc: "适用于拉普拉塔及周边华人超市、健康食品店、冰淇淋店、烘焙坊与餐饮。自有车队配送与专属门户。",
+                rt1_cta_wa: "批发 WhatsApp",
+                rt1_cta_more: "了解详情 ↓",
+                rt2_tag: "02 · 创业 / 自有品牌",
+                rt2_title: "开设我的线上门店 / 成为节点",
+                rt2_desc: "适合社区团长、现有实体店或希望建立独立线上商城并由 LAMDA 提供货源支持的品牌。",
+                rt2_cta_wa: "咨询开店合作",
+                rt2_cta_more: "运作方式 ↓",
+                rt3_tag: "03 · 零售与小批量",
+                rt3_title: "个人购买与小型甜品烘焙",
+                rt3_desc: "为家庭或小型餐饮/手工烘焙采购分装商品？可直接前往合作活跃门店在线下单。",
+                rt3_cta_go: "查看活跃门店 ↓",
+                rt_prov_prefix: "您是外地源头生产者或厂家，希望进入拉普拉塔市场？",
+                rt_prov_link: "了解直供合作与联合拼单通道 →",
+                sec_tiendas_kicker: "02 • 在线小包装采购",
+                sec_tiendas_title: "活跃合作线上门店",
+                sec_tiendas_desc: "如需家庭自用或小型烘焙餐饮采购，可直接在由 LAMDA 提供货源与技术支持的独立门店在线下单。",
+                tiendas_empty: "请联系 WhatsApp 了解距您最近的在线采购门店。",
+                tienda_cta_go: "进入门店 →",
+                tiendas_footer_txt: "在其他城市或寻找特定小包装商品？",
+                tiendas_footer_btn: "💬 WhatsApp 咨询（零售/个人）",
+                sec_nodos_kicker: "03 • 白牌线上平台",
+                sec_nodos_title: "成为 LAMDA 节点，拥有您的交钥匙线上门店",
+                sec_nodos_desc: "您以自有品牌面向客户销售，LAMDA 为您提供实时目录、库存、贴标分装与物流支持。",
+                nd1_tag: "01 · 现有店铺与品牌",
+                nd1_title: "专属白牌在线商城",
+                nd1_desc: "已有门店或品牌需要数字化升级？我们提供免密码购物车、在线收款与 LAMDA 货源直连的一体化平台。",
+                nd2_tag: "02 · 社区自提点与团长",
+                nd2_title: "零库存启动成本",
+                nd2_desc: "无需提前压货或自行分装。您通过手机端自主定价管理利润，LAMDA 负责分装贴标并集中交付。",
+                nd3_tag: "03 · 覆盖全国范围",
+                nd3_title: "可灵活扩展至全国各城市",
+                nd3_desc: "支持门店自提、同城配送及外省快递发货，无需重资产投入。",
+                nd_cta_primary: "💬 咨询开设我的门店 / 节点",
+                nd_cta_secondary: "查看活跃门店 ↑",
+                sec2_kicker: "04 • 大宗批发 B2B 与联合拼单",
                 sec2_title: "我们每天把精力放在哪里",
                 sec2_desc: "除了所供应的坚果、种子与原料本身，我们将物资供应视为一份为客户减轻日常负担的责任。",
                 val1_tag: "01 / 账目井然有序",
@@ -2027,7 +2967,15 @@ ${JSON.stringify(jsonLd, null, 2)}
                 p3_tag: "03 · 便捷补货",
                 p3_title: "专属客户门户 + 直接人工服务",
                 p3_desc: "开通专属 B2B 客户门户随时查询与下单，同时始终保持直接、人性化的沟通。",
-                sec4_kicker: "04 • 实体仓储与生产实力",
+                portal_box_title: "已是正式批发客户？",
+                portal_box_desc: "随时登录专属门户查询报价、自助下单与核对账目。",
+                portal_box_btn: "登录 portal.lamdaser.com ↗",
+                portal_box_wa: "申请开通批发账号",
+                pool_kicker: "外地生产者与联合采购拼单 (Pool)",
+                pool_title: "您是外地源头生产者，希望拓展大拉普拉塔地区市场？",
+                pool_desc: "我们为外地优质生产者开放直供配送与依托 B2B 门户组织的<strong>联合采购拼单 (Pool)</strong> 渠道，直达当地健康食品店、商超与餐饮客户。",
+                pool_cta: "💬 申请产品入驻 / 拼单",
+                sec4_kicker: "05 • 实体仓储与生产实力",
                 sec4_title: "自有仓库与 6 大商品生产供应流程",
                 sec4_desc: "我们拥有实体仓库、洁净分装车间及自有生产线，满足商超货架零售与工厂餐饮生产的不同规格需求。",
                 f1_tag: "流程 01",
@@ -2048,36 +2996,47 @@ ${JSON.stringify(jsonLd, null, 2)}
                 f6_tag: "流程 06",
                 f6_title: "复合格兰诺拉麦片 (Granolas)",
                 f6_desc: "蜂蜜烘焙谷物基底，复配优质坚果、葡萄干与椰片。",
-                sec5_kicker: "05 • 透明物流体系",
+                sec5_kicker: "06 • 透明物流体系",
                 sec5_title: "自有货车配送区域与外地物流协调",
                 sec5_desc: "我们清楚说明自有车辆的直达范围，以及与其他城市客户的协作方式。",
                 z1_tag: "自有车队直达",
                 z1_title: "拉普拉塔及大拉普拉塔地区 (Gran La Plata)",
                 z1_desc: "以下区域由 LAMDA 自有配送货车定期直接送货上门：",
-                z2_tag: "其他城市与合作洽谈",
-                z2_title: "位于其他城市？欢迎联系协商方案",
-                z2_desc: "目前我们的自有车辆暂未直接覆盖 Brandsen、Chascomús、Dolores 或 25 de Mayo 等外围城市，但非常欢迎您的咨询。如您的店铺或工坊位于其他地区，请联系我们共同商讨通过货运代理（comisionistas）发货。",
-                sec6_kicker: "06 • 经营商品参考明细",
+                z2_tag: "其他城市与全国项目",
+                z2_title: "位于其他城市或省份？欢迎联系协商方案",
+                z2_desc: "大拉普拉塔地区以外可通过货运代理或快递协调发货，支持大宗批发采购、白牌门店节点合作以及外地生产者联合拼单。",
+                sec6_kicker: "07 • 经营商品参考明细",
                 sec6_title: "食品、坚果、种子与原料参考目录（共 ${articulos.length} 种规格）",
-                sec6_desc: "作为我们服务背后的商品支撑，您可以在此搜索查询我们目前常规供应的商品规格。",
-                cat_note: "如需了解批发价格，请联系我们获取报价单",
+                sec6_desc: "点击任意商品即可带商品编号直接通过 WhatsApp 咨询批发报价或零售采购。",
+                cat_note: "点击商品行可直接发起 WhatsApp 咨询",
                 th_code: "编号",
                 th_article: "商品名称 / 规格说明",
                 th_category: "类别 (Rubro)",
                 th_pack: "包装规格",
-                sec7_kicker: "07 • 常见问题 (FAQ)",
-                sec7_title: "关于 LAMDA 服务的常见问题",
-                sec7_desc: "关于我们合作方式、原料供应与物流配送的清晰解答。",
+                th_action: "咨询",
+                cat_btn_ask: "咨询",
+                sec7_kicker: "08 • 常见问题 (FAQ)",
+                sec7_title: "关于 LAMDA 业务生态的常见问题",
+                sec7_desc: "关于批发采购、活跃门店、节点开店与物流配送的清晰解答。",
                 faq1_q: "1. LAMDA 与客户合作时最核心的承诺是什么？",
                 faq1_a: "我们致力于在作为供应商的职责范围内为您带来省心与秩序：账目清晰、按约交货、直接沟通。我们深知每位客户都精通自己的生意，我们的努力在于踏实可靠地做好供应配合工作。",
                 faq2_q: "2. 你们既供应零售超市/店铺，也供应冰淇淋店和烘焙生产商吗？",
                 faq2_a: "是的。我们既服务于零售商业（华人超市、健康食品店、百货自选店），也服务于使用原料进行生产的客户（冰淇淋店、面包烘焙坊、甜品厂及餐饮业）。",
-                faq3_q: "3. 如何开始合作或预约业务代表拜访？",
-                faq3_a: "请直接发送 WhatsApp 消息至 ${WHATSAPP_DISPLAY}，或点击右上角“联系”按钮。我们将根据您的需求提供报价单或安排上门拜访。完成首次采购后，还将为您开通专属客户门户。",
+                faq3_q: "3. 如何开始合作或登录 B2B 客户门户？",
+                faq3_a: "点击 WhatsApp 按钮并选择“大宗批发 / 商超 (B2B)”。沟通需求后即可开通 portal.lamdaser.com 专属门户账号。",
                 faq4_q: "4. 哪些区域由自有车辆直接配送？",
                 faq4_a: "我们的自有配送车直达 La Plata 市区、City Bell、Gonnet、Villa Elisa、Los Hornos、Berisso 和 Ensenada。其他地区欢迎联系协商货运方案。",
+                faq5_q: "5. 个人消费或小型工作室如何购买？",
+                faq5_a: "可直接在第 02 板块的合作活跃线上门店在线购买小包装商品，或通过 WhatsApp 选择“零售/个人采购”联系我们。",
+                faq6_q: "6. 如何开设自有品牌白牌门店 (Nodo)？",
+                faq6_a: "我们提供零库存启动的交钥匙在线商城，涵盖商品目录、收款、手机端定价面板与分装物流，支持全国范围合作。",
                 contact_drawer_title: "申请联系 / 预约上门拜访",
                 contact_intro: "请填写以下信息，直接发送消息至 LAMDA 商务 WhatsApp (${WHATSAPP_DISPLAY})：",
+                lbl_profile: "咨询类型",
+                opt_p_may: "商超批发 / 生产企业 (B2B)",
+                opt_p_nodo: "开设白牌门店 / LAMDA 节点",
+                opt_p_min: "个人采购 / 小型手工工作室",
+                opt_p_prov: "外地生产者 / 联合拼单 (Pool)",
                 lbl_name: "您的姓名",
                 lbl_store: "店铺或生产企业名称",
                 lbl_city: "所在区域",
@@ -2090,7 +3049,26 @@ ${JSON.stringify(jsonLd, null, 2)}
                 btn_send_wa: "发送至 WhatsApp (${WHATSAPP_DISPLAY})",
                 lbl_zone_direct: "自有配送范围：",
                 mob_btn_index: "☰ 目录",
+                mob_btn_wa: "💬 WhatsApp（选择类型）",
                 mob_btn_contact: "✉ 申请联系",
+                wa_modal_title: "您想咨询哪类业务？",
+                wa_modal_sub: "一键选择类型，自动预填 WhatsApp 消息 (${WHATSAPP_DISPLAY})。",
+                wa_opt1_t: "🏪 大宗批发 / 商超 (B2B)",
+                wa_opt1_d: "健康食品店、华人超市、冰淇淋店、烘焙坊与餐饮企业。",
+                wa_opt2_t: "🚀 我想开设白牌线上门店 / 节点",
+                wa_opt2_d: "交钥匙线上商城或全国任意城市配送合作。",
+                wa_opt3_t: "🛍️ 个人购买 / 零售分装",
+                wa_opt3_d: "家庭或小型餐饮烘焙，查看活跃在线门店。",
+                wa_opt4_t: "🌾 外地生产者 / 联合拼单 (Pool)",
+                wa_opt4_d: "大拉普拉塔市场直供或联合采购拼单。",
+                wa_min_title: "在活跃合作门店在线购买小包装商品：",
+                wa_min_other: "💬 通过 WhatsApp 咨询（其他地区/商品）",
+                wa_back: "← 返回选项",
+                cat_modal_title: "通过 WhatsApp 咨询该商品",
+                cat_modal_may_t: "🏪 批发咨询 (B2B)",
+                cat_modal_may_d: "适用于商超、餐饮或生产工厂报价。",
+                cat_modal_min_t: "🛍️ 个人购买 / 活跃门店",
+                cat_modal_min_d: "查询小包装供应或推荐线上门店。",
                 footer_copy: "健康食品、坚果、种子与原料批发配送 • 拉普拉塔 (${fechaActual})",
                 search_placeholder: "搜索商品（例如：almendra 杏仁, nuez 核桃, cacao 可可, 1kg, 5kg）..."
             }
@@ -2195,6 +3173,171 @@ ${JSON.stringify(jsonLd, null, 2)}
             }
         });
 
+        var __ARTICULO_CONSULTA_ACTIVO = null;
+
+        function escHtmlClient(raw) {
+            return String(raw || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function registrarClicPortalB2B(origen) {
+            registrarTelemetriaSitio('clic_portal_b2b', {
+                detalle: 'Acceso a portal.lamdaser.com desde ' + (origen || 'web')
+            });
+        }
+
+        function registrarClicTiendaActiva(slug, nombre) {
+            registrarTelemetriaSitio('clic_tienda_activa', {
+                termino_busqueda: slug || nombre || null,
+                detalle: 'Salto a tienda activa: ' + (nombre || slug) + ' (' + (slug || '') + ')'
+            });
+        }
+
+        function renderizarTiendasActivasCliente(lista) {
+            const grid = document.getElementById('gridTiendasActivas');
+            const minList = document.getElementById('waMinoristaTiendasList');
+            const dict = I18N[CURRENT_LANG] || I18N.es;
+            const nodos = Array.isArray(lista) ? lista : [];
+
+            if (grid) {
+                if (nodos.length === 0) {
+                    grid.innerHTML = '<div class="clean-card" style="grid-column:1 / -1;text-align:center;color:var(--lamda-steel);"><p>' + escHtmlClient(dict.tiendas_empty) + '</p></div>';
+                } else {
+                    grid.innerHTML = nodos.map(function(n) {
+                        var color = escHtmlClient(n.color_primario || '#82467E');
+                        var fondo = escHtmlClient(n.fondo_tarjeta || '#FFFFFF');
+                        var borde = escHtmlClient(n.borde_color || '#E5E5E3');
+                        var nombre = escHtmlClient(n.nombre_marca || '');
+                        var slug = escHtmlClient(n.slug || '');
+                        var bajada = escHtmlClient(n.bajada_marca || n.subtitulo_marca || 'Tienda de alimentos saludables');
+                        var zona = escHtmlClient(n.barrio_zona || '');
+                        var url = escHtmlClient(n.url_tienda || ('https://tienda.lamdaser.com/tienda/' + encodeURIComponent(n.slug || '')));
+                        var ini = escHtmlClient((n.nombre_marca || 'T').trim().slice(0, 2).toUpperCase());
+                        var chips = (Array.isArray(n.modalidades_labels) ? n.modalidades_labels : []).map(function(m) {
+                            return '<span class="tienda-chip">' + escHtmlClient(m) + '</span>';
+                        }).join('');
+                        var logoHtml = n.logo_url
+                            ? '<img src="' + escHtmlClient(n.logo_url) + '" alt="' + nombre + '" loading="lazy" onerror="this.style.display=\\'none\\';this.nextElementSibling.style.display=\\'inline-flex\\';"><span class="tienda-logo-fallback" style="display:none;background:' + color + ';">' + ini + '</span>'
+                            : '<span class="tienda-logo-fallback" style="background:' + color + ';">' + ini + '</span>';
+                        var tituloHtml = n.logo_incluye_texto
+                            ? '<div class="tienda-brand-subname">' + nombre + '</div>'
+                            : '<h3 class="tienda-title">' + nombre + '</h3>';
+                        var slugAttr = slug.replace(/'/g, '');
+                        var nomAttr = nombre.replace(/'/g, '');
+                        return '<article class="tienda-card" style="border-top-color:' + color + ';border-color:' + borde + ';" data-nodo-slug="' + slug + '">' +
+                            '<div class="tienda-logo-stage" style="background:' + fondo + ';border-bottom-color:' + borde + ';">' + logoHtml + '</div>' +
+                            '<div class="tienda-card-body">' +
+                                (zona ? '<div class="tienda-zone">📍 ' + zona + '</div>' : '') +
+                                tituloHtml +
+                                '<p class="tienda-bajada">' + bajada + '</p>' +
+                                (chips ? '<div class="tienda-chips">' + chips + '</div>' : '') +
+                                '<a href="' + url + '" target="_blank" rel="noopener" class="tienda-cta" style="background:' + color + ';" onclick="registrarClicTiendaActiva(\\'' + slugAttr + '\\',\\'' + nomAttr + '\\')">' +
+                                    '<span>' + escHtmlClient(dict.tienda_cta_go || 'Ir a la tienda →') + '</span>' +
+                                '</a>' +
+                            '</div>' +
+                        '</article>';
+                    }).join('');
+                }
+            }
+
+            if (minList) {
+                minList.innerHTML = nodos.map(function(n) {
+                    var nombre = escHtmlClient(n.nombre_marca || '');
+                    var zona = escHtmlClient(n.barrio_zona || '');
+                    var mods = (Array.isArray(n.modalidades_labels) ? n.modalidades_labels : []).join(' · ');
+                    var url = escHtmlClient(n.url_tienda || ('https://tienda.lamdaser.com/tienda/' + encodeURIComponent(n.slug || '')));
+                    var slugAttr = escHtmlClient(n.slug || '').replace(/'/g, '');
+                    var nomAttr = nombre.replace(/'/g, '');
+                    return '<a class="wa-minorista-item" href="' + url + '" target="_blank" rel="noopener" onclick="registrarClicTiendaActiva(\\'' + slugAttr + '\\',\\'' + nomAttr + '\\')">' +
+                        '<div><strong style="font-size:13.5px;display:block;">' + nombre + '</strong>' +
+                        '<span style="font-size:11.5px;color:var(--lamda-steel);">' + escHtmlClient([zona, mods].filter(Boolean).join(' · ')) + '</span></div>' +
+                        '<span style="color:var(--lamda-plum);font-weight:800;font-size:12.5px;white-space:nowrap;">' + escHtmlClient(dict.tienda_cta_go || 'Ir →') + '</span>' +
+                    '</a>';
+                }).join('');
+            }
+        }
+
+        function hidratarTiendasActivasEnVivo() {
+            var hostActual = (window.location.hostname || '').toLowerCase();
+            var urlApi = 'https://tienda.lamdaser.com/api/produccion/nodos/publico/directorio-activo';
+            if (hostActual === 'localhost' || hostActual === '127.0.0.1') {
+                urlApi = 'http://' + hostActual + ':3004/api/produccion/nodos/publico/directorio-activo';
+            }
+            var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, 3500) : null;
+            fetch(urlApi, ctrl ? { signal: ctrl.signal, cache: 'default' } : { cache: 'default' })
+                .then(function(res) {
+                    if (timer) clearTimeout(timer);
+                    if (!res || !res.ok) return null;
+                    return res.json();
+                })
+                .then(function(data) {
+                    if (data && data.ok && Array.isArray(data.nodos)) {
+                        window.TIENDAS_ACTIVAS_LAMDA = data.nodos;
+                        renderizarTiendasActivasCliente(data.nodos);
+                    }
+                })
+                .catch(function() {
+                    if (timer) clearTimeout(timer);
+                });
+        }
+
+        function abrirSelectorWhatsapp(origen) {
+            var m = document.getElementById('modalSelectorWa');
+            if (!m) return;
+            volverMenuSelectorWa();
+            renderizarTiendasActivasCliente(window.TIENDAS_ACTIVAS_LAMDA || []);
+            m.classList.add('open');
+            registrarTelemetriaSitio('apertura_selector_whatsapp', {
+                detalle: 'Abrió selector guiado WA desde ' + (origen || 'web')
+            });
+        }
+
+        function cerrarSelectorWhatsapp() {
+            var m = document.getElementById('modalSelectorWa');
+            if (m) m.classList.remove('open');
+        }
+
+        function mostrarPanelMinoristaModal() {
+            var mainB = document.getElementById('waModalMainBody');
+            var minB = document.getElementById('waModalMinoristaBody');
+            if (mainB) mainB.style.display = 'none';
+            if (minB) minB.style.display = 'flex';
+            renderizarTiendasActivasCliente(window.TIENDAS_ACTIVAS_LAMDA || []);
+        }
+
+        function volverMenuSelectorWa() {
+            var mainB = document.getElementById('waModalMainBody');
+            var minB = document.getElementById('waModalMinoristaBody');
+            if (mainB) mainB.style.display = 'flex';
+            if (minB) minB.style.display = 'none';
+        }
+
+        function abrirWhatsappPerfil(perfil, origen, extraTexto) {
+            var p = String(perfil || 'mayorista').toLowerCase();
+            var eventoMap = {
+                mayorista: 'clic_whatsapp_mayorista',
+                nodo: 'clic_whatsapp_nodo',
+                minorista: 'clic_whatsapp_minorista',
+                proveedor: 'clic_whatsapp_proveedor'
+            };
+            var tipoEv = eventoMap[p] || 'clic_whatsapp_mayorista';
+            var baseTxt = (window.WA_PLANTILLAS_LAMDA && window.WA_PLANTILLAS_LAMDA[p]) || (window.WA_PLANTILLAS_LAMDA && window.WA_PLANTILLAS_LAMDA.mayorista) || 'Hola LAMDA!';
+            var idiomaNota = CURRENT_LANG === 'zh' ? ' [中文] ' : '';
+            var textoFinal = extraTexto ? (idiomaNota + extraTexto) : (idiomaNota + baseTxt);
+            registrarTelemetriaSitio(tipoEv, {
+                termino_busqueda: p,
+                detalle: 'Clic WA perfil=' + p + ' origen=' + (origen || 'web')
+            });
+            cerrarSelectorWhatsapp();
+            var url = 'https://wa.me/' + (window.WA_LAMDA_NUM || '${WHATSAPP_WA}') + '?text=' + encodeURIComponent(textoFinal);
+            window.open(url, '_blank', 'noopener');
+        }
+
         function registrarClicArticuloFila(trEl) {
             if (!trEl) return;
             var nom = trEl.getAttribute('data-nombre') || '';
@@ -2204,13 +3347,40 @@ ${JSON.stringify(jsonLd, null, 2)}
                     termino_busqueda: nom,
                     detalle: 'Miró artículo: ' + nom + (cod ? ' (' + cod + ')' : '')
                 });
+                __ARTICULO_CONSULTA_ACTIVO = { codigo: cod, nombre: nom };
+                var lbl = document.getElementById('catModalArticuloTxt');
+                if (lbl) lbl.textContent = (cod ? '[' + cod + '] ' : '') + nom;
+                var modal = document.getElementById('modalConsultaArticulo');
+                if (modal) modal.classList.add('open');
             }
+        }
+
+        function cerrarModalConsultaArticulo() {
+            var modal = document.getElementById('modalConsultaArticulo');
+            if (modal) modal.classList.remove('open');
+        }
+
+        function enviarConsultaArticuloWa(perfil) {
+            var art = __ARTICULO_CONSULTA_ACTIVO || {};
+            var cod = art.codigo || '';
+            var nom = art.nombre || '';
+            var esMin = perfil === 'minorista';
+            var texto = esMin
+                ? ('Hola LAMDA! Te escribo desde lamdaser.com por una compra MINORISTA (consumo personal) del artículo: ' + (cod ? '[' + cod + '] ' : '') + nom + '. Estoy en la zona de: ')
+                : ('Hola LAMDA! Te escribo desde lamdaser.com por abastecimiento MAYORISTA (B2B) del artículo: ' + (cod ? '[' + cod + '] ' : '') + nom + '. Mi nombre y localidad son: ');
+            registrarTelemetriaSitio('clic_catalogo_consulta', {
+                termino_busqueda: cod || nom,
+                detalle: 'Consulta catálogo (' + perfil + '): [' + cod + '] ' + nom
+            });
+            cerrarModalConsultaArticulo();
+            abrirWhatsappPerfil(esMin ? 'minorista' : 'mayorista', 'catalogo_modal', texto);
         }
 
         function renderizarCatalogo(lista) {
             const tbody = document.getElementById('tablaCatalogoBody');
             const contador = document.getElementById('contadorResultadosCatalogo');
             const total = window.CATALOGO_PUBLICO_LAMDA.length;
+            const dict = I18N[CURRENT_LANG] || I18N.es;
 
             if (contador) {
                 contador.textContent = CURRENT_LANG === 'zh'
@@ -2221,7 +3391,7 @@ ${JSON.stringify(jsonLd, null, 2)}
             if (!tbody) return;
             if (lista.length === 0) {
                 const msg = CURRENT_LANG === 'zh' ? '未找到匹配的商品。' : 'No se encontraron artículos con ese filtro.';
-                tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;padding:20px;color:#76777A;">' + msg + '</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:20px;color:#76777A;">' + msg + '</td></tr>';
                 return;
             }
 
@@ -2231,10 +3401,11 @@ ${JSON.stringify(jsonLd, null, 2)}
                 const attrNom = String(art.nombre || '').replace(/"/g, '&quot;');
                 const attrCod = String(art.codigo || '').replace(/"/g, '&quot;');
                 return '<tr style="cursor:pointer;" data-nombre="' + attrNom + '" data-codigo="' + attrCod + '" onclick="registrarClicArticuloFila(this)">' +
-                    '<td><span class="code-pill">' + art.codigo + '</span></td>' +
-                    '<td style="font-weight:600;">' + nombreMostrar + '</td>' +
-                    '<td style="color:#6E6F72;">' + rubroMostrar + '</td>' +
-                    '<td>' + art.presentacion + '</td>' +
+                    '<td><span class="code-pill">' + escHtmlClient(art.codigo) + '</span></td>' +
+                    '<td style="font-weight:600;">' + escHtmlClient(nombreMostrar) + '</td>' +
+                    '<td style="color:#6E6F72;">' + escHtmlClient(rubroMostrar) + '</td>' +
+                    '<td>' + escHtmlClient(art.presentacion) + '</td>' +
+                    '<td style="text-align:right;"><span class="cat-row-btn">💬 ' + escHtmlClient(dict.cat_btn_ask || 'Consultar') + '</span></td>' +
                 '</tr>';
             }).join('');
         }
@@ -2290,6 +3461,7 @@ ${JSON.stringify(jsonLd, null, 2)}
             }
 
             filtrarCatalogo();
+            renderizarTiendasActivasCliente(window.TIENDAS_ACTIVAS_LAMDA || []);
             if (window.__TELEMETRIA_LISTA) {
                 registrarTelemetriaSitio(CURRENT_LANG === 'zh' ? 'cambio_idioma_zh' : 'cambio_idioma_es', {
                     detalle: 'Cambio manual de idioma a ' + (CURRENT_LANG === 'zh' ? 'Chino (中文)' : 'Español (ES)')
@@ -2369,6 +3541,8 @@ ${JSON.stringify(jsonLd, null, 2)}
 
         function enviarConsultaWhatsApp(e) {
             e.preventDefault();
+            const perfilEl = document.getElementById('cPerfil');
+            const perfil = perfilEl ? (perfilEl.value || '').trim() : 'Comercio Mayorista / Elaborador (B2B)';
             const nombre = (document.getElementById('cNombre').value || '').trim();
             const comercio = (document.getElementById('cComercio').value || '').trim();
             const localidad = (document.getElementById('cLocalidad').value || '').trim();
@@ -2376,11 +3550,13 @@ ${JSON.stringify(jsonLd, null, 2)}
             const mensaje = (document.getElementById('cMensaje').value || '').trim();
 
             registrarTelemetriaSitio('envio_formulario_whatsapp', {
-                detalle: comercio + ' (' + localidad + ') — ' + motivo
+                termino_busqueda: perfil,
+                detalle: '[' + perfil + '] ' + comercio + ' (' + localidad + ') — ' + motivo
             });
 
             const idiomaNota = CURRENT_LANG === 'zh' ? ' [Consulta desde versión en Chino 中文]' : '';
-            const texto = 'Hola LAMDA, les escribo desde su página oficial' + idiomaNota + '.\\n\\n' +
+            const texto = 'Hola LAMDA, les escribo desde lamdaser.com (página oficial)' + idiomaNota + '.\\n\\n' +
+                '• *Perfil:* ' + perfil + '\\n' +
                 '• *Contacto:* ' + nombre + '\\n' +
                 '• *Comercio / Producción:* ' + comercio + '\\n' +
                 '• *Localidad:* ' + localidad + '\\n' +
@@ -2396,6 +3572,7 @@ ${JSON.stringify(jsonLd, null, 2)}
             setViewMode(isSmallScreen ? 'mobile' : 'pc');
             setLanguage('es');
             window.__TELEMETRIA_LISTA = true;
+            hidratarTiendasActivasEnVivo();
 
             registrarTelemetriaSitio('vista_pagina', {
                 detalle: 'Ingreso a Página Institucional (' + (isSmallScreen ? 'Vista Celular' : 'Vista PC') + ')'
@@ -2451,18 +3628,22 @@ async function main() {
 
     const articulos = await obtenerCatalogoPublico();
     const rubros = agruparCatalogo(articulos);
+    const nodosActivos = await obtenerNodosActivosWeb();
+    console.log(`🏪 [NODOS-WEB] Tiendas activas incluidas en snapshot estático: ${nodosActivos.length} (${nodosActivos.map(n => n.slug).join(', ') || 'ninguna'})`);
 
-    const html = generarHtmlInstitucional(articulos, rubros);
-    const llmsTxt = generarLlmsTxt(articulos, rubros);
-    const llmsFullTxt = generarLlmsFullTxt(articulos, rubros);
+    const html = generarHtmlInstitucional(articulos, rubros, nodosActivos);
+    const llmsTxt = generarLlmsTxt(articulos, rubros, nodosActivos);
+    const llmsFullTxt = generarLlmsFullTxt(articulos, rubros, nodosActivos);
     const jsonCatalog = JSON.stringify({
         empresa: 'LAMDA — Distribución Mayorista y Producción de Alimentos Saludables e Insumos',
         proposito_servicio: 'Nuestro esfuerzo diario está puesto en acompañar a comercios y productores cuidando cada detalle del servicio: orden en cuentas, pagos y comprobantes, sinceridad comercial, entregas previsibles y trato cercano.',
         ubicacion: 'La Plata, Provincia de Buenos Aires, Argentina',
+        portal_b2b: PORTAL_B2B_URL,
         contacto_whatsapp: `+54 9 ${WHATSAPP_DISPLAY}`,
         email: EMAIL_CONTACTO,
         zonas_reparto_propio: ['La Plata', 'City Bell', 'Gonnet', 'Villa Elisa', 'Los Hornos', 'Berisso', 'Ensenada'],
         sectores_abastecidos: ['Dietéticas', 'Supermercados y Autoservicios', 'Heladerías', 'Panaderías y Pastelerías', 'Gastronomía y Elaboradores'],
+        tiendas_activas: nodosActivos.map(n => ({ slug: n.slug, nombre_marca: n.nombre_marca, barrio_zona: n.barrio_zona, modalidades: n.modalidades_labels, url_tienda: n.url_tienda })),
         total_presentaciones_activas: articulos.length,
         rubros: rubros.map(r => ({ rubro: r.rubro, rubro_zh: r.rubro_zh, cantidad: r.cantidad })),
         articulos

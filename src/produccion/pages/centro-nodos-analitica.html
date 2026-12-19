@@ -4165,6 +4165,10 @@
               <input type="checkbox" id="abm-centro-mostrar-ingredientes" ${baseRef?.mostrar_ingredientes_tienda !== false ? 'checked' : ''} />
               <span>🥣 Mostrar botón "¿Qué contiene?" en Mixes, Granolas y Combos en la Tienda</span>
             </label>
+            <label style="display:flex; align-items:center; gap:7px; margin-top:6px; font-size:0.78rem; font-weight:800; color:#5b21b6; cursor:pointer;">
+              <input type="checkbox" id="abm-centro-mostrar-en-web-lamda" ${baseRef?.mostrar_en_web_lamda !== false ? 'checked' : ''} />
+              <span>🌐 Mostrar en directorio de Tiendas Activas de <code>lamdaser.com</code> (solo cuando el Nodo está ACTIVO, fuera de Modo Prueba)</span>
+            </label>
           </div>
 
           <div id="abm-centro-barrial-fields" style="display:none;"></div>
@@ -5871,6 +5875,7 @@
         longitud: (lngRaw !== '' && lngRaw !== undefined && Number.isFinite(Number(lngRaw))) ? Number(lngRaw) : (nodoPrev?.longitud ?? null),
         lista_precio_bunker_id: listaSelRaw ? Number(listaSelRaw) : (nodoPrev?.lista_precio_bunker_id || undefined),
         mostrar_ingredientes_tienda: Boolean(document.getElementById('abm-centro-mostrar-ingredientes')?.checked ?? true),
+        mostrar_en_web_lamda: Boolean(document.getElementById('abm-centro-mostrar-en-web-lamda')?.checked ?? true),
         config_ventanas_corte: configVentanasCorte.length > 0 ? configVentanasCorte : undefined,
         usa_cuenta_compartida: usaCompartida,
         alias_bancario_display: document.getElementById('abm-centro-alias-display')?.value?.trim() || '',
