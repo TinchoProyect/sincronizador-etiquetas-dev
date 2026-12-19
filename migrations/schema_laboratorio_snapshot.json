@@ -17967,7 +17967,7 @@
         "numeric_precision": null,
         "numeric_scale": null,
         "is_nullable": "YES",
-        "column_default": "false"
+        "column_default": "true"
       },
       "modo_prueba_activado_at": {
         "ordinal_position": 66,

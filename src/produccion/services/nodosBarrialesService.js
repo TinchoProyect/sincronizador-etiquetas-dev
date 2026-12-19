@@ -9803,6 +9803,10 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                 }
             }
         } else {
+            const modoPruebaInicial = payload.modo_prueba !== undefined ? Boolean(payload.modo_prueba) : true;
+            const modoPruebaActivadoPor = modoPruebaInicial
+                ? (String(payload.modo_prueba_activado_por || 'Alta inicial (Modo Prueba por defecto)').trim().slice(0, 120) || 'Alta inicial (Modo Prueba por defecto)')
+                : null;
             const ins = await client.query(
                 `INSERT INTO public.nodos_maestro (
                     codigo_nodo, slug, nombre_marca, subtitulo_marca,
@@ -9820,9 +9824,10 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     perfil_operativo, modulos_activos, config_paqueteria, diccionario_textos, plantilla_origen_id,
                     alicuota_iva_margen_pct, alicuota_iibb_margen_pct, cobro_efectivo_entrega, config_retiro_local,
                     config_perfil_publico, lista_precio_bunker_id, cliente_operativo_id, config_empaque, modo_vidriera_tienda, config_envio_barrial,
-                    permite_productos_locales_retiro, config_productos_locales
+                    permite_productos_locales_retiro, config_productos_locales,
+                    modo_prueba, modo_prueba_activado_at, modo_prueba_activado_por
                 ) VALUES (
-                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$38,$14,$15,$16,$17,$18,$19,$32,$33,$34,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$35,$36,$37::jsonb,$39,$40::jsonb,$41::jsonb,$42::jsonb,$43,$44,$45,$46,$47::jsonb,$48::jsonb,$49,$50,$51::jsonb,$52,$53::jsonb,$54,$55::jsonb
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$38,$14,$15,$16,$17,$18,$19,$32,$33,$34,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$35,$36,$37::jsonb,$39,$40::jsonb,$41::jsonb,$42::jsonb,$43,$44,$45,$46,$47::jsonb,$48::jsonb,$49,$50,$51::jsonb,$52,$53::jsonb,$54,$55::jsonb,$56,$57,$58
                 ) RETURNING *`,
                 [
                     codigoNodo,
@@ -9888,7 +9893,10 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     modoVidrieraEfectivo,
                     JSON.stringify(configEnvioBarrialEfectivo || {}),
                     permiteProductosLocalesEfectivo,
-                    JSON.stringify(configProductosLocalesEfectivo || {})
+                    JSON.stringify(configProductosLocalesEfectivo || {}),
+                    modoPruebaInicial,
+                    modoPruebaInicial ? new Date() : null,
+                    modoPruebaActivadoPor
                 ]
             );
             nodoGuardado = ins.rows[0];
@@ -10068,6 +10076,8 @@ async function clonarNodoMaestro(origenId, payload = {}) {
     const nodoCreado = await guardarNodoMaestro({
         nombre_marca: nombreMarcaNueva,
         slug: slugCandidato,
+        modo_prueba: payload.modo_prueba !== undefined ? Boolean(payload.modo_prueba) : true,
+        modo_prueba_activado_por: String(payload.modo_prueba_activado_por || 'Clonación inicial (Modo Prueba por defecto)').trim().slice(0, 120),
         bajada_marca: payload.bajada_marca !== undefined ? payload.bajada_marca : null,
         subtitulo_marca: payload.subtitulo_marca || (perfilHeredado === 'REDES'
             ? 'Alimentos Naturales y Frutos Secos · Envíos a Todo el País'
@@ -34077,6 +34087,18 @@ async function obtenerResumenPurgaModoPruebaNodo(nodoId, runner = db) {
         )
     ]);
 
+    let reservasLocalesSimCount = 0;
+    try {
+        const regRl = await runner.query(`SELECT to_regclass('public.nodos_reservas_locales') AS tbl`);
+        if (regRl.rows[0]?.tbl) {
+            const rlSimRes = await runner.query(
+                `SELECT COUNT(*)::int AS cnt FROM public.nodos_reservas_locales WHERE nodo_id = $1::int AND es_simulacion = true`,
+                [nid]
+            );
+            reservasLocalesSimCount = Number(rlSimRes.rows[0]?.cnt || 0);
+        }
+    } catch (_) {}
+
     const vecinosVerificados = [];
     const vecinosNoVerificados = [];
     for (const v of vecRes.rows) {
@@ -34117,7 +34139,8 @@ async function obtenerResumenPurgaModoPruebaNodo(nodoId, runner = db) {
             vecinos_no_verificados: vecinosNoVerificados.length,
             codigos_otp: Number(otpRes.rows[0]?.cnt || 0),
             archivos_comprobantes: Number(archCompRes.rows[0]?.cnt || 0),
-            fotos_postventa: Number(archPvRes.rows[0]?.cnt || 0)
+            fotos_postventa: Number(archPvRes.rows[0]?.cnt || 0),
+            reservas_locales: reservasLocalesSimCount
         },
         vecinos_verificados: vecinosVerificados,
         vecinos_no_verificados: vecinosNoVerificados

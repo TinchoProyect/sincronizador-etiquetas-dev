@@ -3954,6 +3954,10 @@
         <!-- TAB 1: IDENTIDAD Y CLIENTE MADRE -->
         <div class="abm-tab-panel active" data-abm-panel="identidad">
           ${!editNodo ? `
+            <div data-testid="banner-alta-modo-prueba-default"
+              style="background:#fffbeb; border:1.5px solid #f59e0b; border-radius:11px; padding:10px 13px; margin-bottom:10px; font-size:0.8rem; color:#78350f; line-height:1.4;">
+              <strong>🧪 Modo Prueba por defecto:</strong> toda tienda nueva nace en <strong>MODO PRUEBA</strong> (sandbox sin impacto en stock, Cuenta Corriente ni ARCA). Cuando esté lista con el anfitrión, la liberás desde su ficha con <strong>"🚀 Pasar a ACTIVO"</strong>.
+            </div>
             <div style="background:linear-gradient(135deg, #f0fdf4 0%, #ecfeff 100%); border:1.5px solid #86efac; border-radius:12px; padding:11px 14px; margin-bottom:12px;">
               <label for="abm-centro-clonar-select" style="display:block; font-size:0.81rem; font-weight:900; color:#14532d; margin-bottom:5px;">
                 🧬 Crear clonando configuración operativa de:
@@ -5908,6 +5912,10 @@
         cobro_efectivo_entrega: Boolean(modulos.cobro_efectivo_entrega),
         permitir_retiro_nodo: Boolean(modulos.retiro_punto),
         permite_productos_locales_retiro: Boolean(document.getElementById('abm-permite-productos-locales-retiro')?.checked),
+        ...(!editarId ? {
+          modo_prueba: true,
+          modo_prueba_activado_por: 'Alta ABM Centro de Nodos'
+        } : {}),
         permitir_reparto_propio: Boolean(modulos.reparto_zonal),
         permitir_envio_barrial: Boolean(modulos.reparto_zonal),
         permitir_encomienda: Boolean(modulos.envio_paqueteria),
@@ -6529,6 +6537,7 @@
               <div>• Pedidos <code>SIM-NB-*</code>: <strong data-testid="resumen-purga-pedidos">${Number(c.pedidos || 0)}</strong></div>
               <div>• Canastos <code>SIM-CAN-*</code>: <strong>${Number(c.canastos || 0)}</strong></div>
               <div>• Liquidaciones <code>SIM-LIQ-*</code>: <strong>${Number(c.liquidaciones || 0)}</strong></div>
+              ${Number(c.reservas_locales || 0) > 0 ? `<div>• Reservas locales <code>SIM-RL-*</code>: <strong>${Number(c.reservas_locales || 0)}</strong></div>` : ''}
               <div>• Movimientos Cta. Cte.: <strong>${totalMovCc}</strong></div>
               ${totalProps > 0 ? `<div>• Propuestas simuladas históricas: <strong>${totalProps}</strong></div>` : ''}
               <div>• Archivos/comprobantes sim.: <strong>${totalArch}</strong></div>

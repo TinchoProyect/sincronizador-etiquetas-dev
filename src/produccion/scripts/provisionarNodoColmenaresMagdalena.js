@@ -198,7 +198,9 @@ async function provisionarNodoColmenaresMagdalena(opts = {}) {
         const guardado = await nodosService.guardarNodoMaestro({
             ...payloadBase,
             codigo_nodo: 'NODO-007',
-            clonar_ofertas_margenes: false
+            clonar_ofertas_margenes: false,
+            modo_prueba: true,
+            modo_prueba_activado_por: 'Alta inicial Colmenares Magdalena'
         }, null);
         nodo = guardado?.nodo || guardado;
         creadoEnEstaCorrida = true;
@@ -321,6 +323,7 @@ async function provisionarNodoColmenaresMagdalena(opts = {}) {
         codigo_bunker_cliente: nodo.codigo_bunker_cliente,
         codigo_bunker_cliente_madre: nodo.codigo_bunker_cliente_madre,
         gestor_token: nodo.gestor_token,
+        modo_prueba: Boolean(nodo.modo_prueba),
         permite_productos_locales_retiro: Boolean(nodo.permite_productos_locales_retiro),
         ofertas_lamda_publicadas: ofertasPublicadas,
         productos_locales_activos: mielesRes.rows.length,

@@ -15,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 
 const MIGRATION_41_PATH = path.resolve(__dirname, '../../../migrations/41_nodos_productos_y_reservas_locales.sql');
+const MIGRATION_42_PATH = path.resolve(__dirname, '../../../migrations/42_nodos_modo_prueba_default_true.sql');
 
 async function esquemaEtapa15YaAplicado(client) {
     const res = await client.query(
@@ -34,15 +35,23 @@ async function esquemaEtapa15YaAplicado(client) {
                 SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'nodos_maestro'
                   AND column_name = 'config_productos_locales'
-            ) AS col_cfg_ok`
+            ) AS col_cfg_ok,
+            EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'nodos_maestro'
+                  AND column_name = 'modo_prueba'
+                  AND COALESCE(column_default, '') ILIKE 'true%'
+            ) AS default_modo_prueba_ok`
     );
     const r = res.rows[0] || {};
-    return Boolean(r.tablas_indices_ok && r.col_flag_ok && r.col_cfg_ok);
+    return Boolean(r.tablas_indices_ok && r.col_flag_ok && r.col_cfg_ok && r.default_modo_prueba_ok);
 }
 
 async function ejecutarMigracionEsquemaEtapa15Nodos(client) {
-    const sql = fs.readFileSync(MIGRATION_41_PATH, 'utf8');
-    await client.query(sql);
+    const sql41 = fs.readFileSync(MIGRATION_41_PATH, 'utf8');
+    await client.query(sql41);
+    const sql42 = fs.readFileSync(MIGRATION_42_PATH, 'utf8');
+    await client.query(sql42);
 }
 
 async function asegurarEsquemaEtapa15Nodos(clientOrDb = null, opciones = {}) {
