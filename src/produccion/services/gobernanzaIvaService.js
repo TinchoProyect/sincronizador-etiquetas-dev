@@ -1715,8 +1715,788 @@ async function ejecutarSaneamientoOlaA(pool, {
     }
 }
 
+/**
+ * ============================================================================
+ * DEFINICIÓN CERRADA Y AUDITABLE — SANEAMIENTO FISCAL OLA B
+ * ============================================================================
+ * Bloque A: 7 legumbres secas crudas (21% -> 10.5%, CF = true, sin cobertura).
+ * Bloque B: 6 informales ya validados (CF = false, cobertura Mod. A activa).
+ * Bloque C: 3 harinas de trigo integral (10.5%, CF = false, Mod. A) +
+ *           3 mieles puras (21% defensivo, CF = false, Mod. A, escalera física
+ *           +$500/envase sobre $6.000/kg balde) + sinceramiento Ing #187 y #136.
+ * Control:  EMB-67EZ0G y EMB-DB8K8E (aceite de coco) NO se tocan (inactivos).
+ */
+const DEFINICION_OLA_B = Object.freeze({
+    bloque_a_legumbres: Object.freeze([
+        { sku: 'LNCNLx5', ingrediente_id: 96, nuevo_iva: 10.5 },
+        { sku: 'PCDx5', ingrediente_id: 192, nuevo_iva: 10.5, costo_base_normalizado: 9322.38 },
+        { sku: 'PCx5', ingrediente_id: 105, nuevo_iva: 10.5 },
+        { sku: 'PCx25', ingrediente_id: 105, nuevo_iva: 10.5, asegurar_vinculo_ingrediente: true },
+        { sku: 'PCBX30', ingrediente_id: 105, nuevo_iva: 10.5 },
+        { sku: 'PoMx5', ingrediente_id: 103, nuevo_iva: 10.5 },
+        { sku: 'EMB-IZUKM2', ingrediente_id: 100, nuevo_iva: 10.5, costo_base_normalizado: 2310.76 }
+    ]),
+    ingredientes_bloque_a: Object.freeze([96, 100, 103, 105, 192]),
+    bloque_b_informales: Object.freeze([
+        { sku: 'PALUx5', iva: 10.5 },
+        { sku: 'PALUX1', iva: 10.5 },
+        { sku: 'PALUX500G', iva: 10.5 },
+        { sku: 'HDMCX5', iva: 21 },
+        { sku: 'HMAX5', iva: 21 },
+        {
+            sku: 'FGNTx2K',
+            iva: 21,
+            costo_base_normalizado: 33000.00,
+            margenes_por_lista: Object.freeze({ 1: 12, 5: 20, 2: 22, 7: 25 })
+        }
+    ]),
+    bloque_c_harinas_integrales: Object.freeze([
+        { sku: 'HIOX5', ingrediente_id: 187, nuevo_iva: 10.5 },
+        { sku: 'HIOX1', ingrediente_id: 187, nuevo_iva: 10.5 },
+        { sku: 'HIOX500G', ingrediente_id: 187, nuevo_iva: 10.5 }
+    ]),
+    bloque_c_mieles: Object.freeze([
+        {
+            sku: 'EMB-P2VF21',
+            iva: 21,
+            costo_base_normalizado: 30000.00,
+            preservar_estado_validado: true,
+            fix_costo_sob_lista5: 6000
+        },
+        {
+            sku: 'M6x1',
+            ingrediente_id: 136,
+            iva: 21,
+            costo_base_normalizado: 39000.00, // 6kg * $6.000 + 6 envases * $500 = $6.500/kg
+            limpiar_costo_sob_listas: true
+        },
+        {
+            sku: 'M12x500',
+            iva: 21,
+            costo_base_normalizado: 42000.00, // 6kg * $6.000 + 12 envases * $500 = $7.000/kg
+            limpiar_costo_sob_listas: true
+        }
+    ]),
+    ingredientes_bloque_c: Object.freeze([
+        { id: 187, alicuota_iva_venta: 10.50, alicuota_iva_compra_real: 0.00, compra_tiene_credito_fiscal: false, estado_fiscal_compra: 'DEFINIDO_OPERADOR' },
+        { id: 136, alicuota_iva_venta: 21.00, alicuota_iva_compra_real: 0.00, compra_tiene_credito_fiscal: false, estado_fiscal_compra: 'DEFINIDO_OPERADOR' }
+    ]),
+    control_no_modificar: Object.freeze(['EMB-67EZ0G', 'EMB-DB8K8E'])
+});
+
+function construirPlanSkusOlaB() {
+    const items = [];
+    for (const leg of DEFINICION_OLA_B.bloque_a_legumbres) {
+        items.push({
+            bloque: 'A_LEGUMBRES',
+            sku: leg.sku,
+            ingrediente_id: leg.ingrediente_id,
+            nuevo_iva: leg.nuevo_iva,
+            costo_base_normalizado: leg.costo_base_normalizado ?? null,
+            asegurar_vinculo_ingrediente: Boolean(leg.asegurar_vinculo_ingrediente),
+            compra_tiene_credito_fiscal: true,
+            alicuota_iva_compra_real: 10.5,
+            preservar_estado_validado: true,
+            cobertura_activa: false,
+            cobertura_modo: 'PARIDAD_GANANCIA',
+            cobertura_pct: null,
+            margenes_por_lista: null,
+            fix_costo_sob_lista5: null,
+            limpiar_costo_sob_listas: false
+        });
+    }
+    for (const inf of DEFINICION_OLA_B.bloque_b_informales) {
+        items.push({
+            bloque: 'B_INFORMALES',
+            sku: inf.sku,
+            ingrediente_id: null,
+            nuevo_iva: inf.iva,
+            costo_base_normalizado: inf.costo_base_normalizado ?? null,
+            asegurar_vinculo_ingrediente: false,
+            compra_tiene_credito_fiscal: false,
+            alicuota_iva_compra_real: 0,
+            preservar_estado_validado: true,
+            cobertura_activa: true,
+            cobertura_modo: 'PARIDAD_GANANCIA',
+            cobertura_pct: null,
+            margenes_por_lista: inf.margenes_por_lista || null,
+            fix_costo_sob_lista5: null,
+            limpiar_costo_sob_listas: false
+        });
+    }
+    for (const hi of DEFINICION_OLA_B.bloque_c_harinas_integrales) {
+        items.push({
+            bloque: 'C_HARINAS_INTEGRALES',
+            sku: hi.sku,
+            ingrediente_id: hi.ingrediente_id,
+            nuevo_iva: hi.nuevo_iva,
+            costo_base_normalizado: null,
+            asegurar_vinculo_ingrediente: false,
+            compra_tiene_credito_fiscal: false,
+            alicuota_iva_compra_real: 0,
+            preservar_estado_validado: false,
+            cobertura_activa: true,
+            cobertura_modo: 'PARIDAD_GANANCIA',
+            cobertura_pct: null,
+            margenes_por_lista: null,
+            fix_costo_sob_lista5: null,
+            limpiar_costo_sob_listas: false
+        });
+    }
+    for (const m of DEFINICION_OLA_B.bloque_c_mieles) {
+        items.push({
+            bloque: 'C_MIELES',
+            sku: m.sku,
+            ingrediente_id: m.ingrediente_id ?? null,
+            nuevo_iva: m.iva,
+            costo_base_normalizado: m.costo_base_normalizado ?? null,
+            asegurar_vinculo_ingrediente: false,
+            compra_tiene_credito_fiscal: false,
+            alicuota_iva_compra_real: 0,
+            preservar_estado_validado: Boolean(m.preservar_estado_validado),
+            cobertura_activa: true,
+            cobertura_modo: 'PARIDAD_GANANCIA',
+            cobertura_pct: null,
+            margenes_por_lista: null,
+            fix_costo_sob_lista5: m.fix_costo_sob_lista5 ?? null,
+            limpiar_costo_sob_listas: Boolean(m.limpiar_costo_sob_listas)
+        });
+    }
+    return items;
+}
+
+function calcularGananciaRealFilaOlaB({
+    precioFinal,
+    costoBulto,
+    costoTiempo,
+    ivaVentaPct,
+    tieneCreditoFiscal,
+    alicuotaIvaCompraReal,
+    iibbPct = 4
+}) {
+    const pFinal = Number(precioFinal || 0);
+    const cBulto = Number(costoBulto || 0);
+    const cTiempo = Number(costoTiempo || 0);
+    const ivaV = Math.max(0, Number(ivaVentaPct ?? 21));
+    const ivaC = tieneCreditoFiscal ? Math.max(0, Number(alicuotaIvaCompraReal ?? ivaV)) : 0;
+    const neto = ivaV > 0 ? (pFinal / (1 + ivaV / 100)) : pFinal;
+    const iibb = pFinal * (Number(iibbPct || 4) / 100);
+    const ivaVentaMto = neto * (ivaV / 100);
+    const ivaCompraMto = tieneCreditoFiscal ? (cBulto * (ivaC / 100)) : 0;
+    const saldoIva = Math.max(0, ivaVentaMto - ivaCompraMto);
+    const ganReal = round2(neto - cTiempo - cBulto - iibb - saldoIva);
+    const ganPct = neto > 0 ? round2((ganReal / neto) * 100) : 0;
+    return { neto: round2(neto), iibb: round2(iibb), saldo_iva: round2(saldoIva), ganancia_real: ganReal, ganancia_pct: ganPct };
+}
+
+/**
+ * Simulacro (`dry-run`) 100% SOLO LECTURA de la Ola B completa.
+ * No modifica ninguna tabla ni dato.
+ */
+async function simularSaneamientoOlaB(runner, { forzarRefresco = false } = {}) {
+    const planItems = construirPlanSkusOlaB();
+    const allSkusUp = [...planItems.map(p => p.sku.toUpperCase()), ...DEFINICION_OLA_B.control_no_modificar.map(s => s.toUpperCase())];
+
+    const [baRes, blaRes, insRes, ingRes, nodosCatRes, nodosOfRes, monitorAntes] = await Promise.all([
+        runner.query(`
+            SELECT articulo_id, COALESCE(NULLIF(BTRIM(descripcion_generada), ''), descripcion) AS descripcion,
+                   costo_base, kilos_unidad, porcentaje_iva,
+                   alicuota_iva_compra_real, compra_tiene_credito_fiscal, estado_fiscal_compra,
+                   cobertura_fiscal_informal_activa, cobertura_fiscal_informal_modo, cobertura_fiscal_informal_pct
+            FROM public.bunker_articulos
+            WHERE UPPER(BTRIM(articulo_id)) = ANY($1::text[])
+        `, [allSkusUp]),
+        runner.query(`
+            SELECT la.id, la.lista_id, la.articulo_numero, la.margen_ganancia,
+                   la.costo_base_sobrescrito, la.costo_tiempo,
+                   COALESCE(la.mano_obra_activa, true) AS mano_obra_activa,
+                   la.iva, COALESCE(la.modo_iva, 'COMPLETO') AS modo_iva,
+                   la.precio_final, COALESCE(la.disponible, true) AS disponible,
+                   COALESCE(la.en_suspenso, false) AS en_suspenso,
+                   COALESCE(blp.canal_comercial, 'MAYORISTA') AS canal_comercial,
+                   blp.nombre AS lista_nombre
+            FROM public.bunker_lista_articulos la
+            JOIN public.bunker_listas_precios blp ON blp.id = la.lista_id
+            WHERE UPPER(BTRIM(la.articulo_numero)) = ANY($1::text[])
+            ORDER BY la.articulo_numero, la.lista_id
+        `, [allSkusUp]),
+        runner.query(`
+            SELECT li.lista_articulo_id,
+                   SUM(COALESCE(li.cantidad, 0) * COALESCE(ing.costo_patron, ba.costo_base, li.costo_unitario_capturado, 0)) AS total_insumos
+            FROM public.bunker_lista_insumos li
+            JOIN public.bunker_lista_articulos la ON la.id = li.lista_articulo_id
+            LEFT JOIN public.ingredientes ing ON ing.id::text = li.insumo_articulo_numero
+            LEFT JOIN public.bunker_articulos ba ON ba.articulo_id = li.insumo_articulo_numero
+            WHERE UPPER(BTRIM(la.articulo_numero)) = ANY($1::text[])
+              AND COALESCE(li.incluido, true) = true
+            GROUP BY li.lista_articulo_id
+        `, [allSkusUp]),
+        runner.query(`
+            SELECT id, codigo, nombre, articulo_vinculado_numero, costo_patron,
+                   alicuota_iva_venta, alicuota_iva_compra_real, compra_tiene_credito_fiscal, estado_fiscal_compra
+            FROM public.ingredientes
+            WHERE id = ANY($1::int[])
+            ORDER BY id
+        `, [[96, 100, 103, 105, 136, 187, 192]]),
+        runner.query(`
+            SELECT id, sku_nodo, nombre_publico, iva_pct, precio_base_nodo_neto, precio_base_nodo_final, activo
+            FROM public.nodos_articulos_catalogo
+            WHERE UPPER(BTRIM(sku_nodo)) = ANY($1::text[]) AND activo = true
+        `, [allSkusUp]),
+        runner.query(`
+            SELECT nog.id, nog.articulo_catalogo_id, nog.margen_gestor_pct, nog.precio_venta_vecino,
+                   nog.ganancia_unitaria_gestor, COALESCE(nog.modo_fijacion_precio, 'PORCENTAJE') AS modo_fijacion_precio,
+                   COALESCE(nog.publicado_tienda, false) AS publicado_tienda,
+                   nm.nombre_marca, COALESCE(nm.modo_prueba, false) AS modo_prueba,
+                   COALESCE(nm.alicuota_iibb_margen_pct, 4) AS iibb_pct
+            FROM public.nodos_ofertas_gestor nog
+            JOIN public.nodos_maestro nm ON nm.id = nog.nodo_id
+            JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id
+            WHERE UPPER(BTRIM(nac.sku_nodo)) = ANY($1::text[])
+        `, [allSkusUp]),
+        obtenerMonitorSaludFiscal(runner, { forzarRefresco })
+    ]);
+
+    const baByUp = new Map(baRes.rows.map(r => [String(r.articulo_id || '').trim().toUpperCase(), r]));
+    const insByLaId = new Map(insRes.rows.map(r => [Number(r.lista_articulo_id), Number(r.total_insumos || 0)]));
+    const blaByUp = new Map();
+    for (const r of blaRes.rows) {
+        const up = String(r.articulo_numero || '').trim().toUpperCase();
+        if (!blaByUp.has(up)) blaByUp.set(up, []);
+        blaByUp.get(up).push(r);
+    }
+
+    const porSku = [];
+    let filasActivasAPerdidaDespues = 0;
+    const filasPerdidaDetalle = [];
+    const l8PostByUp = new Map();
+
+    for (const plan of planItems) {
+        const up = plan.sku.toUpperCase();
+        const ba = baByUp.get(up);
+        if (!ba) {
+            porSku.push({ bloque: plan.bloque, sku: plan.sku, faltante_en_db: true });
+            continue;
+        }
+        const kg = parseFloat(ba.kilos_unidad) || 1;
+        const costoBaseAntes = parseFloat(ba.costo_base) || 0;
+        const costoBaseDespues = plan.costo_base_normalizado !== null ? Number(plan.costo_base_normalizado) : costoBaseAntes;
+        const ivaAntes = Number(ba.porcentaje_iva ?? 21);
+        const cfAntes = ba.compra_tiene_credito_fiscal !== false;
+        const ivaCompraAntes = ba.alicuota_iva_compra_real !== null && ba.alicuota_iva_compra_real !== undefined ? Number(ba.alicuota_iva_compra_real) : null;
+        const cobAntes = ba.cobertura_fiscal_informal_activa === true;
+
+        const listas = [];
+        for (const la of (blaByUp.get(up) || [])) {
+            const lid = Number(la.lista_id);
+            const esNodos = String(la.canal_comercial || '').toUpperCase() === 'NODOS';
+            const cIns = insByLaId.get(Number(la.id)) || 0;
+            const cMo = la.mano_obra_activa !== false ? (parseFloat(la.costo_tiempo) || 0) : 0;
+            const cSobAntes = la.costo_base_sobrescrito !== null && la.costo_base_sobrescrito !== undefined && parseFloat(la.costo_base_sobrescrito) > 0
+                ? parseFloat(la.costo_base_sobrescrito)
+                : null;
+            const cBultoAntes = (cSobAntes !== null ? Number((cSobAntes * kg).toFixed(2)) : costoBaseAntes) + cIns;
+            const pfAntes = Number(la.precio_final || 0);
+            const ivaRowAntes = la.iva !== null && la.iva !== undefined ? Number(la.iva) : ivaAntes;
+            const mgAntes = parseFloat(la.margen_ganancia) || 0;
+
+            let cSobDespues = cSobAntes;
+            if (plan.limpiar_costo_sob_listas) cSobDespues = null;
+            else if (plan.fix_costo_sob_lista5 !== null && lid === 5 && cSobAntes !== null && cSobAntes > 10000) {
+                cSobDespues = plan.fix_costo_sob_lista5;
+            }
+            const cBultoDespues = (cSobDespues !== null ? Number((cSobDespues * kg).toFixed(2)) : costoBaseDespues) + cIns;
+            const mgDespues = (plan.margenes_por_lista && plan.margenes_por_lista[lid] !== undefined)
+                ? Number(plan.margenes_por_lista[lid])
+                : mgAntes;
+
+            const cobDespues = calcularCoberturaFiscalInformal({
+                costoBulto: cBultoDespues,
+                ivaVentaPct: plan.nuevo_iva,
+                iibbPct: 4,
+                tieneCreditoFiscal: plan.compra_tiene_credito_fiscal,
+                coberturaActiva: plan.cobertura_activa,
+                modo: plan.cobertura_modo,
+                tasaFijaPct: plan.cobertura_pct
+            });
+            const calcDespues = calcularPrecioListaConCobertura({
+                costoBulto: cBultoDespues,
+                margenPct: mgDespues,
+                costoTiempo: cMo,
+                manoObraActiva: la.mano_obra_activa !== false,
+                ivaVentaPct: plan.nuevo_iva,
+                coberturaMonto: cobDespues.cobertura_monto,
+                redondeoEntero: esNodos
+            });
+            const pfDespues = (pfAntes === 0 && !la.disponible && cBultoDespues === 0) ? 0 : calcDespues.precio_final;
+
+            const ganAntes = calcularGananciaRealFilaOlaB({
+                precioFinal: pfAntes,
+                costoBulto: cBultoAntes,
+                costoTiempo: cMo,
+                ivaVentaPct: ivaRowAntes,
+                tieneCreditoFiscal: cfAntes,
+                alicuotaIvaCompraReal: ivaCompraAntes
+            });
+            const ganDespues = calcularGananciaRealFilaOlaB({
+                precioFinal: pfDespues,
+                costoBulto: cBultoDespues,
+                costoTiempo: cMo,
+                ivaVentaPct: plan.nuevo_iva,
+                tieneCreditoFiscal: plan.compra_tiene_credito_fiscal,
+                alicuotaIvaCompraReal: plan.alicuota_iva_compra_real
+            });
+
+            if (la.disponible && !la.en_suspenso && ganDespues.ganancia_real <= 0) {
+                filasActivasAPerdidaDespues++;
+                filasPerdidaDetalle.push({ sku: ba.articulo_id, lista_id: lid, pf_despues: pfDespues, gan_real_despues: ganDespues.ganancia_real });
+            }
+            if (esNodos && la.disponible) {
+                l8PostByUp.set(up, { pf: pfDespues, iva: plan.nuevo_iva });
+            }
+
+            listas.push({
+                lista_id: lid,
+                lista_nombre: la.lista_nombre,
+                disponible: Boolean(la.disponible),
+                en_suspenso: Boolean(la.en_suspenso),
+                margen_antes: mgAntes,
+                margen_despues: mgDespues,
+                costo_sob_antes: cSobAntes,
+                costo_sob_despues: cSobDespues,
+                iva_antes: ivaRowAntes,
+                iva_despues: plan.nuevo_iva,
+                cobertura_mto: cobDespues.cobertura_monto,
+                precio_antes: round2(pfAntes),
+                precio_despues: round2(pfDespues),
+                precio_kg_despues: kg > 0 ? round2(pfDespues / kg) : round2(pfDespues),
+                var_pct: pfAntes > 0 ? round2(((pfDespues - pfAntes) / pfAntes) * 100) : 0,
+                gan_real_antes: ganAntes.ganancia_real,
+                gan_real_despues: ganDespues.ganancia_real,
+                gan_pct_despues: ganDespues.ganancia_pct
+            });
+        }
+
+        porSku.push({
+            bloque: plan.bloque,
+            sku: ba.articulo_id,
+            descripcion: ba.descripcion,
+            kilos_unidad: kg,
+            costo_base_antes: round2(costoBaseAntes),
+            costo_base_despues: round2(costoBaseDespues),
+            costo_kg_despues: kg > 0 ? round2(costoBaseDespues / kg) : round2(costoBaseDespues),
+            iva_antes: ivaAntes,
+            iva_despues: plan.nuevo_iva,
+            cf_antes: cfAntes,
+            cf_despues: plan.compra_tiene_credito_fiscal,
+            cob_antes: cobAntes,
+            cob_despues: plan.cobertura_activa,
+            listas
+        });
+    }
+
+    const escaleraMielesL5 = ['EMB-P2VF21', 'M6X1', 'M12X500'].map(up => {
+        const entry = porSku.find(x => x.sku && x.sku.toUpperCase() === up);
+        const l5 = entry?.listas?.find(l => l.lista_id === 5);
+        return entry ? {
+            sku: entry.sku,
+            kilos_unidad: entry.kilos_unidad,
+            costo_base_despues: entry.costo_base_despues,
+            costo_kg_despues: entry.costo_kg_despues,
+            l5_margen: l5?.margen_despues ?? null,
+            l5_precio_antes: l5?.precio_antes ?? null,
+            l5_precio_despues: l5?.precio_despues ?? null,
+            l5_precio_kg_despues: l5?.precio_kg_despues ?? null,
+            l5_gan_real_despues: l5?.gan_real_despues ?? null
+        } : null;
+    }).filter(Boolean);
+
+    const nodosProyectado = nodosCatRes.rows.map(nc => {
+        const up = String(nc.sku_nodo || '').trim().toUpperCase();
+        const post = l8PostByUp.get(up);
+        if (!post) return null;
+        const baseFinalDespues = Math.round(post.pf);
+        const baseNetoDespues = round2(baseFinalDespues / (1 + post.iva / 100));
+        const ofertas = nodosOfRes.rows.filter(o => Number(o.articulo_catalogo_id) === Number(nc.id)).map(ofRow => {
+            const modoFij = String(ofRow.modo_fijacion_precio || 'PORCENTAJE').toUpperCase();
+            const iibb = normalizarAlicuotaFiscal(ofRow.iibb_pct, 4);
+            const factor = obtenerFactorNetoMargen(post.iva, iibb);
+            let pvvDesp = Math.round(Number(ofRow.precio_venta_vecino || 0));
+            if (modoFij === 'PORCENTAJE') {
+                pvvDesp = Math.max(baseFinalDespues, Math.round(baseFinalDespues * (1 + Number(ofRow.margen_gestor_pct || 0) / 100)));
+            } else if (modoFij === 'GANANCIA_FIJA') {
+                pvvDesp = Math.max(baseFinalDespues, Math.round(baseFinalDespues + (Number(ofRow.ganancia_unitaria_gestor || 0) / factor)));
+            } else {
+                pvvDesp = Math.max(baseFinalDespues, pvvDesp);
+            }
+            const ret = desglosarRetencionFiscalExcedente(Math.max(0, pvvDesp - baseFinalDespues), post.iva, iibb);
+            return {
+                oferta_id: ofRow.id,
+                nodo: ofRow.nombre_marca,
+                modo_prueba: Boolean(ofRow.modo_prueba),
+                publicado_tienda: Boolean(ofRow.publicado_tienda),
+                precio_vecino_antes: Math.round(Number(ofRow.precio_venta_vecino || 0)),
+                precio_vecino_despues: pvvDesp,
+                ganancia_neta_despues: ret.ganancia_neta
+            };
+        });
+        return {
+            sku: nc.sku_nodo,
+            iva_antes: Number(nc.iva_pct ?? 21),
+            iva_despues: post.iva,
+            base_final_antes: Math.round(Number(nc.precio_base_nodo_final || 0)),
+            base_final_despues: baseFinalDespues,
+            base_neto_despues: baseNetoDespues,
+            ofertas
+        };
+    }).filter(Boolean);
+
+    const ingredientesActualizados = ingRes.rows.map(ing => {
+        const cfgC = DEFINICION_OLA_B.ingredientes_bloque_c.find(x => x.id === Number(ing.id));
+        return {
+            id: Number(ing.id),
+            nombre: ing.nombre,
+            iva_venta_antes: ing.alicuota_iva_venta !== null ? Number(ing.alicuota_iva_venta) : null,
+            iva_venta_despues: cfgC ? cfgC.alicuota_iva_venta : 10.50,
+            cf_antes: ing.compra_tiene_credito_fiscal !== false,
+            cf_despues: cfgC ? cfgC.compra_tiene_credito_fiscal : (ing.compra_tiene_credito_fiscal !== false),
+            iva_compra_antes: ing.alicuota_iva_compra_real !== null ? Number(ing.alicuota_iva_compra_real) : null,
+            iva_compra_despues: cfgC ? cfgC.alicuota_iva_compra_real : (ing.alicuota_iva_compra_real !== null ? Number(ing.alicuota_iva_compra_real) : 10.50)
+        };
+    });
+
+    const controlNoModificar = DEFINICION_OLA_B.control_no_modificar.map(sku => {
+        const ba = baByUp.get(sku.toUpperCase());
+        const filasActivas = (blaByUp.get(sku.toUpperCase()) || []).filter(r => r.disponible).length;
+        return ba ? {
+            sku: ba.articulo_id,
+            costo_base: round2(ba.costo_base),
+            cf: ba.compra_tiene_credito_fiscal !== false,
+            cob: ba.cobertura_fiscal_informal_activa === true,
+            filas_activas: filasActivas
+        } : { sku, faltante_en_db: true };
+    });
+
+    return {
+        ok: true,
+        modo: 'DRY_RUN_SOLO_LECTURA',
+        generated_at: new Date().toISOString(),
+        entorno: esModoLaboratorioEnv() ? 'LABORATORIO' : 'PRODUCCION',
+        skus_alcanzados: porSku.filter(x => !x.faltante_en_db).length,
+        filas_activas_a_perdida_despues: filasActivasAPerdidaDespues,
+        filas_perdida_detalle: filasPerdidaDetalle,
+        escalera_mieles_l5: escaleraMielesL5,
+        ingredientes_actualizados: ingredientesActualizados,
+        nodos_proyectado: nodosProyectado,
+        control_no_modificar: controlNoModificar,
+        monitor_antes: monitorAntes.contadores,
+        por_sku: porSku
+    };
+}
+
+/**
+ * Ejecución atómica, auditable e idempotente del Saneamiento Fiscal Ola B.
+ * Soporta `clientExterno` para pruebas transaccionales `BEGIN ... ROLLBACK`.
+ */
+async function ejecutarSaneamientoOlaB(pool, {
+    confirmacionExplicita = false,
+    usuario = 'OPERADOR',
+    clientExterno = null
+} = {}) {
+    if (confirmacionExplicita !== true) {
+        const err = new Error('La ejecución del Saneamiento Ola B requiere confirmación explícita del operador.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const ownClient = !clientExterno;
+    const client = clientExterno || await pool.connect();
+
+    try {
+        if (ownClient) await client.query('BEGIN');
+        await asegurarEsquemaGobernanzaIva(client);
+
+        const planItems = construirPlanSkusOlaB();
+        const articulosNodosActualizados = new Set();
+        const cambiosHistorialRaw = [];
+        const skusModificados = [];
+        const resumenSkus = [];
+        let vinculosCreados = 0;
+        let legacyActualizados = 0;
+
+        // 1. Vincular idempotentemente (105, 'PCx25', false) en ingrediente_bunker_articulos
+        const vRes = await client.query(
+            `INSERT INTO public.ingrediente_bunker_articulos (ingrediente_id, bunker_articulo_id, es_vinculo_costo_primario)
+             SELECT 105, ba.articulo_id, false
+             FROM public.bunker_articulos ba
+             WHERE UPPER(BTRIM(ba.articulo_id)) = 'PCX25'
+             ON CONFLICT (ingrediente_id, bunker_articulo_id) DO NOTHING`
+        );
+        vinculosCreados += vRes.rowCount || 0;
+
+        // 2. Actualizar ingredientes Bloque A y Bloque C (#187, #136)
+        await client.query(
+            `UPDATE public.ingredientes
+             SET alicuota_iva_venta = 10.50,
+                 alicuota_iva_compra_real = COALESCE(alicuota_iva_compra_real, 10.50),
+                 estado_fiscal_compra = CASE WHEN estado_fiscal_compra = 'SIN_VALIDAR' THEN 'DEFINIDO_OPERADOR' ELSE estado_fiscal_compra END
+             WHERE id = ANY($1::int[])`,
+            [[...DEFINICION_OLA_B.ingredientes_bloque_a]]
+        );
+        for (const ic of DEFINICION_OLA_B.ingredientes_bloque_c) {
+            await client.query(
+                `UPDATE public.ingredientes
+                 SET alicuota_iva_venta = $1,
+                     alicuota_iva_compra_real = $2,
+                     compra_tiene_credito_fiscal = $3,
+                     estado_fiscal_compra = $4
+                 WHERE id = $5`,
+                [ic.alicuota_iva_venta, ic.alicuota_iva_compra_real, ic.compra_tiene_credito_fiscal, ic.estado_fiscal_compra, ic.id]
+            );
+        }
+
+        // 3. Procesar cada uno de los 19 SKUs de Ola B
+        for (const plan of planItems) {
+            const artPrevRes = await client.query(
+                `SELECT articulo_id, porcentaje_iva, costo_base, compra_tiene_credito_fiscal,
+                        alicuota_iva_compra_real, estado_fiscal_compra,
+                        cobertura_fiscal_informal_activa, cobertura_fiscal_informal_modo,
+                        cobertura_fiscal_informal_pct
+                 FROM public.bunker_articulos
+                 WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))
+                 LIMIT 1`,
+                [plan.sku]
+            );
+            if (artPrevRes.rows.length === 0) {
+                resumenSkus.push({ sku: plan.sku, bloque: plan.bloque, omitido: 'NO_ENCONTRADO' });
+                continue;
+            }
+            const artPrev = artPrevRes.rows[0];
+            const skuOficial = artPrev.articulo_id;
+            const nuevoCostoBase = plan.costo_base_normalizado !== null
+                ? Number(plan.costo_base_normalizado)
+                : Number(artPrev.costo_base || 0);
+            const nuevoEstadoFiscal = plan.preservar_estado_validado
+                ? (artPrev.estado_fiscal_compra === 'SIN_VALIDAR' ? 'DEFINIDO_OPERADOR' : artPrev.estado_fiscal_compra)
+                : 'DEFINIDO_OPERADOR';
+
+            // Snapshot previo de iva por lista_id para detectar cambios reales de IVA (idempotencia)
+            const prevListasRes = await client.query(
+                `SELECT lista_id, iva, COALESCE(modo_iva, 'COMPLETO') AS modo_iva, precio_final
+                 FROM public.bunker_lista_articulos
+                 WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))`,
+                [skuOficial]
+            );
+            const prevListaMap = new Map(prevListasRes.rows.map(r => [Number(r.lista_id), {
+                iva: r.iva !== null && r.iva !== undefined ? Number(r.iva) : null,
+                modo_iva: String(r.modo_iva || 'COMPLETO').toUpperCase(),
+                precio_final: Number(r.precio_final || 0)
+            }]));
+
+            await client.query(
+                `UPDATE public.bunker_articulos
+                 SET porcentaje_iva = $1,
+                     costo_base = $2,
+                     compra_tiene_credito_fiscal = $3,
+                     alicuota_iva_compra_real = $4,
+                     estado_fiscal_compra = $5,
+                     cobertura_fiscal_informal_activa = $6,
+                     cobertura_fiscal_informal_modo = $7,
+                     cobertura_fiscal_informal_pct = $8,
+                     updated_at = NOW()
+                 WHERE TRIM(articulo_id) = TRIM($9)`,
+                [
+                    plan.nuevo_iva,
+                    nuevoCostoBase,
+                    plan.compra_tiene_credito_fiscal,
+                    plan.alicuota_iva_compra_real,
+                    nuevoEstadoFiscal,
+                    plan.cobertura_activa,
+                    plan.cobertura_modo,
+                    plan.cobertura_pct,
+                    skuOficial
+                ]
+            );
+
+            // Overrides puntuales en bunker_lista_articulos ANTES de recalcular
+            if (plan.fix_costo_sob_lista5 !== null) {
+                await client.query(
+                    `UPDATE public.bunker_lista_articulos
+                     SET costo_base_sobrescrito = $1, updated_at = NOW()
+                     WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
+                       AND lista_id = 5
+                       AND costo_base_sobrescrito > 10000`,
+                    [plan.fix_costo_sob_lista5, skuOficial]
+                );
+            }
+            if (plan.limpiar_costo_sob_listas) {
+                await client.query(
+                    `UPDATE public.bunker_lista_articulos
+                     SET costo_base_sobrescrito = NULL, updated_at = NOW()
+                     WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))
+                       AND costo_base_sobrescrito IS NOT NULL`,
+                    [skuOficial]
+                );
+            }
+            if (plan.margenes_por_lista) {
+                for (const [lidStr, mgVal] of Object.entries(plan.margenes_por_lista)) {
+                    await client.query(
+                        `UPDATE public.bunker_lista_articulos
+                         SET margen_ganancia = $1, updated_at = NOW()
+                         WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
+                           AND lista_id = $3
+                           AND ABS(COALESCE(margen_ganancia, -1) - $1) >= 0.001`,
+                        [Number(mgVal), skuOficial, Number(lidStr)]
+                    );
+                }
+            }
+
+            const histSku = [];
+            const recRes = await recalcularListasDeSkuConIvaMaestro(client, {
+                skuOficial,
+                nuevoIva: plan.nuevo_iva,
+                usuario,
+                origenCambio: 'OLA_B_SANEAMIENTO_FISCAL',
+                articulosNodosActualizados,
+                cambiosHistorial: histSku,
+                soloSiDifiere: false
+            });
+
+            // Filtrar solo cambios reales de precio (>= $0.01) o de IVA/modo_iva para idempotencia estricta
+            const cambiosRealesSku = histSku.filter(ch => {
+                const prev = prevListaMap.get(Number(ch.lista_id));
+                if (!prev) return true;
+                const cambioPrecio = Math.abs(Number(prev.precio_final) - Number(ch.precio_nuevo)) >= 0.01;
+                const cambioIva = prev.iva === null || Math.abs(prev.iva - Number(ch.porcentaje_iva)) >= 0.05;
+                const cambioModo = prev.modo_iva !== 'COMPLETO';
+                return cambioPrecio || cambioIva || cambioModo;
+            });
+            // Asegurar precio_anterior real previo a cualquier override de esta pasada
+            for (const ch of cambiosRealesSku) {
+                const prev = prevListaMap.get(Number(ch.lista_id));
+                if (prev) ch.precio_anterior = prev.precio_final;
+                cambiosHistorialRaw.push(ch);
+            }
+
+            // Sincronizar tabla legacy precios_articulos.iva donde difiera
+            const paRes = await client.query(
+                `UPDATE public.precios_articulos
+                 SET iva = $1
+                 WHERE UPPER(BTRIM(articulo)) = UPPER(BTRIM($2))
+                   AND ABS(COALESCE(iva, -1) - $1) >= 0.05`,
+                [plan.nuevo_iva, skuOficial]
+            );
+            legacyActualizados += paRes.rowCount || 0;
+
+            skusModificados.push(skuOficial);
+            resumenSkus.push({
+                sku: skuOficial,
+                bloque: plan.bloque,
+                iva_nuevo: plan.nuevo_iva,
+                costo_base_nuevo: nuevoCostoBase,
+                cf: plan.compra_tiene_credito_fiscal,
+                cob: plan.cobertura_activa,
+                listas_recalculadas: recRes.listas_recalculadas,
+                cambios_reales: cambiosRealesSku.length
+            });
+        }
+
+        // 4. Registrar en historial SOLO si hubo cambios reales (idempotente en 2da corrida)
+        if (cambiosHistorialRaw.length > 0) {
+            await historialPreciosService.registrarCambiosLote({
+                client,
+                cambios: cambiosHistorialRaw,
+                origen_cambio: 'OLA_B_SANEAMIENTO_FISCAL',
+                usuario
+            });
+        }
+
+        // 5. Sincronizar transaccionalmente Canal Nodos (mismo client)
+        const nodosSincronizados = [];
+        if (articulosNodosActualizados.size > 0) {
+            const nodosBarrialesService = require('./nodosBarrialesService');
+            for (const skuNodo of articulosNodosActualizados) {
+                const syncRes = await nodosBarrialesService.sincronizarCatalogoNodoDesdeBunker(skuNodo, client);
+                nodosSincronizados.push({ sku: skuNodo, ...syncRes });
+            }
+        }
+
+        // 6. Verificar escalera final de mieles en Lista 5
+        const mielesCheckRes = await client.query(`
+            SELECT ba.articulo_id AS sku, ba.kilos_unidad, ba.costo_base,
+                   la.margen_ganancia, la.costo_base_sobrescrito, la.precio_final
+            FROM public.bunker_articulos ba
+            JOIN public.bunker_lista_articulos la ON UPPER(BTRIM(la.articulo_numero)) = UPPER(BTRIM(ba.articulo_id))
+            WHERE UPPER(BTRIM(ba.articulo_id)) IN ('EMB-P2VF21','M6X1','M12X500')
+              AND la.lista_id = 5
+            ORDER BY (ba.costo_base / NULLIF(ba.kilos_unidad, 0)) ASC
+        `);
+        const escaleraMielesL5 = mielesCheckRes.rows.map(r => {
+            const kg = Number(r.kilos_unidad || 1);
+            const cBase = Number(r.costo_base || 0);
+            const pf = Number(r.precio_final || 0);
+            return {
+                sku: r.sku,
+                kilos_unidad: kg,
+                costo_base: round2(cBase),
+                costo_kg: round2(cBase / kg),
+                margen_l5: Number(r.margen_ganancia || 0),
+                costo_sob_l5: r.costo_base_sobrescrito !== null ? Number(r.costo_base_sobrescrito) : null,
+                precio_final_l5: round2(pf),
+                precio_kg_l5: round2(pf / kg)
+            };
+        });
+
+        const monitorPostTx = ownClient ? null : await obtenerMonitorSaludFiscal(client, { forzarRefresco: false });
+
+        if (ownClient) {
+            await client.query('COMMIT');
+            const hooks = await ejecutarHooksPostCommitIva(pool, {
+                articulosNodosActualizados: [],
+                skusModificados
+            });
+            const monitorPost = await obtenerMonitorSaludFiscal(pool, { forzarRefresco: false });
+            return {
+                ok: true,
+                skus_procesados: skusModificados.length,
+                cambios_precio_o_iva_registrados: cambiosHistorialRaw.length,
+                vinculos_ingrediente_creados: vinculosCreados,
+                legacy_actualizados: legacyActualizados,
+                nodos_sincronizados: nodosSincronizados,
+                escalera_mieles_l5: escaleraMielesL5,
+                resumen_skus: resumenSkus,
+                hooks,
+                monitor_despues: monitorPost.contadores,
+                saludable_despues: monitorPost.saludable
+            };
+        }
+
+        return {
+            ok: true,
+            transaccion_externa: true,
+            skus_procesados: skusModificados.length,
+            cambios_precio_o_iva_registrados: cambiosHistorialRaw.length,
+            vinculos_ingrediente_creados: vinculosCreados,
+            legacy_actualizados: legacyActualizados,
+            nodos_sincronizados: nodosSincronizados,
+            escalera_mieles_l5: escaleraMielesL5,
+            resumen_skus: resumenSkus,
+            monitor_despues: monitorPostTx.contadores,
+            saludable_despues: monitorPostTx.saludable
+        };
+    } catch (err) {
+        if (ownClient) {
+            try { await client.query('ROLLBACK'); } catch (_) {}
+        }
+        throw err;
+    } finally {
+        if (ownClient) client.release();
+    }
+}
+
 module.exports = {
     ALICUOTAS_IVA_VALIDAS,
+    DEFINICION_OLA_B,
     esModoLaboratorioEnv,
     normalizarAlicuotaIva,
     normalizarModoCoberturaInformal,
@@ -1736,5 +2516,7 @@ module.exports = {
     ejecutarHooksPostCommitIva,
     obtenerMonitorSaludFiscal,
     simularSaneamientoOlaA,
-    ejecutarSaneamientoOlaA
+    ejecutarSaneamientoOlaA,
+    simularSaneamientoOlaB,
+    ejecutarSaneamientoOlaB
 };

@@ -212,6 +212,8 @@ router.get('/conciliacion/salud-fiscal', (req, res) => conciliacionCtrl.obtenerM
 router.post('/conciliacion/cobertura-informal', (req, res) => conciliacionCtrl.configurarCoberturaInformal(req, res));
 router.get('/conciliacion/saneamiento-ola-a/simular', (req, res) => conciliacionCtrl.simularSaneamientoOlaA(req, res));
 router.post('/conciliacion/saneamiento-ola-a/ejecutar', (req, res) => conciliacionCtrl.ejecutarSaneamientoOlaA(req, res));
+router.get('/conciliacion/saneamiento-ola-b/simular', (req, res) => conciliacionCtrl.simularSaneamientoOlaB(req, res));
+router.post('/conciliacion/saneamiento-ola-b/ejecutar', (req, res) => conciliacionCtrl.ejecutarSaneamientoOlaB(req, res));
 
 // Resumen de recepciones físicas en Supabase aún pendientes de vincular al Búnker
 const recepcionesPendientesService = require('../services/recepcionesPendientesSupabaseService');

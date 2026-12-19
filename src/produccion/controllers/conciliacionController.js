@@ -2034,6 +2034,40 @@ class ConciliacionController {
             return res.status(err.statusCode || 500).json({ success: false, message: err.message || 'Error ejecutando saneamiento Ola A.' });
         }
     }
+
+    /**
+     * GET /api/produccion/conciliacion/saneamiento-ola-b/simular
+     * Dry-run 100% solo lectura de la Ola B completa.
+     */
+    async simularSaneamientoOlaB(req, res) {
+        try {
+            const forzarRefresco = req.query.refresh === 'true' || req.query.refresh === '1';
+            const report = await gobernanzaIvaService.simularSaneamientoOlaB(pool, { forzarRefresco });
+            return res.json({ success: true, ...report });
+        } catch (err) {
+            console.error('❌ Error en simularSaneamientoOlaB:', err);
+            return res.status(500).json({ success: false, message: err.message || 'Error simulando saneamiento Ola B.' });
+        }
+    }
+
+    /**
+     * POST /api/produccion/conciliacion/saneamiento-ola-b/ejecutar
+     * Requiere confirmacion_explicita: true.
+     */
+    async ejecutarSaneamientoOlaB(req, res) {
+        try {
+            const confirmacion = req.body?.confirmacion_explicita === true;
+            const usuarioNombre = req.user ? (req.user.username || req.user.nombre || 'OPERADOR') : (req.body?.usuario_id ? String(req.body.usuario_id) : 'OPERADOR');
+            const out = await gobernanzaIvaService.ejecutarSaneamientoOlaB(pool, {
+                confirmacionExplicita: confirmacion,
+                usuario: usuarioNombre
+            });
+            return res.json({ success: true, ...out });
+        } catch (err) {
+            console.error('❌ Error en ejecutarSaneamientoOlaB:', err);
+            return res.status(err.statusCode || 500).json({ success: false, message: err.message || 'Error ejecutando saneamiento Ola B.' });
+        }
+    }
 }
 
 module.exports = new ConciliacionController();
