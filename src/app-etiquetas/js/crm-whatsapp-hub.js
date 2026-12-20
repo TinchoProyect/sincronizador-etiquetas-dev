@@ -8861,14 +8861,22 @@
             stepperCargaCol3 = iniciarStepperCopilotoCol3Wa({
                 containerEl: loaderBox,
                 containerId: 'wa-asist-col3-loader',
-                titulo: `${nombreCliente} · Lista #${listaId}`,
-                pasos: [
-                    '📂 Leyendo ficha, cuenta y entregas',
-                    '🧠 Agente analizando conversación y redactando',
-                    '✨ Aplicando precios y formato LAMDA'
-                ],
+                titulo: clienteId ? `${nombreCliente} · Lista #${listaId}` : `${nombreCliente} · Prospecto / Sin ficha`,
+                pasos: clienteId
+                    ? [
+                        '📂 Leyendo ficha, cuenta y entregas',
+                        '🧠 Agente analizando conversación y redactando',
+                        '✨ Aplicando precios y formato LAMDA'
+                    ]
+                    : [
+                        '🌐 Leyendo contexto web y conversación',
+                        '🧠 Agente analizando intención y redactando',
+                        '✨ Preparando respuesta WhatsApp'
+                    ],
                 activoIdx: 0,
-                subtitulo: yaTieneSintesisLocal ? 'Recuperando síntesis en memoria...' : 'Consultando saldo, habituales y últimos pedidos...'
+                subtitulo: clienteId
+                    ? (yaTieneSintesisLocal ? 'Recuperando síntesis en memoria...' : 'Consultando saldo, habituales y últimos pedidos...')
+                    : 'Revisando historial de mensajes y consultas web...'
             });
         } else {
             Swal.fire({
@@ -9288,10 +9296,12 @@
         } else if (Array.isArray(mensajesChat) && (mensajesChat.length > 0 || saltoAgentePendiente || esFrenteNodosInicial)) {
             const saldoCtxNum = Number(rayosX?.cuenta_corriente?.saldo_actual || 0);
             const subCtxIa = esFrenteNodosInicial
-                ? 'Analizando conversación en modo Captación de Nodos...'
-                : (saldoCtxNum > 100
-                    ? `Revisando Lista #${listaId} y saldo de $${Math.round(saldoCtxNum).toLocaleString('es-AR')}...`
-                    : `Revisando Lista #${listaId} y últimos mensajes del hilo...`);
+                ? 'Analizando conversación en modo Tienda Propia...'
+                : (!clienteId
+                    ? 'Analizando conversación de prospecto sin ficha Búnker...'
+                    : (saldoCtxNum > 100
+                        ? `Revisando Lista #${listaId} y saldo de $${Math.round(saldoCtxNum).toLocaleString('es-AR')}...`
+                        : `Revisando Lista #${listaId} y últimos mensajes del hilo...`));
             const ctrlIa = new AbortController();
             if (stepperCargaCol3) {
                 stepperCargaCol3.setAbortCtrl(ctrlIa);
@@ -9300,7 +9310,7 @@
             try {
                 if (typeof Swal !== 'undefined' && Swal.isVisible()) {
                     Swal.update({
-                        title: esFrenteNodosInicial ? '🌐 Asistente Nodos Analizando...' : '🧠 Asistente Analizando Conversación...',
+                        title: esFrenteNodosInicial ? '🌐 Asistente Tienda Propia Analizando...' : '🧠 Asistente Analizando Conversación...',
                         html: subCtxIa
                     });
                     Swal.showLoading();
@@ -9410,7 +9420,10 @@
             }
         }
         if (stepperCargaCol3) {
-            stepperCargaCol3.avanzar(pasoIdxAgente + 1, 'Aplicando precios exactos de tu lista y formato WhatsApp...');
+            stepperCargaCol3.avanzar(
+                pasoIdxAgente + 1,
+                clienteId ? 'Aplicando precios exactos de tu lista y formato WhatsApp...' : 'Ajustando sugerencia de respuesta para WhatsApp...'
+            );
         }
 
         if (razonamientoIa && razonamientoIa.usando_ia_real) {
