@@ -228,7 +228,11 @@ function renderLayoutWeb({
 
                 <div class="contacto-field" id="grpContactoTelefono">
                     <label id="lblContactoTelefono" for="contactoTelefono">Tu WhatsApp *</label>
-                    <input type="tel" id="contactoTelefono" class="contacto-input" maxlength="40" placeholder="Ej: 221 555-1234">
+                    <div class="contacto-tel-wrap">
+                        <span class="contacto-tel-prefix" aria-hidden="true">+54 9</span>
+                        <input type="tel" id="contactoTelefono" class="contacto-tel-input" inputmode="numeric" maxlength="18" autocomplete="tel-national" placeholder="221 555-1234">
+                    </div>
+                    <small id="hintContactoTelefono" class="contacto-hint">Sin 0 ni 15 · 10 dígitos (ej: 221 555-1234)</small>
                 </div>
 
                 <div class="contacto-field" id="grpContactoEmail" style="display:none;">
@@ -252,6 +256,27 @@ function renderLayoutWeb({
                     <button type="button" id="btnCopiarEmailContacto" class="contacto-link-btn" onclick="window.LAMDAWeb.copiarEmailContacto()">📋 Copiar correo (${EMAIL_CONTACTO})</button>
                 </div>
             </form>
+
+            <div id="contactoOtpView" class="contacto-otp-box" style="display:none;">
+                <h4 id="contactoOtpTitle" class="contacto-otp-title">Confirmá tu WhatsApp</h4>
+                <p id="contactoOtpDesc" class="contacto-otp-desc">
+                    Te enviamos un código de 4 dígitos por WhatsApp al <strong id="contactoOtpMask"></strong> desde la cuenta oficial <strong>LAMDA</strong>.
+                </p>
+
+                <form onsubmit="return window.LAMDAWeb.confirmarOtpContacto(event)" novalidate>
+                    <input type="text" id="contactoOtpInput" class="contacto-otp-input" inputmode="numeric" autocomplete="one-time-code" maxlength="4" placeholder="••••" aria-label="Código de 4 dígitos">
+                    <div id="contactoOtpErrorBox" class="contacto-error" role="alert" style="display:none;"></div>
+                    <button type="submit" id="btnConfirmarOtpWeb" class="btn btn-wa contacto-submit-btn">Confirmar consulta</button>
+                </form>
+
+                <div class="contacto-otp-actions">
+                    <button type="button" id="btnReenviarOtpWeb" class="contacto-link-btn" onclick="window.LAMDAWeb.reenviarOtpContacto()" disabled>Reenviar código (45 s)</button>
+                    <button type="button" id="btnCorregirNumeroWeb" class="contacto-link-btn" onclick="window.LAMDAWeb.volverACorregirNumeroContacto()">← Corregir número</button>
+                </div>
+                <div class="contacto-otp-escape">
+                    <button type="button" id="btnEscapeEmailDesdeOtp" class="contacto-escape-btn" onclick="window.LAMDAWeb.escaparAEmailDesdeOtp()">✉ ¿No tenés el celular a mano? Enviar por Email</button>
+                </div>
+            </div>
 
             <div id="contactoSuccessView" class="contacto-success" style="display:none;">
                 <div class="contacto-success-icon">✓</div>
@@ -292,7 +317,7 @@ function renderLayoutWeb({
     <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png">
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon.png">
     <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png">
-    <link rel="stylesheet" href="/web-assets/lamda-web.css?v=20261220">
+    <link rel="stylesheet" href="/web-assets/lamda-web.css?v=20261220c">
     <script type="application/ld+json">
 ${JSON.stringify(jsonLd, null, 2)}
     </script>
@@ -381,7 +406,7 @@ ${bodyHtml}
     ${modalWaHtml}
     ${modalContactoHtml}
 
-    <script src="/web-assets/lamda-web-core.js?v=20261220" defer></script>
+    <script src="/web-assets/lamda-web-core.js?v=20261220c" defer></script>
     ${extraScriptsHtml}
 </body>
 </html>`;

@@ -238,7 +238,23 @@ app.use((req, res, next) => {
 app.get('/api/b2b/lookup-cuit/:cuit', require('./controllers/b2bOnboardingController').lookupCuitAltaB2B);
 app.post('/api/b2b/solicitud-alta-prospecto', express.json({ limit: '16kb' }), require('./controllers/b2bOnboardingController').recibirSolicitudAltaProspecto);
 
-// Endpoint público de consultas web (modal directo en lamdaser.com, outbox + CRM + avisos internos async)
+// Endpoint público de consultas web (modal directo en lamdaser.com, outbox + OTP Meta WA + CRM + avisos internos async)
+function responderErrorWebContacto(res, error) {
+    const status = error.statusCode || 500;
+    if (error.retryAfterSeconds) {
+        res.setHeader('Retry-After', String(error.retryAfterSeconds));
+    }
+    const body = {
+        success: false,
+        message: error.message || 'No pudimos procesar tu consulta en este momento.'
+    };
+    if (error.code) body.code = error.code;
+    if (error.fallback_sugerido) body.fallback_sugerido = true;
+    if (error.retryAfterSeconds) body.retry_after_seconds = error.retryAfterSeconds;
+    if (error.intentos_restantes !== undefined) body.intentos_restantes = error.intentos_restantes;
+    return res.status(status).json(body);
+}
+
 app.post('/api/public/web-contacto', express.json({ limit: '12kb' }), async (req, res) => {
     try {
         const { registrarConsultaWebPublica } = require('./services/webContactoPublicoService');
@@ -250,14 +266,50 @@ app.post('/api/public/web-contacto', express.json({ limit: '12kb' }), async (req
         });
         return res.status(201).json(resultado);
     } catch (error) {
-        const status = error.statusCode || 500;
-        if (error.retryAfterSeconds) {
-            res.setHeader('Retry-After', String(error.retryAfterSeconds));
-        }
-        return res.status(status).json({
-            success: false,
-            message: error.message || 'No pudimos enviar tu consulta en este momento.'
+        return responderErrorWebContacto(res, error);
+    }
+});
+
+app.post('/api/public/web-contacto/iniciar-otp', express.json({ limit: '12kb' }), async (req, res) => {
+    try {
+        const { iniciarConsultaWhatsappConOtp } = require('./services/webContactoPublicoService');
+        const resultado = await iniciarConsultaWhatsappConOtp({
+            dbPool: req.db || require('./config/database').pool,
+            payload: req.body || {},
+            ipOrigen: req.ip || req.headers['x-forwarded-for'] || '',
+            userAgent: req.headers['user-agent'] || ''
         });
+        return res.status(201).json(resultado);
+    } catch (error) {
+        return responderErrorWebContacto(res, error);
+    }
+});
+
+app.post('/api/public/web-contacto/confirmar-otp', express.json({ limit: '4kb' }), async (req, res) => {
+    try {
+        const { confirmarOtpConsultaWeb } = require('./services/webContactoPublicoService');
+        const resultado = await confirmarOtpConsultaWeb({
+            dbPool: req.db || require('./config/database').pool,
+            codigoConsulta: req.body?.codigo_consulta,
+            codigo: req.body?.codigo
+        });
+        return res.status(200).json(resultado);
+    } catch (error) {
+        return responderErrorWebContacto(res, error);
+    }
+});
+
+app.post('/api/public/web-contacto/reenviar-otp', express.json({ limit: '4kb' }), async (req, res) => {
+    try {
+        const { reenviarOtpConsultaWeb } = require('./services/webContactoPublicoService');
+        const resultado = await reenviarOtpConsultaWeb({
+            dbPool: req.db || require('./config/database').pool,
+            codigoConsulta: req.body?.codigo_consulta,
+            ipOrigen: req.ip || req.headers['x-forwarded-for'] || ''
+        });
+        return res.status(200).json(resultado);
+    } catch (error) {
+        return responderErrorWebContacto(res, error);
     }
 });
 
