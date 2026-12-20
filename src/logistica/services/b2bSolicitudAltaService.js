@@ -264,13 +264,16 @@ async function consultarCuitParaAltaB2B({
         }
     }
 
+    const rsArca = arca ? (arca.razon_social || arca.razonSocial || '') : '';
+    const ivaArca = arca ? (arca.condicion_iva || arca.condicionIva || '') : '';
+    const domArca = arca ? (arca.domicilio_fiscal || arca.domicilio || '') : '';
     return {
         success: true,
         es_cliente_b2b_existente: false,
-        arca: arca && arca.razonSocial ? {
-            razon_social: String(arca.razonSocial).trim(),
-            condicion_iva: String(arca.condicionIva || '').trim(),
-            domicilio_fiscal: String(arca.domicilio || '').trim()
+        arca: rsArca ? {
+            razon_social: String(rsArca).trim(),
+            condicion_iva: String(ivaArca).trim(),
+            domicilio_fiscal: String(domArca).trim()
         } : null
     };
 }
@@ -424,9 +427,12 @@ async function recibirSolicitudAltaProspecto({
     if (!esEntornoLaboratorioRuntime()) {
         try {
             const arca = await consultarPadron(cuitCheck.cuit);
-            if (arca && arca.razonSocial) razonSocial = String(arca.razonSocial).trim().slice(0, 250);
-            if (arca && arca.condicionIva) condicionIva = String(arca.condicionIva).trim().slice(0, 110);
-            if (arca && arca.domicilio) domicilioFiscal = String(arca.domicilio).trim().slice(0, 250);
+            const rsArca = arca ? (arca.razon_social || arca.razonSocial || '') : '';
+            const ivaArca = arca ? (arca.condicion_iva || arca.condicionIva || '') : '';
+            const domArca = arca ? (arca.domicilio_fiscal || arca.domicilio || '') : '';
+            if (rsArca) razonSocial = String(rsArca).trim().slice(0, 250);
+            if (ivaArca) condicionIva = String(ivaArca).trim().slice(0, 110);
+            if (domArca) domicilioFiscal = String(domArca).trim().slice(0, 250);
         } catch (arcaErr) {
             console.warn('[B2B-ALTA] Fallback padrón ARCA no disponible:', arcaErr.message);
         }
