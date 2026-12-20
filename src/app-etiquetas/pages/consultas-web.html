@@ -87,6 +87,23 @@
             white-space: nowrap;
         }
         .bw-nav-btn:hover { background: #f1f5f9; }
+        .bw-pref-toggle {
+            border: 1px solid var(--plum-border);
+            background: var(--plum-soft);
+            color: var(--plum-dark);
+            border-radius: 8px;
+            padding: 5px 10px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            cursor: pointer;
+            white-space: nowrap;
+            user-select: none;
+        }
+        .bw-pref-toggle:hover { background: #f3e8ff; }
+        .bw-pref-toggle input { accent-color: var(--plum); margin: 0; cursor: pointer; }
         .bw-grid {
             flex: 1;
             min-height: 0;
@@ -155,6 +172,46 @@
             flex-wrap: wrap;
             gap: 5px;
             padding: 0 6px;
+        }
+        .bw-subgrupo-list {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            padding: 0 2px;
+        }
+        .bw-sg-btn {
+            width: 100%;
+            border: 1px solid transparent;
+            background: transparent;
+            color: #334155;
+            font-size: 0.78rem;
+            font-weight: 600;
+            padding: 6px 9px;
+            border-radius: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            cursor: pointer;
+            text-align: left;
+        }
+        .bw-sg-btn:hover { background: #f1f5f9; }
+        .bw-sg-btn.active {
+            background: var(--plum);
+            color: #fff;
+            font-weight: 700;
+        }
+        .bw-sg-cnt {
+            font-size: 0.69rem;
+            font-weight: 800;
+            padding: 1px 6px;
+            border-radius: 999px;
+            background: #e2e8f0;
+            color: #334155;
+        }
+        .bw-sg-btn.active .bw-sg-cnt {
+            background: rgba(255,255,255,0.25);
+            color: #fff;
         }
         .bw-filter-chip {
             border: 1px solid var(--line);
@@ -277,10 +334,62 @@
         .bw-badge-emp { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
         .bw-badge-prod { background: #fef3c7; color: #92400e; border-color: #fde68a; }
         .bw-badge-min { background: #e0f2fe; color: #075985; border-color: #bae6fd; }
+        .bw-badge-gen { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
+        .bw-badge-noc { background: #fee2e2; color: #991b1b; border-color: #fecaca; }
         .bw-badge-b2b { background: #e0f2fe; color: #0369a1; border-color: #7dd3fc; }
         .bw-badge-ok { background: #dcfce7; color: #166534; border-color: #86efac; }
         .bw-badge-piz { background: #fae8ff; color: #86198f; border-color: #f0abfc; }
         .bw-badge-seg { background: #ffedd5; color: #9a3412; border-color: #fdba74; }
+        .bw-badge-origin-muted { background: #f8fafc; color: #64748b; border-color: #e2e8f0; font-weight: 600; }
+        .bw-qual-box {
+            margin-top: 10px;
+            padding: 10px 12px;
+            background: #f8fafc;
+            border: 1px solid var(--line);
+            border-radius: 9px;
+        }
+        .bw-qual-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-bottom: 7px;
+            font-size: 0.74rem;
+            font-weight: 800;
+            color: var(--steel);
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+        }
+        .bw-qual-crm-note {
+            font-size: 0.72rem;
+            font-weight: 600;
+            text-transform: none;
+            letter-spacing: 0;
+            color: var(--muted);
+        }
+        .bw-qual-pills {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .bw-qual-pill {
+            border: 1px solid #cbd5e1;
+            background: #fff;
+            color: #334155;
+            border-radius: 999px;
+            padding: 4px 10px;
+            font-size: 0.75rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all .12s;
+        }
+        .bw-qual-pill:hover { border-color: var(--plum); background: #faf5ff; }
+        .bw-qual-pill.active {
+            background: var(--plum);
+            border-color: var(--plum);
+            color: #fff;
+        }
         .bw-item-snippet {
             font-size: 0.78rem;
             color: var(--muted);
@@ -472,6 +581,10 @@
                 <h1>📥 Bandeja de Consultas Web &amp; Altas Portal B2B</h1>
             </div>
             <div class="bw-top-actions">
+                <label class="bw-pref-toggle" id="bw-pref-toggle-wrap" title="Muestra u oculta el botón rápido fijo en la cabecera de la Pizarra Principal (el acordeón automático de avisos siempre queda activo)">
+                    <input type="checkbox" id="bw-toggle-btn-pizarra" onchange="window.BandejaWeb.toggleBotonCabeceraPizarra(this.checked)">
+                    <span>📌 Botón en Pizarra</span>
+                </label>
                 <button type="button" class="bw-nav-btn" onclick="window.BandejaWeb.recargar()">🔄 Actualizar</button>
                 <a href="../index.html" class="bw-nav-btn">← Volver a la Pizarra</a>
             </div>
@@ -499,13 +612,29 @@
                 </button>
 
                 <div class="bw-divider"></div>
-                <div class="bw-filter-title">Origen</div>
-                <div class="bw-chip-group" id="bw-perfil-chips">
-                    <button type="button" class="bw-filter-chip active" data-perfil="" onclick="window.BandejaWeb.filtrarPerfil('')">Todos</button>
-                    <button type="button" class="bw-filter-chip" data-perfil="mayorista" onclick="window.BandejaWeb.filtrarPerfil('mayorista')">🏪 Mayorista</button>
-                    <button type="button" class="bw-filter-chip" data-perfil="emprender" onclick="window.BandejaWeb.filtrarPerfil('emprender')">🚀 Emprender</button>
-                    <button type="button" class="bw-filter-chip" data-perfil="minorista" onclick="window.BandejaWeb.filtrarPerfil('minorista')">🛍️ Minorista</button>
-                    <button type="button" class="bw-filter-chip" data-perfil="productores" onclick="window.BandejaWeb.filtrarPerfil('productores')">🌾 Productores</button>
+                <div class="bw-filter-title">Subgrupo comercial</div>
+                <div class="bw-subgrupo-list" id="bw-subgrupo-chips">
+                    <button type="button" class="bw-sg-btn active" data-subgrupo="" onclick="window.BandejaWeb.filtrarSubgrupo('')">
+                        <span>Todos</span><span class="bw-sg-cnt" id="cnt-sg-all">0</span>
+                    </button>
+                    <button type="button" class="bw-sg-btn" data-subgrupo="MAYORISTA_B2B" onclick="window.BandejaWeb.filtrarSubgrupo('MAYORISTA_B2B')">
+                        <span>🏪 Mayorista</span><span class="bw-sg-cnt" id="cnt-sg-MAYORISTA_B2B">0</span>
+                    </button>
+                    <button type="button" class="bw-sg-btn" data-subgrupo="EMPRENDER_NODO" onclick="window.BandejaWeb.filtrarSubgrupo('EMPRENDER_NODO')">
+                        <span>🚀 Emprendedor</span><span class="bw-sg-cnt" id="cnt-sg-EMPRENDER_NODO">0</span>
+                    </button>
+                    <button type="button" class="bw-sg-btn" data-subgrupo="CONSUMIDOR_FINAL" onclick="window.BandejaWeb.filtrarSubgrupo('CONSUMIDOR_FINAL')">
+                        <span>🛍️ Consumidor Final</span><span class="bw-sg-cnt" id="cnt-sg-CONSUMIDOR_FINAL">0</span>
+                    </button>
+                    <button type="button" class="bw-sg-btn" data-subgrupo="PRODUCTOR_PROVEEDOR" onclick="window.BandejaWeb.filtrarSubgrupo('PRODUCTOR_PROVEEDOR')">
+                        <span>🌾 Productor / Pool</span><span class="bw-sg-cnt" id="cnt-sg-PRODUCTOR_PROVEEDOR">0</span>
+                    </button>
+                    <button type="button" class="bw-sg-btn" data-subgrupo="CONSULTA_GENERAL" onclick="window.BandejaWeb.filtrarSubgrupo('CONSULTA_GENERAL')">
+                        <span>💬 Consulta General</span><span class="bw-sg-cnt" id="cnt-sg-CONSULTA_GENERAL">0</span>
+                    </button>
+                    <button type="button" class="bw-sg-btn" data-subgrupo="NO_CALIFICA" onclick="window.BandejaWeb.filtrarSubgrupo('NO_CALIFICA')">
+                        <span>🚫 Fuera de foco</span><span class="bw-sg-cnt" id="cnt-sg-NO_CALIFICA">0</span>
+                    </button>
                 </div>
 
                 <div class="bw-divider"></div>
@@ -535,6 +664,6 @@
         </div>
     </div>
 
-    <script src="../js/bandeja-consultas-web.js?v=20261220_v1"></script>
+    <script src="../js/bandeja-consultas-web.js?v=20261220_v2"></script>
 </body>
 </html>

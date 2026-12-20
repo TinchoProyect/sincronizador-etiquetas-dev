@@ -13,7 +13,28 @@
     'use strict';
 
     const SOUND_KEY = 'lamda_pizarra_web_sound';
+    const BTN_HEADER_KEY = 'lamda_pizarra_btn_consultas_web';
     const BASE_TITLE = 'Gestiones Lamda';
+
+    function aplicarVisibilidadBotonCabecera(mostrar) {
+        const flag = Boolean(mostrar);
+        try {
+            localStorage.setItem(BTN_HEADER_KEY, flag ? '1' : '0');
+        } catch (_) {}
+        const btn = document.getElementById('btn-nav-consultas-web');
+        if (btn) {
+            btn.style.display = flag ? 'inline-flex' : 'none';
+        }
+    }
+
+    try {
+        window.addEventListener('storage', (ev) => {
+            if (ev.key === BTN_HEADER_KEY) {
+                const btn = document.getElementById('btn-nav-consultas-web');
+                if (btn) btn.style.display = ev.newValue === '1' ? 'inline-flex' : 'none';
+            }
+        });
+    } catch (_) {}
 
     const state = {
         inicializado: false,
@@ -93,7 +114,14 @@
         return s.length > 90 ? `${s.slice(0, 88)}…` : s;
     }
 
-    function etiquetaMiniOrigen(perfil, paginaOrigen) {
+    function etiquetaMiniOrigen(perfil, paginaOrigen, subgrupoComercial) {
+        const sg = String(subgrupoComercial || '').trim().toUpperCase();
+        if (sg === 'EMPRENDER_NODO') return '🚀 Emprendedor';
+        if (sg === 'PRODUCTOR_PROVEEDOR') return '🌾 Productor';
+        if (sg === 'CONSUMIDOR_FINAL') return '🛍️ Cons. Final';
+        if (sg === 'CONSULTA_GENERAL') return '💬 General';
+        if (sg === 'NO_CALIFICA') return '🚫 Fuera de foco';
+        if (sg === 'MAYORISTA_B2B') return '🏪 Mayorista';
         const k = String(perfil || '').toLowerCase();
         if (k === 'emprender') return '🚀 /emprender';
         if (k === 'productores') return '🌾 /productores';
@@ -327,6 +355,10 @@
             const data = await res.json();
             if (!data || !data.success) return state.cacheDatos;
 
+            if (data.preferencias_ui && typeof data.preferencias_ui === 'object') {
+                aplicarVisibilidadBotonCabecera(Boolean(data.preferencias_ui.mostrar_boton_cabecera_pizarra));
+            }
+
             const webPend = Array.isArray(data.consultas_pendientes) ? data.consultas_pendientes : [];
             const b2bPend = Array.isArray(data.portal_b2b_pendientes) ? data.portal_b2b_pendientes : [];
             const nuevos = [];
@@ -338,7 +370,7 @@
                 if (state.inicializado && !state.idsVistos.has(key)) {
                     nuevos.push({
                         key,
-                        titulo: `${it.nombre} (${etiquetaMiniOrigen(it.perfil, it.pagina_origen)})`,
+                        titulo: `${it.nombre} (${etiquetaMiniOrigen(it.perfil, it.pagina_origen, it.subgrupo_comercial)})`,
                         href: urlBandeja({ id: it.id })
                     });
                 }
@@ -405,7 +437,7 @@
                 return `
                     <div class="pwa-row">
                         <div class="pwa-row-main">
-                            <span class="pwa-chip pwa-chip-web">${esc(etiquetaMiniOrigen(it.perfil, it.pagina_origen))}</span>
+                            <span class="pwa-chip pwa-chip-web">${esc(etiquetaMiniOrigen(it.perfil, it.pagina_origen, it.subgrupo_comercial))}</span>
                             <span class="pwa-chip pwa-chip-ok">${canalTxt}</span>
                             <strong>${esc(it.nombre)}</strong>
                             <span class="pwa-row-time">${esc(formatearTiempoRelativo(it.created_at))}</span>

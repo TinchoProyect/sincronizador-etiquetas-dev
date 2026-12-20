@@ -62,11 +62,21 @@
           <span>WhatsApp</span>
           <span id="nav-whatsapp-crm-badge" style="display: none; background: #dc2626; color: #ffffff; border-radius: 10px; padding: 1px 6px; font-size: 0.72rem; font-weight: 800;">0</span>
         </button>
-        <button id="btn-nav-consultas-web" type="button" class="nav-btn pw-nav-pill" onclick="if (window.enfocarConsultasWebPizarra) window.enfocarConsultasWebPizarra()" title="Consultas Web (lamdaser.com) y Solicitudes de Alta Portal B2B" style="background: #f3e8ff; color: #581c87; border: 1px solid #c084fc; font-size: 0.82rem; font-weight: 800; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; padding: 5px 12px; border-radius: 16px;">
+        <button id="btn-nav-consultas-web" type="button" class="nav-btn pw-nav-pill" onclick="if (window.enfocarConsultasWebPizarra) window.enfocarConsultasWebPizarra()" title="Consultas Web (lamdaser.com) y Solicitudes de Alta Portal B2B" style="background: #f3e8ff; color: #581c87; border: 1px solid #c084fc; font-size: 0.82rem; font-weight: 800; cursor: pointer; display: none; align-items: center; gap: 5px; padding: 5px 12px; border-radius: 16px;">
           <span>🌐</span>
           <span>Consultas Web</span>
           <span id="nav-consultas-web-badge" class="pw-nav-badge" style="display: none; background: #dc2626; color: #ffffff; border-radius: 10px; padding: 1px 6px; font-size: 0.72rem; font-weight: 800;">0</span>
         </button>
+        <script>
+          (function () {
+            try {
+              if (localStorage.getItem('lamda_pizarra_btn_consultas_web') === '1') {
+                var b = document.getElementById('btn-nav-consultas-web');
+                if (b) b.style.display = 'inline-flex';
+              }
+            } catch (_) {}
+          })();
+        </script>
       </nav>
 
       <!-- Margen Derecho: Menú Hamburguesa -->
@@ -351,11 +361,6 @@
                 </a>
               </li>
               <li>
-                <a href="pages/consultas-web.html" class="tree-sublink">
-                  <span>📥 Bandeja de Consultas Web</span>
-                </a>
-              </li>
-              <li>
                 <a href="http://localhost:3005/pages/pool-mayorista.html" class="tree-sublink">
                   <span>🤝 Pool Mayorista B2B</span>
                 </a>
@@ -530,6 +535,11 @@
 
               <li class="tree-section-header">Web Pública y Telemetría</li>
               <li>
+                <a href="pages/consultas-web.html" class="tree-sublink">
+                  <span>📥 Bandeja de Consultas Web</span>
+                </a>
+              </li>
+              <li>
                 <a href="/centro-nodos?tab=radar" target="_blank" onclick="closeSidebar();" class="tree-sublink">
                   <span>Radar y Telemetría de Tiendas Nodos</span>
                   <span class="tree-ext-arrow">↗</span>
@@ -609,7 +619,7 @@
 <script src="/shared/politica-comercial-texto-helper.js?v=20261211_politica_neta_v1"></script>
 <script src="js/crm-whatsapp-mesa-agentes.js?v=20261211_politica_neta_v1"></script>
 <script src="js/crm-whatsapp-hub.js?v=20261211_politica_neta_v1"></script>
-<script src="js/pizarra-consultas-web.js?v=20261220_v2"></script>
+<script src="js/pizarra-consultas-web.js?v=20261220_v3"></script>
 <script src="js/retiro-mamus.js?v=5"></script>
 <script>
 window.iniciarTrasladoGlobal = async function() {

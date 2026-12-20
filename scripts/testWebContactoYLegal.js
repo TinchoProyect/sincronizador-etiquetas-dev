@@ -538,6 +538,7 @@ async function run() {
         });
         const base = `http://127.0.0.1:${srv.address().port}`;
         let testProspId = null;
+        let createdProspIdWeb = null;
         try {
             const pendInit = await webContacto.iniciarConsultaWhatsappConOtp({
                 dbPool: pool,
@@ -659,13 +660,138 @@ async function run() {
                 method: 'POST'
             });
             assert.strictEqual((await rDescB2B.json()).prospecto.estado, 'DESCARTADO');
+
+            // Preferencias globales de UI (public.bunker_preferencias_ui, default false)
+            await pool.query(`DELETE FROM public.bunker_preferencias_ui WHERE clave = 'consultas_web_ui'`);
+            const rPrefDef = await (await fetch(`${base}/api/bandeja-web/preferencias`)).json();
+            assert.strictEqual(rPrefDef.preferencias_ui.mostrar_boton_cabecera_pizarra, false, 'Toggle de cabecera debe arrancar apagado por defecto');
+
+            const rPizDef = await (await fetch(`${base}/api/pizarra/consultas-web`)).json();
+            assert.strictEqual(rPizDef.preferencias_ui.mostrar_boton_cabecera_pizarra, false);
+
+            const rPrefOn = await (await fetch(`${base}/api/bandeja-web/preferencias`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mostrar_boton_cabecera_pizarra: true })
+            })).json();
+            assert.strictEqual(rPrefOn.preferencias_ui.mostrar_boton_cabecera_pizarra, true);
+
+            const rPizOn = await (await fetch(`${base}/api/pizarra/consultas-web`)).json();
+            assert.strictEqual(rPizOn.preferencias_ui.mostrar_boton_cabecera_pizarra, true);
+
+            // Restaurar default false
+            await fetch(`${base}/api/bandeja-web/preferencias`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mostrar_boton_cabecera_pizarra: false })
+            });
+
+            // Recalificación dinámica de subgrupos + sync CRM seguro
+            // 1) Precalificación automática
+            assert.strictEqual(empEnPiz.subgrupo_comercial, 'EMPRENDER_NODO');
+            assert.strictEqual(prodEnPiz.subgrupo_comercial, 'PRODUCTOR_PROVEEDOR');
+
+            // 2) No-Búnker: EMPRENDER_NODO -> MAYORISTA_B2B => CRM pasa a PROSPECTO (categoria_manual = true)
+            const rRecal1 = await (await fetch(`${base}/api/bandeja-web/consultas/${empEnPiz.id}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ subgrupo_comercial: 'MAYORISTA_B2B', atendido_por: 'QA-Test' })
+            })).json();
+            assert.strictEqual(rRecal1.consulta.subgrupo_comercial, 'MAYORISTA_B2B');
+            assert.strictEqual(rRecal1.consulta.calificado_manual, true);
+            assert.strictEqual(rRecal1.crm_sync.synced, true);
+            assert.strictEqual(rRecal1.crm_sync.categoria_nueva, 'PROSPECTO');
+            const chAfter1 = await pool.query(`SELECT categoria_contacto, categoria_manual, modo_privacidad FROM public.crm_whatsapp_chats WHERE telefono_normalizado = $1 LIMIT 1`, [telEmprenderCanon]);
+            assert.strictEqual(chAfter1.rows[0].categoria_contacto, 'PROSPECTO');
+            assert.strictEqual(chAfter1.rows[0].categoria_manual, true);
+
+            // 3) NO_CALIFICA => NO oculta ni modifica crm_whatsapp_chats
+            const rRecalNo = await (await fetch(`${base}/api/bandeja-web/consultas/${empEnPiz.id}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ subgrupo_comercial: 'NO_CALIFICA' })
+            })).json();
+            assert.strictEqual(rRecalNo.crm_sync.synced, false);
+            assert.strictEqual(rRecalNo.crm_sync.motivo, 'NO_CALIFICA_NO_OCULTA_CRM');
+            const chAfterNo = await pool.query(`SELECT categoria_contacto, modo_privacidad FROM public.crm_whatsapp_chats WHERE telefono_normalizado = $1 LIMIT 1`, [telEmprenderCanon]);
+            assert.strictEqual(chAfterNo.rows[0].modo_privacidad, 'ACTIVO');
+
+            // 4) Volver a EMPRENDER_NODO => PROSPECTO_NODO
+            const rRecalEmp = await (await fetch(`${base}/api/bandeja-web/consultas/${empEnPiz.id}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ subgrupo_comercial: 'EMPRENDER_NODO' })
+            })).json();
+            assert.strictEqual(rRecalEmp.crm_sync.categoria_nueva, 'PROSPECTO_NODO');
+
+            // 5) CLIENTE_BUNKER protegido: jamás degrada categoría
+            await pool.query(
+                `UPDATE public.crm_whatsapp_chats SET categoria_contacto = 'CLIENTE_BUNKER' WHERE telefono_normalizado = $1`,
+                [telEmprenderCanon]
+            );
+            const rRecalProt = await (await fetch(`${base}/api/bandeja-web/consultas/${empEnPiz.id}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ subgrupo_comercial: 'MAYORISTA_B2B' })
+            })).json();
+            assert.strictEqual(rRecalProt.crm_sync.synced, false);
+            assert.strictEqual(rRecalProt.crm_sync.motivo, 'CLIENTE_BUNKER_PROTEGIDO');
+            const chProt = await pool.query(`SELECT categoria_contacto FROM public.crm_whatsapp_chats WHERE telefono_normalizado = $1 LIMIT 1`, [telEmprenderCanon]);
+            assert.strictEqual(chProt.rows[0].categoria_contacto, 'CLIENTE_BUNKER');
+            // Restaurar a PROSPECTO_NODO para pruebas siguientes
+            await pool.query(
+                `UPDATE public.crm_whatsapp_chats SET categoria_contacto = 'PROSPECTO_NODO' WHERE telefono_normalizado = $1`,
+                [telEmprenderCanon]
+            );
+
+            // 6) Filtro por subgrupo y contadores de subgrupos en Bandeja
+            const rBandSg = await (await fetch(`${base}/api/bandeja-web/consultas?carpeta=RECIBIDOS&subgrupo=MAYORISTA_B2B`)).json();
+            assert.ok(rBandSg.contadores.subgrupos && rBandSg.contadores.subgrupos.MAYORISTA_B2B >= 1);
+            assert.ok(rBandSg.consultas.every((x) => x.subgrupo_comercial === 'MAYORISTA_B2B'));
+
+            // 7) Promoción 1-clic a bunker_prospectos (WEB_LAMDASER) + idempotencia
+            const rCrearP1 = await fetch(`${base}/api/bandeja-web/consultas/${empEnPiz.id}/crear-prospecto`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ nombre_fantasia: 'Dietética Tolosa QA', rubro: 'Dietética', localidad: 'La Plata' })
+            });
+            assert.strictEqual(rCrearP1.status, 200);
+            const jCrearP1 = await rCrearP1.json();
+            assert.strictEqual(jCrearP1.ya_existia, false);
+            assert.strictEqual(jCrearP1.prospecto.origen_contacto, 'WEB_LAMDASER');
+            createdProspIdWeb = jCrearP1.prospecto.id;
+
+            const rCrearP2 = await (await fetch(`${base}/api/bandeja-web/consultas/${empEnPiz.id}/crear-prospecto`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ nombre_fantasia: 'Otra' })
+            })).json();
+            assert.strictEqual(rCrearP2.ya_existia, true);
+            assert.strictEqual(rCrearP2.prospecto.id, createdProspIdWeb);
+
+            // 8) Auditoría estática: menú canónico único en Web Pública y Telemetría, botón oculto default, cero wa.me/mailto:
+            const idxHtml = fs.readFileSync(path.join(ROOT, 'src', 'app-etiquetas', 'index.html'), 'utf8');
+            const matchesMenu = idxHtml.match(/href="pages\/consultas-web\.html"/g) || [];
+            assert.strictEqual(matchesMenu.length, 1, 'consultas-web.html debe aparecer exactamente 1 vez en index.html');
+            const idxWebSec = idxHtml.indexOf('Web Pública y Telemetría');
+            const idxLink = idxHtml.indexOf('href="pages/consultas-web.html"');
+            assert.ok(idxWebSec > 0 && idxLink > idxWebSec, 'consultas-web.html debe ubicarse bajo Web Pública y Telemetría');
+            assert.ok(/id="btn-nav-consultas-web"[^>]*display:\s*none/i.test(idxHtml), 'Botón de cabecera debe arrancar oculto (display: none)');
+
+            ['src/app-etiquetas/pages/consultas-web.html', 'src/app-etiquetas/js/bandeja-consultas-web.js', 'src/app-etiquetas/js/pizarra-consultas-web.js'].forEach((rel) => {
+                const txt = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+                assert.ok(!/wa\.me|api\.whatsapp\.com|mailto:/i.test(txt), `No debe haber wa.me ni mailto: en ${rel}`);
+            });
         } finally {
             srv.close();
             if (testProspId) {
                 await pool.query(`DELETE FROM public.bunker_prospectos WHERE id = $1`, [testProspId]).catch(() => {});
             }
+            if (createdProspIdWeb) {
+                await pool.query(`DELETE FROM public.bunker_prospectos WHERE id = $1`, [createdProspIdWeb]).catch(() => {});
+            }
         }
-        pass('Acordeón Pizarra + Bandeja 3 columnas (despejar≠descartar, carpetas, buscador, historial respuestas, cero wa.me/mailto:)');
+        pass('Menú canónico + Toggle Pizarra (bunker_preferencias_ui) + Recalificación subgrupos + Sync CRM seguro + Crear Prospecto 1-clic');
 
         console.log(`\n🎉 TODOS LOS TESTS PASARON (${okCount}/${okCount}).`);
     } finally {

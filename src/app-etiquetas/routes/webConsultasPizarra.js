@@ -18,7 +18,11 @@
 const express = require('express');
 const router = express.Router();
 const pool = require('../../usuarios/pool');
-const { asegurarEsquemaWebConsultas } = require('../../logistica/services/webContactoPublicoService');
+const {
+    asegurarEsquemaWebConsultas,
+    SUBGRUPOS_COMERCIALES_VALIDOS,
+    subgrupoDefaultDesdePerfil
+} = require('../../logistica/services/webContactoPublicoService');
 const { despacharMensajeWhatsappSeguro } = require('../../logistica/services/b2bWhatsappAuthService');
 const { enviarEmail } = require('../../facturacion/services/emailService');
 const crmWhatsappDb = require('../../services/crmWhatsappDbService');
@@ -28,8 +32,57 @@ const {
 } = require('../../shared/whatsappPermisosService');
 
 const EMAIL_RESPALDO_INTERNO = 'miserrano75@gmail.com';
+const PREF_UI_CLAVE = 'consultas_web_ui';
 const ESTADOS_GESTION_VALIDOS = new Set(['PENDIENTE', 'EN_PROCESO', 'SEGUIMIENTO', 'ATENDIDO', 'DESCARTADO']);
 const CARPETAS_VALIDAS = new Set(['RECIBIDOS', 'ARCHIVADOS', 'PAPELERA']);
+
+const SQL_SUBGRUPO_EXPR = `COALESCE(
+    w.subgrupo_comercial,
+    CASE LOWER(COALESCE(w.perfil, 'mayorista'))
+        WHEN 'emprender' THEN 'EMPRENDER_NODO'
+        WHEN 'minorista' THEN 'CONSUMIDOR_FINAL'
+        WHEN 'productores' THEN 'PRODUCTOR_PROVEEDOR'
+        ELSE 'MAYORISTA_B2B'
+    END
+)`;
+
+async function leerPreferenciasUiConsultasWeb(dbPool) {
+    const defaults = { mostrar_boton_cabecera_pizarra: false };
+    try {
+        const res = await dbPool.query(
+            `SELECT valor FROM public.bunker_preferencias_ui WHERE clave = $1 LIMIT 1`,
+            [PREF_UI_CLAVE]
+        );
+        if (res.rowCount === 0 || !res.rows[0]?.valor || typeof res.rows[0].valor !== 'object') {
+            return defaults;
+        }
+        return {
+            mostrar_boton_cabecera_pizarra: Boolean(res.rows[0].valor.mostrar_boton_cabecera_pizarra)
+        };
+    } catch (err) {
+        console.warn('[BANDEJA-WEB] Aviso leyendo bunker_preferencias_ui:', err.message);
+        return defaults;
+    }
+}
+
+async function guardarPreferenciasUiConsultasWeb(dbPool, patch = {}) {
+    const actual = await leerPreferenciasUiConsultasWeb(dbPool);
+    const nuevo = {
+        mostrar_boton_cabecera_pizarra:
+            patch.mostrar_boton_cabecera_pizarra !== undefined
+                ? Boolean(patch.mostrar_boton_cabecera_pizarra)
+                : actual.mostrar_boton_cabecera_pizarra
+    };
+    await dbPool.query(
+        `INSERT INTO public.bunker_preferencias_ui (clave, valor, updated_at)
+         VALUES ($1::text, $2::jsonb, NOW())
+         ON CONFLICT (clave) DO UPDATE
+         SET valor = EXCLUDED.valor,
+             updated_at = NOW()`,
+        [PREF_UI_CLAVE, JSON.stringify(nuevo)]
+    );
+    return nuevo;
+}
 
 // Filtro estricto: jamás exponer PENDIENTE_OTP, PENDIENTE_OTP_EMAIL, EXPIRADO ni ERROR_ENVIO_OTP
 const SQL_SOLO_VERIFICADAS = `(
@@ -44,6 +97,11 @@ const SELECT_WEB_BASE = `
         w.codigo_consulta,
         w.canal_preferido,
         w.perfil,
+        ${SQL_SUBGRUPO_EXPR} AS subgrupo_comercial,
+        COALESCE(w.calificado_manual, FALSE) AS calificado_manual,
+        w.calificado_por,
+        w.calificado_at,
+        w.prospecto_vinculado_id,
         w.pagina_origen,
         w.origen_cta,
         w.articulo_referencia,
@@ -74,16 +132,45 @@ const SELECT_WEB_BASE = `
         w.created_at,
         ch.chat_pk,
         ch.esperando_respuesta AS chat_esperando_respuesta,
-        ch.no_leidos AS chat_no_leidos
+        ch.no_leidos AS chat_no_leidos,
+        ch.categoria_contacto AS chat_categoria_contacto,
+        ch.categoria_manual AS chat_categoria_manual,
+        ch.bunker_cliente_id AS chat_bunker_cliente_id,
+        bp.prospecto_match_id,
+        bp.prospecto_match_codigo
     FROM public.web_consultas_contacto w
     LEFT JOIN LATERAL (
-        SELECT c.id AS chat_pk, c.esperando_respuesta, c.no_leidos
+        SELECT c.id AS chat_pk, c.esperando_respuesta, c.no_leidos,
+               c.categoria_contacto, c.categoria_manual, c.bunker_cliente_id
         FROM public.crm_whatsapp_chats c
         WHERE w.telefono_canonico IS NOT NULL
           AND c.telefono_normalizado = w.telefono_canonico
         ORDER BY c.updated_at DESC
         LIMIT 1
     ) ch ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT p.id AS prospecto_match_id, p.codigo_prospecto AS prospecto_match_codigo
+        FROM public.bunker_prospectos p
+        WHERE COALESCE(p.activo, TRUE) = TRUE
+          AND (
+              (w.prospecto_vinculado_id IS NOT NULL AND p.id = w.prospecto_vinculado_id)
+              OR (
+                  w.telefono_canonico IS NOT NULL
+                  AND LENGTH(REGEXP_REPLACE(w.telefono_canonico, '\\D', '', 'g')) >= 10
+                  AND LENGTH(REGEXP_REPLACE(COALESCE(p.telefono_whatsapp, ''), '\\D', '', 'g')) >= 10
+                  AND RIGHT(REGEXP_REPLACE(COALESCE(p.telefono_whatsapp, ''), '\\D', '', 'g'), 10)
+                      = RIGHT(REGEXP_REPLACE(w.telefono_canonico, '\\D', '', 'g'), 10)
+              )
+              OR (
+                  w.email IS NOT NULL AND TRIM(w.email) <> ''
+                  AND p.email IS NOT NULL AND TRIM(p.email) <> ''
+                  AND LOWER(TRIM(p.email)) = LOWER(TRIM(w.email))
+              )
+          )
+        ORDER BY CASE WHEN w.prospecto_vinculado_id IS NOT NULL AND p.id = w.prospecto_vinculado_id THEN 0 ELSE 1 END,
+                 p.updated_at DESC NULLS LAST, p.id DESC
+        LIMIT 1
+    ) bp ON TRUE
     WHERE ${SQL_SOLO_VERIFICADAS}
 `;
 
@@ -130,7 +217,7 @@ router.get('/pizarra/consultas-web', async (req, res) => {
     try {
         await asegurarEsquemaWebConsultas(pool);
 
-        const [resWebPend, resBandejaCnt] = await Promise.all([
+        const [resWebPend, resBandejaCnt, preferenciasUi] = await Promise.all([
             pool.query(`
                 ${SELECT_WEB_BASE}
                   AND COALESCE(w.despejado_pizarra, FALSE) = FALSE
@@ -145,7 +232,8 @@ router.get('/pizarra/consultas-web', async (req, res) => {
                     COUNT(*) FILTER (WHERE COALESCE(w.carpeta, 'RECIBIDOS') = 'RECIBIDOS' AND COALESCE(w.leido, FALSE) = FALSE)::int AS no_leidos_total
                 FROM public.web_consultas_contacto w
                 WHERE ${SQL_SOLO_VERIFICADAS}
-            `)
+            `),
+            leerPreferenciasUiConsultasWeb(pool)
         ]);
 
         let portalPendientes = [];
@@ -186,6 +274,7 @@ router.get('/pizarra/consultas-web', async (req, res) => {
 
         return res.json({
             success: true,
+            preferencias_ui: preferenciasUi,
             contadores: {
                 total_pendientes: webPendientes.length + portalPendientes.length,
                 web_pendientes: webPendientes.length,
@@ -264,6 +353,42 @@ router.post('/pizarra/consultas-web/portal-b2b/:prospectoId/despejar-pizarra', a
 });
 
 /**
+ * GET /api/bandeja-web/preferencias
+ * Preferencias globales de UI (public.bunker_preferencias_ui, clave 'consultas_web_ui').
+ */
+router.get('/bandeja-web/preferencias', async (req, res) => {
+    try {
+        await asegurarEsquemaWebConsultas(pool);
+        res.set('Cache-Control', 'no-store');
+        const preferencias_ui = await leerPreferenciasUiConsultasWeb(pool);
+        return res.json({ success: true, preferencias_ui });
+    } catch (err) {
+        console.error('❌ [BANDEJA-WEB] Error GET /preferencias:', err.message);
+        return res.status(500).json({ success: false, error: 'No se pudieron leer las preferencias.' });
+    }
+});
+
+/**
+ * PATCH /api/bandeja-web/preferencias
+ */
+router.patch('/bandeja-web/preferencias', async (req, res) => {
+    try {
+        await asegurarEsquemaWebConsultas(pool);
+        const body = req.body || {};
+        if (body.mostrar_boton_cabecera_pizarra !== undefined && typeof body.mostrar_boton_cabecera_pizarra !== 'boolean') {
+            return res.status(400).json({ success: false, error: 'mostrar_boton_cabecera_pizarra debe ser booleano.' });
+        }
+        const preferencias_ui = await guardarPreferenciasUiConsultasWeb(pool, {
+            mostrar_boton_cabecera_pizarra: body.mostrar_boton_cabecera_pizarra
+        });
+        return res.json({ success: true, preferencias_ui });
+    } catch (err) {
+        console.error('❌ [BANDEJA-WEB] Error PATCH /preferencias:', err.message);
+        return res.status(500).json({ success: false, error: 'No se pudieron guardar las preferencias.' });
+    }
+});
+
+/**
  * GET /api/bandeja-web/consultas
  * Feed completo de 3 columnas para `/pages/consultas-web.html`.
  */
@@ -273,10 +398,11 @@ router.get('/bandeja-web/consultas', async (req, res) => {
 
         const carpetaRaw = String(req.query.carpeta || 'RECIBIDOS').trim().toUpperCase();
         const perfilFiltro = String(req.query.perfil || '').trim().toLowerCase();
+        const subgrupoFiltro = String(req.query.subgrupo || '').trim().toUpperCase();
         const canalFiltro = String(req.query.canal || '').trim().toLowerCase();
         const q = String(req.query.q || '').trim();
 
-        const [resWebAll, resCntWeb] = await Promise.all([
+        const [resWebAll, resCntWeb, preferenciasUi] = await Promise.all([
             pool.query(`
                 ${SELECT_WEB_BASE}
                 ORDER BY w.created_at DESC
@@ -292,7 +418,8 @@ router.get('/bandeja-web/consultas', async (req, res) => {
                     COUNT(*) FILTER (WHERE COALESCE(w.carpeta, 'RECIBIDOS') = 'PAPELERA')::int AS papelera
                 FROM public.web_consultas_contacto w
                 WHERE ${SQL_SOLO_VERIFICADAS}
-            `)
+            `),
+            leerPreferenciasUiConsultasWeb(pool)
         ]);
 
         let portalAll = [];
@@ -334,7 +461,16 @@ router.get('/bandeja-web/consultas', async (req, res) => {
             return !['CONVERTIDO', 'DESCARTADO', 'RECHAZADO'].includes(est);
         }).length;
 
-        let consultas = resWebAll.rows.filter((w) => {
+        const subgruposCont = {
+            MAYORISTA_B2B: 0,
+            EMPRENDER_NODO: 0,
+            CONSUMIDOR_FINAL: 0,
+            PRODUCTOR_PROVEEDOR: 0,
+            CONSULTA_GENERAL: 0,
+            NO_CALIFICA: 0
+        };
+
+        const enCarpeta = resWebAll.rows.filter((w) => {
             const carp = String(w.carpeta || 'RECIBIDOS').toUpperCase();
             if (carpetaRaw === 'RECIBIDOS' && carp !== 'RECIBIDOS') return false;
             if (carpetaRaw === 'ARCHIVADOS' && carp !== 'ARCHIVADOS') return false;
@@ -343,11 +479,22 @@ router.get('/bandeja-web/consultas', async (req, res) => {
             if (carpetaRaw === 'SEGUIMIENTO' && (!w.fecha_seguimiento && String(w.estado_gestion || '').toUpperCase() !== 'SEGUIMIENTO')) return false;
             if (carpetaRaw === 'SEGUIMIENTO' && carp === 'PAPELERA') return false;
             if (carpetaRaw === 'PORTAL_B2B') return false;
+            return true;
+        });
+
+        enCarpeta.forEach((w) => {
+            const sg = String(w.subgrupo_comercial || subgrupoDefaultDesdePerfil(w.perfil)).toUpperCase();
+            if (Object.prototype.hasOwnProperty.call(subgruposCont, sg)) subgruposCont[sg] += 1;
+        });
+
+        let consultas = enCarpeta.filter((w) => {
+            if (subgrupoFiltro && String(w.subgrupo_comercial || '').toUpperCase() !== subgrupoFiltro) return false;
             if (perfilFiltro && String(w.perfil || '').toLowerCase() !== perfilFiltro) return false;
             if (canalFiltro && String(w.canal_preferido || '').toLowerCase() !== canalFiltro) return false;
             if (q && !cumpleBusquedaTokens([
                 w.nombre, w.mensaje, w.codigo_consulta, w.telefono_canonico,
-                w.email, w.articulo_referencia, w.pagina_origen, w.notas_internas
+                w.email, w.articulo_referencia, w.pagina_origen, w.notas_internas,
+                w.subgrupo_comercial
             ], q)) return false;
             return true;
         });
@@ -363,6 +510,7 @@ router.get('/bandeja-web/consultas', async (req, res) => {
         const cw = resCntWeb.rows[0] || {};
         return res.json({
             success: true,
+            preferencias_ui: preferenciasUi,
             contadores: {
                 recibidos: cw.recibidos || 0,
                 no_leidos: cw.no_leidos || 0,
@@ -370,7 +518,8 @@ router.get('/bandeja-web/consultas', async (req, res) => {
                 seguimiento: cw.seguimiento || 0,
                 portal_b2b: b2bPendientesCnt,
                 archivados: cw.archivados || 0,
-                papelera: cw.papelera || 0
+                papelera: cw.papelera || 0,
+                subgrupos: subgruposCont
             },
             consultas,
             portal_b2b: portalB2B,
@@ -468,6 +617,68 @@ router.patch('/bandeja-web/consultas/:id', async (req, res) => {
         }
 
         const atendidoPor = String(body.atendido_por || req.session?.usuario?.nombre || 'Operador').trim().slice(0, 80);
+
+        let subgrupoComercial = curr.subgrupo_comercial || subgrupoDefaultDesdePerfil(curr.perfil);
+        let calificadoManual = Boolean(curr.calificado_manual);
+        let calificadoPor = curr.calificado_por || null;
+        let calificadoAt = curr.calificado_at || null;
+        let crmCategoria = curr.crm_categoria || null;
+        let crmSync = null;
+        const cambiaSubgrupo = body.subgrupo_comercial !== undefined;
+
+        if (cambiaSubgrupo) {
+            const sg = String(body.subgrupo_comercial || '').trim().toUpperCase();
+            if (!SUBGRUPOS_COMERCIALES_VALIDOS[sg]) {
+                return res.status(400).json({ success: false, error: 'Subgrupo comercial inválido.' });
+            }
+            subgrupoComercial = sg;
+            calificadoManual = true;
+            calificadoPor = atendidoPor;
+            calificadoAt = new Date().toISOString();
+
+            // Sincronización segura con crm_whatsapp_chats (2 reglas estrictas)
+            if (!curr.telefono_canonico) {
+                crmSync = { synced: false, motivo: 'SIN_CHAT_CRM' };
+            } else {
+                const chRes = await pool.query(
+                    `SELECT id, categoria_contacto, bunker_cliente_id, modo_privacidad
+                     FROM public.crm_whatsapp_chats
+                     WHERE telefono_normalizado = $1
+                     ORDER BY updated_at DESC
+                     LIMIT 1`,
+                    [curr.telefono_canonico]
+                );
+                if (chRes.rowCount === 0) {
+                    crmSync = { synced: false, motivo: 'SIN_CHAT_CRM' };
+                } else {
+                    const chat = chRes.rows[0];
+                    if (String(chat.categoria_contacto || '').toUpperCase() === 'CLIENTE_BUNKER' || chat.bunker_cliente_id != null) {
+                        crmSync = { synced: false, motivo: 'CLIENTE_BUNKER_PROTEGIDO', chat_id: chat.id };
+                    } else if (sg === 'NO_CALIFICA') {
+                        crmSync = { synced: false, motivo: 'NO_CALIFICA_NO_OCULTA_CRM', chat_id: chat.id };
+                    } else {
+                        const categoriaNueva = sg === 'EMPRENDER_NODO' ? 'PROSPECTO_NODO' : 'PROSPECTO';
+                        await pool.query(
+                            `UPDATE public.crm_whatsapp_chats
+                             SET categoria_contacto = $1::text,
+                                 modo_privacidad = 'ACTIVO',
+                                 categoria_manual = TRUE,
+                                 updated_at = NOW()
+                             WHERE id = $2`,
+                            [categoriaNueva, chat.id]
+                        );
+                        crmCategoria = categoriaNueva;
+                        crmSync = {
+                            synced: true,
+                            chat_id: chat.id,
+                            categoria_anterior: chat.categoria_contacto,
+                            categoria_nueva: categoriaNueva
+                        };
+                    }
+                }
+            }
+        }
+
         const upd = await pool.query(
             `UPDATE public.web_consultas_contacto
              SET carpeta = $1::text,
@@ -479,10 +690,16 @@ router.patch('/bandeja-web/consultas/:id', async (req, res) => {
                  notas_internas = $7::text,
                  tarea_vinculada_id = $8::bigint,
                  atendido_at = CASE WHEN $2::text IN ('ATENDIDO', 'DESCARTADO') THEN COALESCE(atendido_at, NOW()) WHEN $2::text = 'PENDIENTE' THEN NULL ELSE atendido_at END,
-                 atendido_por = CASE WHEN $2::text IN ('ATENDIDO', 'DESCARTADO') THEN $9::text WHEN $2::text = 'PENDIENTE' THEN NULL ELSE atendido_por END
-             WHERE id = $10
+                 atendido_por = CASE WHEN $2::text IN ('ATENDIDO', 'DESCARTADO') THEN $9::text WHEN $2::text = 'PENDIENTE' THEN NULL ELSE atendido_por END,
+                 subgrupo_comercial = $10::text,
+                 calificado_manual = $11::boolean,
+                 calificado_por = $12::text,
+                 calificado_at = $13::timestamptz,
+                 crm_categoria = $14::text
+             WHERE id = $15
              RETURNING id, codigo_consulta, carpeta, estado_gestion, destacado, leido, despejado_pizarra,
-                       fecha_seguimiento, notas_internas, tarea_vinculada_id, atendido_at, atendido_por`,
+                       fecha_seguimiento, notas_internas, tarea_vinculada_id, atendido_at, atendido_por,
+                       subgrupo_comercial, calificado_manual, calificado_por, calificado_at, crm_categoria`,
             [
                 carpeta,
                 estadoGestion,
@@ -493,14 +710,169 @@ router.patch('/bandeja-web/consultas/:id', async (req, res) => {
                 notasInternas,
                 tareaVinculadaId,
                 atendidoPor,
+                subgrupoComercial,
+                calificadoManual,
+                calificadoPor,
+                calificadoAt,
+                crmCategoria,
                 id
             ]
         );
 
-        return res.json({ success: true, consulta: upd.rows[0] });
+        return res.json({ success: true, consulta: upd.rows[0], ...(crmSync ? { crm_sync: crmSync } : {}) });
     } catch (err) {
         console.error('❌ [BANDEJA-WEB] Error PATCH /bandeja-web/consultas/:id:', err.message);
         return res.status(500).json({ success: false, error: 'No se pudo actualizar la consulta.' });
+    }
+});
+
+/**
+ * POST /api/bandeja-web/consultas/:id/crear-prospecto
+ * Atajo en 1 clic: pasa una consulta (habitualmente MAYORISTA_B2B) a public.bunker_prospectos.
+ */
+router.post('/bandeja-web/consultas/:id/crear-prospecto', async (req, res) => {
+    try {
+        await asegurarEsquemaWebConsultas(pool);
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id) || id <= 0) {
+            return res.status(400).json({ success: false, error: 'ID de consulta inválido.' });
+        }
+
+        const qCurr = await pool.query(`SELECT * FROM public.web_consultas_contacto WHERE id = $1 LIMIT 1`, [id]);
+        if (qCurr.rowCount === 0) {
+            return res.status(404).json({ success: false, error: 'Consulta web no encontrada.' });
+        }
+        const curr = qCurr.rows[0];
+        const telDigits = String(curr.telefono_canonico || curr.telefono_raw || '').replace(/\D/g, '');
+        const telSuffix10 = telDigits.length >= 10 ? telDigits.slice(-10) : '';
+        const emailLower = String(curr.email || '').trim().toLowerCase();
+
+        // 1. Idempotencia: ¿ya está vinculado o matchea un prospecto activo?
+        if (curr.prospecto_vinculado_id) {
+            const pVin = await pool.query(
+                `SELECT id, codigo_prospecto, nombre_fantasia, estado FROM public.bunker_prospectos WHERE id = $1 LIMIT 1`,
+                [curr.prospecto_vinculado_id]
+            );
+            if (pVin.rowCount > 0) {
+                return res.json({ success: true, ya_existia: true, prospecto: pVin.rows[0] });
+            }
+        }
+
+        if (telSuffix10 || emailLower) {
+            const matchRes = await pool.query(
+                `SELECT id, codigo_prospecto, nombre_fantasia, estado
+                 FROM public.bunker_prospectos
+                 WHERE COALESCE(activo, TRUE) = TRUE
+                   AND (
+                       ($1::text <> '' AND LENGTH(REGEXP_REPLACE(COALESCE(telefono_whatsapp, ''), '\\D', '', 'g')) >= 10
+                        AND RIGHT(REGEXP_REPLACE(COALESCE(telefono_whatsapp, ''), '\\D', '', 'g'), 10) = $1::text)
+                       OR ($2::text <> '' AND LOWER(TRIM(COALESCE(email, ''))) = $2::text)
+                   )
+                 ORDER BY updated_at DESC NULLS LAST, id DESC
+                 LIMIT 1`,
+                [telSuffix10, emailLower]
+            );
+            if (matchRes.rowCount > 0) {
+                const exist = matchRes.rows[0];
+                await pool.query(
+                    `UPDATE public.web_consultas_contacto SET prospecto_vinculado_id = $1::integer WHERE id = $2`,
+                    [exist.id, id]
+                ).catch(() => {});
+                return res.json({ success: true, ya_existia: true, prospecto: exist });
+            }
+        }
+
+        // 2. Protección duplicados Cliente Búnker
+        if (curr.telefono_canonico) {
+            const chB = await pool.query(
+                `SELECT id FROM public.crm_whatsapp_chats
+                 WHERE telefono_normalizado = $1
+                   AND (categoria_contacto = 'CLIENTE_BUNKER' OR bunker_cliente_id IS NOT NULL)
+                 LIMIT 1`,
+                [curr.telefono_canonico]
+            );
+            if (chB.rowCount > 0) {
+                return res.status(409).json({
+                    success: false,
+                    ya_es_cliente_bunker: true,
+                    error: 'Este contacto ya figura como Cliente Búnker activo.'
+                });
+            }
+        }
+        if (telSuffix10 || emailLower) {
+            const cliB = await pool.query(
+                `SELECT id, cliente_nombre FROM public.bunker_clientes
+                 WHERE ($1::text <> '' AND LENGTH(REGEXP_REPLACE(COALESCE(whatsapp_facturas, ''), '\\D', '', 'g')) >= 10
+                        AND RIGHT(REGEXP_REPLACE(COALESCE(whatsapp_facturas, ''), '\\D', '', 'g'), 10) = $1::text)
+                    OR ($2::text <> '' AND LOWER(TRIM(COALESCE(email_facturas, ''))) = $2::text)
+                    OR ($2::text <> '' AND LOWER(TRIM(COALESCE(email_portal, ''))) = $2::text)
+                 LIMIT 1`,
+                [telSuffix10, emailLower]
+            );
+            if (cliB.rowCount > 0) {
+                return res.status(409).json({
+                    success: false,
+                    ya_es_cliente_bunker: true,
+                    error: `Este contacto ya figura como Cliente Búnker activo (${cliB.rows[0].cliente_nombre || 'Búnker'}).`
+                });
+            }
+        }
+
+        // 3. Crear prospecto limpio vinculado
+        const body = req.body || {};
+        const nombreFantasia = String(body.nombre_fantasia || curr.nombre || 'Comercio Web').trim().slice(0, 200);
+        const rubro = String(body.rubro || 'Dietética / Comercio').trim().slice(0, 100);
+        const localidad = String(body.localidad || '').trim().slice(0, 100) || null;
+        const atendidoPor = String(body.atendido_por || req.session?.usuario?.nombre || 'Operador').trim().slice(0, 80);
+        const notasBase = [
+            `Importado desde Bandeja Consultas Web (${curr.codigo_consulta})`,
+            `Origen web: ${curr.pagina_origen || '/'} (${curr.perfil || 'mayorista'})`,
+            curr.mensaje ? `Consulta: ${String(curr.mensaje).slice(0, 600)}` : ''
+        ].filter(Boolean).join('\n');
+
+        const nextCodRes = await pool.query(
+            `SELECT COALESCE(MAX(CAST(SUBSTRING(codigo_prospecto FROM '^PROSP-(\\d+)$') AS INT)), 0) + 1 AS next_num
+             FROM public.bunker_prospectos`
+        );
+        const nextNum = Number(nextCodRes.rows[0]?.next_num || 1);
+        const codigoProspecto = `PROSP-${String(nextNum).padStart(3, '0')}`;
+
+        const ins = await pool.query(
+            `INSERT INTO public.bunker_prospectos (
+                codigo_prospecto, origen_contacto, nombre_fantasia, rubro,
+                localidad, contacto_nombre, contacto_rol, telefono_whatsapp, email,
+                estado, lista_precios_sugerida_id, notas, creado_por, despejado_pizarra
+            ) VALUES (
+                $1::text, 'WEB_LAMDASER', $2::text, $3::text,
+                $4::text, $5::text, 'DUEÑO', $6::text, $7::text,
+                'CONTACTO_INICIAL', 5, $8::text, $9::text, TRUE
+            )
+            RETURNING id, codigo_prospecto, nombre_fantasia, rubro, estado, origen_contacto`,
+            [
+                codigoProspecto,
+                nombreFantasia,
+                rubro,
+                localidad,
+                String(curr.nombre || '').trim().slice(0, 150) || null,
+                curr.telefono_canonico || curr.telefono_raw || null,
+                curr.email || null,
+                notasBase,
+                atendidoPor
+            ]
+        );
+        const prospecto = ins.rows[0];
+
+        await pool.query(
+            `UPDATE public.web_consultas_contacto
+             SET prospecto_vinculado_id = $1::integer
+             WHERE id = $2`,
+            [prospecto.id, id]
+        );
+
+        return res.json({ success: true, ya_existia: false, prospecto });
+    } catch (err) {
+        console.error('❌ [BANDEJA-WEB] Error POST /crear-prospecto:', err.message);
+        return res.status(500).json({ success: false, error: 'No se pudo crear el prospecto en Preventa.' });
     }
 });
 

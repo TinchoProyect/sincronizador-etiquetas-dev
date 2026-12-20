@@ -5,9 +5,28 @@
 (function () {
     'use strict';
 
+    const BTN_HEADER_KEY = 'lamda_pizarra_btn_consultas_web';
+
+    const SUBGRUPOS_META = {
+        MAYORISTA_B2B: { key: 'MAYORISTA_B2B', icon: '🏪', short: 'Mayorista', label: 'Mayorista / Comercio', cls: 'bw-badge-web' },
+        EMPRENDER_NODO: { key: 'EMPRENDER_NODO', icon: '🚀', short: 'Emprendedor', label: 'Emprendedor / Tienda Propia', cls: 'bw-badge-emp' },
+        CONSUMIDOR_FINAL: { key: 'CONSUMIDOR_FINAL', icon: '🛍️', short: 'Consumidor Final', label: 'Consumidor Final', cls: 'bw-badge-min' },
+        PRODUCTOR_PROVEEDOR: { key: 'PRODUCTOR_PROVEEDOR', icon: '🌾', short: 'Productor / Pool', label: 'Productor / Proveedor / Pool', cls: 'bw-badge-prod' },
+        CONSULTA_GENERAL: { key: 'CONSULTA_GENERAL', icon: '💬', short: 'General', label: 'Consulta General / Otro', cls: 'bw-badge-gen' },
+        NO_CALIFICA: { key: 'NO_CALIFICA', icon: '🚫', short: 'Fuera de foco', label: 'Fuera de foco / Spam', cls: 'bw-badge-noc' }
+    };
+    const SUBGRUPOS_ORDEN = [
+        'MAYORISTA_B2B',
+        'EMPRENDER_NODO',
+        'CONSUMIDOR_FINAL',
+        'PRODUCTOR_PROVEEDOR',
+        'CONSULTA_GENERAL',
+        'NO_CALIFICA'
+    ];
+
     const state = {
         carpeta: 'RECIBIDOS',
-        perfil: '',
+        subgrupo: '',
         canal: '',
         q: '',
         searchTimer: null,
@@ -15,7 +34,8 @@
         selectedB2BId: null,
         consultas: [],
         portalB2B: [],
-        contadores: {}
+        contadores: {},
+        preferenciasUi: { mostrar_boton_cabecera_pizarra: false }
     };
 
     function esc(s) {
@@ -62,13 +82,27 @@
         return `+54 9 ${loc.slice(0, 3)} ${loc.slice(3, 6)}-${loc.slice(6)}`;
     }
 
-    function badgePerfil(perfil, pagina) {
+    function subgrupoDefault(perfil) {
         const k = String(perfil || '').toLowerCase();
-        const r = String(pagina || '');
-        if (k === 'emprender') return { cls: 'bw-badge-emp', txt: `🚀 Emprender${r ? ` · ${r}` : ''}` };
-        if (k === 'productores') return { cls: 'bw-badge-prod', txt: `🌾 Productor${r ? ` · ${r}` : ''}` };
-        if (k === 'minorista') return { cls: 'bw-badge-min', txt: `🛍️ Minorista${r ? ` · ${r}` : ''}` };
-        return { cls: 'bw-badge-web', txt: `🏪 Mayorista${r ? ` · ${r}` : ' · /'}` };
+        if (k === 'emprender') return 'EMPRENDER_NODO';
+        if (k === 'productores') return 'PRODUCTOR_PROVEEDOR';
+        if (k === 'minorista') return 'CONSUMIDOR_FINAL';
+        return 'MAYORISTA_B2B';
+    }
+
+    function metaSubgrupo(subgrupo, perfil) {
+        const key = String(subgrupo || subgrupoDefault(perfil)).toUpperCase();
+        return SUBGRUPOS_META[key] || SUBGRUPOS_META.MAYORISTA_B2B;
+    }
+
+    function aplicarTogglePreferenciaUi(mostrar) {
+        const flag = Boolean(mostrar);
+        state.preferenciasUi.mostrar_boton_cabecera_pizarra = flag;
+        try {
+            localStorage.setItem(BTN_HEADER_KEY, flag ? '1' : '0');
+        } catch (_) {}
+        const chk = document.getElementById('bw-toggle-btn-pizarra');
+        if (chk) chk.checked = flag;
     }
 
     function resolverUrlModulo(puerto, ruta) {
@@ -98,11 +132,20 @@
         set('cnt-archivados', c.archivados);
         set('cnt-papelera', c.papelera);
 
+        const sgs = c.subgrupos || {};
+        let totalSg = 0;
+        SUBGRUPOS_ORDEN.forEach((sgKey) => {
+            const val = Number(sgs[sgKey] || 0);
+            totalSg += val;
+            set(`cnt-sg-${sgKey}`, val);
+        });
+        set('cnt-sg-all', totalSg);
+
         document.querySelectorAll('#bw-folders-panel .bw-folder-btn').forEach((b) => {
             b.classList.toggle('active', b.getAttribute('data-folder') === state.carpeta);
         });
-        document.querySelectorAll('#bw-perfil-chips .bw-filter-chip').forEach((b) => {
-            b.classList.toggle('active', b.getAttribute('data-perfil') === state.perfil);
+        document.querySelectorAll('#bw-subgrupo-chips .bw-sg-btn').forEach((b) => {
+            b.classList.toggle('active', (b.getAttribute('data-subgrupo') || '') === state.subgrupo);
         });
         document.querySelectorAll('#bw-canal-chips .bw-filter-chip').forEach((b) => {
             b.classList.toggle('active', b.getAttribute('data-canal') === state.canal);
@@ -153,7 +196,9 @@
 
         box.innerHTML = state.consultas.map((it) => {
             const active = Number(state.selectedId) === Number(it.id);
-            const bp = badgePerfil(it.perfil, it.pagina_origen);
+            const sgKey = String(it.subgrupo_comercial || subgrupoDefault(it.perfil)).toUpperCase();
+            const sg = metaSubgrupo(sgKey, it.perfil);
+            const fueRecal = Boolean(it.calificado_manual) && sgKey !== subgrupoDefault(it.perfil);
             const esWa = it.canal_preferido === 'whatsapp';
             const enPiz = (!it.despejado_pizarra && it.carpeta === 'RECIBIDOS' && !['ATENDIDO', 'DESCARTADO'].includes(it.estado_gestion));
             return `
@@ -167,7 +212,7 @@
                         <span class="bw-item-time">${esc(fmtRel(it.created_at))}</span>
                     </div>
                     <div class="bw-item-badges">
-                        <span class="bw-badge ${bp.cls}">${esc(bp.txt)}</span>
+                        <span class="bw-badge ${sg.cls}">${esc(sg.icon)} ${esc(sg.short)}${fueRecal ? ' ✎' : ''}</span>
                         <span class="bw-badge ${esWa ? 'bw-badge-ok' : 'bw-badge-web'}">${esWa ? '✅ WA' : '✉ Email'}</span>
                         ${it.fecha_seguimiento ? `<span class="bw-badge bw-badge-seg">📌 Seg.</span>` : ''}
                         ${enPiz ? `<span class="bw-badge bw-badge-piz">En Pizarra</span>` : ''}
@@ -181,7 +226,10 @@
     function renderDetalleWeb(it) {
         const box = document.getElementById('bw-detail-container');
         if (!box) return;
-        const bp = badgePerfil(it.perfil, it.pagina_origen);
+        const sgKey = String(it.subgrupo_comercial || subgrupoDefault(it.perfil)).toUpperCase();
+        const sg = metaSubgrupo(sgKey, it.perfil);
+        const fueRecal = Boolean(it.calificado_manual) && sgKey !== subgrupoDefault(it.perfil);
+        const esClienteBunker = String(it.chat_categoria_contacto || '').toUpperCase() === 'CLIENTE_BUNKER' || it.chat_bunker_cliente_id != null;
         const esWa = it.canal_preferido === 'whatsapp';
         const contactoTxt = esWa
             ? (it.telefono_canonico ? fmtTelAR(it.telefono_canonico) : '')
@@ -190,6 +238,31 @@
         const segVal = it.fecha_seguimiento ? new Date(it.fecha_seguimiento).toISOString().slice(0, 10) : '';
         const enPiz = (!it.despejado_pizarra && it.carpeta === 'RECIBIDOS' && !['ATENDIDO', 'DESCARTADO'].includes(it.estado_gestion));
         const defaultSubject = `Respuesta a tu consulta en LAMDA (Ref. ${it.codigo_consulta})`;
+
+        const crmNoteTxt = esClienteBunker
+            ? '🔒 Cliente Búnker protegido en CRM'
+            : (it.chat_pk
+                ? '🔗 Sincroniza categoría en CRM WhatsApp (excepto Fuera de foco)'
+                : 'ℹ️ Sin chat CRM asociado');
+
+        const qualPillsHtml = SUBGRUPOS_ORDEN.map((key) => {
+            const m = SUBGRUPOS_META[key];
+            const isAct = key === sgKey;
+            return `<button type="button" class="bw-qual-pill ${isAct ? 'active' : ''}" data-sg="${key}" onclick="window.BandejaWeb.recalificarSubgrupo(${Number(it.id)}, '${key}')">${esc(m.icon)} ${esc(m.short)}</button>`;
+        }).join('');
+
+        let atajoSubgrupoHtml = '';
+        if (sgKey === 'MAYORISTA_B2B') {
+            if (it.prospecto_match_id) {
+                atajoSubgrupoHtml = `<a href="${esc(resolverUrlModulo(3005, '/pages/prospectos.html'))}" target="_blank" rel="noopener" class="bw-btn bw-btn-blue">🎯 En Prospectos (${esc(it.prospecto_match_codigo || `#${it.prospecto_match_id}`)}) ↗</a>`;
+            } else if (esClienteBunker) {
+                atajoSubgrupoHtml = `<span class="bw-badge bw-badge-ok" style="padding:4px 9px;">🏢 Cliente Búnker</span>`;
+            } else {
+                atajoSubgrupoHtml = `<button type="button" class="bw-btn bw-btn-blue" onclick="window.BandejaWeb.crearProspecto(${Number(it.id)})">+ Pasar a Preventa / Prospectos</button>`;
+            }
+        } else if (sgKey === 'EMPRENDER_NODO') {
+            atajoSubgrupoHtml = `<a href="${esc(resolverUrlModulo(3005, '/centro-nodos?tab=radar'))}" target="_blank" rel="noopener" class="bw-btn bw-btn-blue">🏘️ Centro Nodos ↗</a>`;
+        }
 
         const histHtml = hist.length === 0
             ? `<div style="font-size:0.84rem;color:#64748b;">Todavía no enviaste respuestas desde esta Bandeja.</div>`
@@ -210,7 +283,8 @@
                     <div>
                         <h2 class="bw-detail-title">${esc(it.nombre)}</h2>
                         <div class="bw-detail-meta">
-                            <span class="bw-badge ${bp.cls}">${esc(bp.txt)}</span>
+                            <span class="bw-badge ${sg.cls}">${esc(sg.icon)} ${esc(sg.label)}</span>
+                            ${fueRecal ? `<span class="bw-badge bw-badge-origin-muted">Entró por ${esc(it.pagina_origen || '/')} · Recalificado</span>` : `<span class="bw-badge bw-badge-origin-muted">Origen: ${esc(it.pagina_origen || '/')}</span>`}
                             <span class="bw-badge ${esWa ? 'bw-badge-ok' : 'bw-badge-web'}">${esWa ? '✅ WhatsApp verificado OTP' : (it.estado_verificacion === 'VERIFICADO' ? '✅ Email verificado OTP' : '✉ Email')}</span>
                             ${it.articulo_referencia ? `<span class="bw-badge bw-badge-seg">📦 ${esc(it.articulo_referencia)}</span>` : ''}
                             <span style="font-family:monospace;">${esc(it.codigo_consulta)}</span>
@@ -231,6 +305,7 @@
                         ? `<button type="button" class="bw-btn" onclick="window.BandejaWeb.togglePizarraWeb(${Number(it.id)}, false)">📌 Volver a mostrar en Pizarra</button>`
                         : `<button type="button" class="bw-btn" onclick="window.BandejaWeb.togglePizarraWeb(${Number(it.id)}, true)">✓ Despejar de Pizarra</button>`
                     }
+                    ${atajoSubgrupoHtml}
                     ${it.chat_pk
                         ? `<a href="${esc(resolverUrlModulo(3000, '/'))}" target="_blank" class="bw-btn bw-btn-green" title="Abrir Pizarra para gestionar el chat en Consola WhatsApp">💬 Consola WhatsApp ↗</a>`
                         : ''
@@ -239,6 +314,15 @@
                         ? `<button type="button" class="bw-btn" onclick="window.BandejaWeb.patch(${Number(it.id)}, { carpeta: 'RECIBIDOS' }, 'Restaurada a Recibidos')">↩ Restaurar</button>`
                         : `<button type="button" class="bw-btn bw-btn-danger" onclick="window.BandejaWeb.patch(${Number(it.id)}, { carpeta: 'PAPELERA' }, 'Enviada a Papelera')">🗑️ Papelera</button>`
                     }
+                </div>
+                <div class="bw-qual-box">
+                    <div class="bw-qual-head">
+                        <span>🎯 Subgrupo comercial (recalificación en 1 clic)</span>
+                        <span class="bw-qual-crm-note">${esc(crmNoteTxt)}</span>
+                    </div>
+                    <div class="bw-qual-pills">
+                        ${qualPillsHtml}
+                    </div>
                 </div>
                 <div class="bw-msg-box">${esc(it.mensaje)}</div>
             </div>
@@ -362,13 +446,16 @@
 
     async function cargar(opts = {}) {
         const qs = new URLSearchParams({ carpeta: state.carpeta });
-        if (state.perfil) qs.set('perfil', state.perfil);
+        if (state.subgrupo) qs.set('subgrupo', state.subgrupo);
         if (state.canal) qs.set('canal', state.canal);
         if (state.q) qs.set('q', state.q);
         try {
             const res = await fetch(`/api/bandeja-web/consultas?${qs.toString()}`);
             const data = await res.json();
             if (!res.ok || !data.success) return;
+            if (data.preferencias_ui && typeof data.preferencias_ui === 'object') {
+                aplicarTogglePreferenciaUi(Boolean(data.preferencias_ui.mostrar_boton_cabecera_pizarra));
+            }
             state.contadores = data.contadores || {};
             state.consultas = Array.isArray(data.consultas) ? data.consultas : [];
             state.portalB2B = Array.isArray(data.portal_b2b) ? data.portal_b2b : [];
@@ -415,8 +502,108 @@
             state.selectedB2BId = null;
             cargar({ autoSelectFirst: true });
         },
-        filtrarPerfil: (p) => { state.perfil = p; cargar({ autoSelectFirst: true }); },
+        filtrarSubgrupo: (sg) => {
+            state.subgrupo = String(sg || '').trim().toUpperCase();
+            state.selectedId = null;
+            cargar({ autoSelectFirst: true });
+        },
         filtrarCanal: (c) => { state.canal = c; cargar({ autoSelectFirst: true }); },
+        toggleBotonCabeceraPizarra: async (activo) => {
+            const flag = Boolean(activo);
+            try {
+                const res = await fetch('/api/bandeja-web/preferencias', {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ mostrar_boton_cabecera_pizarra: flag })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) {
+                    aplicarTogglePreferenciaUi(!flag);
+                    toast('error', data.error || 'No se pudo guardar la preferencia.');
+                    return;
+                }
+                aplicarTogglePreferenciaUi(Boolean(data.preferencias_ui?.mostrar_boton_cabecera_pizarra));
+                toast('success', flag ? 'Botón rápido activado en cabecera de Pizarra' : 'Botón rápido oculto (acordeón automático activo)');
+            } catch (err) {
+                aplicarTogglePreferenciaUi(!flag);
+                toast('error', err.message);
+            }
+        },
+        recalificarSubgrupo: async (id, subgrupo) => {
+            try {
+                const res = await fetch(`/api/bandeja-web/consultas/${Number(id)}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ subgrupo_comercial: subgrupo })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) {
+                    toast('error', data.error || 'No se pudo recalificar.');
+                    return;
+                }
+                const meta = SUBGRUPOS_META[subgrupo] || { short: subgrupo };
+                let msg = `Recalificado a ${meta.short}`;
+                if (data.crm_sync?.synced) {
+                    msg += ` · CRM → ${data.crm_sync.categoria_nueva}`;
+                } else if (data.crm_sync?.motivo === 'CLIENTE_BUNKER_PROTEGIDO') {
+                    msg += ' · Cliente Búnker intacto en CRM';
+                } else if (data.crm_sync?.motivo === 'NO_CALIFICA_NO_OCULTA_CRM') {
+                    msg += ' · Chat CRM no ocultado';
+                }
+                toast('success', msg);
+                await cargar();
+            } catch (err) {
+                toast('error', err.message);
+            }
+        },
+        crearProspecto: async (id) => {
+            const it = state.consultas.find((x) => Number(x.id) === Number(id));
+            const nombreDef = it?.nombre || 'Comercio Web';
+            let payload = { nombre_fantasia: nombreDef, rubro: 'Dietética / Comercio' };
+            if (typeof Swal !== 'undefined') {
+                const mod = await Swal.fire({
+                    title: 'Pasar a Preventa / Prospectos',
+                    html: `
+                        <div style="text-align:left;font-size:0.86rem;">
+                            <label style="display:block;font-weight:700;margin-bottom:3px;">Nombre comercial o referencia</label>
+                            <input id="swal-prosp-nombre" class="swal2-input" style="margin:0 0 10px;width:100%;" value="${esc(nombreDef)}">
+                            <label style="display:block;font-weight:700;margin-bottom:3px;">Rubro</label>
+                            <input id="swal-prosp-rubro" class="swal2-input" style="margin:0 0 10px;width:100%;" value="Dietética / Comercio">
+                            <label style="display:block;font-weight:700;margin-bottom:3px;">Localidad (opcional)</label>
+                            <input id="swal-prosp-loc" class="swal2-input" style="margin:0;width:100%;" placeholder="Ej: La Plata">
+                        </div>
+                    `,
+                    showCancelButton: true,
+                    confirmButtonColor: '#0284c7',
+                    confirmButtonText: 'Crear prospecto',
+                    cancelButtonText: 'Cancelar',
+                    preConfirm: () => ({
+                        nombre_fantasia: document.getElementById('swal-prosp-nombre')?.value?.trim() || nombreDef,
+                        rubro: document.getElementById('swal-prosp-rubro')?.value?.trim() || 'Dietética / Comercio',
+                        localidad: document.getElementById('swal-prosp-loc')?.value?.trim() || ''
+                    })
+                });
+                if (!mod.isConfirmed) return;
+                payload = mod.value || payload;
+            }
+            try {
+                const res = await fetch(`/api/bandeja-web/consultas/${Number(id)}/crear-prospecto`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) {
+                    if (typeof Swal !== 'undefined') Swal.fire('Aviso', data.error || 'No se pudo crear el prospecto.', 'warning');
+                    return;
+                }
+                const cod = data.prospecto?.codigo_prospecto || '';
+                toast('success', data.ya_existia ? `Ya existía en Prospectos (${cod})` : `Creado en Prospectos (${cod})`);
+                await cargar();
+            } catch (err) {
+                toast('error', err.message);
+            }
+        },
         buscar: (val) => {
             clearTimeout(state.searchTimer);
             state.searchTimer = setTimeout(() => { state.q = String(val || '').trim(); cargar({ autoSelectFirst: true }); }, 180);
@@ -561,6 +748,9 @@
     };
 
     document.addEventListener('DOMContentLoaded', () => {
+        try {
+            aplicarTogglePreferenciaUi(localStorage.getItem(BTN_HEADER_KEY) === '1');
+        } catch (_) {}
         const params = new URLSearchParams(window.location.search);
         const tab = String(params.get('tab') || '').toUpperCase();
         const qId = parseInt(params.get('id') || '0', 10);

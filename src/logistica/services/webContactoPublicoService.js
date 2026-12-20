@@ -54,6 +54,29 @@ const PERFILES_VALIDOS = {
     productores: { key: 'productores', label: 'Productor de Origen / Pool Mayorista', rutaDefault: '/productores' }
 };
 
+const SUBGRUPOS_COMERCIALES_VALIDOS = {
+    MAYORISTA_B2B: { key: 'MAYORISTA_B2B', label: 'Mayorista / Comercio', icon: '🏪' },
+    EMPRENDER_NODO: { key: 'EMPRENDER_NODO', label: 'Emprendedor / Tienda Propia', icon: '🚀' },
+    CONSUMIDOR_FINAL: { key: 'CONSUMIDOR_FINAL', label: 'Consumidor Final', icon: '🛍️' },
+    PRODUCTOR_PROVEEDOR: { key: 'PRODUCTOR_PROVEEDOR', label: 'Productor / Proveedor / Pool', icon: '🌾' },
+    CONSULTA_GENERAL: { key: 'CONSULTA_GENERAL', label: 'Consulta General / Otro', icon: '💬' },
+    NO_CALIFICA: { key: 'NO_CALIFICA', label: 'Fuera de foco / Spam', icon: '🚫' }
+};
+
+function subgrupoDefaultDesdePerfil(perfil) {
+    const p = String(perfil || '').trim().toLowerCase();
+    if (p === 'emprender' || p.includes('emprend') || p.includes('tienda')) return 'EMPRENDER_NODO';
+    if (p === 'minorista' || p.includes('compr') || p.includes('minor')) return 'CONSUMIDOR_FINAL';
+    if (p === 'productores' || p.includes('produc') || p.includes('pool')) return 'PRODUCTOR_PROVEEDOR';
+    return 'MAYORISTA_B2B';
+}
+
+function normalizarSubgrupoComercial(raw, fallbackPerfil = 'mayorista') {
+    const key = String(raw || '').trim().toUpperCase();
+    if (SUBGRUPOS_COMERCIALES_VALIDOS[key]) return key;
+    return subgrupoDefaultDesdePerfil(fallbackPerfil);
+}
+
 // Constantes de seguridad OTP (persistidas en public.web_contacto_otp_eventos)
 const OTP_TTL_SEGUNDOS = 300; // 5 min
 const OTP_COOLDOWN_SEGUNDOS = 45; // WhatsApp
@@ -230,6 +253,11 @@ async function asegurarEsquemaWebConsultas(dbPool = defaultPool) {
                 codigo_consulta VARCHAR(32) UNIQUE NOT NULL,
                 canal_preferido VARCHAR(20) NOT NULL DEFAULT 'whatsapp',
                 perfil VARCHAR(40) NOT NULL DEFAULT 'mayorista',
+                subgrupo_comercial VARCHAR(40),
+                calificado_manual BOOLEAN NOT NULL DEFAULT FALSE,
+                calificado_por VARCHAR(80),
+                calificado_at TIMESTAMPTZ,
+                prospecto_vinculado_id INTEGER,
                 pagina_origen VARCHAR(120),
                 origen_cta VARCHAR(80),
                 articulo_referencia VARCHAR(200),
@@ -291,7 +319,30 @@ async function asegurarEsquemaWebConsultas(dbPool = defaultPool) {
                 ADD COLUMN IF NOT EXISTS otp_envios_count INTEGER NOT NULL DEFAULT 0,
                 ADD COLUMN IF NOT EXISTS otp_ultimo_envio_at TIMESTAMPTZ,
                 ADD COLUMN IF NOT EXISTS otp_verificado_at TIMESTAMPTZ,
-                ADD COLUMN IF NOT EXISTS meta_wamid VARCHAR(140);
+                ADD COLUMN IF NOT EXISTS meta_wamid VARCHAR(140),
+                ADD COLUMN IF NOT EXISTS subgrupo_comercial VARCHAR(40),
+                ADD COLUMN IF NOT EXISTS calificado_manual BOOLEAN NOT NULL DEFAULT FALSE,
+                ADD COLUMN IF NOT EXISTS calificado_por VARCHAR(80),
+                ADD COLUMN IF NOT EXISTS calificado_at TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS prospecto_vinculado_id INTEGER;
+
+            UPDATE public.web_consultas_contacto
+            SET subgrupo_comercial = CASE LOWER(COALESCE(perfil, 'mayorista'))
+                WHEN 'emprender' THEN 'EMPRENDER_NODO'
+                WHEN 'minorista' THEN 'CONSUMIDOR_FINAL'
+                WHEN 'productores' THEN 'PRODUCTOR_PROVEEDOR'
+                ELSE 'MAYORISTA_B2B'
+            END
+            WHERE subgrupo_comercial IS NULL;
+
+            CREATE INDEX IF NOT EXISTS idx_web_consultas_subgrupo_created
+                ON public.web_consultas_contacto (subgrupo_comercial, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS public.bunker_preferencias_ui (
+                clave VARCHAR(100) PRIMARY KEY,
+                valor JSONB NOT NULL DEFAULT '{}'::jsonb,
+                updated_at TIMESTAMPTZ DEFAULT NOW()
+            );
 
             CREATE INDEX IF NOT EXISTS idx_web_consultas_contacto_created
                 ON public.web_consultas_contacto (created_at DESC);
@@ -811,10 +862,12 @@ async function iniciarConsultaConOtp({
     const estadoPendiente = esEmail ? 'PENDIENTE_OTP_EMAIL' : 'PENDIENTE_OTP';
     const cooldownSeg = esEmail ? OTP_EMAIL_COOLDOWN_SEGUNDOS : OTP_COOLDOWN_SEGUNDOS;
 
+    const subgrupoInicial = subgrupoDefaultDesdePerfil(perfilInfo.key);
+
     // 5. Persistir pendiente (NO ingresa a Pizarra, Bandeja ni CRM ni alerta)
     const insRes = await dbPool.query(
         `INSERT INTO public.web_consultas_contacto (
-            codigo_consulta, canal_preferido, perfil, pagina_origen, origen_cta,
+            codigo_consulta, canal_preferido, perfil, subgrupo_comercial, pagina_origen, origen_cta,
             articulo_referencia, nombre, telefono_raw, telefono_canonico, email,
             mensaje, crm_registrado, estado_entrega_wa, estado_entrega_email,
             carpeta, destacado, leido, despejado_pizarra,
@@ -822,18 +875,19 @@ async function iniciarConsultaConOtp({
             otp_intentos, otp_envios_count, otp_ultimo_envio_at,
             ip_origen, user_agent
         ) VALUES (
-            $1, $2, $3, $4, $5,
-            $6, $7, $8, $9, $10,
-            $11, FALSE, 'PENDIENTE_OTP', 'PENDIENTE_OTP',
+            $1, $2, $3, $4, $5, $6,
+            $7, $8, $9, $10, $11,
+            $12, FALSE, 'PENDIENTE_OTP', 'PENDIENTE_OTP',
             'RECIBIDOS', FALSE, FALSE, FALSE,
-            $12, $13, $14, $15,
+            $13, $14, $15, $16,
             0, 0, NULL,
-            $16, $17
+            $17, $18
         ) RETURNING id`,
         [
             codigoConsulta,
             canal,
             perfilInfo.key,
+            subgrupoInicial,
             paginaOrigen,
             origenCta,
             articuloRef,
@@ -1227,6 +1281,9 @@ module.exports = {
     OTP_MAX_TEL_24H: OTP_MAX_DEST_24H,
     OTP_MAX_IP_15M,
     OTP_MAX_IP_24H,
+    SUBGRUPOS_COMERCIALES_VALIDOS,
+    subgrupoDefaultDesdePerfil,
+    normalizarSubgrupoComercial,
     extraerIpRealCliente,
     obtenerConfigEmailWebOtp,
     obtenerUltimoDespachoLabEmailOtp,
