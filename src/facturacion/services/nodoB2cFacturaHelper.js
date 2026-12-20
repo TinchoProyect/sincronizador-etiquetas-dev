@@ -7,7 +7,8 @@
 const fs = require('fs');
 const path = require('path');
 
-const NODOS_IMG_BASE = path.join(__dirname, '..', '..', 'produccion', 'img', 'nodos');
+const PRODUCCION_BASE = path.join(__dirname, '..', '..', 'produccion');
+const NODOS_IMG_BASE = path.join(PRODUCCION_BASE, 'img', 'nodos');
 
 function sanitizarSinLamda(valor, fallback = '') {
     if (valor === null || valor === undefined) return fallback;
@@ -27,38 +28,117 @@ function sanitizarAliasBancario(alias) {
     return str;
 }
 
-function resolverLogoNodoParaFactura(slug) {
-    if (!slug) return { path: null, dataUrl: null };
-    const cleanSlug = String(slug).trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
-    if (!cleanSlug) return { path: null, dataUrl: null };
+function limpiarHexColorNodo(valor, fallback = '#4f46e5') {
+    const s = String(valor || '').trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
+    if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+        return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`;
+    }
+    return fallback;
+}
 
-    const dir = path.join(NODOS_IMG_BASE, cleanSlug);
-    if (!fs.existsSync(dir)) return { path: null, dataUrl: null };
+function _mimePorExtension(filePath) {
+    const ext = path.extname(String(filePath || '')).toLowerCase();
+    if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+    return 'image/png';
+}
 
-    const candidates = [
-        'logo-horizontal.png',
-        `${cleanSlug}-horizontal.png`,
-        'logo-principal.png',
-        `${cleanSlug}-vertical.png`,
-        'isotipo.png',
-        `${cleanSlug}-isotipo.png`
-    ];
+function resolverLogoNodoParaFactura(slug, opciones = {}) {
+    const opts = (opciones && typeof opciones === 'object') ? opciones : {};
+    const tv = (opts.tema_visual && typeof opts.tema_visual === 'object') ? opts.tema_visual : {};
+    const incluyeTexto = Boolean(tv.logo_incluye_texto || opts.logo_incluye_texto);
+    const logos = (tv.logos && typeof tv.logos === 'object') ? tv.logos : {};
 
-    for (const fileName of candidates) {
-        const fullPath = path.join(dir, fileName);
-        if (fs.existsSync(fullPath)) {
+    // 1. Buscar primero en tema_visual.logos (solo formatos raster PNG/JPG compatibles con PDFKit)
+    const candidatosTv = [
+        logos.horizontal_png,
+        logos.horizontal,
+        logos.principal_png,
+        logos.principal,
+        logos.vertical_png,
+        logos.vertical,
+        logos.isotipo_png,
+        logos.isotipo
+    ].filter(Boolean);
+
+    const baseProdResolved = path.resolve(PRODUCCION_BASE);
+    for (const rel of candidatosTv) {
+        const cleanRel = String(rel).split('?')[0].replace(/^\/+/, '');
+        const ext = path.extname(cleanRel).toLowerCase();
+        if (!['.png', '.jpg', '.jpeg'].includes(ext)) continue;
+        const absPath = path.resolve(PRODUCCION_BASE, cleanRel);
+        if (!absPath.startsWith(baseProdResolved)) continue;
+        if (fs.existsSync(absPath)) {
             try {
-                const buf = fs.readFileSync(fullPath);
+                const buf = fs.readFileSync(absPath);
                 return {
-                    path: fullPath,
-                    dataUrl: `data:image/png;base64,${buf.toString('base64')}`
+                    path: absPath,
+                    buffer: buf,
+                    dataUrl: `data:${_mimePorExtension(absPath)};base64,${buf.toString('base64')}`,
+                    incluyeTexto
                 };
             } catch (_) {
                 // Continuar al siguiente candidato
             }
         }
     }
-    return { path: null, dataUrl: null };
+
+    // 2. Fallback por directorio convencional img/nodos/<slug>/
+    if (slug) {
+        const cleanSlug = String(slug).trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
+        if (cleanSlug) {
+            const dir = path.join(NODOS_IMG_BASE, cleanSlug);
+            if (fs.existsSync(dir)) {
+                const candidates = [
+                    'logo-horizontal.png',
+                    `${cleanSlug}-horizontal.png`,
+                    'logo-principal.png',
+                    `${cleanSlug}-vertical.png`,
+                    'isotipo.png',
+                    `${cleanSlug}-isotipo.png`
+                ];
+
+                for (const fileName of candidates) {
+                    const fullPath = path.join(dir, fileName);
+                    if (fs.existsSync(fullPath)) {
+                        try {
+                            const buf = fs.readFileSync(fullPath);
+                            return {
+                                path: fullPath,
+                                buffer: buf,
+                                dataUrl: `data:image/png;base64,${buf.toString('base64')}`,
+                                incluyeTexto
+                            };
+                        } catch (_) {
+                            // Continuar al siguiente candidato
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Fallback a logo_original_base64 almacenado en nodos_maestro
+    const b64Raw = opts.logo_original_base64 ? String(opts.logo_original_base64).trim() : '';
+    if (b64Raw && b64Raw.startsWith('data:image/')) {
+        const m = b64Raw.match(/^data:(image\/(?:png|jpeg|jpg));base64,(.+)$/i);
+        if (m) {
+            try {
+                const buf = Buffer.from(m[2], 'base64');
+                const mime = m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase();
+                return {
+                    path: null,
+                    buffer: buf,
+                    dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+                    incluyeTexto
+                };
+            } catch (_) {
+                // Sin imagen utilizable
+            }
+        }
+    }
+
+    return { path: null, buffer: null, dataUrl: null, incluyeTexto: false };
 }
 
 function formatearTelefonoPublicoNodo(pedidoNodo) {
@@ -156,14 +236,35 @@ function construirSnapshotsNodoB2C(pedidoNodo) {
     const cfg = (pedidoNodo && typeof pedidoNodo.nodo_config_perfil_publico === 'object' && pedidoNodo.nodo_config_perfil_publico)
         ? pedidoNodo.nodo_config_perfil_publico
         : {};
+    const tv = (pedidoNodo && typeof pedidoNodo.nodo_tema_visual === 'object' && pedidoNodo.nodo_tema_visual)
+        ? pedidoNodo.nodo_tema_visual
+        : {};
+    const pal = (tv.paleta && typeof tv.paleta === 'object') ? tv.paleta : {};
     const nombreMarca = sanitizarSinLamda(pedidoNodo.nodo_nombre_marca, 'Tienda');
     const aliasSanitizado = sanitizarAliasBancario(pedidoNodo.nodo_alias_bancario);
     const estadoPagoUpper = String(pedidoNodo.estado_pago || '').trim().toUpperCase();
     const estaPagado = Boolean(
+        pedidoNodo.impactado_cta_cte_pago ||
         pedidoNodo.fecha_conciliacion_pago ||
         pedidoNodo.validacion_pago_manual_json ||
-        ['PAGADO', 'APROBADO', 'ACREDITADO', 'CONFIRMADO', 'CONCILIADO'].includes(estadoPagoUpper)
+        [
+            'PAGADO',
+            'APROBADO',
+            'ACREDITADO',
+            'CONFIRMADO',
+            'CONCILIADO',
+            'CONCILIADO_BANCO_LAMDA',
+            'COBRADO_EFECTIVO_GESTOR',
+            'CORTESIA_BONIFICADA'
+        ].includes(estadoPagoUpper)
     );
+    const colorPrimario = limpiarHexColorNodo(pal.primario || pedidoNodo.nodo_color_primario, '#4f46e5');
+    const paleta = {
+        primario: colorPrimario,
+        fondo: limpiarHexColorNodo(pal.fondo, '#FBF8F3'),
+        texto: limpiarHexColorNodo(pal.texto, '#1E293B'),
+        acento: limpiarHexColorNodo(pal.terracota || pal.acento || pal.secundario || pedidoNodo.nodo_color_primario, colorPrimario)
+    };
 
     const emisor_nodo_snapshot_json = {
         nodo_id: Number(pedidoNodo.nodo_id),
@@ -171,7 +272,15 @@ function construirSnapshotsNodoB2C(pedidoNodo) {
         codigo_nodo: pedidoNodo.nodo_codigo || '',
         nombre_marca: nombreMarca,
         subtitulo_marca: sanitizarSinLamda(pedidoNodo.nodo_subtitulo_marca || '', ''),
-        color_primario: pedidoNodo.nodo_color_primario || '#4f46e5',
+        bajada_marca: sanitizarSinLamda(pedidoNodo.nodo_bajada_marca || pedidoNodo.nodo_subtitulo_marca || '', ''),
+        color_primario: colorPrimario,
+        logo_incluye_texto: Boolean(tv.logo_incluye_texto),
+        paleta,
+        instagram_usuario: (cfg.mostrar_instagram_tienda !== false && cfg.instagram_usuario)
+            ? sanitizarSinLamda(String(cfg.instagram_usuario).replace(/^@+/, ''), '')
+            : '',
+        direccion_retiro: sanitizarSinLamda(pedidoNodo.nodo_direccion_retiro || '', ''),
+        tracking_token: pedidoNodo.tracking_token || null,
         gestor_nombre: sanitizarSinLamda(cfg.nombre_contacto_tienda || pedidoNodo.nodo_gestor_nombre || nombreMarca, nombreMarca),
         gestor_telefono: formatearTelefonoPublicoNodo(pedidoNodo),
         gestor_email: (cfg.mostrar_email_tienda && cfg.email_tienda) ? sanitizarSinLamda(cfg.email_tienda, '') : '',
@@ -188,6 +297,44 @@ function construirSnapshotsNodoB2C(pedidoNodo) {
     return {
         receptor_snapshot_json,
         emisor_nodo_snapshot_json
+    };
+}
+
+/**
+ * Construye el texto y nombre de archivo Marca Blanca para despachar comprobantes B2C (Ticket 80 mm).
+ */
+function construirTextoDespachoMarcaBlanca(factura = {}, opciones = {}) {
+    const emisor = (factura.emisor_nodo_snapshot_json && typeof factura.emisor_nodo_snapshot_json === 'object')
+        ? factura.emisor_nodo_snapshot_json
+        : {};
+    const receptor = (factura.receptor_snapshot_json && typeof factura.receptor_snapshot_json === 'object')
+        ? factura.receptor_snapshot_json
+        : {};
+    const marca = sanitizarSinLamda(emisor.nombre_marca || factura.nodo_nombre_marca || 'Tienda', 'Tienda');
+    const cliente = sanitizarSinLamda(receptor.nombre || factura.razon_social || 'Cliente', 'Cliente');
+    const codPedido = sanitizarSinLamda(receptor.codigo_pedido || emisor.codigo_pedido || '', '');
+    const ptoVtaPad = String(factura.pto_vta || '0').padStart(4, '0');
+    const cbtePad = String(factura.cbte_nro || factura.nro_interno || factura.id || '0').padStart(8, '0');
+    const nroComp = opciones.nroComp || `${ptoVtaPad}-${cbtePad}`;
+    const esInterno = Number(factura.pto_vta) === 90 || factura.requiere_afip === false;
+    const esNC = [3, 8, 13].includes(parseInt(factura.tipo_cbte || 0, 10));
+    const tipoLabel = opciones.tipoComp || (esInterno
+        ? (esNC ? 'Nota de Crédito' : 'Comprobante de Compra')
+        : (esNC ? 'Nota de Crédito B' : 'Factura B'));
+    const refPedido = codPedido ? ` de tu pedido #${codPedido}` : '';
+    const mensaje = `Hola ${cliente}, te enviamos el ${tipoLabel} Nº ${nroComp}${refPedido} en ${marca}.\n¡Muchas gracias por tu compra!`;
+    const marcaSafe = marca.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'Tienda';
+    const refSafe = (codPedido || nroComp).replace(/[^a-zA-Z0-9_-]+/g, '-');
+    const filename = `Ticket_${marcaSafe}_${refSafe}.pdf`;
+    return {
+        marca,
+        cliente,
+        codPedido,
+        nroComp,
+        tipoLabel,
+        esInterno,
+        mensaje: sanitizarSinLamda(mensaje, 'Adjuntamos tu comprobante de compra.'),
+        filename: sanitizarSinLamda(filename, `Ticket_${refSafe}.pdf`)
     };
 }
 
@@ -216,9 +363,11 @@ function descomponerPrecioFinalConIva(subtotalFinal, qty, porcentajeIva = 21) {
 module.exports = {
     sanitizarSinLamda,
     sanitizarAliasBancario,
+    limpiarHexColorNodo,
     resolverLogoNodoParaFactura,
     formatearTelefonoPublicoNodo,
     construirDireccionReceptorNodo,
     construirSnapshotsNodoB2C,
+    construirTextoDespachoMarcaBlanca,
     descomponerPrecioFinalConIva
 };

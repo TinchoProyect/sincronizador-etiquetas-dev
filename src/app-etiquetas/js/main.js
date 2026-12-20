@@ -1346,16 +1346,35 @@ async function actualizarAlertasPizarra({ force = false } = {}) {
     });
 
     // --- PROCESAR PRESUPUESTOS ENTREGADOS SIN FACTURAR ---
+    window._entregasSinFacturarByPresupuestoId = window._entregasSinFacturarByPresupuestoId || new Map();
+    window._entregasSinFacturarByPresupuestoId.clear();
+
     // A) Activos entregados sin facturar
     presupuestosEntregadosSinFacturar.forEach(p => {
+      window._entregasSinFacturarByPresupuestoId.set(Number(p.id), p);
       const taskId = `entrega-sin-facturar-${p.id}`;
       if (dismissedIds.has(taskId)) return;
 
+      const esNodoB2C = Boolean(p.es_venta_nodo_b2c);
       const nombreCliente = (p.cliente_nombre || `Cliente ${p.id_cliente}`).trim();
       const totalNum = parseFloat(p.total) || 0;
-      const totalStr = totalNum > 0 ? ` — $${totalNum.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '';
-      const rutaStr = p.id_ruta ? ` (Ruta #${p.id_ruta})` : '';
-      const taskText = `Presupuesto #${p.id} — ${nombreCliente}${totalStr}${rutaStr}`;
+      const totalVecNum = parseFloat(p.total_vecino) || 0;
+      const totalBaseNum = parseFloat(p.total_base_lamda) || totalNum;
+      const fmtAr = (n) => n.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+      let taskText = '';
+      if (esNodoB2C) {
+        const marca = (p.nodo_marca || 'Tienda').trim();
+        const codPed = (p.codigo_pedido_nodo || p.id_presupuesto_ext || '').trim();
+        const comprador = (p.vecino_nombre || 'Consumidor Final').trim();
+        const cobradoStr = totalVecNum > 0 ? `$${fmtAr(totalVecNum)}` : `$${fmtAr(totalNum)}`;
+        const baseStr = totalBaseNum > 0 ? ` (Base LAMDA: $${fmtAr(totalBaseNum)})` : '';
+        taskText = `🛍️ ${marca}${codPed ? ` (#${codPed})` : ''} · ${comprador} — Cobrado: ${cobradoStr}${baseStr} · Pres. #${p.id}`;
+      } else {
+        const totalStr = totalNum > 0 ? ` — $${fmtAr(totalNum)}` : '';
+        const rutaStr = p.id_ruta ? ` (Ruta #${p.id_ruta})` : '';
+        taskText = `Presupuesto #${p.id} — ${nombreCliente}${totalStr}${rutaStr}`;
+      }
 
       if (!updatedTasks.some(u => u.id === taskId)) {
         updatedTasks.push({
@@ -1365,9 +1384,11 @@ async function actualizarAlertasPizarra({ force = false } = {}) {
           completed: false,
           completedAt: null,
           presupuestoId: p.id,
-          clienteNombre: nombreCliente,
+          clienteNombre: esNodoB2C ? (p.vecino_nombre || nombreCliente) : nombreCliente,
           clienteId: p.id_cliente,
-          total: totalNum
+          total: esNodoB2C ? (totalVecNum || totalNum) : totalNum,
+          esVentaNodoB2C: esNodoB2C,
+          meta: p
         });
       }
     });
@@ -1377,9 +1398,13 @@ async function actualizarAlertasPizarra({ force = false } = {}) {
       const taskId = `entrega-sin-facturar-${p.id}`;
       if (dismissedIds.has(taskId)) return;
 
-      const nombreCliente = (p.cliente_nombre || `Cliente ${p.id_cliente}`).trim();
+      const esNodoB2C = Boolean(p.es_venta_nodo_b2c);
+      const nombreCliente = esNodoB2C && p.vecino_nombre
+        ? `${p.nodo_marca || 'Tienda'}${p.codigo_pedido_nodo ? ` #${p.codigo_pedido_nodo}` : ''} · ${p.vecino_nombre}`
+        : (p.cliente_nombre || `Cliente ${p.id_cliente}`).trim();
       let tipoComprobante = 'Factura';
-      if (p.tipo_cbte === 1) tipoComprobante = 'Factura A';
+      if (p.pto_vta === 90) tipoComprobante = esNodoB2C ? 'Comprobante de Compra' : 'Presupuesto Aprobado';
+      else if (p.tipo_cbte === 1) tipoComprobante = 'Factura A';
       else if (p.tipo_cbte === 6) tipoComprobante = 'Factura B';
       else if (p.serie_interna) tipoComprobante = `Comprobante ${p.serie_interna}`;
 
@@ -2056,17 +2081,34 @@ async function actualizarAlertasPizarra({ force = false } = {}) {
           }
         }
 
+        const meta = t.meta || (window._entregasSinFacturarByPresupuestoId && window._entregasSinFacturarByPresupuestoId.get(Number(t.presupuestoId))) || null;
+        let badgesExtraHtml = '';
+        if (meta && meta.borrador_factura_id) {
+          const esIntBorr = meta.borrador_requiere_afip === false || Number(meta.borrador_pto_vta) === 90;
+          badgesExtraHtml += `<span style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;padding:1px 7px;border-radius:999px;font-size:0.7rem;font-weight:700;margin-left:6px;">📝 Borrador #${meta.borrador_factura_id} (${esIntBorr ? 'Interno' : 'ARCA'})</span>`;
+        }
+        if (meta && meta.es_venta_nodo_b2c) {
+          if (meta.liquidacion_cerrada) {
+            badgesExtraHtml += `<span style="background:#dcfce7;color:#166534;border:1px solid #86efac;padding:1px 7px;border-radius:999px;font-size:0.7rem;font-weight:700;margin-left:6px;">✅ Lote liquidado</span>`;
+          } else if (meta.lote_canasto_id && !meta.debito_cta_cte_registrado) {
+            badgesExtraHtml += `<span style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;padding:1px 7px;border-radius:999px;font-size:0.7rem;font-weight:700;margin-left:6px;">⚠️ Falta débito lote</span>`;
+          } else if (meta.canasto_listo_cerrar_liquidacion) {
+            badgesExtraHtml += `<span style="background:#e0f2fe;color:#075985;border:1px solid #7dd3fc;padding:1px 7px;border-radius:999px;font-size:0.7rem;font-weight:700;margin-left:6px;">💰 Lote listo p/ liquidar</span>`;
+          }
+        }
+        const labelBtnFact = (meta && meta.borrador_factura_id) ? '📄 Ver Borrador' : '🧾 Facturar';
+
         html += `
           <div class="pizarra-entrega-wrapper" id="wrapper-${t.id}">
             <div class="pizarra-entrega-fila" id="fila-${t.id}">
               <div class="pizarra-entrega-info" onclick="window.toggleTrazabilidadPresupuesto(${t.presupuestoId}, '${t.id}')" title="Hacer clic para ver toda la trazabilidad y flujo de este pedido">
                 <span class="pizarra-toggle-btn ${estaExpandido ? 'rotado' : ''}" id="toggle-icon-${t.presupuestoId}">${estaExpandido ? '▼' : '▶'}</span>
                 <span class="pizarra-pedido-bullet" style="color: #ea580c;">•</span>
-                <span class="pizarra-entrega-texto"><strong>${t.text}</strong></span>
+                <span class="pizarra-entrega-texto"><strong>${t.text}</strong>${badgesExtraHtml}</span>
                 <span class="pizarra-badge-trazabilidad">🔍 Ver Trazabilidad</span>
               </div>
               <div class="pizarra-entrega-acciones">
-                <a href="http://localhost:3004/pages/facturas.html" target="_blank" class="btn-demanda-action btn-facturar" title="Ir a Facturación">🧾 Facturar</a>
+                <button type="button" class="btn-demanda-action btn-facturar" onclick="window.abrirModalCierreAdministrativo(${t.presupuestoId})" title="Elegir carril (ARCA o Interno), ver liquidación y crear/emitir comprobante">${labelBtnFact}</button>
                 <button type="button" class="btn-demanda-action btn-desestimar" onclick="window.omitirAlertaPresupuestoNoFacturado('${t.id}', ${t.presupuestoId})" title="Omitir notificación por decisión del usuario">✕ Omitir</button>
               </div>
             </div>
@@ -2272,6 +2314,305 @@ async function purgaManualAlertas() {
 
 // Exponer la función globalmente para onclick de index.html
 window.purgaManualAlertas = purgaManualAlertas;
+
+/**
+ * Modal de cierre administrativo desde Pizarra:
+ * - Si ya existe borrador, enfoca el borrador en Facturación (o permite emitirlo ahora).
+ * - Si no existe borrador, permite elegir carril ARCA Oficial (Pto. 32) vs. Comprobante de Compra Interno (Pto. 90),
+ *   muestra el semáforo de liquidación del Nodo, ofrece respaldo idempotente de débito del canasto y cierre
+ *   condicional del lote únicamente cuando el 100% de sus pedidos están entregados y cobrados.
+ */
+window.abrirModalCierreAdministrativo = async function(presupuestoId) {
+  const pid = Number(presupuestoId);
+  if (!pid) return;
+
+  const meta = (window._entregasSinFacturarByPresupuestoId && window._entregasSinFacturarByPresupuestoId.get(pid)) || {};
+  const esNodoB2C = Boolean(meta.es_venta_nodo_b2c);
+  const fmtAr = (n) => (Number(n) || 0).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+  const urlFactBase = window.resolverUrlModuloLamda(3004, '/facturacion');
+  const urlNodosBase = window.resolverUrlModuloLamda(3002, '/api/produccion/nodos');
+
+  const urlLiq = meta.nodo_id
+    ? window.resolverUrlModuloLamda(3002, `/liquidacion-nodos?nodo_id=${encodeURIComponent(meta.nodo_id)}${meta.lote_canasto_id ? `&canasto_id=${encodeURIComponent(meta.lote_canasto_id)}` : ''}`)
+    : window.resolverUrlModuloLamda(3002, '/liquidacion-nodos');
+
+  const buildResumenB2CHtml = () => {
+    if (!esNodoB2C) return '';
+    const pagoBadge = (meta.impactado_cta_cte_pago || ['CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR', 'CORTESIA_BONIFICADA'].includes(String(meta.estado_pago_nodo || '').toUpperCase()))
+      ? `<span style="background:#dcfce7;color:#166534;border:1px solid #86efac;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;">✅ Pagado (${esc(meta.medio_pago_nodo || 'TRANSF')})</span>`
+      : `<span style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;">⏳ Pago: ${esc(meta.estado_pago_nodo || 'PENDIENTE')}</span>`;
+
+    let liqSemaforoHtml = '';
+    if (meta.liquidacion_cerrada) {
+      liqSemaforoHtml = `<span style="color:#166534;font-weight:700;">✅ Liquidación cerrada</span>`;
+    } else if (meta.lote_canasto_id && !meta.debito_cta_cte_registrado) {
+      liqSemaforoHtml = `<span style="color:#b91c1c;font-weight:700;">⚠️ Falta registrar débito del canasto ${esc(meta.codigo_canasto || '')}</span>`;
+    } else if (meta.canasto_listo_cerrar_liquidacion) {
+      liqSemaforoHtml = `<span style="color:#0369a1;font-weight:700;">💰 Lote ${esc(meta.codigo_canasto || '')} listo para cerrar (${meta.canasto_pedidos_entregados}/${meta.canasto_total_pedidos} entregados y cobrados)</span>`;
+    } else if (meta.codigo_canasto) {
+      liqSemaforoHtml = `<span style="color:#475569;font-weight:600;">⏳ Lote ${esc(meta.codigo_canasto)} abierto (${meta.canasto_pedidos_entregados || 0}/${meta.canasto_total_pedidos || 0} entregados · ${meta.canasto_pedidos_pagos || 0}/${meta.canasto_total_pedidos || 0} pagos)</span>`;
+    }
+
+    const chkDebitoBackupHtml = (meta.lote_canasto_id && !meta.debito_cta_cte_registrado)
+      ? `
+        <label style="display:flex;align-items:flex-start;gap:8px;margin-top:8px;padding:8px 10px;border-radius:8px;background:#fff7ed;border:1px solid #fdba74;font-size:12px;color:#9a3412;cursor:pointer;">
+          <input type="checkbox" id="cierre-chk-debito-lote" checked style="margin-top:2px;width:15px;height:15px;accent-color:#ea580c;">
+          <span><strong>Respaldo contable:</strong> Registrar ahora el débito del canasto <code>${esc(meta.codigo_canasto || ('#' + meta.lote_canasto_id))}</code> en Cta. Cte. (idempotente) antes de cerrar.</span>
+        </label>`
+      : '';
+
+    const btnCierreLiqRapidoHtml = (meta.canasto_listo_cerrar_liquidacion && meta.lote_canasto_id && !meta.liquidacion_cerrada)
+      ? `
+        <div style="margin-top:8px;display:flex;justify-content:flex-end;">
+          <button type="button" id="cierre-btn-liquidar-lote" style="background:#0284c7;color:#fff;border:none;border-radius:7px;padding:6px 12px;font-size:11.5px;font-weight:700;cursor:pointer;">
+            💰 Cerrar Liquidación del Canasto ${esc(meta.codigo_canasto || '')}
+          </button>
+        </div>`
+      : '';
+
+    return `
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px 14px;margin-bottom:14px;text-align:left;font-size:12.5px;line-height:1.45;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+          <strong style="color:#0f172a;font-size:13.5px;">🛍️ ${esc(meta.nodo_marca || 'Tienda')} · Pedido #${esc(meta.codigo_pedido_nodo || meta.id_presupuesto_ext || pid)}</strong>
+          ${pagoBadge}
+        </div>
+        <div style="color:#334155;"><strong>Comprador final:</strong> ${esc(meta.vecino_nombre || 'Consumidor Final')}${meta.destinatario_dni ? ` · DNI ${esc(meta.destinatario_dni)}` : ' · <em>Sin DNI cargado</em>'}${meta.vecino_telefono ? ` · Tel ${esc(meta.vecino_telefono)}` : ''}</div>
+        <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-top:8px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;">
+          <div><span style="color:#64748b;font-size:11px;">COBRADO AL COMPRADOR</span><div style="font-weight:800;color:#0f172a;font-size:14.5px;">$${fmtAr(meta.total_vecino)}</div></div>
+          <div><span style="color:#64748b;font-size:11px;">BASE LAMDA (ESPEJO #${pid})</span><div style="font-weight:700;color:#334155;font-size:13.5px;">$${fmtAr(meta.total_base_lamda)}</div></div>
+          <div><span style="color:#64748b;font-size:11px;">RET. FISCAL S/ MARGEN</span><div style="font-weight:700;color:#475569;">$${fmtAr(meta.retencion_fiscal_margen)}</div></div>
+          <div><span style="color:#64748b;font-size:11px;">COMISIÓN NETA ${esc((meta.nodo_marca || 'TIENDA').toUpperCase())}</span><div style="font-weight:800;color:#059669;">$${fmtAr(meta.ganancia_total_gestor)}</div></div>
+        </div>
+        <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;">
+          <div>${liqSemaforoHtml}</div>
+          <a href="${urlLiq}" target="_blank" style="color:#0284c7;font-weight:700;text-decoration:none;">📊 Ver en Liquidación Nodos ↗</a>
+        </div>
+        ${chkDebitoBackupHtml}
+        ${btnCierreLiqRapidoHtml}
+      </div>
+    `;
+  };
+
+  const ejecutarRespaldoDebitoSiCorresponde = async () => {
+    const chk = document.getElementById('cierre-chk-debito-lote');
+    if (chk && chk.checked && meta.lote_canasto_id) {
+      const respDeb = await fetch(`${urlNodosBase}/deposito/canastos/${encodeURIComponent(meta.lote_canasto_id)}/entregar-gestor`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idempotente: true, omitir_tablero: true, retirado_por: 'Cierre Administrativo Pizarra' })
+      });
+      const debJson = await respDeb.json().catch(() => ({}));
+      if (!respDeb.ok || debJson.ok === false) {
+        throw new Error(debJson.error || debJson.message || 'No se pudo registrar el débito del canasto.');
+      }
+      meta.debito_cta_cte_registrado = true;
+    }
+  };
+
+  const bindBotonLiquidacionRapida = () => {
+    const btnLiq = document.getElementById('cierre-btn-liquidar-lote');
+    if (!btnLiq || !meta.lote_canasto_id) return;
+    btnLiq.addEventListener('click', async () => {
+      btnLiq.disabled = true;
+      btnLiq.textContent = '⏳ Cerrando liquidación...';
+      try {
+        const resp = await fetch(`${urlNodosBase}/liquidacion/canastos/${encodeURIComponent(meta.lote_canasto_id)}/cerrar-liquidacion`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ validar_todos_entregados: true, responsable: 'Cierre Administrativo Pizarra' })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.ok === false) {
+          throw new Error(data.error || data.message || 'No se pudo cerrar la liquidación del canasto.');
+        }
+        meta.liquidacion_cerrada = true;
+        meta.debito_cta_cte_registrado = true;
+        meta.canasto_listo_cerrar_liquidacion = false;
+        btnLiq.textContent = '✅ Liquidación cerrada';
+        btnLiq.style.background = '#16a34a';
+        const chk = document.getElementById('cierre-chk-debito-lote');
+        if (chk) chk.closest('label')?.remove();
+        await actualizarAlertasPizarra();
+      } catch (err) {
+        btnLiq.disabled = false;
+        btnLiq.textContent = `💰 Cerrar Liquidación del Canasto ${meta.codigo_canasto || ''}`;
+        if (typeof Swal !== 'undefined') Swal.showValidationMessage(err.message);
+        else alert(err.message);
+      }
+    });
+  };
+
+  const abrirResultadoEmision = async (facturaId, circuito, esEmitido) => {
+    const urlFact = window.resolverUrlModuloLamda(3004, `/pages/facturas.html?circuito=${circuito}&factura_id=${facturaId}`);
+    const urlTicket = window.resolverUrlModuloLamda(3004, `/pages/ver-factura.html?id=${facturaId}${esNodoB2C ? '&formato=ticket' : ''}`);
+    if (!esEmitido) {
+      window.open(urlFact, '_blank');
+      await actualizarAlertasPizarra();
+      return;
+    }
+    await actualizarAlertasPizarra();
+    if (typeof Swal !== 'undefined') {
+      const r = await Swal.fire({
+        icon: 'success',
+        title: 'Comprobante Emitido',
+        html: `
+          <p style="font-size:13.5px;color:#334155;">Comprobante <strong>#${facturaId}</strong> emitido correctamente en el carril <strong>${circuito === 'internos' ? 'Comprobante de Compra (Interno Pto. 90)' : 'Factura Oficial ARCA (Pto. 32)'}</strong>.</p>
+          <p style="font-size:12px;color:#64748b;margin-top:6px;">El presupuesto #${pid} fue marcado como Facturado y salió de pendientes en la Pizarra.</p>
+        `,
+        showCancelButton: true,
+        showDenyButton: true,
+        confirmButtonText: esNodoB2C ? '🧾 Ver Ticket 80mm' : '📄 Ver Comprobante',
+        denyButtonText: '📤 Abrir en Facturación',
+        cancelButtonText: 'Cerrar',
+        confirmButtonColor: '#059669',
+        denyButtonColor: '#4f46e5'
+      });
+      if (r.isConfirmed) window.open(urlTicket, '_blank');
+      else if (r.isDenied) window.open(urlFact, '_blank');
+    } else {
+      window.open(urlTicket, '_blank');
+    }
+  };
+
+  // Caso 1: Ya existe borrador activo para este presupuesto
+  if (meta.borrador_factura_id) {
+    const bId = Number(meta.borrador_factura_id);
+    const esIntBorr = meta.borrador_requiere_afip === false || Number(meta.borrador_pto_vta) === 90;
+    const circuitoBorr = esIntBorr ? 'internos' : 'oficiales';
+    const r = await Swal.fire({
+      title: `Borrador #${bId} pendiente`,
+      width: 620,
+      html: `
+        ${buildResumenB2CHtml()}
+        <p style="font-size:13.5px;color:#334155;text-align:left;margin:0;">
+          Este presupuesto ya tiene un borrador activo en <strong>${esIntBorr ? 'Presupuestos Aprobados (Interno Pto. 90)' : 'Factura Oficial ARCA (Pto. 32)'}</strong>.
+        </p>
+      `,
+      showCancelButton: true,
+      showDenyButton: true,
+      confirmButtonText: 'Abrir Borrador en Facturación ↗',
+      denyButtonText: '⚡ Emitir Comprobante Ahora',
+      cancelButtonText: 'Cancelar',
+      confirmButtonColor: '#4f46e5',
+      denyButtonColor: '#059669',
+      didOpen: bindBotonLiquidacionRapida,
+      preConfirm: async () => {
+        try {
+          await ejecutarRespaldoDebitoSiCorresponde();
+          return true;
+        } catch (err) {
+          Swal.showValidationMessage(err.message);
+          return false;
+        }
+      },
+      preDeny: async () => {
+        try {
+          await ejecutarRespaldoDebitoSiCorresponde();
+          const respEm = await fetch(`${urlFactBase}/facturas/${bId}/emitir`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' }
+          });
+          const dataEm = await respEm.json().catch(() => ({}));
+          if (!respEm.ok || !dataEm.success) {
+            throw new Error(dataEm.message || dataEm.error || 'Error al emitir comprobante.');
+          }
+          return true;
+        } catch (err) {
+          Swal.showValidationMessage(err.message);
+          return false;
+        }
+      }
+    });
+    if (r.isConfirmed) await abrirResultadoEmision(bId, circuitoBorr, false);
+    else if (r.isDenied) await abrirResultadoEmision(bId, circuitoBorr, true);
+    return;
+  }
+
+  // Caso 2: No existe borrador → Elegir carril (Opción A)
+  const ejecutarFlujoNuevo = async (emitirAhora) => {
+    const carril = document.querySelector('input[name="pizarra-cierre-carril"]:checked')?.value || 'oficial';
+    const endpoint = carril === 'interno' ? 'facturar-local' : 'facturar';
+    const circuito = carril === 'interno' ? 'internos' : 'oficiales';
+    await ejecutarRespaldoDebitoSiCorresponde();
+    const respBorr = await fetch(`${urlFactBase}/presupuestos/${pid}/${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    });
+    const dataBorr = await respBorr.json().catch(() => ({}));
+    if (!respBorr.ok || !dataBorr.success || !dataBorr.data?.factura_id) {
+      throw new Error(dataBorr.message || dataBorr.error || 'No se pudo generar el borrador.');
+    }
+    const newFacturaId = Number(dataBorr.data.factura_id);
+    if (emitirAhora) {
+      const respEm = await fetch(`${urlFactBase}/facturas/${newFacturaId}/emitir`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+      });
+      const dataEm = await respEm.json().catch(() => ({}));
+      if (!respEm.ok || !dataEm.success) {
+        throw new Error(`Borrador #${newFacturaId} creado, pero falló la emisión: ${dataEm.message || dataEm.error}`);
+      }
+    }
+    return { newFacturaId, circuito, emitirAhora };
+  };
+
+  const res = await Swal.fire({
+    title: esNodoB2C ? 'Cierre Administrativo — Venta Tienda' : `Cierre Administrativo — Presupuesto #${pid}`,
+    width: 640,
+    html: `
+      ${buildResumenB2CHtml()}
+      <div style="text-align:left;font-size:13px;">
+        <div style="font-weight:700;color:#0f172a;margin-bottom:8px;">Elegí el carril del comprobante:</div>
+        <label style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1.5px solid #cbd5e1;border-radius:9px;margin-bottom:8px;cursor:pointer;background:#fff;">
+          <input type="radio" name="pizarra-cierre-carril" value="oficial" checked style="margin-top:3px;width:16px;height:16px;accent-color:#4f46e5;">
+          <div>
+            <div style="font-weight:800;color:#0f172a;">🏛️ Factura Oficial ARCA (Factura B · Pto. Vta. 32)</div>
+            <div style="font-size:11.5px;color:#475569;">${esNodoB2C ? 'Ticket 80 mm Marca Blanca con Ley 27.743 (IVA Contenido), QR ARCA, CAE y pie fiscal discreto.' : 'Emisión fiscal electrónica con validación WSFE y CAE.'}</div>
+          </div>
+        </label>
+        <label style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1.5px solid #cbd5e1;border-radius:9px;cursor:pointer;background:#fff;">
+          <input type="radio" name="pizarra-cierre-carril" value="interno" style="margin-top:3px;width:16px;height:16px;accent-color:#059669;">
+          <div>
+            <div style="font-weight:800;color:#0f172a;">🧾 ${esNodoB2C ? 'Comprobante de Compra Interno (Pto. Vta. 90)' : 'Presupuesto Aprobado Interno (Pto. Vta. 90)'}</div>
+            <div style="font-size:11.5px;color:#475569;">${esNodoB2C ? 'Ticket 80 mm 100% Marca Blanca con logo de la tienda ("Documento no válido como factura"). Sin ARCA.' : 'Circuito interno sin validación ARCA.'}</div>
+          </div>
+        </label>
+      </div>
+    `,
+    showCancelButton: true,
+    showDenyButton: true,
+    confirmButtonText: 'Crear Borrador y Abrir en Facturación',
+    denyButtonText: '⚡ Emitir Comprobante Ahora',
+    cancelButtonText: 'Cancelar',
+    confirmButtonColor: '#4f46e5',
+    denyButtonColor: '#059669',
+    didOpen: bindBotonLiquidacionRapida,
+    preConfirm: async () => {
+      try {
+        return await ejecutarFlujoNuevo(false);
+      } catch (err) {
+        Swal.showValidationMessage(err.message);
+        return false;
+      }
+    },
+    preDeny: async () => {
+      try {
+        return await ejecutarFlujoNuevo(true);
+      } catch (err) {
+        Swal.showValidationMessage(err.message);
+        return false;
+      }
+    }
+  });
+
+  if (res.isConfirmed && res.value) {
+    await abrirResultadoEmision(res.value.newFacturaId, res.value.circuito, false);
+  } else if (res.isDenied && res.value) {
+    await abrirResultadoEmision(res.value.newFacturaId, res.value.circuito, true);
+  }
+};
 
 /**
  * Permite al usuario omitir una alerta de presupuesto entregado sin facturar
@@ -2599,7 +2940,7 @@ window.renderizarTrazabilidadHTML = function(data) {
           <div><strong>Importe original:</strong> $${formatoMoneda(fAnul.imp_total)} | <strong>CAE:</strong> ${fAnul.cae || '-'}</div>
           ${fAnul.es_enviado ? `<div>📱 La factura anulada había sido enviada por WhatsApp el: ${formatoFechaHora(fAnul.enviado_at)}</div>` : ''}
           <div style="margin-top: 8px;">
-            <a href="http://localhost:3004/pages/facturas.html" target="_blank" class="trazabilidad-btn-action">🧾 Ir a Facturación para re-emitir comprobante</a>
+            <button type="button" onclick="window.abrirModalCierreAdministrativo(${p.id})" class="trazabilidad-btn-action">🧾 Re-emitir / Cerrar en Facturación</button>
           </div>
         </div>
       </div>
@@ -2616,7 +2957,7 @@ window.renderizarTrazabilidadHTML = function(data) {
             El presupuesto fue entregado logísticamente pero nunca ingresó ni se emitió factura en ARCA ni comprobante local.
           </div>
           <div style="margin-top: 8px;">
-            <a href="http://localhost:3004/pages/facturas.html" target="_blank" class="trazabilidad-btn-action">🧾 Abrir Facturador (Puerto 3004)</a>
+            <button type="button" onclick="window.abrirModalCierreAdministrativo(${p.id})" class="trazabilidad-btn-action">🧾 Elegir Carril y Facturar</button>
           </div>
         </div>
       </div>

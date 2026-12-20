@@ -751,6 +751,36 @@
                 padding: 14px 10px !important;
             }
         }
+        .row-deeplink-highlight td {
+            background: #fef9c3 !important;
+            transition: background 0.6s ease;
+        }
+        .row-deeplink-highlight {
+            outline: 2px solid #f59e0b;
+            outline-offset: -2px;
+        }
+        .b2c-meta-chips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            margin-top: 3px;
+            align-items: center;
+        }
+        .b2c-chip {
+            display: inline-block;
+            padding: 1px 6px;
+            border-radius: 999px;
+            font-size: 10.5px;
+            font-weight: 700;
+            text-decoration: none;
+            border: 1px solid transparent;
+            white-space: nowrap;
+        }
+        .b2c-chip-info { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+        .b2c-chip-liq-ok { background: #dcfce7; color: #166534; border-color: #86efac; }
+        .b2c-chip-liq-warn { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
+        .b2c-chip-liq-ready { background: #e0f2fe; color: #075985; border-color: #7dd3fc; }
+        .b2c-chip-liq-open { background: #f1f5f9; color: #475569; border-color: #cbd5e1; }
     </style>
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 </head>
@@ -1102,9 +1132,17 @@
         let facturasActuales = [];
         let circuitoSeleccionado = 'oficiales';
 
-        // Cargar facturas al iniciar
+        // Cargar facturas al iniciar (soportando deep-link ?circuito=oficiales|internos&factura_id=XXX)
         document.addEventListener('DOMContentLoaded', () => {
-            cargarFacturas();
+            const urlParams = new URLSearchParams(window.location.search);
+            const circuitoParam = String(urlParams.get('circuito') || '').trim().toLowerCase();
+            const facturaIdParam = parseInt(urlParams.get('factura_id') || '', 10);
+            window._deepLinkFacturaId = Number.isFinite(facturaIdParam) && facturaIdParam > 0 ? facturaIdParam : null;
+            if (circuitoParam === 'internos' || circuitoParam === 'oficiales') {
+                switchCircuito(circuitoParam);
+            } else {
+                cargarFacturas();
+            }
         });
 
         async function cargarFacturas(page = 1) {
@@ -1263,6 +1301,36 @@
             renderizarHistoricoAgrupado(grupoEnviadas);
 
             actualizarBotonLote();
+
+            // Si vino un deep-link ?factura_id=XXX, expandir su acordeón, hacer scroll y resaltarlo
+            if (window._deepLinkFacturaId) {
+                const targetId = window._deepLinkFacturaId;
+                const rowEl = document.querySelector(`tr[data-factura-id="${targetId}"]`);
+                if (rowEl) {
+                    const accCard = rowEl.closest('.accordion-card');
+                    if (accCard && accCard.classList.contains('collapsed')) {
+                        accCard.classList.remove('collapsed');
+                        const arrow = document.getElementById(`arrow-${accCard.id.replace('card-', '')}`);
+                        if (arrow) arrow.textContent = '▼';
+                    }
+                    const monthCard = rowEl.closest('.month-card');
+                    if (monthCard && monthCard.classList.contains('collapsed')) {
+                        monthCard.classList.remove('collapsed');
+                    }
+                    const subgroupCard = rowEl.closest('.subgroup-card');
+                    if (subgroupCard && subgroupCard.classList.contains('collapsed')) {
+                        subgroupCard.classList.remove('collapsed');
+                    }
+                    rowEl.classList.add('row-deeplink-highlight');
+                    setTimeout(() => {
+                        rowEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }, 120);
+                    setTimeout(() => {
+                        rowEl.classList.remove('row-deeplink-highlight');
+                    }, 5500);
+                    window._deepLinkFacturaId = null;
+                }
+            }
         }
 
         function poblarOpcionesFiltroOrigenNodo(facturas = []) {
@@ -1909,7 +1977,7 @@
                 }
 
                 return `
-                    <tr>
+                    <tr data-factura-id="${factura.id}">
                         <td>
                             <input type="checkbox" class="chk-factura" value="${factura.id}" data-group="enviadas" data-month="${monthKey}" data-estado="${factura.estado}" data-has-wp="${tieneWp ? 'true' : 'false'}" data-has-email="${tieneEmail ? 'true' : 'false'}" data-has-cae="${factura.cae ? 'true' : 'false'}" onchange="actualizarBotonLote()">
                         </td>
@@ -2023,7 +2091,7 @@
                 }
 
                 return `
-                    <tr>
+                    <tr data-factura-id="${factura.id}">
                         <td>
                             <input type="checkbox" class="chk-factura" value="${factura.id}" data-group="${groupKey}" data-estado="${factura.estado}" data-has-wp="${tieneWp ? 'true' : 'false'}" data-has-email="${tieneEmail ? 'true' : 'false'}" data-has-cae="${factura.cae ? 'true' : 'false'}" onchange="actualizarBotonLote()">
                         </td>
@@ -2048,6 +2116,9 @@
                                     📄 Ver
                                 </button>
                                 ${(factura.estado === 'BORRADOR' || factura.estado === 'RECHAZADA') && !factura.cae ? `
+                                <button class="btn btn-sm" style="background: #f59e0b; color: white; border: none;" onclick="window.open('editar-factura.html?id=${factura.id}', '_blank')" title="Editar borrador (nombre, DNI, email, teléfono)">
+                                    ✏️ Editar
+                                </button>
                                 <button class="btn btn-sm" style="background: #10b981; color: white; border: none;" onclick="emitirFacturaDiferida(${factura.id})" title="${(factura.requiere_afip === false || Number(factura.pto_vta) === 90) ? 'Aprobar comprobante interno y asignar numeración' : 'Solicitar CAE a ARCA / Emitir Comprobante'}">
                                     ${(factura.requiere_afip === false || Number(factura.pto_vta) === 90) ? '✅ Aprobar' : '🚀 Obtener CAE'}
                                 </button>

@@ -279,6 +279,26 @@ const inicializarServidor = async () => {
         } else {
             console.log('✅ [FACTURACION] Todas las tablas requeridas existen');
         }
+
+        // 2.1. Migración idempotente de precisión decimal para p_unit (NUMERIC(14,4)) en ítems B2C
+        try {
+            const { pool: factPool } = require('./config/database');
+            const precRes = await factPool.query(`
+                SELECT numeric_scale
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'factura_factura_items'
+                  AND column_name = 'p_unit'
+                LIMIT 1
+            `);
+            const scaleActual = precRes.rows[0] ? parseInt(precRes.rows[0].numeric_scale, 10) : null;
+            if (scaleActual !== null && scaleActual < 4) {
+                await factPool.query(`ALTER TABLE public.factura_factura_items ALTER COLUMN p_unit TYPE NUMERIC(14,4)`);
+                console.log('✅ [FACTURACION] Migración aplicada: factura_factura_items.p_unit -> NUMERIC(14,4)');
+            }
+        } catch (migErr) {
+            console.warn('⚠️ [FACTURACION] No se pudo verificar/migrar precisión de p_unit:', migErr.message);
+        }
         
         // 3. Mostrar información de zona horaria
         console.log('🕒 [FACTURACION] Información de zona horaria:');

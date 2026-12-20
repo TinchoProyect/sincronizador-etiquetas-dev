@@ -254,14 +254,15 @@ async function validarItems(facturaId, factura) {
             });
         }
         
-        // Validar cálculos
-        const expectedNeto = item.qty * item.p_unit;
-        const diffNeto = Math.abs(item.imp_neto - expectedNeto);
+        // Validar cálculos (redondeo a 2 decimales con tolerancia 0.02 para precios minoristas con IVA incluido)
+        const expectedNeto = Math.round((Number(item.qty) * Number(item.p_unit)) * 100) / 100;
+        const actualNeto = Number(item.imp_neto) || 0;
+        const diffNeto = Math.abs(actualNeto - expectedNeto);
         
-        if (diffNeto > 0.01) {
+        if (diffNeto > 0.02) {
             faltantes.push({
                 campo: `items[${itemNum}].imp_neto`,
-                mensaje: `Item ${itemNum}: Importe neto incorrecto (esperado: ${expectedNeto.toFixed(2)}, actual: ${item.imp_neto})`
+                mensaje: `Item ${itemNum}: Importe neto incorrecto (esperado: ${expectedNeto.toFixed(2)}, actual: ${actualNeto.toFixed(2)})`
             });
         }
     });

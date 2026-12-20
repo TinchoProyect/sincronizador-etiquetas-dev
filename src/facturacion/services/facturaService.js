@@ -987,13 +987,62 @@ const obtenerPorId = async (id) => {
         const factura = resultadoFactura.rows[0];
 
         if (factura.es_venta_nodo_b2c) {
-            const { resolverLogoNodoParaFactura } = require('./nodoB2cFacturaHelper');
+            const { resolverLogoNodoParaFactura, limpiarHexColorNodo } = require('./nodoB2cFacturaHelper');
             const rec = (typeof factura.receptor_snapshot_json === 'object' && factura.receptor_snapshot_json)
                 ? factura.receptor_snapshot_json
                 : {};
             const emi = (typeof factura.emisor_nodo_snapshot_json === 'object' && factura.emisor_nodo_snapshot_json)
                 ? factura.emisor_nodo_snapshot_json
                 : {};
+
+            let nodoRow = null;
+            if (factura.nodo_id) {
+                try {
+                    const nRes = await pool.query(
+                        `SELECT slug, nombre_marca, subtitulo_marca, bajada_marca, direccion_retiro,
+                                color_primario, tema_visual, logo_original_base64,
+                                gestor_nombre, gestor_telefono, gestor_email, config_perfil_publico
+                         FROM public.nodos_maestro
+                         WHERE id = $1
+                         LIMIT 1`,
+                        [factura.nodo_id]
+                    );
+                    nodoRow = nRes.rows[0] || null;
+                } catch (_) {
+                    nodoRow = null;
+                }
+            }
+
+            const tv = (nodoRow && typeof nodoRow.tema_visual === 'object' && nodoRow.tema_visual) ? nodoRow.tema_visual : {};
+            const palTv = (tv.paleta && typeof tv.paleta === 'object') ? tv.paleta : {};
+            const palEmi = (emi.paleta && typeof emi.paleta === 'object') ? emi.paleta : {};
+            const colorPrim = limpiarHexColorNodo(palEmi.primario || palTv.primario || emi.color_primario || nodoRow?.color_primario, '#4f46e5');
+            const paletaFinal = {
+                primario: colorPrim,
+                fondo: limpiarHexColorNodo(palEmi.fondo || palTv.fondo, '#FBF8F3'),
+                texto: limpiarHexColorNodo(palEmi.texto || palTv.texto, '#1E293B'),
+                acento: limpiarHexColorNodo(palEmi.acento || palTv.terracota || palTv.acento || emi.color_primario || nodoRow?.color_primario, colorPrim)
+            };
+
+            const logoRes = resolverLogoNodoParaFactura(emi.slug || nodoRow?.slug, {
+                tema_visual: tv,
+                logo_original_base64: nodoRow?.logo_original_base64 || null,
+                logo_incluye_texto: emi.logo_incluye_texto
+            });
+
+            if (emi.logo_incluye_texto === undefined) {
+                emi.logo_incluye_texto = Boolean(tv.logo_incluye_texto || logoRes.incluyeTexto);
+            }
+            if (!emi.paleta) emi.paleta = paletaFinal;
+            if (!emi.bajada_marca && (nodoRow?.bajada_marca || nodoRow?.subtitulo_marca)) {
+                emi.bajada_marca = nodoRow.bajada_marca || nodoRow.subtitulo_marca;
+            }
+            if (!emi.instagram_usuario && nodoRow?.config_perfil_publico?.mostrar_instagram_tienda !== false && nodoRow?.config_perfil_publico?.instagram_usuario) {
+                emi.instagram_usuario = String(nodoRow.config_perfil_publico.instagram_usuario).replace(/^@+/, '');
+            }
+            if (!emi.gestor_email && nodoRow?.gestor_email) {
+                emi.gestor_email = nodoRow.gestor_email;
+            }
 
             factura.receptor_snapshot_json = rec;
             factura.emisor_nodo_snapshot_json = emi;
@@ -1007,11 +1056,18 @@ const obtenerPorId = async (id) => {
             }
             if (rec.direccion !== undefined) factura.cliente_domicilio = rec.direccion;
             factura.cliente_condicion_iva = rec.condicion_iva || 'Consumidor Final';
-            if (rec.telefono) factura.whatsapp_facturas = rec.telefono;
-            if (rec.email) factura.email_facturas = rec.email;
+            factura.whatsapp_facturas = rec.telefono || '';
+            factura.email_facturas = rec.email || '';
 
-            const logoRes = resolverLogoNodoParaFactura(emi.slug);
             factura.nodo_logo_data_url = logoRes.dataUrl || null;
+            factura.nodo_logo_path = logoRes.path || null;
+            factura.nodo_logo_buffer = logoRes.buffer || null;
+            factura.nodo_logo_incluye_texto = Boolean(emi.logo_incluye_texto || logoRes.incluyeTexto);
+            factura.nodo_paleta = paletaFinal;
+            factura.nodo_tema_visual = tv;
+            factura.nodo_logo_original_base64 = nodoRow?.logo_original_base64 || null;
+            factura.nodo_gestor_telefono = nodoRow?.gestor_telefono || emi.gestor_telefono || '';
+            factura.nodo_gestor_email = nodoRow?.gestor_email || emi.gestor_email || '';
         }
 
         const queryItems = `

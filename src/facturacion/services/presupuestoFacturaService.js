@@ -189,6 +189,10 @@ async function obtenerDatosPresupuesto(presupuestoId) {
                 nm.titular_display AS nodo_titular_display,
                 nm.banco_display AS nodo_banco_display,
                 nm.color_primario AS nodo_color_primario,
+                nm.bajada_marca AS nodo_bajada_marca,
+                nm.direccion_retiro AS nodo_direccion_retiro,
+                nm.tema_visual AS nodo_tema_visual,
+                nm.logo_original_base64 AS nodo_logo_original_base64,
                 nm.config_perfil_publico AS nodo_config_perfil_publico,
                 nm.lista_precio_bunker_id AS nodo_lista_precio_bunker_id,
                 ep.destinatario_dni AS ep_destinatario_dni,
@@ -210,10 +214,14 @@ async function obtenerDatosPresupuesto(presupuestoId) {
                 LIMIT 1
             ) ep ON true
             WHERE npv.presupuesto_id_local = $1
-            ORDER BY npv.id DESC
+               OR ($2::text <> '' AND npv.codigo_pedido = $2::text)
+            ORDER BY (npv.presupuesto_id_local = $1) DESC, npv.id DESC
             LIMIT 1
         `;
-        const nodoPedidoRes = await pool.query(nodoPedidoQuery, [presupuestoId]);
+        const nodoPedidoRes = await pool.query(nodoPedidoQuery, [
+            presupuestoId,
+            String(presupuesto.id_presupuesto_ext || '').trim()
+        ]);
         const pedidoNodo = nodoPedidoRes.rows[0] || null;
         if (pedidoNodo && Boolean(pedidoNodo.es_simulacion)) {
             throw new Error(`Bloqueo Sandbox: el pedido #${pedidoNodo.codigo_pedido} pertenece a un Nodo en MODO_PRUEBA (es_simulacion = true) y no puede generar borradores ni comprobantes fiscales ARCA.`);
@@ -226,6 +234,8 @@ async function obtenerDatosPresupuesto(presupuestoId) {
                 `SELECT
                     npi.*,
                     ba.porcentaje_iva,
+                    ba.alicuota_iva_compra_real,
+                    ba.compra_tiene_credito_fiscal,
                     COALESCE(ba.costo_base, 0) AS costo_unitario_base
                  FROM public.nodos_pedidos_items npi
                  LEFT JOIN public.bunker_articulos ba ON ba.articulo_id = npi.sku_nodo
@@ -676,6 +686,13 @@ async function mapearItemsNodoB2C(db, pedidoNodo, itemsNodo = []) {
         const cManoObraTot = Math.round(qty * cManoObraUnit * 100) / 100;
         const cInsumosTot = Math.round(qty * cInsumosUnit * 100) / 100;
 
+        const compraTieneCreditoFiscal = it.compra_tiene_credito_fiscal !== false;
+        const ivaCompraRealPct = compraTieneCreditoFiscal
+            ? (it.alicuota_iva_compra_real !== null && it.alicuota_iva_compra_real !== undefined && !Number.isNaN(Number(it.alicuota_iva_compra_real))
+                ? parseFloat(it.alicuota_iva_compra_real)
+                : porcIva)
+            : 0;
+
         items.push({
             descripcion: descBase,
             articulo_id: artIdResuelto,
@@ -692,6 +709,8 @@ async function mapearItemsNodoB2C(db, pedidoNodo, itemsNodo = []) {
             costo_mercaderia_total: cMercaderiaTot,
             costo_mano_obra_total: cManoObraTot,
             costo_insumos_total: cInsumosTot,
+            iva_compra_real_pct: ivaCompraRealPct,
+            compra_tiene_credito_fiscal: compraTieneCreditoFiscal,
             es_saldo_ingrediente: false,
             ingrediente_id_saldo: null,
             kilos_saldo: null,
@@ -888,7 +907,16 @@ function calcularTotalesNodoB2C(items, pedidoNodo = {}, alicuotaIibb = 4.00) {
     const netoLamda = r2(porcionBrutaLamda / 1.21);
     const ivaLamda = r2(porcionBrutaLamda - netoLamda);
     const impIibbLamda = r2(porcionBrutaLamda * (alicIibb / 100));
-    const ivaCompraLamda = (costoMercaderiaTotal + costoInsumosTotal) * 0.21;
+    const ivaCompraLamda = items.reduce((sum, item) => {
+        const costoBultoItem = (parseFloat(item.costo_mercaderia_total) || 0) + (parseFloat(item.costo_insumos_total) || 0);
+        const tieneCfItem = item.compra_tiene_credito_fiscal !== false;
+        const alicCompraItem = tieneCfItem
+            ? (item.iva_compra_real_pct !== undefined && item.iva_compra_real_pct !== null && !Number.isNaN(Number(item.iva_compra_real_pct))
+                ? Math.max(0, Number(item.iva_compra_real_pct))
+                : 21)
+            : 0;
+        return sum + (costoBultoItem * (alicCompraItem / 100));
+    }, 0) + (costoEmpaqueReal * 0.21);
     const impDifIvaLamda = r2(Math.max(0, ivaLamda - ivaCompraLamda));
     const gananciaSinIibbLamda = r2(netoLamda - costoEstimadoTotal - impIibbLamda);
     const gananciaRealLamda = r2(gananciaSinIibbLamda - impDifIvaLamda);
@@ -984,8 +1012,17 @@ async function facturarPresupuesto(presupuestoId, ptoVta = null, requiereAfip = 
 
         console.log(`💰 [PRESUPUESTO-FACTURA] Totales validados - Total: $${totales.imp_total.toFixed(2)}`);
 
-        // 7. Mapear cabecera (valida datos obligatorios y tope RG 5700/2025 si requiereAfip es true)
-        const cabecera = mapearCabecera(presupuesto, cliente, requiereAfip !== false, totales.imp_total);
+        // 7. Mapear cabecera (para ventas B2C de Nodo se usa la identidad del comprador final, nunca la ficha fiscal del Nodo)
+        const clienteParaCabecera = (esVentaNodoB2C && snapshotsB2C)
+            ? {
+                ...cliente,
+                condicion_iva: 'Consumidor Final',
+                dni: snapshotsB2C.receptor_snapshot_json.doc_tipo === 96 ? snapshotsB2C.receptor_snapshot_json.doc_nro : '',
+                cuit: snapshotsB2C.receptor_snapshot_json.doc_tipo === 80 ? snapshotsB2C.receptor_snapshot_json.doc_nro : '',
+                cuil: ''
+            }
+            : cliente;
+        const cabecera = mapearCabecera(presupuesto, clienteParaCabecera, requiereAfip !== false, totales.imp_total);
 
         if (ptoVta !== null) {
             cabecera.pto_vta = ptoVta;
@@ -1302,7 +1339,16 @@ async function sincronizarBorrador(presupuestoId) {
 
         // 7. Mapear nueva cabecera preservando requiere_afip y pto_vta originales del borrador
         const requiereAfipBorrador = factura.requiere_afip !== false;
-        const cabecera = mapearCabecera(presupuesto, cliente, requiereAfipBorrador, totales.imp_total);
+        const clienteParaCabeceraSinc = (esVentaNodoB2C && snapshotsB2C)
+            ? {
+                ...cliente,
+                condicion_iva: 'Consumidor Final',
+                dni: snapshotsB2C.receptor_snapshot_json.doc_tipo === 96 ? snapshotsB2C.receptor_snapshot_json.doc_nro : '',
+                cuit: snapshotsB2C.receptor_snapshot_json.doc_tipo === 80 ? snapshotsB2C.receptor_snapshot_json.doc_nro : '',
+                cuil: ''
+            }
+            : cliente;
+        const cabecera = mapearCabecera(presupuesto, clienteParaCabeceraSinc, requiereAfipBorrador, totales.imp_total);
         if (factura.pto_vta) {
             cabecera.pto_vta = factura.pto_vta;
         }

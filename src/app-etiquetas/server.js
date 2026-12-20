@@ -1155,6 +1155,7 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
     const entregadosSinFacturarQuery = `
       SELECT 
         p.id,
+        p.id_presupuesto_ext,
         p.id_cliente,
         COALESCE(NULLIF(TRIM(c.nombre || ' ' || COALESCE(c.apellido, '')), ''), NULLIF(TRIM(c.nombre), ''), 'Cliente ' || p.id_cliente) as cliente_nombre,
         p.estado,
@@ -1168,10 +1169,66 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
           SELECT COALESCE(SUM(pd.cantidad * pd.precio1), 0)
           FROM public.presupuestos_detalles pd
           WHERE pd.id_presupuesto = p.id OR pd.id_presupuesto_ext = p.id_presupuesto_ext
-        ) as total
+        ) as total,
+        (npv.id IS NOT NULL) as es_venta_nodo_b2c,
+        npv.nodo_id,
+        nm.nombre_marca as nodo_marca,
+        nm.slug as nodo_slug,
+        nm.color_primario as nodo_color_primario,
+        npv.id as pedido_nodo_id,
+        npv.codigo_pedido as codigo_pedido_nodo,
+        npv.vecino_nombre,
+        npv.vecino_telefono,
+        npv.vecino_email,
+        npv.destinatario_dni,
+        npv.total_vecino,
+        npv.total_base_lamda,
+        npv.retencion_fiscal_margen,
+        npv.ganancia_total_gestor,
+        npv.estado_pago as estado_pago_nodo,
+        npv.medio_pago as medio_pago_nodo,
+        COALESCE(npv.impactado_cta_cte_pago, false) as impactado_cta_cte_pago,
+        npv.lote_canasto_id,
+        nle.codigo_canasto,
+        COALESCE(nle.debito_cta_cte_registrado, false) as debito_cta_cte_registrado,
+        COALESCE(nle.liquidacion_cerrada, false) as liquidacion_cerrada,
+        COALESCE(can_stats.total_activos, 0)::int as canasto_total_pedidos,
+        COALESCE(can_stats.entregados, 0)::int as canasto_pedidos_entregados,
+        COALESCE(can_stats.pagos_ok, 0)::int as canasto_pedidos_pagos,
+        (
+          nle.id IS NOT NULL
+          AND COALESCE(nle.liquidacion_cerrada, false) = false
+          AND COALESCE(can_stats.total_activos, 0) > 0
+          AND COALESCE(can_stats.entregados, 0) = COALESCE(can_stats.total_activos, 0)
+          AND COALESCE(can_stats.pagos_ok, 0) = COALESCE(can_stats.total_activos, 0)
+        ) as canasto_listo_cerrar_liquidacion,
+        f_borr.id as borrador_factura_id,
+        f_borr.pto_vta as borrador_pto_vta,
+        f_borr.requiere_afip as borrador_requiere_afip,
+        f_borr.estado as borrador_estado
       FROM public.presupuestos p
       LEFT JOIN public.clientes c ON c.cliente_id = NULLIF(regexp_replace(p.id_cliente::text, '^0+', ''), '')::integer
       LEFT JOIN public.rutas r ON r.id = p.id_ruta
+      LEFT JOIN public.nodos_pedidos_vecinos npv ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
+      LEFT JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+      LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = npv.lote_canasto_id
+      LEFT JOIN LATERAL (
+        SELECT
+          COUNT(*)::int AS total_activos,
+          COUNT(*) FILTER (
+            WHERE COALESCE(p2.estado_operativo, '') IN ('ENTREGADO_VECINO', 'ENTREGADO')
+               OR COALESCE(p2.secuencia_operativa_lamda, '') = 'Entregado'
+               OR COALESCE(p2.hito_tracking_actual, 0) >= 6
+          )::int AS entregados,
+          COUNT(*) FILTER (
+            WHERE COALESCE(p2.impactado_cta_cte_pago, false) = true
+               OR COALESCE(p2.es_cortesia, false) = true
+               OR COALESCE(p2.estado_pago, '') IN ('CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR', 'CORTESIA_BONIFICADA')
+          )::int AS pagos_ok
+        FROM public.nodos_pedidos_vecinos p2
+        WHERE p2.lote_canasto_id = nle.id
+          AND COALESCE(p2.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+      ) can_stats ON (nle.id IS NOT NULL)
       LEFT JOIN LATERAL (
         SELECT id, estado, cae
         FROM public.factura_facturas
@@ -1183,6 +1240,15 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
           )
         ORDER BY id DESC LIMIT 1
       ) f ON true
+      LEFT JOIN LATERAL (
+        SELECT id, pto_vta, requiere_afip, estado
+        FROM public.factura_facturas
+        WHERE (presupuesto_id = p.id OR (p.factura_id IS NOT NULL AND id = p.factura_id))
+          AND tipo_cbte NOT IN (3, 8, 13)
+          AND estado IN ('BORRADOR', 'RECHAZADA', 'PENDIENTE_FACTURACION')
+          AND (cae IS NULL OR cae = '')
+        ORDER BY id DESC LIMIT 1
+      ) f_borr ON true
       WHERE p.activo = true
         AND (
           p.estado_logistico IN ('ENTREGADO', 'ENTREGADO_DEPOSITO', 'RETIRADO')
@@ -1217,12 +1283,16 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
         f.serie_interna,
         f.nro_interno,
         f.imp_total,
-        f.emitida_en
+        f.emitida_en,
+        COALESCE(f.es_venta_nodo_b2c, false) as es_venta_nodo_b2c,
+        COALESCE(nm_b2c.nombre_marca, NULLIF(TRIM(f.emisor_nodo_snapshot_json->>'nombre_marca'), '')) as nodo_marca,
+        NULLIF(TRIM(f.receptor_snapshot_json->>'nombre'), '') as vecino_nombre,
+        NULLIF(TRIM(f.receptor_snapshot_json->>'codigo_pedido'), '') as codigo_pedido_nodo
       FROM public.presupuestos p
       LEFT JOIN public.clientes c ON c.cliente_id = NULLIF(regexp_replace(p.id_cliente::text, '^0+', ''), '')::integer
       LEFT JOIN public.rutas r ON r.id = p.id_ruta
       JOIN LATERAL (
-        SELECT id, estado, cbte_nro, imp_total, tipo_cbte, pto_vta, serie_interna, nro_interno, emitida_en
+        SELECT id, estado, cbte_nro, imp_total, tipo_cbte, pto_vta, serie_interna, nro_interno, emitida_en, es_venta_nodo_b2c, nodo_id, emisor_nodo_snapshot_json, receptor_snapshot_json
         FROM public.factura_facturas
         WHERE (presupuesto_id = p.id OR (p.factura_id IS NOT NULL AND id = p.factura_id))
           AND tipo_cbte NOT IN (3, 8, 13)
@@ -1232,6 +1302,7 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
           )
         ORDER BY id DESC LIMIT 1
       ) f ON true
+      LEFT JOIN public.nodos_maestro nm_b2c ON nm_b2c.id = f.nodo_id
       WHERE p.activo = true
         AND (
           (p.fecha_entrega_real IS NOT NULL AND f.emitida_en > p.fecha_entrega_real)

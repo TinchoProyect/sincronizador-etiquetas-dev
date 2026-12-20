@@ -130,7 +130,7 @@ const actualizarFactura = async (req, res) => {
 
     try {
         // Verificar que la factura existe y está en BORRADOR
-        const checkQuery = 'SELECT estado FROM factura_facturas WHERE id = $1';
+        const checkQuery = 'SELECT estado, es_venta_nodo_b2c, receptor_snapshot_json FROM factura_facturas WHERE id = $1';
         const checkResult = await pool.query(checkQuery, [parseInt(id)]);
 
         if (checkResult.rows.length === 0) {
@@ -141,7 +141,8 @@ const actualizarFactura = async (req, res) => {
             });
         }
 
-        const estado = checkResult.rows[0].estado;
+        const facturaActualRow = checkResult.rows[0];
+        const estado = facturaActualRow.estado;
         if (estado !== 'BORRADOR' && estado !== 'RECHAZADA') {
             console.error(`❌ [FACTURACION-CTRL] Factura no es borrador ni rechazada (estado: ${estado})`);
             return res.status(400).json({
@@ -172,13 +173,50 @@ const actualizarFactura = async (req, res) => {
         const valores = [];
         let paramIndex = 1;
 
+        const bodyMut = { ...(req.body || {}) };
+        if (bodyMut.receptor_snapshot_json && typeof bodyMut.receptor_snapshot_json === 'object') {
+            const snapPrev = (facturaActualRow.receptor_snapshot_json && typeof facturaActualRow.receptor_snapshot_json === 'object')
+                ? facturaActualRow.receptor_snapshot_json
+                : {};
+            const snapIn = bodyMut.receptor_snapshot_json;
+            const snapMerged = {
+                ...snapPrev,
+                ...snapIn
+            };
+            if (facturaActualRow.es_venta_nodo_b2c && Object.prototype.hasOwnProperty.call(snapIn, 'dni')) {
+                const digits = String(snapIn.dni || '').replace(/\D/g, '');
+                if (digits.length === 11) {
+                    snapMerged.dni = digits;
+                    snapMerged.doc_tipo = 80;
+                    snapMerged.doc_nro = digits;
+                    bodyMut.doc_tipo = 80;
+                    bodyMut.doc_nro = digits;
+                } else if (digits.length >= 7 && digits.length <= 8 && !/^0+$/.test(digits)) {
+                    snapMerged.dni = digits;
+                    snapMerged.doc_tipo = 96;
+                    snapMerged.doc_nro = digits;
+                    bodyMut.doc_tipo = 96;
+                    bodyMut.doc_nro = digits;
+                } else {
+                    snapMerged.dni = '';
+                    snapMerged.doc_tipo = 99;
+                    snapMerged.doc_nro = '0';
+                    bodyMut.doc_tipo = 99;
+                    bodyMut.doc_nro = '0';
+                }
+            }
+            updates.push(`receptor_snapshot_json = $${paramIndex}::jsonb`);
+            valores.push(JSON.stringify(snapMerged));
+            paramIndex++;
+        }
+
         // Agregar campos a actualizar
         for (const campo of camposPermitidos) {
-            if (req.body.hasOwnProperty(campo)) {
+            if (Object.prototype.hasOwnProperty.call(bodyMut, campo)) {
                 updates.push(`${campo} = $${paramIndex}`);
-                valores.push(req.body[campo]);
+                valores.push(bodyMut[campo]);
                 paramIndex++;
-                console.log(`   - Actualizando ${campo}: ${req.body[campo]}`);
+                console.log(`   - Actualizando ${campo}: ${bodyMut[campo]}`);
             }
         }
 
@@ -363,6 +401,25 @@ const listarFacturas = async (req, res) => {
                 COALESCE(bc.canal_envio_preferido, 'whatsapp') as canal_envio_preferido,
                 COALESCE(nm_b2c.nombre_marca, NULLIF(TRIM(f.emisor_nodo_snapshot_json->>'nombre_marca'), '')) as nodo_nombre_marca,
                 COALESCE(nm_b2c.slug, NULLIF(TRIM(f.emisor_nodo_snapshot_json->>'slug'), '')) as nodo_slug,
+                nm_b2c.gestor_telefono as nodo_gestor_telefono,
+                nm_b2c.gestor_email as nodo_gestor_email,
+                npv_b2c.total_base_lamda as nodo_total_base_lamda,
+                npv_b2c.retencion_fiscal_margen as nodo_retencion_fiscal_margen,
+                npv_b2c.ganancia_total_gestor as nodo_ganancia_total_gestor,
+                npv_b2c.lote_canasto_id as nodo_lote_canasto_id,
+                nle_b2c.codigo_canasto as nodo_codigo_canasto,
+                COALESCE(nle_b2c.debito_cta_cte_registrado, false) as nodo_debito_cta_cte_registrado,
+                COALESCE(nle_b2c.liquidacion_cerrada, false) as nodo_liquidacion_cerrada,
+                COALESCE(can_stats.total_activos, 0)::int as nodo_canasto_total_pedidos,
+                COALESCE(can_stats.entregados, 0)::int as nodo_canasto_pedidos_entregados,
+                COALESCE(can_stats.pagos_ok, 0)::int as nodo_canasto_pedidos_pagos,
+                (
+                    nle_b2c.id IS NOT NULL
+                    AND COALESCE(nle_b2c.liquidacion_cerrada, false) = false
+                    AND COALESCE(can_stats.total_activos, 0) > 0
+                    AND COALESCE(can_stats.entregados, 0) = COALESCE(can_stats.total_activos, 0)
+                    AND COALESCE(can_stats.pagos_ok, 0) = COALESCE(can_stats.total_activos, 0)
+                ) as nodo_canasto_listo_cerrar_liquidacion,
                 ${SQL_ES_SERVICIO_FINANCIACION} as es_servicio_financiacion,
                 COALESCE(
                     f.costo_estimado_total,
@@ -391,6 +448,25 @@ const listarFacturas = async (req, res) => {
             ) nm_madre ON true
             LEFT JOIN public.bunker_clientes bc_madre ON bc_madre.id = nm_madre.cliente_madre_bunker_id
             LEFT JOIN public.nodos_maestro nm_b2c ON nm_b2c.id = f.nodo_id
+            LEFT JOIN public.nodos_pedidos_vecinos npv_b2c ON npv_b2c.id = f.pedido_nodo_id
+            LEFT JOIN public.nodos_lotes_estacion nle_b2c ON nle_b2c.id = npv_b2c.lote_canasto_id
+            LEFT JOIN LATERAL (
+                SELECT
+                    COUNT(*)::int AS total_activos,
+                    COUNT(*) FILTER (
+                        WHERE COALESCE(p2.estado_operativo, '') IN ('ENTREGADO_VECINO', 'ENTREGADO')
+                           OR COALESCE(p2.secuencia_operativa_lamda, '') = 'Entregado'
+                           OR COALESCE(p2.hito_tracking_actual, 0) >= 6
+                    )::int AS entregados,
+                    COUNT(*) FILTER (
+                        WHERE COALESCE(p2.impactado_cta_cte_pago, false) = true
+                           OR COALESCE(p2.es_cortesia, false) = true
+                           OR COALESCE(p2.estado_pago, '') IN ('CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR', 'CORTESIA_BONIFICADA')
+                    )::int AS pagos_ok
+                FROM public.nodos_pedidos_vecinos p2
+                WHERE p2.lote_canasto_id = nle_b2c.id
+                  AND COALESCE(p2.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+            ) can_stats ON (nle_b2c.id IS NOT NULL)
             WHERE 1=1
         `;
         const params = [];
