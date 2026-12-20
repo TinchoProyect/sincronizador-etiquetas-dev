@@ -7815,12 +7815,26 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
                 ON public.nodos_vecinos (nodo_id, telefono_normalizado)
         `);
 
+        // Asegurar columnas de saldo a favor / cortesía / estado de imputación antes del backfill histórico
+        await client.query(`
+            ALTER TABLE public.nodos_pedidos_vecinos
+                ADD COLUMN IF NOT EXISTS es_cortesia BOOLEAN NOT NULL DEFAULT false,
+                ADD COLUMN IF NOT EXISTS saldo_favor_aplicado_lamda NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+                ADD COLUMN IF NOT EXISTS saldo_favor_aplicado_gestor NUMERIC(14,2) NOT NULL DEFAULT 0.00;
+            ALTER TABLE public.nodos_vecinos_movimientos_cc
+                ADD COLUMN IF NOT EXISTS custodia_origen VARCHAR(16) NOT NULL DEFAULT 'NINGUNA',
+                ADD COLUMN IF NOT EXISTS estado_imputacion VARCHAR(20) NOT NULL DEFAULT 'APLICADO';
+        `);
+
         // 2) Vincular cualquier pedido huérfano por teléfono normalizado y sembrar movimientos históricos idempotentes
         const pedsBackfillRes = await client.query(
             `SELECT id, codigo_pedido, nodo_id, vecino_id, vecino_nombre, vecino_telefono,
                     direccion_entrega, entrecalles_referencia, lote_canasto_id,
                     medio_pago, estado_pago, estado_operativo,
                     total_vecino, monto_ajuste_credito, impactado_cta_cte_pago,
+                    COALESCE(es_cortesia, false) AS es_cortesia,
+                    COALESCE(saldo_favor_aplicado_lamda, 0) AS saldo_favor_aplicado_lamda,
+                    COALESCE(saldo_favor_aplicado_gestor, 0) AS saldo_favor_aplicado_gestor,
                     comprobante_referencia, created_at
              FROM public.nodos_pedidos_vecinos
              ORDER BY id ASC`
@@ -7865,13 +7879,28 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
             }
 
             const exMovsPed = await client.query(
-                'SELECT tipo_movimiento FROM public.nodos_vecinos_movimientos_cc WHERE pedido_vecino_id = $1',
+                `SELECT tipo_movimiento, monto
+                 FROM public.nodos_vecinos_movimientos_cc
+                 WHERE pedido_vecino_id = $1
+                   AND COALESCE(estado_imputacion, 'APLICADO') <> 'REVERTIDO'`,
                 [p.id]
             );
             const tiposExistentes = new Set(exMovsPed.rows.map(r => r.tipo_movimiento));
             const montoAjuste = Number(p.monto_ajuste_credito || 0);
             const montoVigente = Number(p.total_vecino || 0);
             const montoOriginal = Number((montoVigente + montoAjuste).toFixed(2));
+            const TIPOS_COBERTURA_PAGO = new Set([
+                'APLICACION_SALDO_FAVOR_LAMDA',
+                'APLICACION_SALDO_FAVOR_GESTOR',
+                'CREDITO_TRANSFERENCIA_LAMDA',
+                'CREDITO_EFECTIVO_GESTOR',
+                'CREDITO_CORTESIA_BONIFICADA'
+            ]);
+            const cubiertoPorMovs = exMovsPed.rows
+                .filter(r => TIPOS_COBERTURA_PAGO.has(String(r.tipo_movimiento || '').toUpperCase()))
+                .reduce((acc, r) => acc + Number(r.monto || 0), 0);
+            const saldoFavorColumnas = Number(p.saldo_favor_aplicado_lamda || 0) + Number(p.saldo_favor_aplicado_gestor || 0);
+            const montoPendienteCredito = Number((montoVigente - Math.max(cubiertoPorMovs, saldoFavorColumnas)).toFixed(2));
 
             if (!tiposExistentes.has('DEBITO_PEDIDO') && montoOriginal > 0) {
                 await client.query(
@@ -7920,7 +7949,10 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
             const pagoConf = Boolean(p.impactado_cta_cte_pago) || esCortesiaPed ||
                 ['CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR', 'CORTESIA_BONIFICADA'].includes(String(p.estado_pago || '').toUpperCase());
             if (pagoConf && String(p.estado_operativo || '').toUpperCase() !== 'ANULADO' &&
-                !tiposExistentes.has('CREDITO_TRANSFERENCIA_LAMDA') && !tiposExistentes.has('CREDITO_EFECTIVO_GESTOR') && !tiposExistentes.has('CREDITO_CORTESIA_BONIFICADA')) {
+                !tiposExistentes.has('CREDITO_TRANSFERENCIA_LAMDA') &&
+                !tiposExistentes.has('CREDITO_EFECTIVO_GESTOR') &&
+                !tiposExistentes.has('CREDITO_CORTESIA_BONIFICADA') &&
+                montoPendienteCredito > 0.01) {
                 const esEfvo = !esCortesiaPed && (String(p.medio_pago || '').toUpperCase() === 'EFECTIVO' ||
                     String(p.estado_pago || '').toUpperCase() === 'COBRADO_EFECTIVO_GESTOR');
                 const tipoPagoMov = esCortesiaPed
@@ -7938,7 +7970,7 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
                         p.id,
                         p.lote_canasto_id || null,
                         tipoPagoMov,
-                        montoVigente,
+                        montoPendienteCredito,
                         esCortesiaPed ? 'CORTESIA' : (esEfvo ? 'EFECTIVO' : 'TRANSFERENCIA'),
                         esCortesiaPed
                             ? `Bonificación / Cortesía comercial — Pedido #${p.codigo_pedido}`
@@ -21772,6 +21804,35 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
             .map(l => [Number(l.lote_canasto_id), l])
     );
 
+    // Calcular custodia de saldos a favor de vecinos (no simulados) por nodo
+    const custodiaPorNodoMap = new Map();
+    for (const v of vecinosRes.rows) {
+        if (v.es_simulacion) continue;
+        const nidV = Number(v.nodo_id);
+        const custV = Math.max(0, Number(v.saldo_custodia_lamda || 0));
+        custodiaPorNodoMap.set(nidV, Number(((custodiaPorNodoMap.get(nidV) || 0) + custV).toFixed(2)));
+    }
+
+    const _calcularDesgloseSaldoNodo = (row) => {
+        const nid = Number(row.nodo_id || row.id);
+        const totalCustodia = Number((custodiaPorNodoMap.get(nid) || 0).toFixed(2));
+        const usaMadre = Boolean(row.usar_cuenta_madre_unificada && row.codigo_bunker_cliente_madre);
+        const saldoOperativo = Number(Number(usaMadre ? (row.saldo_cuenta_corriente_madre || 0) : (row.saldo_cuenta_corriente || 0)).toFixed(2));
+        const saldoNetoGestor = Number((saldoOperativo + totalCustodia).toFixed(2));
+        const saldoLiquidableGestor = saldoNetoGestor < -0.01 ? Number(Math.abs(saldoNetoGestor).toFixed(2)) : 0;
+        return {
+            total_custodia_vecinos_lamda: totalCustodia,
+            saldo_operativo_cuenta_activa: saldoOperativo,
+            saldo_neto_gestor: saldoNetoGestor,
+            saldo_liquidable_gestor: saldoLiquidableGestor
+        };
+    };
+
+    const nodosEnriquecidos = nodosRes.rows.map(n => ({
+        ...n,
+        ..._calcularDesgloseSaldoNodo(n)
+    }));
+
     const lotes = canastosRes.rows.map(c => {
         const cid = Number(c.id);
         const pedidosLote = (pedidosPorCanasto.get(cid) || []).slice();
@@ -21791,6 +21852,7 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
         const cuadro = calcularCuadroLiquidacionCanasto(c, pedidosLote);
         return {
             ...c,
+            ..._calcularDesgloseSaldoNodo(c),
             cuadro_liquidacion: cuadro,
             pedidos_vecinos: pedidosLote,
             liquidacion_oficial: liqPorCanasto.get(cid) || null
@@ -21895,6 +21957,7 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
 
             return {
                 ...n,
+                ..._calcularDesgloseSaldoNodo(n),
                 perfil_operativo: normalizarPerfilOperativoNodo(n.perfil_operativo),
                 saldo_cta_cte_operativa: Number(saldoCcOperativoNodo.toFixed(2)),
                 pedidos_fulfillment: pedsTienda,
@@ -21937,7 +22000,7 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
     }
 
     return {
-        nodos: nodosRes.rows,
+        nodos: nodosEnriquecidos,
         lotes,
         tiendas_fulfillment: tiendasFulfillment,
         cortes_fulfillment: cortesFulfillment,
@@ -25244,6 +25307,37 @@ async function revertirCompensacionNodoConCuentaMadre(identificadorRaw = '', pay
  */
 async function cerrarLiquidacionCanasto(canastoId, payload = {}) {
     await asegurarEsquemaNodosBarriales();
+
+    // Guardia opcional estricta para cierre rápido desde Pizarra / Facturación
+    if (payload && payload.validar_todos_entregados === true) {
+        const chkActivos = await db.query(
+            `SELECT id, codigo_pedido, estado_operativo, secuencia_operativa_lamda, fecha_entregado_vecino,
+                    estado_pago, impactado_cta_cte_pago, fecha_conciliacion_pago
+             FROM public.nodos_pedidos_vecinos
+             WHERE lote_canasto_id = $1::int
+               AND COALESCE(estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')`,
+            [Number(canastoId)]
+        );
+        const activos = chkActivos.rows || [];
+        if (activos.length === 0) {
+            throw new Error('El canasto no tiene pedidos activos para liquidar.');
+        }
+        const noEntregados = activos.filter(r => {
+            const estOp = String(r.estado_operativo || '').toUpperCase();
+            const secLamda = String(r.secuencia_operativa_lamda || '').toUpperCase();
+            return !(['ENTREGADO_AL_VECINO', 'ENTREGADO_AL_GESTOR', 'ENTREGADO'].includes(estOp) || secLamda === 'ENTREGADO' || Boolean(r.fecha_entregado_vecino));
+        });
+        if (noEntregados.length > 0) {
+            throw new Error(`No se puede cerrar la liquidación todavía: hay ${noEntregados.length} pedido(s) sin entregar (${noEntregados.map(r => r.codigo_pedido || `#${r.id}`).join(', ')}).`);
+        }
+        const pagosPend = activos.filter(r => {
+            const estPago = String(r.estado_pago || '').toUpperCase();
+            return !(Boolean(r.impactado_cta_cte_pago) || Boolean(r.fecha_conciliacion_pago) || ['CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR', 'CORTESIA_BONIFICADA', 'PAGADO', 'CONCILIADO'].includes(estPago));
+        });
+        if (pagosPend.length > 0) {
+            throw new Error(`No se puede cerrar la liquidación todavía: hay ${pagosPend.length} pedido(s) con pago pendiente de conciliar (${pagosPend.map(r => r.codigo_pedido || `#${r.id}`).join(', ')}).`);
+        }
+    }
 
     // Asegurar primero que todos los cobros activos del lote estén conciliados
     await conciliarTodosLosPagosPendientesCanasto(canastoId);
@@ -36761,6 +36855,7 @@ module.exports = {
     generarPreviewVisualCanastoQrMaestro,
     migrarNodoLoDeMatiAParaiso,
     resolverCuentaContableOperativaNodo,
+    recalcularSaldoSubcuentaVecino,
     sincronizarArchivoYConsolidacionSubcuentaNodo,
     activarCuentaMadreUnificadaNodo,
     actualizarModalidadContableNodo,

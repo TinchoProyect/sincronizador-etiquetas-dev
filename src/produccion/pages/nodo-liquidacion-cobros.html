@@ -322,7 +322,11 @@
 
                 const lotes = data.lotes || [];
                 const tiendasFul = data.tiendas_fulfillment || [];
-                if (!preservar || !ESTADO.loteSeleccionadoId || !lotes.some(l => Number(l.id) === Number(ESTADO.loteSeleccionadoId))) {
+                if (ESTADO.canastoDeepLinkId && lotes.some(l => Number(l.id) === Number(ESTADO.canastoDeepLinkId))) {
+                    ESTADO.modoSeleccion = 'lote';
+                    ESTADO.loteSeleccionadoId = Number(ESTADO.canastoDeepLinkId);
+                    ESTADO.canastoDeepLinkId = null;
+                } else if (!preservar || !ESTADO.loteSeleccionadoId || !lotes.some(l => Number(l.id) === Number(ESTADO.loteSeleccionadoId))) {
                     ESTADO.loteSeleccionadoId = lotes[0]?.id || null;
                 }
                 if (!preservar || !ESTADO.tiendaFulfillmentId || !tiendasFul.some(t => Number(t.id) === Number(ESTADO.tiendaFulfillmentId))) {
@@ -818,14 +822,22 @@
             if (ESTADO.modoSeleccion === 'fulfillment') {
                 const tf = obtenerTiendaFulfillmentActiva();
                 const cc = tf?.cuadro_corte_pendiente || {};
-                const saldoAct = Number(tf?.usar_cuenta_madre_unificada ? tf?.saldo_cuenta_corriente_madre : tf?.saldo_cuenta_corriente) || 0;
+                const saldoAct = Number(tf?.saldo_operativo_cuenta_activa ?? (tf?.usar_cuenta_madre_unificada && tf?.codigo_bunker_cliente_madre ? tf?.saldo_cuenta_corriente_madre : tf?.saldo_cuenta_corriente) ?? 0);
                 const esDeudor = saldoAct > 0.01;
                 const esAcreedor = saldoAct < -0.01;
+                const custVecFul = Number(tf?.total_custodia_vecinos_lamda || 0);
+                const liqGestorFul = Number(tf?.saldo_liquidable_gestor || 0);
                 el.innerHTML = `
                     <div class="kpi-card" style="border-left: 4px solid ${esDeudor ? '#f43f5e' : '#10b981'};">
                         <div>
                             <div class="kpi-val" style="color:${esDeudor ? '#fb7185' : '#34d399'};">${esAcreedor ? fmtMoneda(Math.abs(saldoAct)) + ' a favor' : fmtMoneda(saldoAct)}</div>
                             <div class="kpi-lbl">Saldo Cta. Cte. Activa (${esc(tf?.codigo_bunker_cuenta_activa || 'Creador')})</div>
+                            ${(custVecFul > 0.01 || liqGestorFul > 0.01) ? `
+                                <div style="font-size:0.72rem; margin-top:4px; line-height:1.35; color:#cbd5e1;">
+                                    💰 Liquidable al Gestor: <strong style="color:#6ee7b7;">${fmtMoneda(liqGestorFul)}</strong><br>
+                                    🛡️ Custodia de Vecinos: <strong style="color:#fcd34d;">${fmtMoneda(custVecFul)}</strong>
+                                </div>
+                            ` : ''}
                         </div>
                         <div style="font-size:1.7rem;">📒</div>
                     </div>
@@ -856,20 +868,28 @@
 
             const lote = obtenerLoteActivo();
             const c = lote?.cuadro_liquidacion || {};
-            const saldoCc = Number(lote?.saldo_cuenta_corriente || 0);
+            const saldoCc = Number(lote?.saldo_operativo_cuenta_activa ?? (lote?.usar_cuenta_madre_unificada && lote?.codigo_bunker_cliente_madre ? lote?.saldo_cuenta_corriente_madre : lote?.saldo_cuenta_corriente) ?? 0);
+            const custVecLote = Number(lote?.total_custodia_vecinos_lamda || 0);
+            const liqGestorLote = Number(lote?.saldo_liquidable_gestor || 0);
             const esDeudor = saldoCc > 0.01;
             const esAcreedor = saldoCc < -0.01;
             const colorBordeSaldo = esDeudor ? '#f43f5e' : '#10b981';
             const colorTextoSaldo = esDeudor ? '#fb7185' : '#34d399';
             const labelSaldo = esDeudor
                 ? 'Saldo Deudor del Nodo hacia LAMDA'
-                : (esAcreedor ? 'Saldo Acreedor a Favor del Nodo' : 'Cuenta Corriente del Nodo Al Día ($0)');
+                : (esAcreedor ? `Saldo A Favor en Cuenta (${esc(lote?.codigo_bunker_cuenta_activa || lote?.codigo_bunker_cliente || 'Nodo')})` : 'Cuenta Corriente del Nodo Al Día ($0)');
 
             el.innerHTML = `
                 <div class="kpi-card" style="border-left: 4px solid ${colorBordeSaldo};">
                     <div>
                         <div class="kpi-val" style="color:${colorTextoSaldo};">${esAcreedor ? fmtMoneda(Math.abs(saldoCc)) + ' a favor' : fmtMoneda(saldoCc)}</div>
                         <div class="kpi-lbl">${labelSaldo}</div>
+                        ${(custVecLote > 0.01 || liqGestorLote > 0.01) ? `
+                            <div style="font-size:0.72rem; margin-top:4px; line-height:1.35; color:#cbd5e1;">
+                                💰 Liquidable al Gestor: <strong style="color:#6ee7b7;">${fmtMoneda(liqGestorLote)}</strong><br>
+                                🛡️ Custodia de Vecinos (no liquidable): <strong style="color:#fcd34d;">${fmtMoneda(custVecLote)}</strong>
+                            </div>
+                        ` : ''}
                     </div>
                     <div style="font-size:1.7rem;">📒</div>
                 </div>
@@ -1286,6 +1306,12 @@
                                 <div style="margin-top:6px; padding:7px 10px; border-radius:7px; background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.4); color:#bae6fd; font-size:0.78rem;">
                                     🔗 <strong>Cuenta Corriente Unificada (${esc(lote.codigo_bunker_cliente_madre)} — ${esc(lote.cliente_madre_razon_social || lote.cliente_madre_nombre || '')}):</strong>
                                     Toda la operatoria de <strong>Nodo ${esc(lote.nombre_marca || '')}</strong> (canastos, transferencias y cobros) imputa directo en esta ficha única (Saldo actual: <strong>${Number(lote.saldo_cuenta_corriente_madre) < -0.01 ? fmtMoneda(Math.abs(Number(lote.saldo_cuenta_corriente_madre))) + ' a favor' : fmtMoneda(lote.saldo_cuenta_corriente_madre)}</strong> · subcuenta <code>${esc(lote.codigo_bunker_cliente)}</code> archivada sin duplicidad).
+                                    ${(Number(lote.total_custodia_vecinos_lamda || 0) > 0.01 || Number(lote.saldo_liquidable_gestor || 0) > 0.01) ? `
+                                        <div style="margin-top:5px; display:flex; gap:12px; flex-wrap:wrap;">
+                                            <span style="color:#6ee7b7;">💰 <strong>Comisión Liquidable al Gestor:</strong> ${fmtMoneda(lote.saldo_liquidable_gestor || 0)}</span>
+                                            <span style="color:#fcd34d;">🛡️ <strong>Custodia de Saldos a Favor de Vecinos:</strong> ${fmtMoneda(lote.total_custodia_vecinos_lamda || 0)} (no liquidable al gestor)</span>
+                                        </div>
+                                    ` : ''}
                                 </div>
                             ` : `
                                 <div style="margin-top:6px; padding:7px 10px; border-radius:7px; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.35); color:#6ee7b7; font-size:0.78rem;">
@@ -2742,6 +2768,15 @@
         }
 
         document.addEventListener('DOMContentLoaded', () => {
+            const params = new URLSearchParams(window.location.search);
+            const nodoIdParam = Number(params.get('nodo_id') || 0);
+            const canastoIdParam = Number(params.get('canasto_id') || 0);
+            if (nodoIdParam > 0) {
+                ESTADO.nodoFiltroId = nodoIdParam;
+            }
+            if (canastoIdParam > 0) {
+                ESTADO.canastoDeepLinkId = canastoIdParam;
+            }
             cargarTableroLiquidacion(false);
         });
     </script>
