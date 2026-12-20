@@ -213,7 +213,8 @@ app.use((req, res, next) => {
     next();
 });
 
-// Endpoint público de Pre-Alta Comercial B2B desde portal.lamdaser.com (rate-limit + honeypot en servicio)
+// Endpoints públicos de Pre-Alta Comercial B2B desde portal.lamdaser.com (rate-limit + honeypot en servicio)
+app.get('/api/b2b/lookup-cuit/:cuit', require('./controllers/b2bOnboardingController').lookupCuitAltaB2B);
 app.post('/api/b2b/solicitud-alta-prospecto', express.json({ limit: '16kb' }), require('./controllers/b2bOnboardingController').recibirSolicitudAltaProspecto);
 
 // 🛡️ Escudo Unificado de Autenticación Cloud 24/7 (Cookie HttpOnly lamda_cloud_jwt + Bearer)

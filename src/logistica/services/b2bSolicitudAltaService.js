@@ -52,7 +52,9 @@ const TIPOS_NEGOCIO_VALIDOS = [
 
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const RATE_LIMIT_MAX_REQ = 6;
+const LOOKUP_RATE_LIMIT_MAX_REQ = 20;
 const _ipRateLimitMap = new Map();
+const _ipLookupRateLimitMap = new Map();
 
 let _esquemaAsegurado = false;
 let _promesaEsquema = null;
@@ -185,28 +187,92 @@ function limpiarIp(ipRaw) {
     return first.slice(0, 80) || 'unknown';
 }
 
-function verificarRateLimitIp(ip) {
+function verificarRateLimitEnMapa(mapa, ip, maxReq) {
     const ahora = Date.now();
-    // Limpieza ocasional
-    if (_ipRateLimitMap.size > 500) {
-        for (const [k, arr] of _ipRateLimitMap.entries()) {
+    if (mapa.size > 500) {
+        for (const [k, arr] of mapa.entries()) {
             const vig = arr.filter(ts => ahora - ts < RATE_LIMIT_WINDOW_MS);
-            if (vig.length === 0) _ipRateLimitMap.delete(k);
-            else _ipRateLimitMap.set(k, vig);
+            if (vig.length === 0) mapa.delete(k);
+            else mapa.set(k, vig);
         }
     }
-    const prev = (_ipRateLimitMap.get(ip) || []).filter(ts => ahora - ts < RATE_LIMIT_WINDOW_MS);
-    if (prev.length >= RATE_LIMIT_MAX_REQ) {
+    const prev = (mapa.get(ip) || []).filter(ts => ahora - ts < RATE_LIMIT_WINDOW_MS);
+    if (prev.length >= maxReq) {
         const retrySec = Math.max(10, Math.ceil((RATE_LIMIT_WINDOW_MS - (ahora - prev[0])) / 1000));
         return { permitido: false, retryAfterSeconds: retrySec };
     }
     prev.push(ahora);
-    _ipRateLimitMap.set(ip, prev);
+    mapa.set(ip, prev);
     return { permitido: true, retryAfterSeconds: 0 };
+}
+
+function verificarRateLimitIp(ip) {
+    return verificarRateLimitEnMapa(_ipRateLimitMap, ip, RATE_LIMIT_MAX_REQ);
 }
 
 function _resetRateLimitParaTests() {
     _ipRateLimitMap.clear();
+    _ipLookupRateLimitMap.clear();
+}
+
+/**
+ * Consulta pública de CUIT dedicada al alta de Portal B2B (desacoplada del modo Próximamente de Pool).
+ * - Privacidad estricta: si el CUIT ya es cliente B2B, NO expone razón social, nombre ni código.
+ * - En Laboratorio NO contacta WSAA/ARCA externo (retorna arca: null).
+ */
+async function consultarCuitParaAltaB2B({
+    dbPool = defaultPool,
+    cuit,
+    ipOrigen = ''
+}) {
+    const ipLimpia = limpiarIp(ipOrigen);
+    const rl = verificarRateLimitEnMapa(_ipLookupRateLimitMap, ipLimpia, LOOKUP_RATE_LIMIT_MAX_REQ);
+    if (!rl.permitido) {
+        throw crearHttpError(
+            429,
+            'Realizaste demasiadas consultas seguidas. Esperá unos minutos e intentá nuevamente.',
+            { retryAfterSeconds: rl.retryAfterSeconds }
+        );
+    }
+
+    const cuitCheck = validarCuitArgentino(cuit);
+    if (!cuitCheck.valido) {
+        throw crearHttpError(400, 'Ingresá un CUIT válido de 11 dígitos.');
+    }
+
+    const resExiste = await dbPool.query(
+        `SELECT 1
+         FROM public.bunker_clientes
+         WHERE UPPER(COALESCE(codigo_bunker_cliente, '')) NOT LIKE 'CB-NODO-%'
+           AND REGEXP_REPLACE(COALESCE(cuit_cuil, ''), '[^0-9]', '', 'g') = $1
+         LIMIT 1`,
+        [cuitCheck.cuit]
+    );
+    if (resExiste.rowCount > 0) {
+        return {
+            success: true,
+            es_cliente_b2b_existente: true
+        };
+    }
+
+    let arca = null;
+    if (!esEntornoLaboratorioRuntime()) {
+        try {
+            arca = await consultarPadron(cuitCheck.cuit);
+        } catch (err) {
+            console.warn('[B2B-ALTA] Aviso consultarPadron lookup-cuit:', err.message);
+        }
+    }
+
+    return {
+        success: true,
+        es_cliente_b2b_existente: false,
+        arca: arca && arca.razonSocial ? {
+            razon_social: String(arca.razonSocial).trim(),
+            condicion_iva: String(arca.condicionIva || '').trim(),
+            domicilio_fiscal: String(arca.domicilio || '').trim()
+        } : null
+    };
 }
 
 async function registrarTelemetriaSupabaseSiProd(supabaseAdmin, { tipoAcceso, clienteId = null, dispositivo = '' }) {
@@ -901,6 +967,7 @@ module.exports = {
     validarCuitArgentino,
     normalizarTipoNegocio,
     clasificarIdentificadorLogin,
+    consultarCuitParaAltaB2B,
     registrarIntentoLoginNoCliente,
     recibirSolicitudAltaProspecto,
     aprobarYHabilitarPortalProspecto,

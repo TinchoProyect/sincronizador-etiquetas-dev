@@ -60,6 +60,17 @@ async function run() {
         assert.strictEqual(b2bAlta.validarCuitArgentino('20123456780').valido, false);
         pass('Validación Módulo 11 de CUIT correcta');
 
+        // 2b. Lookup público dedicado /api/b2b/lookup-cuit/:cuit (sin filtrar datos ni contactar WSAA en Lab)
+        await assert.rejects(
+            () => b2bAlta.consultarCuitParaAltaB2B({ dbPool: pool, cuit: '20123456780', ipOrigen: testIp }),
+            (e) => e.statusCode === 400
+        );
+        const lkSintetico = await b2bAlta.consultarCuitParaAltaB2B({ dbPool: pool, cuit: testCuit, ipOrigen: testIp });
+        assert.strictEqual(lkSintetico.success, true);
+        assert.strictEqual(lkSintetico.es_cliente_b2b_existente, false);
+        assert.strictEqual(lkSintetico.arca, null, 'En Lab consultarCuitParaAltaB2B no debe contactar WSAA');
+        pass('consultarCuitParaAltaB2B valida CUIT y no contacta WSAA en Laboratorio');
+
         // 3. Intento 404 en solicitarAccesoWhatsapp -> registra portal_b2b_intentos_no_cliente
         let threw404 = false;
         try {
@@ -127,6 +138,12 @@ async function run() {
             .map(r => String(r.cuit_cuil || '').replace(/\D/g, ''))
             .find(c => b2bAlta.validarCuitArgentino(c).valido);
         if (cuitExistenteValido) {
+            const lkExist = await b2bAlta.consultarCuitParaAltaB2B({ dbPool: pool, cuit: cuitExistenteValido, ipOrigen: '10.250.250.98' });
+            assert.strictEqual(lkExist.success, true);
+            assert.strictEqual(lkExist.es_cliente_b2b_existente, true);
+            assert.strictEqual(Object.keys(lkExist).sort().join(','), 'es_cliente_b2b_existente,success',
+                'lookup-cuit no debe filtrar datos sensibles de clientes existentes');
+
             const yaRes = await b2bAlta.recibirSolicitudAltaProspecto({
                 dbPool: pool,
                 payload: {

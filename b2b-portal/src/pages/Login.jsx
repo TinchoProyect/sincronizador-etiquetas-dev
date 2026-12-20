@@ -218,7 +218,7 @@ export default function Login({ onNavigate, onLabLogin }) {
     setCuitLookupLoading(true);
     setCuitLookupState(null);
     try {
-      const resp = await fetch(`${API_BASE_URL}/api/public/pool/prospecto/lookup-cuit/${cuitDigits}`);
+      const resp = await fetch(`${API_BASE_URL}/api/b2b/lookup-cuit/${cuitDigits}`);
       const json = await resp.json();
       if (!resp.ok || !json.success) {
         setCuitLookupState({ status: 'NO_ARCA', mensaje: 'No pudimos consultar el padrón ahora, igual podés enviar tu solicitud.' });
