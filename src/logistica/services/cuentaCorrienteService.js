@@ -686,20 +686,23 @@ class CuentaCorrienteService {
             }
             const m = movRes.rows[0];
 
-            const tiposProtegidosComp = new Set(['COMPENSACION_NODO', 'REVERSION_COMPENSACION_NODO']);
+            const tiposProtegidosComp = new Set(['COMPENSACION_NODO', 'REVERSION_COMPENSACION_NODO', 'LIQUIDACION_NODO', 'LIQUIDACION_NODO_PAGO']);
             const tipoComp = String(m.tipo_comprobante || '').trim().toUpperCase();
             const origenTipo = String(m.origen_tipo || '').trim().toUpperCase();
             if (tiposProtegidosComp.has(tipoComp) || tiposProtegidosComp.has(origenTipo)) {
                 const metaMov = (m.metadatos && typeof m.metadatos === 'object') ? m.metadatos : {};
-                const codComp = metaMov.codigo_compensacion || metaMov.codigo_reversion || null;
+                const codComp = metaMov.codigo_compensacion || metaMov.codigo_reversion || metaMov.codigo_liquidacion || null;
+                const esLiqNodo = tipoComp === 'LIQUIDACION_NODO' || tipoComp === 'LIQUIDACION_NODO_PAGO' || origenTipo === 'LIQUIDACION_NODO' || origenTipo === 'LIQUIDACION_NODO_PAGO';
                 const errComp = new Error(
-                    tipoComp === 'REVERSION_COMPENSACION_NODO' || origenTipo === 'REVERSION_COMPENSACION_NODO'
-                        ? 'Los contra-asientos de reversión entre Nodo y Cuenta Madre son inmutables y no pueden eliminarse individualmente.'
-                        : `No se puede eliminar unilateralmente una compensación entre Nodo y Cuenta Madre${codComp ? ` (${codComp})` : ''}. Usá "↩️ Revertir Compensación" para generar el contra-asiento simétrico en ambas cuentas.`
+                    esLiqNodo
+                        ? `Los asientos de Liquidación de Tienda / Nodo${codComp ? ` (${codComp})` : ''} son inmutables y no pueden eliminarse desde la Cuenta Corriente Búnker.`
+                        : (tipoComp === 'REVERSION_COMPENSACION_NODO' || origenTipo === 'REVERSION_COMPENSACION_NODO'
+                            ? 'Los contra-asientos de reversión entre Nodo y Cuenta Madre son inmutables y no pueden eliminarse individualmente.'
+                            : `No se puede eliminar unilateralmente una compensación entre Nodo y Cuenta Madre${codComp ? ` (${codComp})` : ''}. Usá "↩️ Revertir Compensación" para generar el contra-asiento simétrico en ambas cuentas.`)
                 );
                 errComp.statusCode = 409;
                 errComp.details = {
-                    code: 'COMPENSACION_NODO_BORRADO_BLOQUEADO',
+                    code: esLiqNodo ? 'LIQUIDACION_NODO_BORRADO_BLOQUEADO' : 'COMPENSACION_NODO_BORRADO_BLOQUEADO',
                     codigo_compensacion: codComp
                 };
                 throw errComp;

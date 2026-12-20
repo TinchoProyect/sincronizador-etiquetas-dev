@@ -702,7 +702,6 @@
       nodoSeleccionadoId: null,
       fichaActual: null,
       subtabFicha: 'contable',
-      verMovimientosMadreGlobal: false,
       mostrarSimulacionFicha: true,
       modoPruebaBusy: false,
       qrCachePorNodo: {},
@@ -1016,9 +1015,7 @@
               return `<button type="button" class="badge-pill" data-testid="badge-cobertura-card-${Number(n.id)}" onclick="event.stopPropagation(); abrirEditorCoberturaDirectoCentro(${Number(n.id)});" style="background:${bgC}; color:${fgC}; border:1px solid ${bdC}; cursor:pointer; font-family:inherit;" title="${esc(resCobCard.resumen_corto)}">${txtC}</button>`;
             })()
           : '';
-        const badgeContable = usaMadre
-          ? `<span class="badge-pill" style="background:#ede9fe; color:#5b21b6;">🔗 Madre Unificada (${esc(n.contabilidad.codigo_cuenta_operativa)})</span>`
-          : `<span class="badge-pill" style="background:#e0f2fe; color:#0369a1;">🏢 Subcuenta Propia (${esc(n.contabilidad.codigo_cuenta_operativa)})</span>`;
+        const badgeContable = `<span class="badge-pill" style="background:#e0f2fe; color:#0369a1;">📒 Ledger Tienda (${esc(n.contabilidad.codigo_subcuenta_nodo || n.contabilidad.codigo_cuenta_operativa || 'CB-NODO')})</span>`;
 
         return `
           <div class="nodo-selector-card ${sel ? 'selected' : ''}" onclick="seleccionarNodoFicha(${Number(n.id)}, false)">
@@ -1474,81 +1471,76 @@
 
           <!-- COLUMNA DERECHA: FICHA CONTABLE Y RESUMEN COMERCIAL OPERATIVO -->
           <div>
-            <!-- TARJETA MODALIDAD CONTABLE -->
-            <div class="panel-card" style="margin-bottom:14px; border-left:5px solid ${cont.usar_cuenta_madre_unificada ? '#7c3aed' : '#0284c7'};">
+            <!-- TARJETA CONTABLE DE TIENDA (MODELO SEPARADO ÚNICO CB-NODO-xxx) -->
+            <div class="panel-card" style="margin-bottom:14px; border-left:5px solid #0284c7;">
               <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;">
-                <div>
+                <div style="flex:1; min-width:250px;">
                   <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                    <span class="badge-pill" style="background:${cont.usar_cuenta_madre_unificada ? '#ede9fe' : '#e0f2fe'}; color:${cont.usar_cuenta_madre_unificada ? '#5b21b6' : '#0369a1'}; font-size:0.78rem; padding:4px 10px;">
-                      ${cont.usar_cuenta_madre_unificada ? '🔗 CUENTA MADRE UNIFICADA' : '🏢 SUBCUENTA PROPIA AUTÓNOMA'}
+                    <span class="badge-pill" style="background:#e0f2fe; color:#0369a1; font-size:0.78rem; padding:4px 10px;">
+                      📒 LEDGER PROPIO DE LA TIENDA
                     </span>
                     <span style="font-size:0.8rem; font-weight:800; color:var(--muted);">
-                      Código Operativo: <strong style="color:var(--text);">${esc(cont.codigo_cuenta_operativa || '—')}</strong>
+                      Cuenta Operativa: <strong style="color:var(--text);">${esc(cont.codigo_subcuenta_nodo || cont.codigo_cuenta_operativa || '—')}</strong>
                     </span>
-                    ${cont.usar_cuenta_madre_unificada && cont.codigo_subcuenta_nodo ? `
-                      <span class="badge-pill" style="background:#f1f5f9; color:#475569;" title="Oculta en buscadores de Tesorería, Cobros y Transferencias para evitar cuentas duplicadas">
-                        🛡️ ${esc(cont.codigo_subcuenta_nodo)}: ${esc(cont.estado_subcuenta_nodo)} (oculta en Tesorería)
-                      </span>
-                    ` : ''}
-                    ${!cont.usar_cuenta_madre_unificada && cont.cliente_madre_bunker_id ? `
+                    ${cont.cliente_madre_bunker_id ? `
                       <span class="badge-pill" style="background:#f5f3ff; color:#5b21b6; border:1px solid #c4b5fd;">
-                        Cliente Madre vinculado: ${esc(cont.codigo_cliente_madre || '')}${cont.nombre_cliente_madre ? ` (${esc(cont.nombre_cliente_madre)})` : ''}
+                        Destino Comisiones: ${esc(cont.codigo_cliente_madre || '')}${cont.nombre_cliente_madre ? ` (${esc(cont.nombre_cliente_madre)})` : ''}
                       </span>
                     ` : ''}
                   </div>
-                  <div style="font-size:1.14rem; font-weight:900; margin-top:6px; color:var(--text);">
-                    ${esc(cont.titular_cuenta_operativa || n.nombre_marca)}
+                  <div style="font-size:1.12rem; font-weight:900; margin-top:6px; color:var(--text);">
+                    ${esc(n.nombre_marca)} · ${esc(n.gestor_nombre || cont.titular_cuenta_operativa || '')}
                   </div>
-                  <div style="font-size:0.8rem; color:var(--muted); margin-top:2px;">
-                    ${cont.usar_cuenta_madre_unificada
-                      ? `Todos los canastos, remitos y liquidaciones de <strong>${esc(n.nombre_marca)}</strong> imputan directamente en la ficha histórica <strong>${esc(cont.codigo_cuenta_operativa)}</strong> con trazabilidad del nodo.`
-                      : `Este nodo opera con cuenta corriente independiente propia (<strong>${esc(cont.codigo_cuenta_operativa)}</strong>) separada de otros clientes.`
-                    }
+                  <div style="font-size:0.79rem; color:var(--muted); margin-top:2px;">
+                    La operatoria bruta de la tienda (transferencias de compradores, custodia de saldos vecinales y retiros de canastos) permanece aislada en <strong>${esc(cont.codigo_subcuenta_nodo || cont.codigo_cuenta_operativa)}</strong>. A la cuenta comercial del titular solo ingresa la <strong>comisión neta liquidada</strong>.
                   </div>
-                  ${!cont.usar_cuenta_madre_unificada && cont.comparte_cuit_con_madre ? `
-                    <div data-testid="alerta-cuit-compartido-ficha-${Number(n.id)}" style="margin-top:8px; padding:7px 10px; border-radius:8px; background:#fffbeb; border:1px solid #fcd34d; color:#92400e; font-size:0.76rem; font-weight:700; line-height:1.35;">
-                      ⚠️ Comparte CUIT (<strong>${esc(cont.cuit_cliente_madre || cont.cuit_subcuenta_nodo || '')}</strong>) con <strong>${esc(cont.codigo_cliente_madre || 'la ficha madre')}</strong>: mientras siga separada, ambas fichas aparecen como CUIT duplicado en Conciliación Bancaria.
-                    </div>
-                  ` : ''}
                 </div>
 
-                <div style="text-align:right; min-width:190px;">
-                  <div style="font-size:0.72rem; font-weight:800; text-transform:uppercase; color:var(--muted);">
-                    Saldo Actual (${esc(cont.codigo_cuenta_operativa)})
-                  </div>
-                  <div style="font-size:1.35rem; font-weight:900; color:${Number(cont.saldo_cuenta_operativa || 0) > 0.01 ? '#b45309' : '#15803d'};">
-                    ${Number(cont.saldo_cuenta_operativa || 0) > 0.01
-                      ? `Debe a LAMDA: ${fmtMoneda(cont.saldo_cuenta_operativa)}`
-                      : (Number(cont.saldo_cuenta_operativa || 0) < -0.01
-                        ? `A favor del Nodo: ${fmtMoneda(Math.abs(Number(cont.saldo_cuenta_operativa || 0)))}`
-                        : 'Al día ($ 0,00)')}
-                  </div>
-                  <div style="margin-top:8px; display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap;">
-                    ${!cont.usar_cuenta_madre_unificada && cont.cliente_madre_bunker_id ? `
-                      <button type="button" class="btn" data-testid="btn-ficha-unificar-madre-${Number(n.id)}"
-                        onclick="gestionarModalidadContableNodoCentro(${Number(n.id)}, true)"
-                        style="padding:5px 10px; font-size:0.74rem; background:#7c3aed; border-color:#6d28d9; color:#ffffff; font-weight:800;">
-                        🔗 Unificar en Cuenta Madre (${esc(cont.codigo_cliente_madre || 'Madre')})
-                      </button>
-                    ` : (!cont.usar_cuenta_madre_unificada ? `
-                      <button type="button" class="btn" data-testid="btn-ficha-vincular-madre-${Number(n.id)}"
-                        onclick="abrirModalAbmTiendaCentro(${Number(n.id)}, null, { focusSeccion: 'contabilidad' })"
-                        style="padding:5px 10px; font-size:0.74rem; background:#f5f3ff; border-color:#c4b5fd; color:#5b21b6; font-weight:800;">
-                        🔗 Vincular Cliente Madre y Unificar
-                      </button>
-                    ` : `
-                      <button type="button" class="btn" data-testid="btn-ficha-desunificar-madre-${Number(n.id)}"
-                        onclick="gestionarModalidadContableNodoCentro(${Number(n.id)}, false)"
-                        style="padding:5px 10px; font-size:0.74rem; background:#f8fafc; border-color:#cbd5e1; color:#334155; font-weight:700;">
-                        🏢 Pasar a Subcuenta Propia
-                      </button>
-                    `)}
-                    <a href="${esc(resolverUrlModuloLamda(3005, '/pages/listado-clientes.html'))}" class="btn" style="padding:5px 10px; font-size:0.74rem;">
-                      📒 Ir a Clientes Búnker
+                <div style="display:flex; flex-direction:column; align-items:flex-end; gap:8px;">
+                  <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end;">
+                    <a href="/liquidacion-nodos?nodo_id=${Number(n.id)}&vista=liquidar" data-testid="btn-ficha-liquidar-comisiones-${Number(n.id)}" class="btn solid-dark" style="padding:7px 13px; font-size:0.78rem; background:#15803d; border-color:#166534; font-weight:800; text-decoration:none;">
+                      💰 Liquidar Comisiones${Number(cont.operaciones_pendientes_liquidar_count || 0) > 0 ? ` (${Number(cont.operaciones_pendientes_liquidar_count)})` : ''}
+                    </a>
+                    ${cont.codigo_cliente_madre ? `
+                      <a href="${esc(resolverUrlModuloLamda(3005, `/pages/cuenta-corriente.html?cliente=${encodeURIComponent(cont.codigo_cliente_madre)}`))}" class="btn" style="padding:7px 11px; font-size:0.76rem; text-decoration:none;">
+                        📒 Ver Cta. ${esc(cont.codigo_cliente_madre)}
+                      </a>
+                    ` : ''}
+                    <a href="${esc(resolverUrlModuloLamda(3005, '/pages/listado-clientes.html'))}" class="btn" style="padding:7px 11px; font-size:0.76rem; text-decoration:none;">
+                      👥 Clientes Búnker
                     </a>
                   </div>
                 </div>
               </div>
+
+              <!-- 3 KPIS CONTABLES SEPARADOS -->
+              ${(() => {
+                const saldoLedger = Number(cont.saldo_subcuenta_nodo ?? cont.saldo_cuenta_operativa ?? 0);
+                const custodiaVec = Number(cont.custodia_vecinos_lamda || 0);
+                const comisionLiq = Number(cont.comision_pendiente_liquidar || Math.max(0, Math.abs(Math.min(0, saldoLedger)) - custodiaVec));
+                const saldoMadre = cont.saldo_cuenta_madre !== null && cont.saldo_cuenta_madre !== undefined ? Number(cont.saldo_cuenta_madre) : null;
+                return `
+                  <div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:10px; margin-top:12px;">
+                    <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:10px; padding:10px 12px;">
+                      <div style="font-size:0.69rem; font-weight:800; color:#166534; text-transform:uppercase;">💰 Comisión Pendiente / Liquidable</div>
+                      <div style="font-size:1.25rem; font-weight:900; color:#15803d; margin-top:2px;">${fmtMoneda(comisionLiq)}</div>
+                      <div style="font-size:0.71rem; color:#166534; opacity:0.85;">${Number(cont.operaciones_pendientes_liquidar_count || 0)} pedido(s) sin liquidar · Ledger: ${saldoLedger < -0.01 ? fmtMoneda(Math.abs(saldoLedger)) + ' a favor' : fmtMoneda(saldoLedger)}</div>
+                    </div>
+                    <div style="background:#fffbeb; border:1px solid #fde68a; border-radius:10px; padding:10px 12px;">
+                      <div style="font-size:0.69rem; font-weight:800; color:#92400e; text-transform:uppercase;">🛡️ Custodia Saldos de Vecinos</div>
+                      <div style="font-size:1.25rem; font-weight:900; color:#b45309; margin-top:2px;">${fmtMoneda(custodiaVec)}</div>
+                      <div style="font-size:0.71rem; color:#92400e; opacity:0.88;">Fondos de compradores · No liquidables al gestor</div>
+                    </div>
+                    <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:10px 12px;">
+                      <div style="font-size:0.69rem; font-weight:800; color:#475569; text-transform:uppercase;">🏢 Cta. Comercial Destino ${cont.codigo_cliente_madre ? `(${esc(cont.codigo_cliente_madre)})` : ''}</div>
+                      <div style="font-size:1.25rem; font-weight:900; color:${saldoMadre !== null && saldoMadre > 0.01 ? '#b91c1c' : (saldoMadre !== null && saldoMadre < -0.01 ? '#15803d' : '#334155')}; margin-top:2px;">
+                        ${saldoMadre === null ? 'Pago Directo' : (saldoMadre < -0.01 ? fmtMoneda(Math.abs(saldoMadre)) + ' a favor' : (saldoMadre > 0.01 ? 'Debe ' + fmtMoneda(saldoMadre) : '$ 0,00'))}
+                      </div>
+                      <div style="font-size:0.71rem; color:#64748b;">${cont.nombre_cliente_madre ? esc(cont.nombre_cliente_madre) : 'Sin cuenta comercial vinculada'}</div>
+                    </div>
+                  </div>
+                `;
+              })()}
             </div>
 
             <!-- RESUMEN COMERCIAL OPERATIVO -->
@@ -1652,34 +1644,26 @@
         return;
       }
       if (CSTATE.subtabFicha === 'contable') {
-        const lista = (usaMadre && CSTATE.verMovimientosMadreGlobal)
-          ? (f.movimientos_generales_madre || [])
-          : (f.movimientos_contables_nodo || []);
-
-        const barraFiltroMadre = usaMadre ? `
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; padding:8px 12px; background:#f8fafc; border:1px solid var(--border); border-radius:9px; font-size:0.79rem;">
+        const lista = f.movimientos_contables_nodo || [];
+        const barraResumenLedger = `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; padding:8px 12px; background:#f0f9ff; border:1px solid #bae6fd; border-radius:9px; font-size:0.79rem; color:#0c4a6e;">
             <div>
-              ${CSTATE.verMovimientosMadreGlobal
-                ? `Mostrando los <strong>últimos ${lista.length} movimientos globales</strong> de la Cuenta Madre <strong>${esc(n.contabilidad.codigo_cuenta_operativa)}</strong>.`
-                : `Mostrando únicamente asientos con referencia operativa a <strong>${esc(n.nombre_marca)}</strong> dentro de <strong>${esc(n.contabilidad.codigo_cuenta_operativa)}</strong> (Cargos Nodo: <strong>${fmtMoneda(f.resumen_contable_filtrado.total_cargos_nodo)}</strong> · Abonos Nodo: <strong>${fmtMoneda(f.resumen_contable_filtrado.total_abonos_nodo)}</strong>).`
-              }
+              📒 Libro Mayor operativo exclusivo de <strong>${esc(n.contabilidad.codigo_subcuenta_nodo || n.contabilidad.codigo_cuenta_operativa)}</strong>
+              (Cargos Tienda: <strong>${fmtMoneda(f.resumen_contable_filtrado.total_cargos_nodo)}</strong> · Abonos Tienda: <strong>${fmtMoneda(f.resumen_contable_filtrado.total_abonos_nodo)}</strong>)
             </div>
-            <button type="button" class="btn" style="padding:4px 10px; font-size:0.74rem;"
-              onclick="CSTATE.verMovimientosMadreGlobal = !CSTATE.verMovimientosMadreGlobal; renderizarTablaSubtabFicha();">
-              ${CSTATE.verMovimientosMadreGlobal ? '🔍 Filtrar solo movimientos del Nodo' : `📒 Ver últimos generales de ${esc(n.contabilidad.codigo_cuenta_operativa)}`}
-            </button>
+            <span style="font-size:0.73rem; font-weight:700; color:#0369a1;">Aislado de la cuenta comercial B2B del titular</span>
           </div>
-        ` : '';
+        `;
 
         if (!lista.length) {
-          container.innerHTML = barraFiltroMadre + `
+          container.innerHTML = barraResumenLedger + `
             <div style="padding:24px; text-align:center; color:var(--muted); font-size:0.85rem;">
-              Aún no se registran asientos contables imputados con referencia de este Nodo en Cta. Cte.
+              Aún no se registran asientos contables en el ledger propio de esta tienda.
             </div>`;
           return;
         }
 
-        container.innerHTML = barraFiltroMadre + `
+        container.innerHTML = barraResumenLedger + `
           <div class="table-wrap">
             <table>
               <thead>
@@ -1689,7 +1673,7 @@
                   <th>Comprobante</th>
                   <th>Concepto / Referencia</th>
                   <th style="text-align:right;">Monto</th>
-                  <th style="text-align:right;">Saldo Cta.</th>
+                  <th style="text-align:right;">Saldo Tienda</th>
                 </tr>
               </thead>
               <tbody>
@@ -1941,7 +1925,15 @@
         const liqsTodas = f.liquidaciones || [];
         const liqs = CSTATE.mostrarSimulacionFicha ? liqsTodas : liqsTodas.filter(lq => !lq.es_simulacion);
         if (!liqs.length) {
-          container.innerHTML = `<div style="padding:24px; text-align:center; color:var(--muted);">Sin liquidaciones cerradas para este Nodo.</div>`;
+          container.innerHTML = `
+            <div style="padding:24px; text-align:center; color:var(--muted); font-size:0.86rem;">
+              Sin liquidaciones cerradas para esta tienda.
+              <div style="margin-top:10px;">
+                <a href="/liquidacion-nodos?nodo_id=${Number(n.id)}&vista=liquidar" class="btn solid-dark" style="background:#15803d; border-color:#166534; text-decoration:none; display:inline-flex; align-items:center; gap:6px;">
+                  💰 Ir a Liquidar Comisiones
+                </a>
+              </div>
+            </div>`;
           return;
         }
         container.innerHTML = `
@@ -1949,31 +1941,92 @@
             <table>
               <thead>
                 <tr>
-                  <th>Liquidación</th>
-                  <th>Canasto</th>
+                  <th>Acta / Liquidación</th>
+                  <th>Pedidos / Canasto</th>
                   <th>Fecha</th>
-                  <th style="text-align:right;">Venta Vecinos</th>
-                  <th style="text-align:right;">Base LAMDA</th>
-                  <th style="text-align:right;">Ganancia Gestor</th>
-                  <th>Compensación</th>
+                  <th style="text-align:right;">Venta</th>
+                  <th style="text-align:right;">Base</th>
+                  <th style="text-align:right;">Utilidad Neta</th>
+                  <th>Destino</th>
+                  <th style="text-align:right;">Acta</th>
                 </tr>
               </thead>
               <tbody>
-                ${liqs.map(lq => `
-                  <tr style="${lq.es_simulacion ? 'background:#fffdf5;' : ''}">
-                    <td><strong>${esc(lq.codigo_liquidacion)}</strong>${lq.es_simulacion ? `<div><span class="badge-pill" style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b;">🧪 SIMULACIÓN</span></div>` : ''}</td>
-                    <td>${esc(lq.codigo_canasto || '—')}</td>
-                    <td>${fmtFechaHora(lq.created_at)}</td>
-                    <td style="text-align:right;">${fmtMoneda(lq.total_venta_vecinos)}</td>
-                    <td style="text-align:right;">${fmtMoneda(lq.total_base_lamda)}</td>
-                    <td style="text-align:right; font-weight:800; color:#15803d;">${fmtMoneda(lq.ganancia_neta_gestor)}</td>
-                    <td>${esc(lq.direccion_compensacion || '')} (${fmtMoneda(lq.monto_compensacion_final)})</td>
-                  </tr>
-                `).join('')}
+                ${liqs.map(lq => {
+                  const dest = lq.destino_pago === 'PAGO_DIRECTO_GESTOR'
+                    ? `💸 Pago Directo${lq.referencia_pago ? ` (${esc(lq.referencia_pago)})` : ''}`
+                    : `📒 Cta. ${esc(n.contabilidad.codigo_cliente_madre || 'Titular')}`;
+                  const cantOrd = Number(lq.cantidad_ordenes || 0);
+                  return `
+                    <tr style="${lq.es_simulacion ? 'background:#fffdf5;' : ''}">
+                      <td><strong>${esc(lq.codigo_liquidacion)}</strong>${lq.es_simulacion ? `<div><span class="badge-pill" style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b;">🧪 SIMULACIÓN</span></div>` : ''}</td>
+                      <td>${cantOrd > 0 ? `<strong>${cantOrd} ped.</strong>` : '—'}${lq.codigo_canasto ? `<div style="font-size:0.72rem; color:var(--muted);">${esc(lq.codigo_canasto)}</div>` : ''}</td>
+                      <td style="white-space:nowrap;">${fmtFechaHora(lq.created_at)}</td>
+                      <td style="text-align:right;">${fmtMoneda(lq.total_venta_vecinos)}</td>
+                      <td style="text-align:right;">${fmtMoneda(lq.total_base_lamda)}</td>
+                      <td style="text-align:right; font-weight:800; color:#15803d;">${fmtMoneda(lq.ganancia_neta_gestor)}</td>
+                      <td style="font-size:0.78rem;">${dest}</td>
+                      <td style="text-align:right; white-space:nowrap;">
+                        <button type="button" class="btn" style="padding:4px 8px; font-size:0.73rem;" onclick="abrirModalActaLiquidacionCentro(${Number(lq.id)})">👁️ Ver Acta</button>
+                        <a href="/api/produccion/nodos/liquidacion/actas/${Number(lq.id)}/pdf" target="_blank" rel="noopener" class="btn" style="padding:4px 8px; font-size:0.73rem; text-decoration:none; background:#f0fdf4; border-color:#86efac; color:#166534;">📄 PDF</a>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
               </tbody>
             </table>
           </div>
         `;
+      }
+    }
+
+    async function abrirModalActaLiquidacionCentro(liquidacionId) {
+      try {
+        const res = await fetch(`/api/produccion/nodos/liquidacion/actas/${Number(liquidacionId)}`);
+        const data = await res.json();
+        if (!res.ok || !data.ok || !data.acta) throw new Error(data.error || 'Acta no encontrada');
+        const a = data.acta;
+        const ordenes = Array.isArray(a.detalle_ordenes_json) ? a.detalle_ordenes_json : [];
+        const destTxt = a.destino_pago === 'PAGO_DIRECTO_GESTOR'
+          ? `Pago Directo al Gestor${a.referencia_pago ? ` (Ref: ${esc(a.referencia_pago)})` : ''}`
+          : `Acreditado en Cta. Cte. ${esc(a.codigo_bunker_cliente_madre || 'Titular')}`;
+        const filas = ordenes.map(o => `
+          <tr style="border-top:1px solid #e2e8f0;">
+            <td style="padding:6px 8px; font-weight:700;">#${esc(o.codigo_pedido || o.pedido_id)}</td>
+            <td style="padding:6px 8px;">${esc(o.comprador || o.vecino_nombre || 'Consumidor Final')}</td>
+            <td style="padding:6px 8px; text-align:right;">${fmtMoneda(o.venta_vecino ?? o.total_vecino ?? 0)}</td>
+            <td style="padding:6px 8px; text-align:right;">${fmtMoneda(o.costo_base_lamda ?? o.total_base_lamda ?? 0)}</td>
+            <td style="padding:6px 8px; text-align:right;">${fmtMoneda(o.retencion_fiscal_margen || 0)}</td>
+            <td style="padding:6px 8px; text-align:right; font-weight:800; color:#15803d;">${fmtMoneda(o.utilidad_neta_gestor ?? o.ganancia_total_gestor ?? 0)}</td>
+          </tr>
+        `).join('');
+        Swal.fire({
+          title: `📜 Acta ${esc(a.codigo_liquidacion)}`,
+          width: '740px',
+          html: `
+            <div style="text-align:left; font-size:0.83rem; color:#1e293b;">
+              <div style="display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 12px; border-radius:9px; background:#f0fdf4; border:1px solid #bbf7d0; margin-bottom:10px;">
+                <div><strong>${esc(a.nombre_marca)}</strong> · ${fmtFechaHora(a.created_at)}<div style="color:#475569; font-size:0.78rem;">Destino: ${destTxt}</div></div>
+                <div style="text-align:right;"><div style="font-size:0.7rem; color:#166534; font-weight:800;">UTILIDAD NETA</div><div style="font-size:1.3rem; font-weight:900; color:#15803d;">${fmtMoneda(a.ganancia_neta_gestor)}</div></div>
+              </div>
+              <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-bottom:10px;">
+                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:7px; padding:7px 9px;"><div style="font-size:0.66rem; color:#64748b; font-weight:800;">VENTA TOTAL</div><strong>${fmtMoneda(a.total_venta_vecinos)}</strong></div>
+                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:7px; padding:7px 9px;"><div style="font-size:0.66rem; color:#64748b; font-weight:800;">BASE LAMDA</div><strong>${fmtMoneda(a.total_base_lamda)}</strong></div>
+                <div style="background:#fffbeb; border:1px solid #fde68a; border-radius:7px; padding:7px 9px;"><div style="font-size:0.66rem; color:#92400e; font-weight:800;">RET. FISCAL</div><strong>${fmtMoneda(a.total_retencion_fiscal_margen || 0)}</strong></div>
+                <div style="background:#dcfce7; border:1px solid #86efac; border-radius:7px; padding:7px 9px;"><div style="font-size:0.66rem; color:#166534; font-weight:800;">PEDIDOS</div><strong>${ordenes.length || Number(a.cantidad_ordenes || 0)}</strong></div>
+              </div>
+              ${ordenes.length ? `<table style="width:100%; border-collapse:collapse; font-size:0.78rem; border:1px solid #e2e8f0;"><thead><tr style="background:#f1f5f9; text-align:left;"><th style="padding:6px 8px;">Pedido</th><th style="padding:6px 8px;">Comprador</th><th style="padding:6px 8px; text-align:right;">Venta</th><th style="padding:6px 8px; text-align:right;">Base</th><th style="padding:6px 8px; text-align:right;">Ret.</th><th style="padding:6px 8px; text-align:right;">Utilidad</th></tr></thead><tbody>${filas}</tbody></table>` : ''}
+              <div style="margin-top:12px; display:flex; justify-content:flex-end; gap:8px;">
+                <a href="/api/produccion/nodos/liquidacion/actas/${Number(a.id)}/pdf?inline=1" target="_blank" rel="noopener" class="btn" style="text-decoration:none;">👁️ Ver PDF</a>
+                <a href="/api/produccion/nodos/liquidacion/actas/${Number(a.id)}/pdf" target="_blank" rel="noopener" class="btn solid-dark" style="background:#15803d; border-color:#166534; text-decoration:none;">📄 Descargar Acta PDF</a>
+              </div>
+            </div>
+          `,
+          confirmButtonText: 'Cerrar',
+          confirmButtonColor: '#15803d'
+        });
+      } catch (err) {
+        Swal.fire('Error', err.message || 'No se pudo cargar el Acta de Liquidación.', 'error');
       }
     }
 
@@ -3369,23 +3422,7 @@
       if (!cli) {
         if (boxRes) boxRes.innerHTML = '';
         if (boxDoms) boxDoms.innerHTML = '';
-        if (chkUnif) {
-          chkUnif.checked = false;
-          chkUnif.disabled = true;
-        }
-        if (hintUnif) {
-          hintUnif.textContent = 'Seleccioná primero un Cliente Titular Madre para poder unificar la cuenta corriente.';
-        }
         return;
-      }
-      if (chkUnif) {
-        chkUnif.disabled = false;
-        if (!editNodoActual || !editNodoActual.contabilidad?.cliente_madre_bunker_id) {
-          chkUnif.checked = true;
-        }
-      }
-      if (hintUnif) {
-        hintUnif.textContent = `Recomendado: evita CUIT duplicado en Conciliación Bancaria y archiva la subcuenta como ARCHIVADA_UNIFICADA.`;
       }
       if (boxRes) {
         boxRes.innerHTML = `<div style="margin-top:6px; padding:7px 10px; border-radius:8px; background:#eff6ff; border:1px solid #bfdbfe; font-size:0.76rem; color:#1e3a8a;">
@@ -4050,18 +4087,8 @@
               </div>
               <div id="abm-centro-cliente-resumen"></div>
               <div id="abm-centro-domicilios-chips" style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;"></div>
-              <div id="abm-centro-bloque-contabilidad" style="margin-top:10px; padding:10px 12px; border-radius:10px; border:1.5px solid #c4b5fd; background:#f5f3ff;">
-                <label style="display:flex; align-items:flex-start; gap:8px; font-size:0.8rem; font-weight:800; color:#4c1d95; cursor:pointer;">
-                  <input type="checkbox" id="abm-centro-usar-madre-unificada" ${usarUnificadaPre ? 'checked' : ''} ${clienteMadrePreId ? '' : 'disabled'} style="margin-top:2px;" />
-                  <span>
-                    🔗 Unificar Cuenta Corriente en el Cliente Madre (mantiene subcuenta <code>${esc(editNodo?.contabilidad?.codigo_subcuenta_nodo || 'CB-NODO-xxx')}</code> archivada)
-                    <span id="abm-centro-usar-madre-hint" style="display:block; font-size:0.72rem; font-weight:600; color:#5b21b6; margin-top:2px;">
-                      ${clienteMadrePreId
-                        ? 'Recomendado: evita CUIT duplicado en Conciliación Bancaria y archiva la subcuenta como ARCHIVADA_UNIFICADA.'
-                        : 'Seleccioná primero un Cliente Titular Madre para poder unificar la cuenta corriente.'}
-                    </span>
-                  </span>
-                </label>
+              <div id="abm-centro-bloque-contabilidad" style="margin-top:10px; padding:10px 12px; border-radius:10px; border:1.5px solid #bae6fd; background:#f0f9ff; font-size:0.77rem; color:#0c4a6e;">
+                <strong>📒 Arquitectura Contable Separada:</strong> La operatoria bruta de la tienda (cobros de compradores, custodia de saldos vecinales y canastos) se lleva siempre en su ledger propio <code>${esc(editNodo?.contabilidad?.codigo_subcuenta_nodo || 'CB-NODO-xxx')}</code>. La ficha del Cliente Titular Madre recibe <strong>únicamente las comisiones netas liquidadas</strong>.
               </div>
             </div>
           </div>
@@ -5906,7 +5933,7 @@
         color_primario: document.getElementById('abm-centro-color')?.value || '#a2553b',
         cliente_madre_bunker_id: clienteMadreId,
         codigo_bunker_cliente_madre: cliObj?.codigo_bunker_cliente || undefined,
-        usar_cuenta_madre_unificada: Boolean(document.getElementById('abm-centro-usar-madre-unificada')?.checked),
+        usar_cuenta_madre_unificada: false,
         perfil_operativo: perfil,
         modulos_activos: modulos,
         apariencia_tienda: leerAparienciaDesdeDomAbm(),

@@ -1536,7 +1536,10 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             COALESCE(sim_stats.propuestas_simuladas, 0)::int AS propuestas_simuladas,
             COALESCE(sim_stats.visitantes_simulacion_hoy, 0)::int AS visitantes_simulacion_hoy,
             COALESCE(sim_stats.visitantes_simulacion_7d, 0)::int AS visitantes_simulacion_7d,
-            COALESCE(sim_stats.carritos_simulacion, 0)::int AS carritos_simulacion
+            COALESCE(sim_stats.carritos_simulacion, 0)::int AS carritos_simulacion,
+            COALESCE(cust_stats.custodia_vecinos_lamda, 0)::numeric(14,2) AS custodia_vecinos_lamda,
+            COALESCE(liq_pend_stats.operaciones_pendientes_liquidar_count, 0)::int AS operaciones_pendientes_liquidar_count,
+            COALESCE(liq_pend_stats.comision_pendiente_liquidar, 0)::numeric(14,2) AS comision_pendiente_liquidar
         FROM public.nodos_maestro nm
         LEFT JOIN public.bunker_clientes bc_propia ON bc_propia.id = nm.bunker_cliente_id
         LEFT JOIN LATERAL (
@@ -1555,6 +1558,27 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             ORDER BY CASE WHEN nombre_cuenta = 'Cuenta Principal' THEN 0 ELSE 1 END, id ASC
             LIMIT 1
         ) fcc_madre ON true
+        LEFT JOIN LATERAL (
+            SELECT COALESCE(SUM(GREATEST(COALESCE(nv.saldo_custodia_lamda, 0), 0)), 0) AS custodia_vecinos_lamda
+            FROM public.nodos_vecinos nv
+            WHERE nv.nodo_id = nm.id
+              AND COALESCE(nv.es_simulacion, false) = false
+        ) cust_stats ON true
+        LEFT JOIN LATERAL (
+            SELECT
+                COUNT(*)::int AS operaciones_pendientes_liquidar_count,
+                COALESCE(SUM(COALESCE(npv.ganancia_total_gestor, 0)), 0) AS comision_pendiente_liquidar
+            FROM public.nodos_pedidos_vecinos npv
+            WHERE npv.nodo_id = nm.id
+              AND COALESCE(npv.es_simulacion, false) = false
+              AND npv.liquidacion_id IS NULL
+              AND UPPER(COALESCE(npv.estado_operativo, '')) NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+              AND (
+                  COALESCE(npv.impactado_cta_cte_pago, false) = true
+                  OR COALESCE(npv.es_cortesia, false) = true
+                  OR UPPER(COALESCE(npv.estado_pago, '')) IN ('CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR', 'CORTESIA_BONIFICADA', 'PAGADO', 'CONCILIADO')
+              )
+        ) liq_pend_stats ON true
         LEFT JOIN LATERAL (
             SELECT
                 COUNT(*) FILTER (WHERE estado_operativo NOT IN ('ENTREGADO_VECINO', 'ANULADO')) AS pedidos_activos,
@@ -1701,7 +1725,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
     const pendCombos = Number(pendCombosRes.rows[0]?.cnt || 0);
 
     const nodos = nodosRes.rows.map((r) => {
-        const usaMadre = Boolean(r.usar_cuenta_madre_unificada && r.madre_bc_id);
+        const usaMadre = false;
         const cuitPropiaDig = String(r.propia_cuit_bc || '').replace(/\D/g, '');
         const cuitMadreDig = String(r.madre_cuit_bc || '').replace(/\D/g, '');
         const comparteCuitConMadre = Boolean(
@@ -1843,27 +1867,24 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             cuil_display: r.cuil_display || '',
             numero_cuenta_display: r.numero_cuenta_display || '',
             contabilidad: {
-                usar_cuenta_madre_unificada: usaMadre,
-                modalidad: usaMadre ? 'CUENTA_MADRE_UNIFICADA' : 'SUBCUENTA_PROPIA',
-                modalidad_label: usaMadre
-                    ? `Cuenta Madre Unificada (${r.madre_codigo_bc})`
-                    : `Subcuenta Propia (${r.propia_codigo_bc || r.codigo_bunker_cliente || 'S/C'})`,
-                bunker_cliente_operativo_id: usaMadre ? Number(r.madre_bc_id) : (r.bunker_cliente_id ? Number(r.bunker_cliente_id) : null),
-                codigo_cuenta_operativa: usaMadre ? r.madre_codigo_bc : (r.propia_codigo_bc || r.codigo_bunker_cliente),
-                titular_cuenta_operativa: usaMadre
-                    ? (r.madre_nombre_bc || r.madre_razon_social_bc || '')
-                    : (r.propia_nombre_bc || r.nombre_marca || ''),
-                cuenta_corriente_operativa_id: usaMadre
-                    ? (r.madre_cc_id ? Number(r.madre_cc_id) : null)
-                    : (r.propia_cc_id ? Number(r.propia_cc_id) : null),
-                saldo_cuenta_operativa: Number(usaMadre ? (r.madre_cc_saldo || 0) : (r.propia_cc_saldo || 0)),
+                usar_cuenta_madre_unificada: false,
+                modalidad: 'LEDGER_PROPIO_NODO',
+                modalidad_label: `Ledger Tienda (${r.propia_codigo_bc || r.codigo_bunker_cliente || 'CB-NODO'})`,
+                bunker_cliente_operativo_id: r.bunker_cliente_id ? Number(r.bunker_cliente_id) : null,
+                codigo_cuenta_operativa: r.propia_codigo_bc || r.codigo_bunker_cliente || null,
+                titular_cuenta_operativa: r.propia_nombre_bc || r.nombre_marca || '',
+                cuenta_corriente_operativa_id: r.propia_cc_id ? Number(r.propia_cc_id) : null,
+                saldo_cuenta_operativa: Number(r.propia_cc_saldo || 0),
                 codigo_subcuenta_nodo: r.propia_codigo_bc || r.codigo_bunker_cliente || null,
-                estado_subcuenta_nodo: r.propia_cc_estado || (usaMadre ? 'ARCHIVADA_UNIFICADA' : 'ACTIVA'),
+                estado_subcuenta_nodo: r.propia_cc_estado || 'ACTIVA',
                 cliente_madre_bunker_id: r.madre_bc_id ? Number(r.madre_bc_id) : null,
                 codigo_cliente_madre: r.madre_codigo_bc || null,
                 nombre_cliente_madre: r.madre_nombre_bc || r.madre_razon_social_bc || null,
                 saldo_cuenta_madre: r.madre_cc_id ? Number(r.madre_cc_saldo || 0) : null,
                 saldo_subcuenta_nodo: r.propia_cc_id ? Number(r.propia_cc_saldo || 0) : 0,
+                custodia_vecinos_lamda: Number(r.custodia_vecinos_lamda || 0),
+                comision_pendiente_liquidar: Number(r.comision_pendiente_liquidar || 0),
+                operaciones_pendientes_liquidar_count: Number(r.operaciones_pendientes_liquidar_count || 0),
                 cuit_subcuenta_nodo: r.propia_cuit_bc || null,
                 cuit_cliente_madre: r.madre_cuit_bc || null,
                 comparte_cuit_con_madre: comparteCuitConMadre
@@ -1940,93 +1961,15 @@ async function obtenerFichaDetalleNodo(idOrSlug, { calcularProximaEntregaFn = nu
     }
 
     const nodoId = Number(fichaNodo.id);
-    const usaMadre = Boolean(fichaNodo.contabilidad.usar_cuenta_madre_unificada);
-    const ccOperativaId = fichaNodo.contabilidad.cuenta_corriente_operativa_id;
-
-    // Obtener también el id de la subcuenta propia por si existieran asientos previos al archivo
-    const subCcRes = await db.query(
-        `SELECT id FROM public.factura_cuentas_corrientes
-         WHERE codigo_bunker_cliente = $1
-         ORDER BY id ASC LIMIT 1`,
-        [fichaNodo.contabilidad.codigo_subcuenta_nodo || '']
-    );
-    const subCcId = subCcRes.rows[0]?.id ? Number(subCcRes.rows[0].id) : -1;
-
+    const ccPropiaId = fichaNodo.contabilidad.cuenta_corriente_operativa_id;
     const nombreCortoMarca = String(fichaNodo.nombre_marca || '')
         .split('·')[0]
         .trim() || fichaNodo.nombre_marca;
 
+    // Modelo contable único: los movimientos operativos de la tienda SIEMPRE se leen de su ledger CB-NODO-xxx
     let movimientosContablesNodo = [];
-    let movimientosGeneralesMadre = [];
-
-    if (usaMadre && ccOperativaId) {
-        // Movimientos en Cuenta Madre (ej. CB-0006) que corresponden específicamente al Nodo
-        const movNodoRes = await db.query(
-            `SELECT
-                fccm.id,
-                fccm.cuenta_corriente_id,
-                fccm.tipo_movimiento,
-                fccm.monto,
-                fccm.saldo_resultante,
-                fccm.tipo_comprobante,
-                fccm.comprobante_id,
-                fccm.descripcion,
-                fccm.fecha_movimiento,
-                fccm.creado_en,
-                fccm.presupuesto_id,
-                fccm.origen_tipo,
-                fccm.metadatos
-             FROM public.factura_cuenta_corriente_movimientos fccm
-             WHERE (
-                 fccm.cuenta_corriente_id = $1::int
-                 AND (
-                     (fccm.metadatos->>'nodo_id') = $2::text
-                     OR UPPER(COALESCE(fccm.metadatos->>'codigo_nodo', '')) = UPPER($3)
-                     OR fccm.id IN (
-                         SELECT movimiento_cc_id FROM public.nodos_lotes_estacion WHERE nodo_id = $2::int AND movimiento_cc_id IS NOT NULL
-                         UNION
-                         SELECT movimiento_cc_id FROM public.nodos_liquidaciones_lote WHERE nodo_id = $2::int AND movimiento_cc_id IS NOT NULL
-                         UNION
-                         SELECT movimiento_cc_madre_id FROM public.nodos_liquidaciones_lote WHERE nodo_id = $2::int AND movimiento_cc_madre_id IS NOT NULL
-                         UNION
-                         SELECT movimiento_pago_cc_id FROM public.nodos_pedidos_vecinos WHERE nodo_id = $2::int AND movimiento_pago_cc_id IS NOT NULL
-                     )
-                     OR fccm.presupuesto_id IN (
-                         SELECT presupuesto_id_local FROM public.nodos_lotes_estacion WHERE nodo_id = $2::int AND presupuesto_id_local IS NOT NULL
-                         UNION
-                         SELECT presupuesto_id_local FROM public.nodos_pedidos_vecinos WHERE nodo_id = $2::int AND presupuesto_id_local IS NOT NULL
-                     )
-                     OR fccm.descripcion ILIKE ('%Nodo ' || $4 || '%')
-                     OR fccm.descripcion ILIKE ('%' || $3 || '%')
-                     OR ($5 <> '' AND fccm.descripcion ILIKE '%Lo de Mati%')
-                 )
-             )
-             OR (fccm.cuenta_corriente_id = $6::int)
-             ORDER BY COALESCE(fccm.fecha_movimiento, fccm.creado_en) DESC, fccm.id DESC
-             LIMIT 60`,
-            [
-                ccOperativaId,
-                nodoId,
-                fichaNodo.codigo_nodo,
-                nombreCortoMarca,
-                fichaNodo.slug_historico === 'lo-de-mati' ? 'lo-de-mati' : '',
-                subCcId
-            ]
-        );
-        movimientosContablesNodo = movNodoRes.rows;
-
-        // Últimos movimientos globales de la Cuenta Madre para contexto rápido de Tesorería
-        const movMadreRes = await db.query(
-            `SELECT id, tipo_movimiento, monto, saldo_resultante, tipo_comprobante,
-                    descripcion, fecha_movimiento, creado_en, presupuesto_id, origen_tipo
-             FROM public.factura_cuenta_corriente_movimientos
-             WHERE cuenta_corriente_id = $1::int
-             ORDER BY COALESCE(fecha_movimiento, creado_en) DESC, id DESC
-             LIMIT 25`,
-            [ccOperativaId]
-        );
-        movimientosGeneralesMadre = movMadreRes.rows;
-    } else if (ccOperativaId) {
+    const movimientosGeneralesMadre = [];
+    if (ccPropiaId) {
         const movPropiaRes = await db.query(
             `SELECT id, cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante,
                     tipo_comprobante, comprobante_id, descripcion, fecha_movimiento,
@@ -2035,7 +1978,7 @@ async function obtenerFichaDetalleNodo(idOrSlug, { calcularProximaEntregaFn = nu
              WHERE cuenta_corriente_id = $1::int
              ORDER BY COALESCE(fecha_movimiento, creado_en) DESC, id DESC
              LIMIT 60`,
-            [ccOperativaId]
+            [ccPropiaId]
         );
         movimientosContablesNodo = movPropiaRes.rows;
     }
@@ -2066,7 +2009,8 @@ async function obtenerFichaDetalleNodo(idOrSlug, { calcularProximaEntregaFn = nu
         ),
         db.query(
             `SELECT nll.*, COALESCE(nll.es_simulacion, false) AS es_simulacion,
-                    nle.codigo_canasto, nle.fecha_entrega_label
+                    nle.codigo_canasto, nle.fecha_entrega_label,
+                    COALESCE(nll.cantidad_ordenes, jsonb_array_length(COALESCE(nll.detalle_ordenes_json, '[]'::jsonb)), 0)::int AS cantidad_ordenes
              FROM public.nodos_liquidaciones_lote nll
              LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = nll.lote_canasto_id
              WHERE nll.nodo_id = $1::int

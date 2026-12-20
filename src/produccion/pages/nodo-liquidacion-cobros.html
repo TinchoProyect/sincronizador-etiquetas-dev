@@ -221,6 +221,12 @@
         <!-- PANEL CENTRAL: CONCILIADOR AUTOMÁTICO BANCO GALICIA (LAMDA.SER.MARTIN) -->
         <div id="conciliador-galicia-container" style="margin-bottom:16px;"></div>
 
+        <!-- PANEL UNIFICADO: LIQUIDACIÓN FLEXIBLE DE COMISIONES (1 VENTA, SUBCONJUNTO O GRUPO) -->
+        <div id="liquidacion-flexible-container" style="margin-bottom:16px;"></div>
+
+        <!-- HISTORIAL DE ACTAS DE LIQUIDACIÓN EMITIDAS -->
+        <div id="actas-emitidas-container" style="margin-bottom:16px;"></div>
+
         <div class="workspace-grid">
             <!-- COLUMNA IZQUIERDA: LOTES, TITULARES APRENDIDOS Y LIBRO MAYOR CTA CTE -->
             <div style="display:flex; flex-direction:column; gap:14px;">
@@ -282,7 +288,11 @@
             nodoFiltroId: 0,
             loteSeleccionadoId: null,
             tiendaFulfillmentId: null,
-            tablero: null
+            tablero: null,
+            liqFlexSeleccion: new Set(),
+            liqFlexNodoSel: null,
+            liqFlexMostrarSim: false,
+            vistaInicial: null
         };
 
         function fmtMoneda(val) {
@@ -377,6 +387,8 @@
             if (!ESTADO.tablero) return;
             renderizarKpis();
             renderizarConciliadorGalicia();
+            renderizarLiquidacionFlexible();
+            renderizarActasEmitidas();
             renderizarListaLotes();
             renderizarListaTiendasFulfillment();
             renderizarAliasAprendidos();
@@ -387,6 +399,410 @@
                 renderizarWorkspaceLoteActivo();
             }
             renderizarPadronDobleLamda();
+        }
+
+        function _obtenerOperacionesFlexFiltradas() {
+            const todas = Array.isArray(ESTADO.tablero?.operaciones_pendientes_liquidar)
+                ? ESTADO.tablero.operaciones_pendientes_liquidar
+                : [];
+            return todas.filter(op => {
+                if (ESTADO.nodoFiltroId > 0 && Number(op.nodo_id) !== Number(ESTADO.nodoFiltroId)) return false;
+                if (!ESTADO.liqFlexMostrarSim && op.es_simulacion) return false;
+                return true;
+            });
+        }
+
+        function _limpiarSeleccionFlexInvalida() {
+            const ops = _obtenerOperacionesFlexFiltradas();
+            const validIds = new Set(ops.filter(o => o.elegible_liquidar).map(o => Number(o.pedido_id)));
+            for (const id of Array.from(ESTADO.liqFlexSeleccion)) {
+                if (!validIds.has(Number(id))) ESTADO.liqFlexSeleccion.delete(id);
+            }
+            if (ESTADO.liqFlexSeleccion.size === 0) ESTADO.liqFlexNodoSel = null;
+        }
+
+        function toggleSeleccionLiqFlex(pedidoId, nodoId, checked) {
+            const pid = Number(pedidoId);
+            const nid = Number(nodoId);
+            if (checked) {
+                if (ESTADO.liqFlexNodoSel && Number(ESTADO.liqFlexNodoSel) !== nid) {
+                    ESTADO.liqFlexSeleccion.clear();
+                }
+                ESTADO.liqFlexNodoSel = nid;
+                ESTADO.liqFlexSeleccion.add(pid);
+            } else {
+                ESTADO.liqFlexSeleccion.delete(pid);
+                if (ESTADO.liqFlexSeleccion.size === 0) ESTADO.liqFlexNodoSel = null;
+            }
+            renderizarLiquidacionFlexible();
+        }
+
+        function seleccionarElegiblesLiqFlex(nodoIdTarget) {
+            const ops = _obtenerOperacionesFlexFiltradas().filter(o => o.elegible_liquidar);
+            if (!ops.length) return;
+            const nid = Number(nodoIdTarget || ESTADO.nodoFiltroId || ops[0].nodo_id);
+            ESTADO.liqFlexSeleccion.clear();
+            ESTADO.liqFlexNodoSel = nid;
+            for (const o of ops) {
+                if (Number(o.nodo_id) === nid) ESTADO.liqFlexSeleccion.add(Number(o.pedido_id));
+            }
+            renderizarLiquidacionFlexible();
+        }
+
+        function limpiarSeleccionLiqFlex() {
+            ESTADO.liqFlexSeleccion.clear();
+            ESTADO.liqFlexNodoSel = null;
+            renderizarLiquidacionFlexible();
+        }
+
+        function renderizarLiquidacionFlexible() {
+            const box = document.getElementById('liquidacion-flexible-container');
+            if (!box || !ESTADO.tablero) return;
+            _limpiarSeleccionFlexInvalida();
+            const ops = _obtenerOperacionesFlexFiltradas();
+            const nodosMap = new Map((ESTADO.tablero.nodos || []).map(n => [Number(n.id), n]));
+            const haySimOcultas = (ESTADO.tablero.operaciones_pendientes_liquidar || []).some(o => o.es_simulacion && (ESTADO.nodoFiltroId === 0 || Number(o.nodo_id) === ESTADO.nodoFiltroId));
+
+            // Calcular custodia de vecinos del nodo filtrado (o suma total)
+            const nodosCustodia = ESTADO.nodoFiltroId > 0
+                ? [nodosMap.get(Number(ESTADO.nodoFiltroId))].filter(Boolean)
+                : (ESTADO.tablero.nodos || []);
+            const totalCustodiaVecinos = nodosCustodia.reduce((acc, n) => acc + Number(n.total_custodia_vecinos_lamda || 0), 0);
+
+            const seleccionadas = ops.filter(o => ESTADO.liqFlexSeleccion.has(Number(o.pedido_id)));
+            const sumVenta = seleccionadas.reduce((a, o) => a + Number(o.total_venta_vecino || 0), 0);
+            const sumBase = seleccionadas.reduce((a, o) => a + Number(o.total_base_lamda || 0), 0);
+            const sumRet = seleccionadas.reduce((a, o) => a + Number(o.retencion_fiscal_margen || 0), 0);
+            const sumExtra = seleccionadas.reduce((a, o) => a + Number(o.costo_empaque_lamda || 0) + Number(o.costo_flete_lamda || 0), 0);
+            const sumUtil = seleccionadas.reduce((a, o) => a + Number(o.utilidad_neta_gestor || 0), 0);
+            const nodoSelObj = ESTADO.liqFlexNodoSel ? nodosMap.get(Number(ESTADO.liqFlexNodoSel)) : null;
+
+            box.innerHTML = `
+                <div class="panel-card" id="panel-liquidacion-flexible" style="border:1.5px solid rgba(16,185,129,0.5); background:linear-gradient(135deg, #102420 0%, #0f172a 100%);">
+                    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; margin-bottom:12px;">
+                        <div>
+                            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                <span style="font-size:1.02rem; font-weight:900; color:#f8fafc;">💰 Liquidación Flexible de Comisiones</span>
+                                <span class="badge" style="background:rgba(16,185,129,0.2); color:#6ee7b7; border:1px solid #10b981;">
+                                    ${ops.filter(o => o.elegible_liquidar).length} elegible(s) · ${ops.length} pendiente(s)
+                                </span>
+                            </div>
+                            <div style="font-size:0.75rem; color:#94a3b8; margin-top:3px;">
+                                Seleccioná <strong>1 venta, un subconjunto o un grupo de pedidos</strong> entregados y cobrados de una tienda para emitir su Acta y acreditar únicamente la utilidad neta al titular (o registrar pago directo).
+                            </div>
+                        </div>
+                        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                            ${haySimOcultas ? `
+                                <label style="display:inline-flex; align-items:center; gap:5px; font-size:0.74rem; color:#fde68a; cursor:pointer; background:#0f172a; padding:6px 9px; border-radius:7px; border:1px solid #92400e;">
+                                    <input type="checkbox" ${ESTADO.liqFlexMostrarSim ? 'checked' : ''} onchange="ESTADO.liqFlexMostrarSim=this.checked; renderizarLiquidacionFlexible();">
+                                    <span>Ver sim.</span>
+                                </label>
+                            ` : ''}
+                            <button type="button" class="btn-action" onclick="seleccionarElegiblesLiqFlex()"
+                                style="background:rgba(16,185,129,0.18); color:#6ee7b7; border:1px solid #10b981; padding:7px 11px; font-size:0.76rem;">
+                                ☑️ Seleccionar elegibles
+                            </button>
+                            ${seleccionadas.length > 0 ? `
+                                <button type="button" class="btn-action" onclick="limpiarSeleccionLiqFlex()"
+                                    style="background:#1e293b; color:#cbd5e1; border:1px solid #334155; padding:7px 11px; font-size:0.76rem;">
+                                    Limpiar (${seleccionadas.length})
+                                </button>
+                            ` : ''}
+                        </div>
+                    </div>
+
+                    ${totalCustodiaVecinos > 0.01 ? `
+                        <div data-testid="caja-custodia-vecinos-bloqueada" style="margin-bottom:12px; padding:9px 12px; border-radius:9px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.45); color:#fde68a; font-size:0.78rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                            <span>🛡️ <strong>Custodia de Saldos a Favor de Vecinos (BLOQUEADA):</strong> Fondos de compradores que permanecen en <code>CB-NODO</code>. <strong>No se incluyen en liquidaciones al gestor.</strong></span>
+                            <strong style="font-size:0.95rem; color:#fbbf24;">${fmtMoneda(totalCustodiaVecinos)}</strong>
+                        </div>
+                    ` : ''}
+
+                    ${ops.length === 0 ? `
+                        <div style="padding:14px; border-radius:9px; background:#0f172a; border:1px dashed #334155; color:#94a3b8; font-size:0.8rem;">
+                            No hay pedidos pendientes de liquidar para el filtro seleccionado.
+                        </div>
+                    ` : `
+                        <div style="overflow-x:auto; border:1px solid #263244; border-radius:9px; background:#0f172a;">
+                            <table class="tbl">
+                                <thead>
+                                    <tr>
+                                        <th style="width:36px;"></th>
+                                        <th>Pedido / Tienda</th>
+                                        <th>Comprador</th>
+                                        <th>Estado / Pago</th>
+                                        <th style="text-align:right;">Venta</th>
+                                        <th style="text-align:right;">Base</th>
+                                        <th style="text-align:right;">Ret. Fiscal</th>
+                                        <th style="text-align:right;">Utilidad Neta</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${ops.map(op => {
+                                        const checked = ESTADO.liqFlexSeleccion.has(Number(op.pedido_id));
+                                        const bloqueoOtroNodo = ESTADO.liqFlexNodoSel && Number(ESTADO.liqFlexNodoSel) !== Number(op.nodo_id);
+                                        const disabled = !op.elegible_liquidar;
+                                        return `
+                                            <tr style="${checked ? 'background:rgba(16,185,129,0.1);' : (disabled ? 'opacity:0.62;' : '')}">
+                                                <td>
+                                                    <input type="checkbox" data-testid="chk-liq-flex-${op.pedido_id}"
+                                                        ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}
+                                                        title="${disabled ? esc(op.motivo_bloqueo || 'No elegible') : (bloqueoOtroNodo ? 'Al marcarlo se cambiará a los pedidos de esta tienda' : 'Incluir en liquidación')}"
+                                                        onchange="toggleSeleccionLiqFlex(${op.pedido_id}, ${op.nodo_id}, this.checked)"
+                                                        style="width:16px; height:16px; accent-color:#10b981; cursor:${disabled ? 'not-allowed' : 'pointer'};">
+                                                </td>
+                                                <td>
+                                                    <strong style="color:#38bdf8;">#${esc(op.codigo_pedido)}</strong>
+                                                    ${op.es_simulacion ? `<span class="badge" style="background:rgba(245,158,11,0.2); color:#fcd34d; font-size:0.65rem;">SIM</span>` : ''}
+                                                    <div style="font-size:0.72rem; color:#94a3b8;">${esc(op.nombre_marca)}${op.codigo_canasto ? ` · ${esc(op.codigo_canasto)}` : ''}</div>
+                                                </td>
+                                                <td style="font-size:0.8rem;">${esc(op.comprador)}</td>
+                                                <td>
+                                                    ${op.elegible_liquidar
+                                                        ? `<span class="badge" style="background:rgba(16,185,129,0.2); color:#6ee7b7; border:1px solid #10b981;">✓ Listo (${esc(op.medio_pago)})</span>`
+                                                        : `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; border:1px solid #f59e0b;">⏳ ${esc(op.motivo_bloqueo || 'Pendiente')}</span>`}
+                                                </td>
+                                                <td style="text-align:right;">${fmtMoneda(op.total_venta_vecino)}</td>
+                                                <td style="text-align:right;">${fmtMoneda(op.total_base_lamda)}</td>
+                                                <td style="text-align:right; color:#fcd34d;">${fmtMoneda(op.retencion_fiscal_margen)}</td>
+                                                <td style="text-align:right; font-weight:900; color:#34d399;">${fmtMoneda(op.utilidad_neta_gestor)}</td>
+                                            </tr>
+                                        `;
+                                    }).join('')}
+                                </tbody>
+                            </table>
+                        </div>
+                    `}
+
+                    ${seleccionadas.length > 0 ? `
+                        <div data-testid="resumen-liq-flexible" style="margin-top:12px; padding:12px 14px; border-radius:10px; background:#0b1929; border:1.5px solid #10b981; display:flex; justify-content:space-between; align-items:center; gap:14px; flex-wrap:wrap;">
+                            <div style="display:flex; gap:14px; flex-wrap:wrap; font-size:0.8rem; color:#cbd5e1;">
+                                <div><span style="color:#94a3b8;">Tienda:</span> <strong style="color:#f8fafc;">${esc(nodoSelObj?.nombre_marca || '')}</strong></div>
+                                <div><span style="color:#94a3b8;">Venta:</span> <strong>${fmtMoneda(sumVenta)}</strong></div>
+                                <div><span style="color:#94a3b8;">Base:</span> <strong>${fmtMoneda(sumBase)}</strong></div>
+                                <div><span style="color:#94a3b8;">Ret.:</span> <strong style="color:#fcd34d;">${fmtMoneda(sumRet)}</strong></div>
+                                ${sumExtra > 0.01 ? `<div><span style="color:#94a3b8;">Emp/Flete:</span> <strong>${fmtMoneda(sumExtra)}</strong></div>` : ''}
+                                <div><span style="color:#94a3b8;">Utilidad Neta:</span> <strong style="color:#34d399; font-size:0.98rem;">${fmtMoneda(sumUtil)}</strong></div>
+                            </div>
+                            <button type="button" class="btn-action" data-testid="btn-confirmar-liq-flexible"
+                                onclick="abrirModalConfirmarLiqFlexible()"
+                                style="background:linear-gradient(135deg, #10b981, #059669); color:#052e16; font-weight:900; padding:10px 18px; font-size:0.86rem;">
+                                💰 Confirmar Liquidación (${seleccionadas.length} pedido${seleccionadas.length === 1 ? '' : 's'} · ${fmtMoneda(sumUtil)})
+                            </button>
+                        </div>
+                    ` : ''}
+                </div>
+            `;
+        }
+
+        async function abrirModalConfirmarLiqFlexible() {
+            const ops = _obtenerOperacionesFlexFiltradas().filter(o => ESTADO.liqFlexSeleccion.has(Number(o.pedido_id)));
+            if (!ops.length || !ESTADO.liqFlexNodoSel) return;
+            const nodoId = Number(ESTADO.liqFlexNodoSel);
+            const nObj = (ESTADO.tablero?.nodos || []).find(n => Number(n.id) === nodoId);
+            const tieneMadre = Boolean(nObj?.codigo_bunker_cliente_madre);
+            const sumVenta = ops.reduce((a, o) => a + Number(o.total_venta_vecino || 0), 0);
+            const sumBase = ops.reduce((a, o) => a + Number(o.total_base_lamda || 0), 0);
+            const sumRet = ops.reduce((a, o) => a + Number(o.retencion_fiscal_margen || 0), 0);
+            const sumUtil = ops.reduce((a, o) => a + Number(o.utilidad_neta_gestor || 0), 0);
+
+            const { value: form } = await Swal.fire({
+                title: `💰 Confirmar Liquidación · ${esc(nObj?.nombre_marca || 'Tienda')}`,
+                width: '620px',
+                background: '#151e2e',
+                color: '#f8fafc',
+                html: `
+                    <div style="text-align:left; font-size:0.84rem; display:flex; flex-direction:column; gap:10px;">
+                        <div style="padding:10px 12px; border-radius:9px; background:#0f172a; border:1px solid #334155;">
+                            <div><strong>Pedidos seleccionados (${ops.length}):</strong> ${ops.map(o => '#' + esc(o.codigo_pedido)).join(', ')}</div>
+                            <div style="margin-top:6px; display:grid; grid-template-columns:repeat(4,1fr); gap:6px; font-size:0.78rem;">
+                                <div><span style="color:#94a3b8; display:block;">Venta</span><strong>${fmtMoneda(sumVenta)}</strong></div>
+                                <div><span style="color:#94a3b8; display:block;">Base</span><strong>${fmtMoneda(sumBase)}</strong></div>
+                                <div><span style="color:#94a3b8; display:block;">Ret. Fiscal</span><strong style="color:#fcd34d;">${fmtMoneda(sumRet)}</strong></div>
+                                <div><span style="color:#94a3b8; display:block;">Utilidad Neta</span><strong style="color:#34d399;">${fmtMoneda(sumUtil)}</strong></div>
+                            </div>
+                        </div>
+
+                        <div style="font-size:0.76rem; font-weight:800; color:#94a3b8; text-transform:uppercase;">Destino de la Comisión Neta</div>
+                        <label style="display:flex; gap:9px; align-items:flex-start; padding:10px 12px; border-radius:9px; background:#0f172a; border:1.5px solid ${tieneMadre ? '#10b981' : '#334155'}; opacity:${tieneMadre ? '1' : '0.55'}; cursor:${tieneMadre ? 'pointer' : 'not-allowed'};">
+                            <input type="radio" name="swal-flex-dest" value="CUENTA_CORRIENTE_TITULAR" ${tieneMadre ? 'checked' : 'disabled'} style="margin-top:3px; accent-color:#10b981;">
+                            <div>
+                                <div style="font-weight:800; color:#6ee7b7;">📒 Acreditar en Cuenta Corriente Búnker (${esc(nObj?.codigo_bunker_cliente_madre || 'Sin titular vinculado')})</div>
+                                <div style="font-size:0.76rem; color:#cbd5e1;">Asienta un crédito limpio <code>LIQUIDACION_NODO</code> por <strong>-${fmtMoneda(sumUtil)}</strong> a favor del titular y debita el ledger operativo <code>${esc(nObj?.codigo_bunker_cliente || 'CB-NODO')}</code>.</div>
+                            </div>
+                        </label>
+                        <label style="display:flex; gap:9px; align-items:flex-start; padding:10px 12px; border-radius:9px; background:#0f172a; border:1.5px solid #38bdf8; cursor:pointer;">
+                            <input type="radio" name="swal-flex-dest" value="PAGO_DIRECTO_GESTOR" ${tieneMadre ? '' : 'checked'} style="margin-top:3px; accent-color:#38bdf8;">
+                            <div style="width:100%;">
+                                <div style="font-weight:800; color:#7dd3fc;">💸 Pago Directo al Gestor (Transferencia / Efectivo)</div>
+                                <div style="font-size:0.76rem; color:#cbd5e1; margin-bottom:6px;">No toca ninguna cuenta comercial Búnker; salda la comisión directamente en el ledger de la tienda.</div>
+                                <input id="swal-flex-ref" type="text" placeholder="Referencia de pago opcional (ej: TRF-GALICIA-001)" style="width:100%; padding:7px 9px; border-radius:7px; background:#151e2e; color:#f8fafc; border:1px solid #334155; font-size:0.79rem;">
+                            </div>
+                        </label>
+
+                        <div>
+                            <label style="display:block; font-size:0.75rem; color:#94a3b8; margin-bottom:3px;">Observaciones opcionales (figuran en el Acta PDF)</label>
+                            <textarea id="swal-flex-obs" rows="2" placeholder="Nota interna o detalle para el titular..." style="width:100%; padding:7px 9px; border-radius:7px; background:#0f172a; color:#f8fafc; border:1px solid #334155; font-size:0.79rem;"></textarea>
+                        </div>
+                    </div>
+                `,
+                showCancelButton: true,
+                confirmButtonText: `✅ Emitir Acta y Liquidar ${fmtMoneda(sumUtil)}`,
+                cancelButtonText: 'Cancelar',
+                confirmButtonColor: '#10b981',
+                preConfirm: () => {
+                    const dest = document.querySelector('input[name="swal-flex-dest"]:checked')?.value || 'PAGO_DIRECTO_GESTOR';
+                    return {
+                        destino_pago: dest,
+                        referencia_pago: document.getElementById('swal-flex-ref')?.value?.trim() || null,
+                        observaciones: document.getElementById('swal-flex-obs')?.value?.trim() || null
+                    };
+                }
+            });
+            if (!form) return;
+
+            try {
+                const res = await fetch(`/api/produccion/nodos/liquidacion/nodos/${nodoId}/liquidar-flexible`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        pedido_ids: ops.map(o => Number(o.pedido_id)),
+                        destino_pago: form.destino_pago,
+                        referencia_pago: form.referencia_pago,
+                        observaciones: form.observaciones,
+                        responsable: nObj?.gestor_nombre || 'Administración LAMDA'
+                    })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo emitir la liquidación.');
+                ESTADO.liqFlexSeleccion.clear();
+                ESTADO.liqFlexNodoSel = null;
+                await cargarTableroLiquidacion(true);
+                const actaId = Number(data.liquidacion?.id || data.acta?.id || 0);
+                const codActa = data.liquidacion?.codigo_liquidacion || data.acta?.codigo_liquidacion || 'OK';
+                await Swal.fire({
+                    icon: 'success',
+                    title: `✅ Acta ${codActa} Emitida`,
+                    background: '#151e2e',
+                    color: '#f8fafc',
+                    html: `
+                        <div style="font-size:0.85rem; color:#cbd5e1;">
+                            Utilidad neta liquidada: <strong style="color:#34d399;">${fmtMoneda(sumUtil)}</strong><br>
+                            Destino: <strong>${form.destino_pago === 'PAGO_DIRECTO_GESTOR' ? 'Pago Directo al Gestor' : `Cuenta Corriente ${esc(nObj?.codigo_bunker_cliente_madre || '')}`}</strong>
+                            ${actaId ? `
+                                <div style="margin-top:12px; display:flex; gap:8px; justify-content:center; flex-wrap:wrap;">
+                                    <button type="button" class="btn-action" onclick="Swal.close(); abrirModalActaLiquidacion(${actaId});" style="background:#1e293b; color:#f8fafc; border:1px solid #475569;">👁️ Ver Acta</button>
+                                    <a href="/api/produccion/nodos/liquidacion/actas/${actaId}/pdf" target="_blank" rel="noopener" class="btn-action" style="background:#10b981; color:#052e16; font-weight:800; text-decoration:none;">📄 Descargar Acta PDF</a>
+                                </div>
+                            ` : ''}
+                        </div>
+                    `
+                });
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'Error al liquidar', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
+        }
+
+        function renderizarActasEmitidas() {
+            const box = document.getElementById('actas-emitidas-container');
+            if (!box || !ESTADO.tablero) return;
+            const todas = Array.isArray(ESTADO.tablero.liquidaciones_historicas) ? ESTADO.tablero.liquidaciones_historicas : [];
+            const actas = todas.filter(a => {
+                if (ESTADO.nodoFiltroId > 0 && Number(a.nodo_id) !== Number(ESTADO.nodoFiltroId)) return false;
+                if (!ESTADO.liqFlexMostrarSim && a.es_simulacion) return false;
+                return true;
+            });
+            if (!actas.length) {
+                box.innerHTML = '';
+                return;
+            }
+            box.innerHTML = `
+                <div class="panel-card">
+                    <div style="font-weight:800; font-size:0.95rem; color:#f8fafc; margin-bottom:10px;">
+                        📜 Actas de Liquidación Emitidas (${actas.length})
+                    </div>
+                    <div style="overflow-x:auto;">
+                        <table class="tbl">
+                            <thead>
+                                <tr>
+                                    <th>Acta</th>
+                                    <th>Tienda</th>
+                                    <th>Pedidos / Canasto</th>
+                                    <th>Fecha</th>
+                                    <th style="text-align:right;">Venta</th>
+                                    <th style="text-align:right;">Utilidad Neta</th>
+                                    <th>Destino</th>
+                                    <th style="text-align:right;">Acciones</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${actas.map(a => {
+                                    const dest = a.destino_pago === 'PAGO_DIRECTO_GESTOR'
+                                        ? `💸 Pago Directo${a.referencia_pago ? ` (${esc(a.referencia_pago)})` : ''}`
+                                        : `📒 Cta. ${esc(a.codigo_bunker_cliente_madre || 'Titular')}`;
+                                    return `
+                                        <tr>
+                                            <td><strong style="font-family:monospace; color:#6ee7b7;">${esc(a.codigo_liquidacion)}</strong>${a.es_simulacion ? ' <span class="badge" style="background:rgba(245,158,11,0.2); color:#fcd34d; font-size:0.65rem;">SIM</span>' : ''}</td>
+                                            <td>${esc(a.nombre_marca || '')}</td>
+                                            <td>${Number(a.cantidad_ordenes || 0)} ped.${a.codigo_canasto ? ` · <span style="color:#7dd3fc;">${esc(a.codigo_canasto)}</span>` : ''}</td>
+                                            <td style="font-size:0.78rem; color:#94a3b8;">${esc(String(a.created_at || '').slice(0, 16).replace('T', ' '))}</td>
+                                            <td style="text-align:right;">${fmtMoneda(a.total_venta_vecinos)}</td>
+                                            <td style="text-align:right; font-weight:900; color:#34d399;">${fmtMoneda(a.ganancia_neta_gestor)}</td>
+                                            <td style="font-size:0.78rem;">${dest}</td>
+                                            <td style="text-align:right; white-space:nowrap;">
+                                                <button type="button" class="btn-top" style="padding:4px 8px; font-size:0.73rem;" onclick="abrirModalActaLiquidacion(${Number(a.id)})">👁️ Ver Acta</button>
+                                                <a href="/api/produccion/nodos/liquidacion/actas/${Number(a.id)}/pdf" target="_blank" rel="noopener" class="btn-top" style="padding:4px 8px; font-size:0.73rem; border-color:#10b981; color:#6ee7b7;">📄 PDF</a>
+                                            </td>
+                                        </tr>
+                                    `;
+                                }).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+        }
+
+        async function abrirModalActaLiquidacion(liquidacionId) {
+            try {
+                const res = await fetch(`/api/produccion/nodos/liquidacion/actas/${Number(liquidacionId)}`);
+                const data = await res.json();
+                if (!res.ok || !data.ok || !data.acta) throw new Error(data.error || 'No se pudo obtener el Acta');
+                const a = data.acta;
+                const ordenes = Array.isArray(a.detalle_ordenes_json) ? a.detalle_ordenes_json : [];
+                const destTxt = a.destino_pago === 'PAGO_DIRECTO_GESTOR'
+                    ? `Pago Directo al Gestor${a.referencia_pago ? ` (Ref: ${esc(a.referencia_pago)})` : ''}`
+                    : `Acreditado en Cta. Cte. ${esc(a.codigo_bunker_cliente_madre || 'Titular')}`;
+                Swal.fire({
+                    title: `📜 Acta ${esc(a.codigo_liquidacion)}`,
+                    width: '740px',
+                    background: '#151e2e',
+                    color: '#f8fafc',
+                    html: `
+                        <div style="text-align:left; font-size:0.83rem; color:#e2e8f0;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding:10px 12px; border-radius:9px; background:#0f172a; border:1px solid #10b981; margin-bottom:10px;">
+                                <div><strong style="font-size:0.95rem;">${esc(a.nombre_marca)}</strong><div style="color:#94a3b8; font-size:0.76rem;">Destino: ${destTxt}</div></div>
+                                <div style="text-align:right;"><div style="font-size:0.68rem; color:#6ee7b7; font-weight:800;">UTILIDAD NETA</div><div style="font-size:1.35rem; font-weight:900; color:#34d399;">${fmtMoneda(a.ganancia_neta_gestor)}</div></div>
+                            </div>
+                            <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-bottom:10px;">
+                                <div style="background:#0f172a; border:1px solid #334155; border-radius:7px; padding:7px 9px;"><div style="font-size:0.66rem; color:#94a3b8;">VENTA</div><strong>${fmtMoneda(a.total_venta_vecinos)}</strong></div>
+                                <div style="background:#0f172a; border:1px solid #334155; border-radius:7px; padding:7px 9px;"><div style="font-size:0.66rem; color:#94a3b8;">BASE</div><strong>${fmtMoneda(a.total_base_lamda)}</strong></div>
+                                <div style="background:#0f172a; border:1px solid #92400e; border-radius:7px; padding:7px 9px;"><div style="font-size:0.66rem; color:#fcd34d;">RET. FISCAL</div><strong style="color:#fcd34d;">${fmtMoneda(a.total_retencion_fiscal_margen || 0)}</strong></div>
+                                <div style="background:#0f172a; border:1px solid #10b981; border-radius:7px; padding:7px 9px;"><div style="font-size:0.66rem; color:#6ee7b7;">PEDIDOS</div><strong style="color:#34d399;">${ordenes.length || Number(a.cantidad_ordenes || 0)}</strong></div>
+                            </div>
+                            ${ordenes.length ? `<table class="tbl" style="margin-bottom:10px;"><thead><tr><th>Pedido</th><th>Comprador</th><th style="text-align:right;">Venta</th><th style="text-align:right;">Base</th><th style="text-align:right;">Ret.</th><th style="text-align:right;">Utilidad</th></tr></thead><tbody>${ordenes.map(o => `<tr><td><strong style="color:#38bdf8;">#${esc(o.codigo_pedido || o.pedido_id)}</strong></td><td>${esc(o.comprador || o.vecino_nombre || 'Consumidor Final')}</td><td style="text-align:right;">${fmtMoneda(o.venta_vecino ?? o.total_vecino ?? 0)}</td><td style="text-align:right;">${fmtMoneda(o.costo_base_lamda ?? o.total_base_lamda ?? 0)}</td><td style="text-align:right;">${fmtMoneda(o.retencion_fiscal_margen || 0)}</td><td style="text-align:right; color:#34d399; font-weight:800;">${fmtMoneda(o.utilidad_neta_gestor ?? o.ganancia_total_gestor ?? 0)}</td></tr>`).join('')}</tbody></table>` : ''}
+                            <div style="display:flex; justify-content:flex-end; gap:8px;">
+                                <a href="/api/produccion/nodos/liquidacion/actas/${Number(a.id)}/pdf?inline=1" target="_blank" rel="noopener" class="btn-top">👁️ Ver PDF</a>
+                                <a href="/api/produccion/nodos/liquidacion/actas/${Number(a.id)}/pdf" target="_blank" rel="noopener" class="btn-action" style="background:#10b981; color:#052e16; font-weight:800; text-decoration:none;">📄 Descargar Acta PDF</a>
+                            </div>
+                        </div>
+                    `,
+                    confirmButtonText: 'Cerrar',
+                    confirmButtonColor: '#334155'
+                });
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
         }
 
         function renderizarBadgesEstadoBancarioPedido(p) {
@@ -1302,10 +1718,10 @@
                     <div style="padding:13px 16px; border-radius:11px; background:#0f172a; border:1px solid #334155; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px;">
                         <div style="flex:1; min-width:280px; font-size:0.82rem; color:#cbd5e1; line-height:1.45;">
                             💡 <strong>Detalle de Compensación:</strong> ${esc(c.explicacion_compensacion)}
-                            ${lote.codigo_bunker_cliente_madre ? (lote.usar_cuenta_madre_unificada ? `
-                                <div style="margin-top:6px; padding:7px 10px; border-radius:7px; background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.4); color:#bae6fd; font-size:0.78rem;">
-                                    🔗 <strong>Cuenta Corriente Unificada (${esc(lote.codigo_bunker_cliente_madre)} — ${esc(lote.cliente_madre_razon_social || lote.cliente_madre_nombre || '')}):</strong>
-                                    Toda la operatoria de <strong>Nodo ${esc(lote.nombre_marca || '')}</strong> (canastos, transferencias y cobros) imputa directo en esta ficha única (Saldo actual: <strong>${Number(lote.saldo_cuenta_corriente_madre) < -0.01 ? fmtMoneda(Math.abs(Number(lote.saldo_cuenta_corriente_madre))) + ' a favor' : fmtMoneda(lote.saldo_cuenta_corriente_madre)}</strong> · subcuenta <code>${esc(lote.codigo_bunker_cliente)}</code> archivada sin duplicidad).
+                            ${lote.codigo_bunker_cliente_madre ? `
+                                <div style="margin-top:6px; padding:7px 10px; border-radius:7px; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.35); color:#6ee7b7; font-size:0.78rem;">
+                                    📒 <strong>Ledger Propio (${esc(lote.codigo_bunker_cliente)}) → Destino Comercial (${esc(lote.codigo_bunker_cliente_madre)}):</strong>
+                                    Toda la operatoria bruta corre aislada en <code>${esc(lote.codigo_bunker_cliente)}</code>. La cuenta comercial del titular (Saldo actual: <strong>${Number(lote.saldo_cuenta_corriente_madre) < -0.01 ? fmtMoneda(Math.abs(Number(lote.saldo_cuenta_corriente_madre))) + ' a favor' : fmtMoneda(lote.saldo_cuenta_corriente_madre)}</strong>) recibe únicamente la <strong>comisión neta liquidada</strong>.
                                     ${(Number(lote.total_custodia_vecinos_lamda || 0) > 0.01 || Number(lote.saldo_liquidable_gestor || 0) > 0.01) ? `
                                         <div style="margin-top:5px; display:flex; gap:12px; flex-wrap:wrap;">
                                             <span style="color:#6ee7b7;">💰 <strong>Comisión Liquidable al Gestor:</strong> ${fmtMoneda(lote.saldo_liquidable_gestor || 0)}</span>
@@ -1313,12 +1729,7 @@
                                         </div>
                                     ` : ''}
                                 </div>
-                            ` : `
-                                <div style="margin-top:6px; padding:7px 10px; border-radius:7px; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.35); color:#6ee7b7; font-size:0.78rem;">
-                                    🔗 <strong>Cuenta Personal Aislada (${esc(lote.codigo_bunker_cliente_madre)} — ${esc(lote.cliente_madre_razon_social || lote.cliente_madre_nombre || '')}):</strong>
-                                    Permanece aislada durante la operatoria diaria (Saldo actual: <strong>${Number(lote.saldo_cuenta_corriente_madre) < -0.01 ? fmtMoneda(Math.abs(Number(lote.saldo_cuenta_corriente_madre))) + ' a favor' : fmtMoneda(lote.saldo_cuenta_corriente_madre)}</strong>). Al cerrar el lote podés elegir <strong>Rendición Directa sobre ${esc(lote.codigo_bunker_cliente)}</strong> o <strong>Compensar contra ${esc(lote.codigo_bunker_cliente_madre)}</strong>.
-                                </div>
-                            `) : ''}
+                            ` : ''}
                         </div>
 
                         <div style="display:flex; gap:9px; flex-wrap:wrap; align-items:center;">
@@ -1346,15 +1757,11 @@
                                     <button type="button" class="btn-action"
                                         onclick="confirmarCierreLiquidacionLote(${lote.id})"
                                         style="background:linear-gradient(135deg, #10b981, #059669); color:#052e16; padding:12px 20px; font-size:0.88rem;">
-                                        ${lote.usar_cuenta_madre_unificada && lote.codigo_bunker_cliente_madre
-                                            ? `✅ Cerrar Liquidación de Lote (Cuenta Unificada ${esc(lote.codigo_bunker_cliente_madre)})`
-                                            : `✅ Cerrar Liquidación (${fmtMoneda(c.monto_compensacion_final)}) y Saldar ${esc(lote.codigo_bunker_cliente)} en $0`}
+                                        ✅ Cerrar Liquidación (${fmtMoneda(c.monto_compensacion_final)}) sobre ${esc(lote.codigo_bunker_cliente)}
                                     </button>
                                 ` : `
                                     <div style="padding:10px 16px; border-radius:9px; background:rgba(16,185,129,0.18); border:1px solid #10b981; color:#6ee7b7; font-weight:800; font-size:0.82rem;">
-                                        ${lote.liquidacion_oficial?.modalidad_cierre === 'CUENTA_MADRE_UNIFICADA'
-                                            ? `🏁 Liquidación Cerrada (${esc(lote.liquidacion_oficial?.codigo_liquidacion || 'OK')} · Cuenta Unificada ${esc(lote.codigo_bunker_cliente_madre || '')}) · Saldo Titular: ${fmtMoneda(lote.saldo_cuenta_corriente_madre)}`
-                                            : `🏁 Liquidación Cerrada (${esc(lote.liquidacion_oficial?.codigo_liquidacion || 'OK')} · ${lote.liquidacion_oficial?.modalidad_cierre === 'COMPENSACION_CUENTA_MADRE' ? `Compensada en ${esc(lote.codigo_bunker_cliente_madre)}` : `Rendición Directa en ${esc(lote.codigo_bunker_cliente)}`}) · Subcuenta Nodo: ${fmtMoneda(lote.saldo_cuenta_corriente)}`}
+                                        🏁 Liquidación Cerrada (${esc(lote.liquidacion_oficial?.codigo_liquidacion || 'OK')}) · Ledger Tienda: ${fmtMoneda(lote.saldo_cuenta_corriente)}
                                     </div>
                                 `}
                             `}
@@ -1473,7 +1880,7 @@
             if (!lote) return;
             const c = lote.cuadro_liquidacion;
             const tieneCuentaMadre = Boolean(lote.codigo_bunker_cliente_madre);
-            const esUnificada = Boolean(lote.usar_cuenta_madre_unificada && tieneCuentaMadre);
+            const esUnificada = false;
             const montoComp = Number(c.monto_compensacion_final || 0);
             const esSaldoAFavorGestor = c.direccion_compensacion === 'LAMDA_TRANSFIERE_A_GESTOR';
             const saldoMadreActual = Number(lote.saldo_cuenta_corriente_madre || 0);
@@ -1938,18 +2345,13 @@
                                                 </td>
                                                 <td>
                                                     <div>
-                                                        ${n.usar_cuenta_madre_unificada && n.codigo_bunker_cliente_madre ? `
-                                                            <span class="badge" style="background:rgba(56,189,248,0.18); color:#bae6fd; border:1px solid #38bdf8;">🔗 Unificada en ${esc(n.codigo_bunker_cliente_madre)}</span>
-                                                            <span class="badge" style="background:#1e293b; color:#64748b; margin-left:4px;">Subcuenta archivada: ${esc(n.codigo_bunker_cliente || 'S/C')}</span>
-                                                        ` : `
-                                                            <span class="badge" style="background:#1e293b; color:#e2e8f0;">Subcuenta: ${esc(n.codigo_bunker_cliente || 'S/C')}</span>
-                                                        `}
+                                                        <span class="badge" style="background:rgba(56,189,248,0.16); color:#bae6fd; border:1px solid #38bdf8;">📒 Ledger Tienda: ${esc(n.codigo_bunker_cliente || 'S/C')}</span>
                                                         <span class="badge" style="background:#1e293b; color:#7dd3fc; margin-left:4px;">ID Logística: #${n.cliente_id_logistica || (9000 + Number(n.id))}</span>
                                                     </div>
                                                     ${n.codigo_bunker_cliente_madre ? `
                                                         <div style="margin-top:4px;">
                                                             <span class="badge" style="background:rgba(16,185,129,0.2); color:#6ee7b7; border:1px solid #10b981;">
-                                                                🔗 Cta. Madre: ${esc(n.codigo_bunker_cliente_madre)} (${fmtMoneda(n.saldo_cuenta_corriente_madre)})
+                                                                🎯 Destino Comisiones: ${esc(n.codigo_bunker_cliente_madre)} (${fmtMoneda(n.saldo_cuenta_corriente_madre)})
                                                             </span>
                                                         </div>
                                                     ` : ''}
@@ -2771,13 +3173,22 @@
             const params = new URLSearchParams(window.location.search);
             const nodoIdParam = Number(params.get('nodo_id') || 0);
             const canastoIdParam = Number(params.get('canasto_id') || 0);
+            const vistaParam = String(params.get('vista') || '').trim().toLowerCase();
             if (nodoIdParam > 0) {
                 ESTADO.nodoFiltroId = nodoIdParam;
             }
             if (canastoIdParam > 0) {
                 ESTADO.canastoDeepLinkId = canastoIdParam;
             }
-            cargarTableroLiquidacion(false);
+            if (vistaParam === 'liquidar') {
+                ESTADO.vistaInicial = 'liquidar';
+            }
+            cargarTableroLiquidacion(false).then(() => {
+                if (ESTADO.vistaInicial === 'liquidar') {
+                    const el = document.getElementById('panel-liquidacion-flexible');
+                    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+            });
         });
     </script>
 </body>

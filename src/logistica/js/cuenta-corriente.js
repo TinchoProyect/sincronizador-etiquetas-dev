@@ -1541,6 +1541,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 badgeComprobante = '<span class="badge-comp" style="background-color: #fef3c7; color: #92400e; border-color: #fcd34d; font-weight: bold;">🔁 Comp. Nodo</span>';
             } else if (mov.tipo_comprobante === 'REVERSION_COMPENSACION_NODO') {
                 badgeComprobante = '<span class="badge-comp" style="background-color: #ffe4e6; color: #9f1239; border-color: #fecdd3; font-weight: bold;">↩️ Rev. Comp.</span>';
+            } else if (mov.tipo_comprobante === 'LIQUIDACION_NODO' || mov.tipo_comprobante === 'LIQUIDACION_NODO_PAGO') {
+                badgeComprobante = `<a href="javascript:void(0)" onclick="mostrarModalLiquidacionNodo(${mov.id})" class="badge-comp has-link" style="background-color: #dcfce7; color: #166534; border-color: #86efac; font-weight: bold;" title="Ver Acta de Liquidación de Tienda / Nodo y descargar PDF">🏪 Liq. Tienda 🔍</a>`;
             }
 
 
@@ -1596,16 +1598,19 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             const esCompensacionNodo = mov.tipo_comprobante === 'COMPENSACION_NODO';
             const esReversionCompNodo = mov.tipo_comprobante === 'REVERSION_COMPENSACION_NODO';
+            const esLiquidacionNodo = mov.tipo_comprobante === 'LIQUIDACION_NODO' || mov.tipo_comprobante === 'LIQUIDACION_NODO_PAGO';
             const btnDesdeAqui = `
                 <button class="btn-premium btn-desde-aqui" data-id="${mov.id}" title="Previsualizar informe desde este movimiento hacia adelante" style="padding: 4px 7px; font-size: 0.8em; margin: 0; background: linear-gradient(135deg, #6b21a8 0%, #7c3aed 100%); box-shadow: none; border: none; border-radius: 4px; color: white; cursor: pointer;">
                     🚩
                 </button>
             `;
             let celdaAccion = '';
-            if (esApertura || esReversionCompNodo) {
-                const titleLock = esReversionCompNodo
-                    ? 'Contra-asiento inmutable de reversión entre Nodo y Cuenta Madre'
-                    : 'Saldo de apertura virtual (No editable desde la grilla)';
+            if (esApertura || esReversionCompNodo || esLiquidacionNodo) {
+                const titleLock = esLiquidacionNodo
+                    ? 'Asiento inmutable de Acta de Liquidación de Tienda / Nodo'
+                    : (esReversionCompNodo
+                        ? 'Contra-asiento inmutable de reversión entre Nodo y Cuenta Madre'
+                        : 'Saldo de apertura virtual (No editable desde la grilla)');
                 celdaAccion = `
                     <div style="display: inline-flex; align-items: center; gap: 4px;">
                         ${btnDesdeAqui}
@@ -4603,6 +4608,137 @@ document.addEventListener('DOMContentLoaded', () => {
                     });
                 }
             }
+        });
+    };
+
+    // Modal de Acta de Liquidación de Tienda / Nodo (con descarga PDF)
+    window.mostrarModalLiquidacionNodo = async (id) => {
+        const mov = window.currentMovimientos ? window.currentMovimientos.find(m => m.id === id) : null;
+        if (!mov) {
+            Swal.fire('Error', 'No se encontró el movimiento.', 'error');
+            return;
+        }
+        let meta = {};
+        if (mov.metadatos) {
+            try {
+                meta = typeof mov.metadatos === 'string' ? JSON.parse(mov.metadatos) : mov.metadatos;
+            } catch (_) {}
+        }
+        const liquidacionId = Number(meta.liquidacion_id || mov.comprobante_id || 0);
+        let acta = null;
+        if (liquidacionId > 0) {
+            try {
+                const res = await fetch(`/api/produccion/nodos/liquidacion/actas/${liquidacionId}`);
+                const data = await res.json().catch(() => null);
+                if (res.ok && data && data.ok && data.acta) acta = data.acta;
+            } catch (_) {}
+        }
+
+        const codLiq = acta?.codigo_liquidacion || meta.codigo_liquidacion || `LIQ-${String(mov.id).padStart(5, '0')}`;
+        const marca = acta?.nombre_marca || meta.nombre_marca || meta.nodo_marca || 'Tienda / Nodo';
+        const fechaRaw = acta?.created_at || mov.fecha_movimiento;
+        const fechaFmt = fechaRaw ? new Date(fechaRaw).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
+        const destino = acta?.destino_pago || meta.destino_pago || 'CUENTA_CORRIENTE_TITULAR';
+        const destinoLabel = destino === 'PAGO_DIRECTO_GESTOR'
+            ? `Pago Directo al Gestor${acta?.referencia_pago ? ` (Ref: ${escCompHtml(acta.referencia_pago)})` : ''}`
+            : `Acreditado en Cuenta Corriente ${escCompHtml(acta?.codigo_bunker_cliente_madre || codigoBunkerCliente || '')}`;
+        const totalVenta = Number(acta?.total_venta_vecinos ?? meta.total_venta_vecinos ?? 0);
+        const totalBase = Number(acta?.total_base_lamda ?? meta.total_base_lamda ?? 0);
+        const totalRet = Number(acta?.total_retencion_fiscal_margen ?? meta.total_retencion_fiscal_margen ?? 0);
+        const utilidadNeta = Number(acta?.ganancia_neta_gestor ?? mov.monto ?? 0);
+        const ordenes = Array.isArray(acta?.detalle_ordenes_json) ? acta.detalle_ordenes_json : [];
+        const pdfUrl = liquidacionId > 0 ? `/api/produccion/nodos/liquidacion/actas/${liquidacionId}/pdf` : null;
+
+        const filasOrdenesHtml = ordenes.length > 0
+            ? `<div style="margin-top:12px; border:1px solid #e2e8f0; border-radius:8px; overflow:hidden;">
+                <div style="background:#f8fafc; padding:7px 10px; font-size:0.74rem; font-weight:700; color:#475569; text-transform:uppercase; border-bottom:1px solid #e2e8f0;">
+                    Pedidos incluidos (${ordenes.length})
+                </div>
+                <table style="width:100%; border-collapse:collapse; font-size:0.78rem;">
+                    <thead>
+                        <tr style="background:#f1f5f9; color:#475569; text-align:left;">
+                            <th style="padding:6px 8px;">Pedido</th>
+                            <th style="padding:6px 8px;">Comprador</th>
+                            <th style="padding:6px 8px; text-align:right;">Venta</th>
+                            <th style="padding:6px 8px; text-align:right;">Base</th>
+                            <th style="padding:6px 8px; text-align:right;">Ret.</th>
+                            <th style="padding:6px 8px; text-align:right;">Utilidad</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${ordenes.map(o => `
+                            <tr style="border-top:1px solid #f1f5f9;">
+                                <td style="padding:6px 8px; font-weight:700;">#${escCompHtml(o.codigo_pedido || o.pedido_id)}</td>
+                                <td style="padding:6px 8px;">${escCompHtml(o.comprador || o.vecino_nombre || 'Consumidor Final')}</td>
+                                <td style="padding:6px 8px; text-align:right;">${formatCurrency(Number(o.venta_vecino ?? o.total_vecino ?? 0))}</td>
+                                <td style="padding:6px 8px; text-align:right;">${formatCurrency(Number(o.costo_base_lamda ?? o.total_base_lamda ?? 0))}</td>
+                                <td style="padding:6px 8px; text-align:right;">${formatCurrency(Number(o.retencion_fiscal_margen || 0))}</td>
+                                <td style="padding:6px 8px; text-align:right; font-weight:700; color:#15803d;">${formatCurrency(Number(o.utilidad_neta_gestor ?? o.ganancia_total_gestor ?? 0))}</td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            </div>`
+            : '';
+
+        Swal.fire({
+            title: `<span style="color:#166534; font-family:'Outfit',sans-serif; font-weight:700; font-size:1.3rem;">🏪 Acta de Liquidación de Tienda</span>`,
+            width: '720px',
+            html: `
+                <div style="text-align:left; font-family:'Inter',sans-serif; color:#1e293b; padding:0.2rem;">
+                    <div style="background:linear-gradient(135deg, #166534, #15803d); color:white; padding:1rem 1.2rem; border-radius:10px; margin-bottom:1rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                        <div>
+                            <div style="font-size:0.72rem; opacity:0.9; text-transform:uppercase; letter-spacing:0.05em; font-weight:600;">${escCompHtml(marca)} · Comisión Neta Liquidada</div>
+                            <div style="font-size:1.25rem; font-weight:800; margin-top:2px;">${escCompHtml(codLiq)}</div>
+                        </div>
+                        <div style="text-align:right;">
+                            <div style="font-size:0.72rem; opacity:0.9;">Utilidad Acreditada</div>
+                            <div style="font-size:1.4rem; font-weight:800;">${formatCurrency(utilidadNeta)}</div>
+                        </div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px; font-size:0.82rem;">
+                        <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px;">
+                            <span style="color:#64748b; display:block; font-size:0.68rem; font-weight:700; text-transform:uppercase;">Fecha de Emisión</span>
+                            <strong>${escCompHtml(fechaFmt)}</strong>
+                        </div>
+                        <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px;">
+                            <span style="color:#64748b; display:block; font-size:0.68rem; font-weight:700; text-transform:uppercase;">Destino</span>
+                            <strong>${destinoLabel}</strong>
+                        </div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:8px; font-size:0.78rem; margin-bottom:8px;">
+                        <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:7px; padding:7px 9px;">
+                            <div style="color:#166534; font-size:0.66rem; font-weight:700;">VENTA TOTAL</div>
+                            <strong style="font-size:0.94rem;">${formatCurrency(totalVenta)}</strong>
+                        </div>
+                        <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:7px; padding:7px 9px;">
+                            <div style="color:#475569; font-size:0.66rem; font-weight:700;">BASE LAMDA</div>
+                            <strong style="font-size:0.94rem;">${formatCurrency(totalBase)}</strong>
+                        </div>
+                        <div style="background:#fffbeb; border:1px solid #fde68a; border-radius:7px; padding:7px 9px;">
+                            <div style="color:#92400e; font-size:0.66rem; font-weight:700;">RET. FISCAL</div>
+                            <strong style="font-size:0.94rem;">${formatCurrency(totalRet)}</strong>
+                        </div>
+                        <div style="background:#dcfce7; border:1px solid #86efac; border-radius:7px; padding:7px 9px;">
+                            <div style="color:#14532d; font-size:0.66rem; font-weight:700;">UTILIDAD NETA</div>
+                            <strong style="font-size:0.94rem;">${formatCurrency(utilidadNeta)}</strong>
+                        </div>
+                    </div>
+                    ${filasOrdenesHtml}
+                    <div style="margin-top:10px; font-size:0.73rem; color:#64748b; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:6px; padding:7px 10px;">
+                        🛡️ Los saldos a favor en custodia de vecinos permanecen aislados en el ledger operativo de la tienda y no se mezclan con esta acreditación comercial.
+                    </div>
+                    ${pdfUrl ? `
+                        <div style="margin-top:12px; display:flex; justify-content:flex-end; gap:8px;">
+                            <a href="${pdfUrl}?inline=1" target="_blank" rel="noopener" style="display:inline-flex; align-items:center; gap:6px; padding:8px 14px; border-radius:7px; background:#eff6ff; border:1px solid #93c5fd; color:#1d4ed8; font-weight:700; font-size:0.82rem; text-decoration:none;">👁️ Ver PDF</a>
+                            <a href="${pdfUrl}" target="_blank" rel="noopener" style="display:inline-flex; align-items:center; gap:6px; padding:8px 14px; border-radius:7px; background:#166534; border:1px solid #14532d; color:#ffffff; font-weight:700; font-size:0.82rem; text-decoration:none;">📄 Descargar Acta PDF</a>
+                        </div>
+                    ` : ''}
+                </div>
+            `,
+            showConfirmButton: true,
+            confirmButtonText: 'Cerrar',
+            confirmButtonColor: '#166534'
         });
     };
 
