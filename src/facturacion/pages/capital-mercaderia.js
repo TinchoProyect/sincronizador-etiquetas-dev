@@ -139,6 +139,7 @@
         const pas = vivo.pasivos || {};
         const provMot = pas.proveedores_motorhome || {};
         const antCli = pas.anticipos_clientes || {};
+        const pasTiendas = pas.tiendas_nodos || {};
         const totalPas = rp.total_pasivos !== undefined ? Number(rp.total_pasivos) : Number(pas.total || 0);
         const esLive = pas.estado_fuente === 'MOTORHOME_LIVE';
 
@@ -147,7 +148,7 @@
             ? fmtMoney(provMot.pasivo_proveedores_deudor || 0)
             : 'SIN CONEXIÓN';
         document.getElementById('kpi-pasivos-desglose').textContent =
-            `Proveedores Motorhome: ${provTxt} · Anticipos clientes: ${fmtMoney(antCli.total || 0)}`;
+            `Proveedores: ${provTxt} · Anticipos clientes: ${fmtMoney(antCli.total || 0)} · Tiendas/Nodos: ${fmtMoney(pasTiendas.total || 0)} (Com.: ${fmtMoney(pasTiendas.comisiones_pendientes || 0)} + Cust.: ${fmtMoney(pasTiendas.custodia_vecinos || 0)})`;
 
         const badgeKpi = document.getElementById('badge-pasivos-fuente-kpi');
         if (badgeKpi) {
@@ -533,6 +534,11 @@
             : 'Proveedores: SIN CONEXIÓN';
         document.getElementById('pill-pasivo-anticipos').textContent =
             `Anticipos clientes: ${fmtMoney(antCli.total || 0)} · ${antCli.cantidad || 0}`;
+        const pasTiendas = pas.tiendas_nodos || { total: 0, comisiones_pendientes: 0, custodia_vecinos: 0, cantidad: 0, items: [] };
+        const pillTiendas = document.getElementById('pill-pasivo-tiendas');
+        if (pillTiendas) {
+            pillTiendas.textContent = `Tiendas / Nodos: ${fmtMoney(pasTiendas.total || 0)} · ${pasTiendas.cantidad || 0}`;
+        }
 
         const lblFavorProv = document.getElementById('lbl-pasivo-favor-prov');
         const saldoAFavorProv = Number(provMot.saldos_a_favor_proveedores || 0);
@@ -601,6 +607,30 @@
                     <td class="num">${fmtNum(c.porcentaje_pasivo || 0, 2)}%</td>
                 </tr>
             `).join('');
+        }
+
+        const pillTiendasBox = document.getElementById('pill-pasivo-tiendas-box');
+        const itemsTiendas = pasTiendas.items || [];
+        if (pillTiendasBox) {
+            pillTiendasBox.textContent = `${itemsTiendas.length} tienda(s) · Com.: ${fmtMoney(pasTiendas.comisiones_pendientes || 0)} + Cust.: ${fmtMoney(pasTiendas.custodia_vecinos || 0)} = ${fmtMoney(pasTiendas.total || 0)}`;
+        }
+        const tbodyTiendas = document.getElementById('tbody-pasivo-tiendas-nodos');
+        if (tbodyTiendas) {
+            if (itemsTiendas.length === 0) {
+                tbodyTiendas.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:14px; color:var(--muted);">Sin saldos pendientes en tiendas/nodos.</td></tr>';
+            } else {
+                tbodyTiendas.innerHTML = itemsTiendas.map((t, idx) => `
+                    <tr>
+                        <td>${idx + 1}</td>
+                        <td><strong>${esc(t.nombre_marca)}</strong>${t.codigo_bunker_cliente_madre ? ` <span style="color:var(--muted); font-size:0.75rem;">(Titular: ${esc(t.codigo_bunker_cliente_madre)})</span>` : ''}</td>
+                        <td><code>${esc(t.codigo_bunker_cliente)}</code></td>
+                        <td class="num" style="color:#047857; font-weight:700;">${fmtMoney(t.comisiones_pendientes || 0)}</td>
+                        <td class="num" style="color:#b45309; font-weight:700;">${fmtMoney(t.custodia_vecinos || 0)}</td>
+                        <td class="num"><strong>${fmtMoney(t.monto_pasivo || 0)}</strong></td>
+                        <td class="num">${fmtNum(t.porcentaje_pasivo || 0, 2)}%</td>
+                    </tr>
+                `).join('');
+            }
         }
     }
 

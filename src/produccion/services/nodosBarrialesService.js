@@ -4032,36 +4032,6 @@ async function resolverCuentaContableOperativaNodo(client, nodoLike = {}) {
     const nombreMarca = String(nodoLike.nombre_marca || '').trim();
     const etiquetaNodo = nombreMarca ? `Nodo ${nombreMarca}` : 'Nodo Barrial';
     const subcuentaCod = nodoLike.codigo_bunker_cliente ? String(nodoLike.codigo_bunker_cliente).trim() : null;
-    const usarUnificada = Boolean(nodoLike.usar_cuenta_madre_unificada);
-
-    if (usarUnificada && (nodoLike.codigo_bunker_cliente_madre || nodoLike.cliente_madre_bunker_id)) {
-        let codigoMadre = nodoLike.codigo_bunker_cliente_madre
-            ? String(nodoLike.codigo_bunker_cliente_madre).trim()
-            : '';
-        if (!codigoMadre && nodoLike.cliente_madre_bunker_id) {
-            const mRes = await client.query(
-                'SELECT codigo_bunker_cliente FROM public.bunker_clientes WHERE id = $1 LIMIT 1',
-                [Number(nodoLike.cliente_madre_bunker_id)]
-            );
-            if (mRes.rows.length > 0) {
-                codigoMadre = String(mRes.rows[0].codigo_bunker_cliente || '').trim();
-            }
-        }
-        if (codigoMadre && (!subcuentaCod || codigoMadre.toUpperCase() !== subcuentaCod.toUpperCase())) {
-            const ccMadre = await obtenerOCrearCuentaPrincipalBunker(client, codigoMadre, {
-                forUpdate: true,
-                crearSiNoExiste: true
-            });
-            return {
-                usaCuentaMadreUnificada: true,
-                ccId: ccMadre ? Number(ccMadre.id) : null,
-                saldo: Number(ccMadre?.saldo || 0),
-                codigoBunkerDestino: codigoMadre,
-                etiquetaNodo,
-                subcuentaCodigoOrigen: subcuentaCod
-            };
-        }
-    }
 
     if (!subcuentaCod) {
         return {
@@ -4074,21 +4044,24 @@ async function resolverCuentaContableOperativaNodo(client, nodoLike = {}) {
         };
     }
 
-    const ccRes = await client.query(
-        `SELECT id, saldo
-         FROM public.factura_cuentas_corrientes
-         WHERE codigo_bunker_cliente = $1
-         ORDER BY CASE WHEN nombre_cuenta = 'Cuenta Principal' THEN 0 ELSE 1 END, id ASC
-         LIMIT 1
-         FOR UPDATE`,
-        [subcuentaCod]
-    );
+    // Modelo contable único: la operatoria bruta de la tienda SIEMPRE impacta en su ledger técnico CB-NODO-xxx.
+    // La cuenta comercial del titular (CB-XXXX) solo recibe comisiones netas ya liquidadas (`LIQUIDACION_NODO`).
+    const ccActiva = await obtenerOCrearCuentaPrincipalBunker(client, subcuentaCod, {
+        forUpdate: true,
+        crearSiNoExiste: true
+    });
+    if (ccActiva && String(ccActiva.estado || 'ACTIVA') === 'ARCHIVADA_UNIFICADA') {
+        await client.query(
+            `UPDATE public.factura_cuentas_corrientes SET estado = 'ACTIVA', actualizada_en = NOW() WHERE id = $1`,
+            [ccActiva.id]
+        );
+    }
     return {
         usaCuentaMadreUnificada: false,
-        ccId: ccRes.rows[0]?.id ? Number(ccRes.rows[0].id) : null,
-        saldo: Number(ccRes.rows[0]?.saldo || 0),
+        ccId: ccActiva ? Number(ccActiva.id) : null,
+        saldo: Number(ccActiva?.saldo || 0),
         codigoBunkerDestino: subcuentaCod,
-        etiquetaNodo: nombreMarca ? `Nodo ${nombreMarca}` : null,
+        etiquetaNodo,
         subcuentaCodigoOrigen: subcuentaCod
     };
 }
@@ -4290,80 +4263,10 @@ async function sincronizarArchivoYConsolidacionSubcuentaNodo(client, nodoId) {
  * de CB-NODO-... en la Cuenta Madre y marcando la subcuenta como `ARCHIVADA_UNIFICADA`.
  * No modifica ni afecta a otros nodos (ej. MANSO / NODO-002).
  */
-async function activarCuentaMadreUnificadaNodo(runnerOrNull = null, opciones = {}) {
-    const codigoNodo = String(opciones.codigo_nodo || 'NODO-001').trim();
-    const codigoMadreObjetivo = String(opciones.codigo_bunker_cliente_madre || 'CB-0006').trim();
-
-    const ejecutarEnClient = async (client) => {
-        const nodoRes = await client.query(
-            `SELECT id, codigo_nodo, nombre_marca, bunker_cliente_id, codigo_bunker_cliente,
-                    cliente_madre_bunker_id, codigo_bunker_cliente_madre, usar_cuenta_madre_unificada
-             FROM public.nodos_maestro
-             WHERE UPPER(codigo_nodo) = UPPER($1)
-                OR ($2::text <> '' AND LOWER(slug) = LOWER($2))
-             ORDER BY CASE WHEN UPPER(codigo_nodo) = UPPER($1) THEN 0 ELSE 1 END, id ASC
-             LIMIT 1
-             FOR UPDATE`,
-            [codigoNodo, String(opciones.slug || '')]
-        );
-        if (nodoRes.rows.length === 0) {
-            return { activated: false, reason: 'NODO_NO_ENCONTRADO', codigo_nodo: codigoNodo };
-        }
-        const nodo = nodoRes.rows[0];
-
-        const madreRes = await client.query(
-            `SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social
-             FROM public.bunker_clientes
-             WHERE UPPER(codigo_bunker_cliente) = UPPER($1)
-             LIMIT 1`,
-            [codigoMadreObjetivo]
-        );
-        if (madreRes.rows.length === 0) {
-            throw new Error(`No se encontró el Cliente Madre ${codigoMadreObjetivo} en public.bunker_clientes.`);
-        }
-        const madre = madreRes.rows[0];
-
-        await client.query(
-            `UPDATE public.nodos_maestro
-             SET cliente_madre_bunker_id = $1,
-                 codigo_bunker_cliente_madre = $2,
-                 usar_cuenta_madre_unificada = true,
-                 updated_at = NOW()
-             WHERE id = $3::int`,
-            [madre.id, madre.codigo_bunker_cliente, nodo.id]
-        );
-
-        const consolidacion = await sincronizarArchivoYConsolidacionSubcuentaNodo(client, nodo.id);
-        return {
-            activated: true,
-            already_unified: Boolean(nodo.usar_cuenta_madre_unificada) && consolidacion.movimientos_consolidados === 0,
-            ...consolidacion
-        };
-    };
-
-    const esPool = Boolean(
-        runnerOrNull &&
-        typeof runnerOrNull.connect === 'function' &&
-        typeof runnerOrNull.release !== 'function' &&
-        typeof runnerOrNull.totalCount === 'number'
-    );
-    if (runnerOrNull && typeof runnerOrNull.query === 'function' && !esPool) {
-        return ejecutarEnClient(runnerOrNull);
-    }
-
-    const poolToUse = esPool ? runnerOrNull : db;
-    const client = await poolToUse.connect();
-    try {
-        await client.query('BEGIN');
-        const res = await ejecutarEnClient(client);
-        await client.query('COMMIT');
-        return res;
-    } catch (err) {
-        await client.query('ROLLBACK');
-        throw err;
-    } finally {
-        client.release();
-    }
+async function activarCuentaMadreUnificadaNodo() {
+    const err = new Error('Modalidad "Cuenta Madre Unificada" discontinuada. Todas las tiendas operan sobre su ledger técnico propio (CB-NODO-xxx) y acreditan únicamente comisiones netas liquidadas hacia la cuenta comercial del titular.');
+    err.statusCode = 400;
+    throw err;
 }
 
 /**
@@ -4405,34 +4308,9 @@ async function actualizarModalidadContableNodo(nodoId, payload = {}) {
         const nodo = nodoRes.rows[0];
 
         if (usarUnificada) {
-            const madreIdObjetivo = Number(payload.cliente_madre_bunker_id || nodo.cliente_madre_bunker_id || 0);
-            if (!Number.isInteger(madreIdObjetivo) || madreIdObjetivo <= 0 || madreIdObjetivo === Number(nodo.bunker_cliente_id || 0)) {
-                const err = new Error('Para activar Cuenta Madre Unificada el nodo debe estar vinculado a un Cliente Titular Madre válido.');
-                err.statusCode = 400;
-                throw err;
-            }
-            const madreRes = await client.query(
-                `SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social
-                 FROM public.bunker_clientes
-                 WHERE id = $1::int
-                 LIMIT 1`,
-                [madreIdObjetivo]
-            );
-            if (madreRes.rows.length === 0) {
-                const err = new Error(`No se encontró el Cliente Titular Madre ID ${madreIdObjetivo} en public.bunker_clientes.`);
-                err.statusCode = 404;
-                throw err;
-            }
-            const madre = madreRes.rows[0];
-            await client.query(
-                `UPDATE public.nodos_maestro
-                 SET cliente_madre_bunker_id = $1,
-                     codigo_bunker_cliente_madre = $2,
-                     usar_cuenta_madre_unificada = true,
-                     updated_at = NOW()
-                 WHERE id = $3::int`,
-                [madre.id, madre.codigo_bunker_cliente, nodo.id]
-            );
+            const err = new Error('Modalidad "Cuenta Madre Unificada" discontinuada. Todas las tiendas operan sobre su ledger técnico propio (CB-NODO-xxx) y acreditan únicamente comisiones netas liquidadas hacia la cuenta comercial del titular.');
+            err.statusCode = 400;
+            throw err;
         } else {
             await client.query(
                 `UPDATE public.nodos_maestro
@@ -6350,7 +6228,10 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
                 ADD COLUMN IF NOT EXISTS cantidad_ordenes INTEGER NOT NULL DEFAULT 0,
                 ADD COLUMN IF NOT EXISTS total_envio_cobrado_clientes NUMERIC(14,2) NOT NULL DEFAULT 0.00,
                 ADD COLUMN IF NOT EXISTS total_costo_flete_lamda NUMERIC(14,2) NOT NULL DEFAULT 0.00,
-                ADD COLUMN IF NOT EXISTS detalle_ordenes_json JSONB NOT NULL DEFAULT '[]'::jsonb;
+                ADD COLUMN IF NOT EXISTS detalle_ordenes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                ADD COLUMN IF NOT EXISTS destino_pago VARCHAR(40) NOT NULL DEFAULT 'CUENTA_CORRIENTE_TITULAR',
+                ADD COLUMN IF NOT EXISTS referencia_pago VARCHAR(160),
+                ADD COLUMN IF NOT EXISTS lotes_canasto_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb;
 
             ALTER TABLE public.nodos_pedidos_vecinos
                 ADD COLUMN IF NOT EXISTS presupuesto_id_local INTEGER,
@@ -9583,15 +9464,8 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
             vinculoContable.cliente_madre_bunker_id &&
             (!vinculoContable.bunker_cliente_id || Number(vinculoContable.cliente_madre_bunker_id) !== Number(vinculoContable.bunker_cliente_id))
         );
-        const usarCuentaMadreUnificada = payload.usar_cuenta_madre_unificada !== undefined
-            ? Boolean(payload.usar_cuenta_madre_unificada)
-            : (existenteRow
-                ? Boolean(existenteRow.usar_cuenta_madre_unificada)
-                : tieneClienteMadreValido);
-
-        if (usarCuentaMadreUnificada && !vinculoContable.cliente_madre_bunker_id) {
-            throw new Error('Para activar Cuenta Madre Unificada debe seleccionar un Cliente Titular Madre válido.');
-        }
+        // Modelo contable único: la operatoria bruta siempre reside en CB-NODO-xxx.
+        const usarCuentaMadreUnificada = false;
 
         const configPerfilPrevio = normalizarConfigPerfilPublico(existenteRow?.config_perfil_publico || {});
         const configPerfilPublicoEfectivo = (payload.config_perfil_publico && typeof payload.config_perfil_publico === 'object')
@@ -10135,9 +10009,7 @@ async function clonarNodoMaestro(origenId, payload = {}) {
         longitud: payload.longitud ?? null,
         cliente_madre_bunker_id: payload.cliente_madre_bunker_id,
         codigo_bunker_cliente_madre: payload.codigo_bunker_cliente_madre,
-        usar_cuenta_madre_unificada: payload.usar_cuenta_madre_unificada !== undefined
-            ? Boolean(payload.usar_cuenta_madre_unificada)
-            : (tieneMadreEnPayload ? true : Boolean(origen.usar_cuenta_madre_unificada)),
+        usar_cuenta_madre_unificada: false,
         usa_cuenta_compartida: payload.usa_cuenta_compartida !== undefined
             ? Boolean(payload.usa_cuenta_compartida)
             : (origen.usa_cuenta_compartida !== false),

@@ -875,6 +875,7 @@
                             <div class="acordeon-sub" id="acc-pasivos-sub">
                                 <span class="bolsillo-pill" id="pill-pasivo-proveedores">Proveedores: — · 0 con saldo</span>
                                 <span class="bolsillo-pill" id="pill-pasivo-anticipos">Anticipos clientes: — · 0</span>
+                                <span class="bolsillo-pill" id="pill-pasivo-tiendas">Tiendas / Nodos: — · 0</span>
                                 <span id="lbl-pasivo-favor-prov" style="display:none;"></span>
                             </div>
                         </div>
@@ -937,6 +938,34 @@
                                     </thead>
                                     <tbody id="tbody-anticipos-clientes">
                                         <tr><td colspan="5" style="text-align:center; padding:14px; color:var(--muted);">Sin anticipos de clientes.</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <div class="subcard-box" style="background:#fff; margin-top:12px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                                <div>
+                                    <strong style="font-size:0.92rem;">🏪 Pasivo Tiendas / Nodos (En curso — Ledgers <code>CB-NODO-%</code>)</strong>
+                                    <div style="font-size:0.76rem; color:var(--muted);">Comisiones devengadas pendientes de liquidar al titular y saldos a favor en custodia de clientes finales (aislados de clientes mayoristas).</div>
+                                </div>
+                                <span id="pill-pasivo-tiendas-box" class="bolsillo-pill">0 tienda(s) · $0</span>
+                            </div>
+                            <div class="table-wrap">
+                                <table>
+                                    <thead>
+                                        <tr>
+                                            <th>#</th>
+                                            <th>Tienda / Nodo</th>
+                                            <th>Cuenta Técnica</th>
+                                            <th class="num">Comisiones Pend.</th>
+                                            <th class="num">Custodia Vecinos</th>
+                                            <th class="num">Pasivo Total</th>
+                                            <th class="num">% del Pasivo</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="tbody-pasivo-tiendas-nodos">
+                                        <tr><td colspan="7" style="text-align:center; padding:14px; color:var(--muted);">Sin saldos pendientes en tiendas/nodos.</td></tr>
                                     </tbody>
                                 </table>
                             </div>

@@ -22,7 +22,7 @@ const {
     cargarIndiceClasificacionLdn,
     clasificarArticuloLdn
 } = require('../../shared/clasificadorLdnService');
-const { sqlExcluirSubcuentasNodosUnificadas } = require('../../shared/nodosCuentaUnificadaHelper');
+const { sqlExcluirSubcuentasTecnicasNodos } = require('../../shared/nodosCuentaUnificadaHelper');
 const { supabaseFetch, extraerMetaCacheSupabase } = require('../../produccion/utils/supabaseHelper');
 
 const BOLSILLOS_META = Object.freeze({
@@ -592,7 +592,7 @@ async function obtenerCuentasPorCobrarVivas(db) {
             cc.actualizada_en
         FROM public.bunker_clientes c
         JOIN cc_principal cc ON cc.codigo_bunker_cliente = c.codigo_bunker_cliente
-        WHERE ${sqlExcluirSubcuentasNodosUnificadas('c')}
+        WHERE ${sqlExcluirSubcuentasTecnicasNodos('c')}
           AND ABS(COALESCE(cc.saldo, 0)) > 0.005
         ORDER BY cc.saldo DESC, c.id ASC
     `).catch(() => ({ rows: [] }));
@@ -642,12 +642,115 @@ async function obtenerCuentasPorCobrarVivas(db) {
 }
 
 /**
+ * Obtiene los saldos vivos de los ledgers técnicos `CB-NODO-%` (Tiendas/Nodos)
+ * desglosados en Comisiones Devengadas Pendientes vs. Custodia de Saldos a Favor de Vecinos.
+ */
+async function obtenerSaldosTiendasNodosVivos(db) {
+    const res = await db.query(`
+        WITH custodia_por_nodo AS (
+            SELECT nodo_id,
+                   COALESCE(SUM(GREATEST(0, COALESCE(saldo_custodia_lamda, 0))), 0)::numeric(16,2) AS custodia_vecinos
+            FROM public.nodos_vecinos
+            WHERE COALESCE(es_simulacion, false) = false
+            GROUP BY nodo_id
+        ),
+        cc_nodo AS (
+            SELECT DISTINCT ON (codigo_bunker_cliente)
+                codigo_bunker_cliente,
+                id AS cuenta_corriente_id,
+                saldo,
+                estado,
+                actualizada_en
+            FROM public.factura_cuentas_corrientes
+            WHERE codigo_bunker_cliente IS NOT NULL
+            ORDER BY codigo_bunker_cliente,
+                     CASE WHEN COALESCE(estado, 'ACTIVA') <> 'ARCHIVADA_UNIFICADA' THEN 0 ELSE 1 END,
+                     CASE WHEN nombre_cuenta = 'Cuenta Principal' THEN 0 ELSE 1 END,
+                     id ASC
+        )
+        SELECT nm.id AS nodo_id,
+               nm.codigo_nodo,
+               nm.nombre_marca,
+               nm.slug,
+               nm.codigo_bunker_cliente,
+               nm.codigo_bunker_cliente_madre,
+               cc.cuenta_corriente_id,
+               COALESCE(cc.saldo, 0)::numeric(16,2) AS saldo,
+               COALESCE(cust.custodia_vecinos, 0)::numeric(16,2) AS custodia_vecinos,
+               cc.actualizada_en
+        FROM public.nodos_maestro nm
+        LEFT JOIN cc_nodo cc ON cc.codigo_bunker_cliente = nm.codigo_bunker_cliente
+        LEFT JOIN custodia_por_nodo cust ON cust.nodo_id = nm.id
+        WHERE COALESCE(nm.activo, true) = true
+          AND COALESCE(nm.modo_prueba, false) = false
+        ORDER BY nm.id ASC
+    `).catch(() => ({ rows: [] }));
+
+    const itemsPasivo = [];
+    const itemsDeudores = [];
+    let totalPasivo = 0;
+    let totalComisionesPendientes = 0;
+    let totalCustodiaVecinos = 0;
+    let totalDeudores = 0;
+
+    for (const r of res.rows) {
+        const saldo = round2(r.saldo);
+        const custodiaReal = round2(Math.max(0, Number(r.custodia_vecinos || 0)));
+        if (saldo < -0.005) {
+            const montoPasivo = round2(Math.abs(saldo));
+            const custodiaAplicada = round2(Math.min(montoPasivo, custodiaReal));
+            const comisionesPend = round2(Math.max(0, montoPasivo - custodiaAplicada));
+            totalPasivo = round2(totalPasivo + montoPasivo);
+            totalCustodiaVecinos = round2(totalCustodiaVecinos + custodiaAplicada);
+            totalComisionesPendientes = round2(totalComisionesPendientes + comisionesPend);
+            itemsPasivo.push({
+                nodo_id: Number(r.nodo_id),
+                codigo_nodo: r.codigo_nodo,
+                nombre_marca: r.nombre_marca,
+                slug: r.slug,
+                codigo_bunker_cliente: r.codigo_bunker_cliente,
+                codigo_bunker_cliente_madre: r.codigo_bunker_cliente_madre || null,
+                cuenta_corriente_id: r.cuenta_corriente_id ? Number(r.cuenta_corriente_id) : null,
+                saldo,
+                custodia_vecinos: custodiaAplicada,
+                custodia_vecinos_real: custodiaReal,
+                comisiones_pendientes: comisionesPend,
+                monto_pasivo: montoPasivo,
+                porcentaje_pasivo: 0,
+                actualizada_en: r.actualizada_en
+            });
+        } else if (saldo > 0.005) {
+            totalDeudores = round2(totalDeudores + saldo);
+            itemsDeudores.push({
+                nodo_id: Number(r.nodo_id),
+                codigo_nodo: r.codigo_nodo,
+                nombre_marca: r.nombre_marca,
+                codigo_bunker_cliente: r.codigo_bunker_cliente,
+                saldo
+            });
+        }
+    }
+
+    return {
+        total_pasivo: totalPasivo,
+        comisiones_pendientes: totalComisionesPendientes,
+        custodia_vecinos: totalCustodiaVecinos,
+        cantidad_pasivo: itemsPasivo.length,
+        items_pasivo: itemsPasivo,
+        total_deudores: totalDeudores,
+        cantidad_deudores: itemsDeudores.length,
+        items_deudores: itemsDeudores
+    };
+}
+
+/**
  * Calcula la fotografía viva completa del Monitor Patrimonial (Disponibilidades + Clientes + Mercadería).
  */
 async function calcularMonitorVivoCapital(db, options = {}) {
     const [
         disponibilidades,
         cuentasPorCobrar,
+        saldosTiendasNodos,
         pasivoMotorhome,
         indiceLdn,
         bunkerStockRes,
@@ -665,6 +768,7 @@ async function calcularMonitorVivoCapital(db, options = {}) {
     ] = await Promise.all([
         obtenerDisponibilidadesVivas(db),
         obtenerCuentasPorCobrarVivas(db),
+        obtenerSaldosTiendasNodosVivos(db),
         obtenerPasivoProveedoresMotorhome(options.motorhomeOptions),
         cargarIndiceClasificacionLdn(db),
         // 1. Artículos Búnker activos con stock > 0.0001 (excluye packs virtuales con pack_hijo_codigo)
@@ -1504,17 +1608,19 @@ async function calcularMonitorVivoCapital(db, options = {}) {
         ? 'CRITICO'
         : ((salud.stocks_negativos.length > 0 || salud.desfasaje_receta.length > 0) ? 'ADVERTENCIA' : 'OK');
 
+    const totalDeudoresConNodos = round2(cuentasPorCobrar.total_deudores + saldosTiendasNodos.total_deudores);
     const totalActivosPatrimonial = round2(
-        disponibilidades.total + cuentasPorCobrar.total_deudores + totalesSano.neto_sin_iva
+        disponibilidades.total + totalDeudoresConNodos + totalesSano.neto_sin_iva
     );
     const totalActivosFinanciero = round2(
-        disponibilidades.total + cuentasPorCobrar.total_deudores + totalesSano.total_con_iva
+        disponibilidades.total + totalDeudoresConNodos + totalesSano.total_con_iva
     );
 
     const motorhomeConectado = pasivoMotorhome.estado_fuente === 'MOTORHOME_LIVE';
     const pasivoProveedoresDeudor = motorhomeConectado ? pasivoMotorhome.pasivo_proveedores_deudor : 0;
     const anticiposClientesTotal = round2(cuentasPorCobrar.total_saldos_a_favor || 0);
-    const totalPasivos = round2(pasivoProveedoresDeudor + anticiposClientesTotal);
+    const pasivoTiendasNodosTotal = round2(saldosTiendasNodos.total_pasivo || 0);
+    const totalPasivos = round2(pasivoProveedoresDeudor + anticiposClientesTotal + pasivoTiendasNodosTotal);
     const basePctPasivos = totalPasivos > 0 ? totalPasivos : 1;
 
     const proveedoresDeudoresEnriquecidos = (pasivoMotorhome.proveedores_deudores || []).map((p) => ({
@@ -1529,6 +1635,10 @@ async function calcularMonitorVivoCapital(db, options = {}) {
             porcentaje_pasivo: totalPasivos > 0 ? round2((montoPasivo / basePctPasivos) * 100) : 0
         };
     });
+    const tiendasNodosEnriquecidas = (saldosTiendasNodos.items_pasivo || []).map((t) => ({
+        ...t,
+        porcentaje_pasivo: totalPasivos > 0 ? round2((t.monto_pasivo / basePctPasivos) * 100) : 0
+    }));
 
     const pasivos = {
         total: totalPasivos,
@@ -1544,6 +1654,15 @@ async function calcularMonitorVivoCapital(db, options = {}) {
             total: anticiposClientesTotal,
             cantidad: anticiposClientesEnriquecidos.length,
             items: anticiposClientesEnriquecidos
+        },
+        tiendas_nodos: {
+            total: pasivoTiendasNodosTotal,
+            comisiones_pendientes: round2(saldosTiendasNodos.comisiones_pendientes || 0),
+            custodia_vecinos: round2(saldosTiendasNodos.custodia_vecinos || 0),
+            cantidad: tiendasNodosEnriquecidas.length,
+            items: tiendasNodosEnriquecidas,
+            deudores_total: round2(saldosTiendasNodos.total_deudores || 0),
+            deudores_items: saldosTiendasNodos.items_deudores || []
         }
     };
 
@@ -1552,7 +1671,8 @@ async function calcularMonitorVivoCapital(db, options = {}) {
 
     const resumenPatrimonial = {
         total_disponibilidades: disponibilidades.total,
-        total_cuentas_por_cobrar: cuentasPorCobrar.total_deudores,
+        total_cuentas_por_cobrar: totalDeudoresConNodos,
+        total_deudores_tiendas_nodos: round2(saldosTiendasNodos.total_deudores || 0),
         total_saldos_a_favor_clientes: cuentasPorCobrar.total_saldos_a_favor,
         neto_algebraico_clientes: cuentasPorCobrar.neto_algebraico,
         total_mercaderia_neto: totalesSano.neto_sin_iva,
@@ -1563,6 +1683,9 @@ async function calcularMonitorVivoCapital(db, options = {}) {
         total_pasivos: totalPasivos,
         total_pasivo_proveedores: pasivoProveedoresDeudor,
         total_pasivo_anticipos_clientes: anticiposClientesTotal,
+        total_pasivo_tiendas_nodos: pasivoTiendasNodosTotal,
+        total_pasivo_nodos_comisiones: round2(saldosTiendasNodos.comisiones_pendientes || 0),
+        total_pasivo_nodos_custodia_vecinos: round2(saldosTiendasNodos.custodia_vecinos || 0),
         patrimonio_neto_patrimonial: patrimonioNetoPatrimonial,
         patrimonio_neto_financiero: patrimonioNetoFinanciero,
         patrimonio_neto_estimado: patrimonioNetoPatrimonial

@@ -4,22 +4,29 @@
  */
 
 /**
- * Devuelve una clausula SQL `NOT EXISTS (...)` para excluir subcuentas `CB-NODO-...`
- * cuyo Nodo tiene `usar_cuenta_madre_unificada = true` y un `cliente_madre_bunker_id` valido distinto.
+ * Devuelve una clausula SQL para excluir TODAS las cuentas técnicas de Tiendas/Nodos (`CB-NODO-%`)
+ * de listados comerciales mayoristas, Conciliación Bancaria B2B, Pool y Salvavidas.
  *
  * @param {string} [alias='c'] - Alias de la tabla `public.bunker_clientes` en la consulta.
  * @returns {string} Expresion booleana SQL segura para usar en `WHERE`.
  */
-function sqlExcluirSubcuentasNodosUnificadas(alias = 'c') {
+function sqlExcluirSubcuentasTecnicasNodos(alias = 'c') {
     const cleanAlias = /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(alias) ? alias : 'c';
-    return `NOT EXISTS (
-        SELECT 1
-        FROM public.nodos_maestro nm_unif
-        WHERE COALESCE(nm_unif.usar_cuenta_madre_unificada, false) = true
-          AND nm_unif.cliente_madre_bunker_id IS NOT NULL
-          AND nm_unif.bunker_cliente_id = ${cleanAlias}.id
-          AND nm_unif.cliente_madre_bunker_id <> ${cleanAlias}.id
-    )`;
+    return `(UPPER(COALESCE(${cleanAlias}.codigo_bunker_cliente, '')) NOT LIKE 'CB-NODO-%'
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.nodos_maestro nm_tec
+          WHERE nm_tec.bunker_cliente_id = ${cleanAlias}.id
+            AND (nm_tec.cliente_madre_bunker_id IS NULL OR nm_tec.cliente_madre_bunker_id <> ${cleanAlias}.id)
+      ))`;
+}
+
+/**
+ * Alias de compatibilidad: desde el modelo contable único de Tiendas/Nodos,
+ * todas las cuentas técnicas `CB-NODO-%` quedan excluidas de B2B, Bancos y Salvavidas.
+ */
+function sqlExcluirSubcuentasNodosUnificadas(alias = 'c') {
+    return sqlExcluirSubcuentasTecnicasNodos(alias);
 }
 
 /**
@@ -126,12 +133,7 @@ async function resolverDestinoContableClienteBunker(db, criterio = {}) {
         const madreCodigo = String(row.madre_codigo_bunker || '').trim();
         const madreId = row.madre_bunker_id ? Number(row.madre_bunker_id) : null;
         const subId = row.subcuenta_bunker_id ? Number(row.subcuenta_bunker_id) : null;
-        const unificada = Boolean(
-            row.usar_cuenta_madre_unificada === true &&
-            madreId &&
-            madreCodigo &&
-            (!subId || madreId !== subId)
-        );
+        const unificada = false;
 
         return {
             unificada,
@@ -203,6 +205,7 @@ async function obtenerOCrearCuentaPrincipalBunker(dbClient, codigoBunkerCliente,
 }
 
 module.exports = {
+    sqlExcluirSubcuentasTecnicasNodos,
     sqlExcluirSubcuentasNodosUnificadas,
     agregarReferenciaNodoADescripcion,
     resolverDestinoContableClienteBunker,
