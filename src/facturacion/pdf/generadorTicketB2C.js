@@ -73,7 +73,7 @@ function _medirAlturaTicket(datos) {
         h += Math.ceil(measureDoc.heightOfString(datos.nombreMarca, { width: TICKET_CONTENT_W })) + 4;
     }
 
-    if (datos.bajadaMarca) {
+    if (datos.bajadaMarca && !(datos.logoBuffer && datos.incluyeTexto)) {
         measureDoc.font('Helvetica').fontSize(7.5);
         h += Math.ceil(measureDoc.heightOfString(datos.bajadaMarca, { width: TICKET_CONTENT_W })) + 2;
     }
@@ -346,7 +346,7 @@ async function generarTicketB2C(factura, items = []) {
         y += Math.ceil(doc.heightOfString(nombreMarca, { width: TICKET_CONTENT_W })) + 3;
     }
 
-    if (bajadaMarca) {
+    if (bajadaMarca && !(logoBuffer && incluyeTexto)) {
         doc.font('Helvetica').fontSize(7.5).fillColor('#64748b')
             .text(bajadaMarca, TICKET_MARGIN_X, y, { width: TICKET_CONTENT_W, align: 'center' });
         y += Math.ceil(doc.heightOfString(bajadaMarca, { width: TICKET_CONTENT_W })) + 2;

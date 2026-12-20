@@ -323,7 +323,11 @@ function construirTextoDespachoMarcaBlanca(factura = {}, opciones = {}) {
         : (esNC ? 'Nota de Crédito B' : 'Factura B'));
     const refPedido = codPedido ? ` de tu pedido #${codPedido}` : '';
     const mensaje = `Hola ${cliente}, te enviamos el ${tipoLabel} Nº ${nroComp}${refPedido} en ${marca}.\n¡Muchas gracias por tu compra!`;
-    const marcaSafe = marca.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'Tienda';
+    const marcaSafe = marca
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'Tienda';
     const refSafe = (codPedido || nroComp).replace(/[^a-zA-Z0-9_-]+/g, '-');
     const filename = `Ticket_${marcaSafe}_${refSafe}.pdf`;
     return {

@@ -1216,8 +1216,8 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
         SELECT
           COUNT(*)::int AS total_activos,
           COUNT(*) FILTER (
-            WHERE COALESCE(p2.estado_operativo, '') IN ('ENTREGADO_VECINO', 'ENTREGADO')
-               OR COALESCE(p2.secuencia_operativa_lamda, '') = 'Entregado'
+            WHERE COALESCE(p2.estado_operativo, '') IN ('ENTREGADO_VECINO', 'ENTREGADO_AL_VECINO', 'ENTREGADO_AL_GESTOR', 'ENTREGADO')
+               OR UPPER(COALESCE(p2.secuencia_operativa_lamda, '')) = 'ENTREGADO'
                OR COALESCE(p2.hito_tracking_actual, 0) >= 6
           )::int AS entregados,
           COUNT(*) FILTER (

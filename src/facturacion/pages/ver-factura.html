@@ -2022,7 +2022,7 @@
                 <div class="ticket-header">
                     ${logoHtml}
                     ${(factura.nodo_logo_data_url && !incluyeTexto) ? `<div class="ticket-brand-name" style="color:#0f172a;font-size:17px;">${esc(nombreMarca)}</div>` : ''}
-                    ${bajadaMarca ? `<div class="ticket-bajada">${esc(bajadaMarca)}</div>` : ''}
+                    ${(bajadaMarca && !(factura.nodo_logo_data_url && incluyeTexto)) ? `<div class="ticket-bajada">${esc(bajadaMarca)}</div>` : ''}
                     ${contacto ? `<div class="ticket-contact">${esc(contacto)}</div>` : ''}
                 </div>
                 <div class="ticket-doc-meta">
