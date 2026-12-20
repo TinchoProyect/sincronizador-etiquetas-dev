@@ -473,11 +473,13 @@ async function resolverOAsegurarAuthEmailProduccion({ dbPool, supabaseAdmin, cli
  */
 async function despacharMensajeWhatsappSeguro({ telefonoCanonico, mensajeTexto }) {
     const esLab = esEntornoLaboratorioRuntime();
+    const timeoutMs = esLab ? 3500 : 25000;
+    const t0 = Date.now();
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3500);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-        const resp = await fetch('http://localhost:3004/facturacion/whatsapp/enviar-mensaje', {
+        const resp = await fetch('http://127.0.0.1:3004/facturacion/whatsapp/enviar-mensaje', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -497,6 +499,7 @@ async function despacharMensajeWhatsappSeguro({ telefonoCanonico, mensajeTexto }
             return {
                 ok: true,
                 simulated: Boolean(bodyJson.simulated || esLab),
+                elapsedMs: Date.now() - t0,
                 data: bodyJson
             };
         }
@@ -509,6 +512,7 @@ async function despacharMensajeWhatsappSeguro({ telefonoCanonico, mensajeTexto }
                 originalTarget: telefonoCanonico
             };
         }
+        console.error('[B2B-WA-AUTH] :3004 respondió no-OK:', resp.status, bodyJson?.error || bodyJson?.message || '', 'elapsedMs:', Date.now() - t0);
         throw crearHttpError(503, bodyJson.error || 'No pudimos enviar el WhatsApp en este momento.');
     } catch (err) {
         clearTimeout(timeoutId);
@@ -520,6 +524,10 @@ async function despacharMensajeWhatsappSeguro({ telefonoCanonico, mensajeTexto }
                 blockedByGuard: 'MODO_LABORATORIO_3004_OFFLINE',
                 originalTarget: telefonoCanonico
             };
+        }
+        console.error('[B2B-WA-AUTH] Error despachando WA hacia :3004:', err.name, err.message, 'elapsedMs:', Date.now() - t0);
+        if (err.name === 'AbortError') {
+            throw crearHttpError(503, 'El envío de WhatsApp está demorando más de lo habitual. Revisá tu celular o intentá nuevamente en unos segundos.');
         }
         throw crearHttpError(503, 'El servicio de mensajería WhatsApp no se encuentra disponible temporalmente.');
     }
