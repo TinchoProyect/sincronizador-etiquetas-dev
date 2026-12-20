@@ -3414,7 +3414,43 @@
         }
     };
 
-    window.abrirConsolaWhatsappLamda = async function (chatIdSeleccionado = null) {
+    function calcularTabIdealParaChatWa(chatData, catHint = '') {
+        const cat = String(chatData?.categoria_contacto || catHint || '').trim().toUpperCase();
+        if (esChatEnSeguimientoNodosHubWa(chatData) || cat === 'PROSPECTO_NODO') {
+            return { filtro: 'NODOS', subfiltroKey: 'subfiltroNodos', subfiltro: 'TODOS' };
+        }
+        if (cat === 'CLIENTE_BUNKER' || (chatData && chatData.bunker_cliente_id)) {
+            return { filtro: 'CLIENTES', subfiltroKey: 'subfiltroClientes', subfiltro: 'TODOS' };
+        }
+        if (cat === 'PROSPECTO') {
+            return { filtro: 'OTROS', subfiltroKey: 'subfiltroOtros', subfiltro: 'PROSPECTO' };
+        }
+        if (cat === 'PROVEEDOR') {
+            return { filtro: 'OTROS', subfiltroKey: 'subfiltroOtros', subfiltro: 'PROVEEDOR' };
+        }
+        if (cat === 'PERSONAL' || cat === 'IGNORADO_BOT') {
+            return { filtro: 'OTROS', subfiltroKey: 'subfiltroOtros', subfiltro: 'PERSONAL_BOTS' };
+        }
+        return { filtro: 'OTROS', subfiltroKey: 'subfiltroOtros', subfiltro: 'TODOS' };
+    }
+
+    function ajustarTabIzquierdoParaChatWa(chatData, catHint = '') {
+        const ideal = calcularTabIdealParaChatWa(chatData, catHint);
+        estadoConsola.filtroActivo = ideal.filtro;
+        estadoConsola[ideal.subfiltroKey] = ideal.subfiltro;
+        estadoConsola.busqueda = '';
+        estadoConsola._firmaListaChats = '';
+        document.querySelectorAll('#modal-consola-whatsapp-lamda .wa-filter-tab').forEach(btn => {
+            if (btn.getAttribute('data-filtro') === ideal.filtro) btn.classList.add('active');
+            else btn.classList.remove('active');
+        });
+        if (typeof renderizarSubfiltrosCol1Wa === 'function') {
+            renderizarSubfiltrosCol1Wa();
+        }
+        return ideal;
+    }
+
+    window.abrirConsolaWhatsappLamda = async function (chatIdSeleccionado = null, opciones = {}) {
         const modal = asegurarModalConsolaDom();
         modal.style.display = 'flex';
         estadoConsola.abierta = true;
@@ -3422,9 +3458,13 @@
         estadoConsola._firmaListaChats = '';
         estadoConsola._firmaDetalleChat = '';
 
+        const catHint = String(opciones?.categoriaHint || '').trim().toUpperCase();
         if (chatIdSeleccionado) {
             estadoConsola.chatActivoId = Number(chatIdSeleccionado);
             establecerModoBandejaHoyWa(false);
+            if (catHint) {
+                ajustarTabIzquierdoParaChatWa(null, catHint);
+            }
         } else {
             // Regla Fase 2: al abrir sin chatId NO elegir chats[0] al azar; mostrar Bandeja de Hoy
             estadoConsola.chatActivoId = null;
@@ -3445,6 +3485,18 @@
                 cargarListaChatsConsola(),
                 seleccionarChatConsola(estadoConsola.chatActivoId, true)
             ]);
+            if (estadoConsola.chatActivoDatos) {
+                const ideal = calcularTabIdealParaChatWa(estadoConsola.chatActivoDatos, catHint);
+                const subActual = estadoConsola[ideal.subfiltroKey];
+                if (estadoConsola.filtroActivo !== ideal.filtro || subActual !== ideal.subfiltro) {
+                    ajustarTabIzquierdoParaChatWa(estadoConsola.chatActivoDatos, catHint);
+                    await cargarListaChatsConsola(false);
+                }
+                const elActivo = document.querySelector(`#wa-hub-chat-list .wa-chat-item[data-chat-id="${estadoConsola.chatActivoId}"]`);
+                if (elActivo && typeof elActivo.scrollIntoView === 'function') {
+                    elActivo.scrollIntoView({ block: 'nearest' });
+                }
+            }
             // Actualizar métricas de Bandeja en segundo plano para poblar contadores de chips
             fetch('/api/crm/whatsapp/bandeja-hoy').then(r => r.json()).then(d => {
                 if (d && d.success) {
@@ -15563,5 +15615,57 @@
 
     window.resetearProgresoEnvioAsistenteWa = resetearProgresoEnvioAsistenteWa;
     window.crearEstadoEnvioProgresoVacioWa = crearEstadoEnvioProgresoVacioWa;
+
+    // Deep-link real desde Bandeja de Consultas Web (/?abrir_wa=1&wa_chat=<id>&wa_cat=<cat>)
+    // + reutilización de pestaña abierta vía BroadcastChannel('lamda_wa_nav')
+    try {
+        if (!window.name) {
+            window.name = 'lamda_pizarra_principal';
+        }
+    } catch (_) {}
+
+    let _waNavChannel = null;
+    try {
+        if (typeof BroadcastChannel !== 'undefined') {
+            _waNavChannel = new BroadcastChannel('lamda_wa_nav');
+            _waNavChannel.addEventListener('message', (ev) => {
+                const msg = ev && ev.data;
+                if (!msg || msg.type !== 'OPEN_WA_CHAT') return;
+                try {
+                    _waNavChannel.postMessage({ type: 'OPEN_WA_CHAT_ACK', reqId: msg.reqId || '' });
+                } catch (_) {}
+                try { window.focus(); } catch (_) {}
+                const targetId = Number(msg.chatId) || null;
+                if (typeof window.abrirConsolaWhatsappLamda === 'function') {
+                    window.abrirConsolaWhatsappLamda(targetId, { categoriaHint: msg.categoria || '' });
+                }
+            });
+        }
+    } catch (_) {}
+
+    function procesarDeepLinkConsolaWa() {
+        try {
+            const params = new URLSearchParams(window.location.search || '');
+            const abrirWa = params.get('abrir_wa') === '1';
+            const chatId = parseInt(params.get('wa_chat') || '0', 10) || 0;
+            const catHint = String(params.get('wa_cat') || '').trim().toUpperCase();
+            if (!abrirWa && chatId <= 0) return;
+
+            if (window.history && typeof window.history.replaceState === 'function') {
+                window.history.replaceState({}, document.title, window.location.pathname || '/');
+            }
+            setTimeout(() => {
+                if (typeof window.abrirConsolaWhatsappLamda === 'function') {
+                    window.abrirConsolaWhatsappLamda(chatId > 0 ? chatId : null, { categoriaHint: catHint });
+                }
+            }, 80);
+        } catch (_) {}
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', procesarDeepLinkConsolaWa);
+    } else {
+        procesarDeepLinkConsolaWa();
+    }
 
 })();

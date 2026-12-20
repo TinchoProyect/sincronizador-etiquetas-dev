@@ -1,6 +1,9 @@
 /**
  * Controlador de la Bandeja dedicada de 3 columnas (`pages/consultas-web.html`).
- * Cero enlaces externos de despacho: toda respuesta sale por backend (`:3004` y/o SMTP).
+ * Diseño respirable: Quién -> Qué dijo -> Responder en el primer pantallazo.
+ * Deep-link real hacia Consola WhatsApp (`/?abrir_wa=1&wa_chat=<id>&wa_cat=<cat>`)
+ * reutilizando la pestaña abierta vía BroadcastChannel('lamda_wa_nav').
+ * Cero enlaces externos de despacho (`wa.me` / `mailto:`).
  */
 (function () {
     'use strict';
@@ -12,7 +15,7 @@
         EMPRENDER_NODO: { key: 'EMPRENDER_NODO', icon: '🚀', short: 'Emprendedor', label: 'Emprendedor / Tienda Propia', cls: 'bw-badge-emp' },
         CONSUMIDOR_FINAL: { key: 'CONSUMIDOR_FINAL', icon: '🛍️', short: 'Consumidor Final', label: 'Consumidor Final', cls: 'bw-badge-min' },
         PRODUCTOR_PROVEEDOR: { key: 'PRODUCTOR_PROVEEDOR', icon: '🌾', short: 'Productor / Pool', label: 'Productor / Proveedor / Pool', cls: 'bw-badge-prod' },
-        CONSULTA_GENERAL: { key: 'CONSULTA_GENERAL', icon: '💬', short: 'General', label: 'Consulta General / Otro', cls: 'bw-badge-gen' },
+        CONSULTA_GENERAL: { key: 'CONSULTA_GENERAL', icon: '💬', short: 'Consulta General', label: 'Consulta General / Otro', cls: 'bw-badge-gen' },
         NO_CALIFICA: { key: 'NO_CALIFICA', icon: '🚫', short: 'Fuera de foco', label: 'Fuera de foco / Spam', cls: 'bw-badge-noc' }
     };
     const SUBGRUPOS_ORDEN = [
@@ -35,7 +38,8 @@
         consultas: [],
         portalB2B: [],
         contadores: {},
-        preferenciasUi: { mostrar_boton_cabecera_pizarra: false }
+        preferenciasUi: { mostrar_boton_cabecera_pizarra: false },
+        editarDestinoOpen: false
     };
 
     function esc(s) {
@@ -54,11 +58,11 @@
         const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
         if (diffSec < 60) return 'ahora';
         const m = Math.round(diffSec / 60);
-        if (m < 60) return `hace ${m} min`;
+        if (m < 60) return `${m}m`;
         const h = Math.round(m / 60);
-        if (h < 24) return `hace ${h} h`;
+        if (h < 24) return `${h}h`;
         const d = Math.round(h / 24);
-        return d === 1 ? 'hace 1 día' : `hace ${d} días`;
+        return `${d}d`;
     }
 
     function fmtFechaHora(iso) {
@@ -117,9 +121,22 @@
         return `http://${host || 'localhost'}:${puerto}${ruta}`;
     }
 
+    function construirDeepLinkConsolaWa(chatPk, categoria) {
+        const qs = new URLSearchParams({
+            abrir_wa: '1',
+            wa_chat: String(Number(chatPk))
+        });
+        if (categoria) qs.set('wa_cat', String(categoria).toUpperCase());
+        return resolverUrlModulo(3000, `/?${qs.toString()}`);
+    }
+
     function toast(icon, title) {
         if (typeof Swal === 'undefined') return;
         Swal.fire({ toast: true, position: 'top-end', icon, title, showConfirmButton: false, timer: 2300 });
+    }
+
+    function cerrarMenusMas() {
+        document.querySelectorAll('.bw-more-menu.open').forEach((el) => el.classList.remove('open'));
     }
 
     function actualizarContadores() {
@@ -132,24 +149,35 @@
         set('cnt-archivados', c.archivados);
         set('cnt-papelera', c.papelera);
 
-        const sgs = c.subgrupos || {};
-        let totalSg = 0;
-        SUBGRUPOS_ORDEN.forEach((sgKey) => {
-            const val = Number(sgs[sgKey] || 0);
-            totalSg += val;
-            set(`cnt-sg-${sgKey}`, val);
-        });
-        set('cnt-sg-all', totalSg);
-
         document.querySelectorAll('#bw-folders-panel .bw-folder-btn').forEach((b) => {
             b.classList.toggle('active', b.getAttribute('data-folder') === state.carpeta);
         });
-        document.querySelectorAll('#bw-subgrupo-chips .bw-sg-btn').forEach((b) => {
-            b.classList.toggle('active', (b.getAttribute('data-subgrupo') || '') === state.subgrupo);
-        });
-        document.querySelectorAll('#bw-canal-chips .bw-filter-chip').forEach((b) => {
-            b.classList.toggle('active', b.getAttribute('data-canal') === state.canal);
-        });
+
+        const sgs = c.subgrupos || {};
+        let totalSg = 0;
+        SUBGRUPOS_ORDEN.forEach((k) => { totalSg += Number(sgs[k] || 0); });
+
+        const selSg = document.getElementById('bw-filter-subgrupo');
+        if (selSg) {
+            const optsHtml = [
+                `<option value="">Todos los subgrupos (${totalSg})</option>`,
+                ...SUBGRUPOS_ORDEN.map((k) => {
+                    const m = SUBGRUPOS_META[k];
+                    const n = Number(sgs[k] || 0);
+                    return `<option value="${k}">${esc(m.icon)} ${esc(m.short)} (${n})</option>`;
+                })
+            ].join('');
+            selSg.innerHTML = optsHtml;
+            selSg.value = state.subgrupo || '';
+        }
+
+        const selCanal = document.getElementById('bw-filter-canal');
+        if (selCanal) selCanal.value = state.canal || '';
+
+        const wrapFiltros = document.getElementById('bw-compact-filters');
+        if (wrapFiltros) {
+            wrapFiltros.style.display = state.carpeta === 'PORTAL_B2B' ? 'none' : 'grid';
+        }
     }
 
     function renderLista() {
@@ -158,7 +186,7 @@
 
         if (state.carpeta === 'PORTAL_B2B') {
             if (state.portalB2B.length === 0) {
-                box.innerHTML = `<div class="bw-empty">No hay solicitudes de Portal B2B con ese filtro.</div>`;
+                box.innerHTML = `<div class="bw-empty">No hay solicitudes de Portal B2B.</div>`;
                 return;
             }
             box.innerHTML = state.portalB2B.map((p) => {
@@ -166,23 +194,19 @@
                 const est = String(p.estado || 'CONTACTO_INICIAL').toUpperCase();
                 const estBadge = est === 'CONVERTIDO'
                     ? `<span class="bw-badge bw-badge-ok">Aprobado</span>`
-                    : (est === 'DESCARTADO' ? `<span class="bw-badge" style="background:#fee2e2;color:#991b1b;">Descartado</span>` : `<span class="bw-badge bw-badge-b2b">Pendiente</span>`);
-                const enPiz = (!p.despejado_pizarra && !['CONVERTIDO', 'DESCARTADO', 'RECHAZADO'].includes(est))
-                    ? `<span class="bw-badge bw-badge-piz">En Pizarra</span>` : '';
+                    : (est === 'DESCARTADO' ? `<span class="bw-badge bw-badge-noc">Descartado</span>` : `<span class="bw-badge bw-badge-b2b">🔑 Alta B2B</span>`);
                 return `
                     <div class="bw-list-item ${active ? 'active' : ''}" onclick="window.BandejaWeb.seleccionarB2B(${Number(p.id)})">
                         <div class="bw-item-row1">
                             <div class="bw-item-left">
                                 <span class="bw-item-name">${esc(p.nombre_fantasia || p.razon_social || 'Comercio')}</span>
                             </div>
-                            <span class="bw-item-time">${esc(fmtRel(p.created_at))}</span>
+                            <span class="bw-item-right">${esc(fmtRel(p.created_at))}</span>
                         </div>
-                        <div class="bw-item-badges">
-                            <span class="bw-badge bw-badge-b2b">🔑 Alta B2B</span>
+                        <div class="bw-item-row2">
                             ${estBadge}
-                            ${enPiz}
+                            <span class="bw-item-snippet">${esc([fmtCuit(p.cuit_cuil), p.rubro, p.localidad].filter(Boolean).join(' · '))}</span>
                         </div>
-                        <div class="bw-item-snippet">${esc([fmtCuit(p.cuit_cuil), p.rubro, p.localidad].filter(Boolean).join(' · '))}</div>
                     </div>
                 `;
             }).join('');
@@ -190,7 +214,7 @@
         }
 
         if (state.consultas.length === 0) {
-            box.innerHTML = `<div class="bw-empty">Sin consultas en esta carpeta.</div>`;
+            box.innerHTML = `<div class="bw-empty">Sin consultas en esta vista.</div>`;
             return;
         }
 
@@ -199,8 +223,8 @@
             const sgKey = String(it.subgrupo_comercial || subgrupoDefault(it.perfil)).toUpperCase();
             const sg = metaSubgrupo(sgKey, it.perfil);
             const fueRecal = Boolean(it.calificado_manual) && sgKey !== subgrupoDefault(it.perfil);
-            const esWa = it.canal_preferido === 'whatsapp';
-            const enPiz = (!it.despejado_pizarra && it.carpeta === 'RECIBIDOS' && !['ATENDIDO', 'DESCARTADO'].includes(it.estado_gestion));
+            const iconoCanal = it.canal_preferido === 'email' ? '✉' : '💬';
+            const tituloCanal = it.canal_preferido === 'email' ? 'Email' : 'WhatsApp';
             return `
                 <div class="bw-list-item ${active ? 'active' : ''} ${!it.leido ? 'unread' : ''}" onclick="window.BandejaWeb.seleccionarWeb(${Number(it.id)})">
                     <div class="bw-item-row1">
@@ -209,15 +233,12 @@
                             ${!it.leido ? '<span class="bw-unread-dot" title="No leída"></span>' : ''}
                             <span class="bw-item-name">${esc(it.nombre)}</span>
                         </div>
-                        <span class="bw-item-time">${esc(fmtRel(it.created_at))}</span>
+                        <span class="bw-item-right" title="${tituloCanal}">${iconoCanal} ${esc(fmtRel(it.created_at))}</span>
                     </div>
-                    <div class="bw-item-badges">
+                    <div class="bw-item-row2">
                         <span class="bw-badge ${sg.cls}">${esc(sg.icon)} ${esc(sg.short)}${fueRecal ? ' ✎' : ''}</span>
-                        <span class="bw-badge ${esWa ? 'bw-badge-ok' : 'bw-badge-web'}">${esWa ? '✅ WA' : '✉ Email'}</span>
-                        ${it.fecha_seguimiento ? `<span class="bw-badge bw-badge-seg">📌 Seg.</span>` : ''}
-                        ${enPiz ? `<span class="bw-badge bw-badge-piz">En Pizarra</span>` : ''}
+                        <span class="bw-item-snippet">${esc(it.mensaje)}</span>
                     </div>
-                    <div class="bw-item-snippet">${esc(it.mensaje)}</div>
                 </div>
             `;
         }).join('');
@@ -227,136 +248,128 @@
         const box = document.getElementById('bw-detail-container');
         if (!box) return;
         const sgKey = String(it.subgrupo_comercial || subgrupoDefault(it.perfil)).toUpperCase();
-        const sg = metaSubgrupo(sgKey, it.perfil);
         const fueRecal = Boolean(it.calificado_manual) && sgKey !== subgrupoDefault(it.perfil);
         const esClienteBunker = String(it.chat_categoria_contacto || '').toUpperCase() === 'CLIENTE_BUNKER' || it.chat_bunker_cliente_id != null;
         const esWa = it.canal_preferido === 'whatsapp';
-        const contactoTxt = esWa
-            ? (it.telefono_canonico ? fmtTelAR(it.telefono_canonico) : '')
-            : (it.email || '');
+        const telFmt = it.telefono_canonico ? fmtTelAR(it.telefono_canonico) : (it.telefono_raw || '');
+        const contactoTxt = esWa ? telFmt : (it.email || '');
         const hist = Array.isArray(it.historial_respuestas_json) ? it.historial_respuestas_json : [];
         const segVal = it.fecha_seguimiento ? new Date(it.fecha_seguimiento).toISOString().slice(0, 10) : '';
-        const enPiz = (!it.despejado_pizarra && it.carpeta === 'RECIBIDOS' && !['ATENDIDO', 'DESCARTADO'].includes(it.estado_gestion));
+        const notasVal = String(it.notas_internas || '').trim();
+        const abrirNotas = Boolean(segVal || notasVal);
         const defaultSubject = `Respuesta a tu consulta en LAMDA (Ref. ${it.codigo_consulta})`;
 
-        const crmNoteTxt = esClienteBunker
-            ? '🔒 Cliente Búnker protegido en CRM'
+        const crmHint = esClienteBunker
+            ? 'Cliente Búnker protegido en CRM'
             : (it.chat_pk
-                ? '🔗 Sincroniza categoría en CRM WhatsApp (excepto Fuera de foco)'
-                : 'ℹ️ Sin chat CRM asociado');
+                ? 'Al cambiar, sincroniza categoría en CRM WhatsApp (excepto Fuera de foco)'
+                : 'Sin chat CRM asociado');
 
-        const qualPillsHtml = SUBGRUPOS_ORDEN.map((key) => {
+        const sgOptionsHtml = SUBGRUPOS_ORDEN.map((key) => {
             const m = SUBGRUPOS_META[key];
-            const isAct = key === sgKey;
-            return `<button type="button" class="bw-qual-pill ${isAct ? 'active' : ''}" data-sg="${key}" onclick="window.BandejaWeb.recalificarSubgrupo(${Number(it.id)}, '${key}')">${esc(m.icon)} ${esc(m.short)}</button>`;
+            return `<option value="${key}" ${key === sgKey ? 'selected' : ''}>${esc(m.icon)} ${esc(m.short)}</option>`;
         }).join('');
 
-        let atajoSubgrupoHtml = '';
-        if (sgKey === 'MAYORISTA_B2B') {
-            if (it.prospecto_match_id) {
-                atajoSubgrupoHtml = `<a href="${esc(resolverUrlModulo(3005, '/pages/prospectos.html'))}" target="_blank" rel="noopener" class="bw-btn bw-btn-blue">🎯 En Prospectos (${esc(it.prospecto_match_codigo || `#${it.prospecto_match_id}`)}) ↗</a>`;
-            } else if (esClienteBunker) {
-                atajoSubgrupoHtml = `<span class="bw-badge bw-badge-ok" style="padding:4px 9px;">🏢 Cliente Búnker</span>`;
-            } else {
-                atajoSubgrupoHtml = `<button type="button" class="bw-btn bw-btn-blue" onclick="window.BandejaWeb.crearProspecto(${Number(it.id)})">+ Pasar a Preventa / Prospectos</button>`;
-            }
-        } else if (sgKey === 'EMPRENDER_NODO') {
-            atajoSubgrupoHtml = `<a href="${esc(resolverUrlModulo(3005, '/centro-nodos?tab=radar'))}" target="_blank" rel="noopener" class="bw-btn bw-btn-blue">🏘️ Centro Nodos ↗</a>`;
+        const metaPartes = [
+            contactoTxt,
+            fmtFechaHora(it.created_at),
+            it.codigo_consulta
+        ].filter(Boolean);
+        if (fueRecal) {
+            metaPartes.push(`Entró por ${it.pagina_origen || '/'}`);
         }
 
-        const histHtml = hist.length === 0
-            ? `<div style="font-size:0.84rem;color:#64748b;">Todavía no enviaste respuestas desde esta Bandeja.</div>`
-            : hist.map((r) => `
-                <div class="bw-reply-hist-item">
-                    <div class="bw-reply-hist-meta">
-                        <span><strong>${esc(r.por || 'Operador')}</strong> · Canal: ${esc((r.canales || []).join(' + '))}${r.simulated ? ' (Simulado Lab)' : ''}</span>
-                        <span>${esc(fmtFechaHora(r.at))}</span>
+        const waDeepLink = it.chat_pk ? construirDeepLinkConsolaWa(it.chat_pk, it.chat_categoria_contacto || '') : '';
+
+        // Opciones secundarias en menú "⋯"
+        const menuItems = [];
+        menuItems.push(`<button type="button" class="bw-more-item" onclick="window.BandejaWeb.patch(${Number(it.id)}, { leido: ${!it.leido} })">${it.leido ? '📩 Marcar como no leído' : '✅ Marcar como leído'}</button>`);
+        menuItems.push(it.despejado_pizarra
+            ? `<button type="button" class="bw-more-item" onclick="window.BandejaWeb.togglePizarraWeb(${Number(it.id)}, false)">📌 Volver a mostrar en Pizarra</button>`
+            : `<button type="button" class="bw-more-item" onclick="window.BandejaWeb.togglePizarraWeb(${Number(it.id)}, true)">✓ Despejar de Pizarra</button>`
+        );
+        if (sgKey === 'MAYORISTA_B2B') {
+            menuItems.push(`<div class="bw-more-sep"></div>`);
+            if (it.prospecto_match_id) {
+                menuItems.push(`<a href="${esc(resolverUrlModulo(3005, '/pages/prospectos.html'))}" target="_blank" rel="noopener" class="bw-more-item">🎯 Ver en Prospectos (${esc(it.prospecto_match_codigo || `#${it.prospecto_match_id}`)}) ↗</a>`);
+            } else if (esClienteBunker) {
+                menuItems.push(`<div class="bw-more-static">🏢 Ya es Cliente Búnker</div>`);
+            } else {
+                menuItems.push(`<button type="button" class="bw-more-item" onclick="window.BandejaWeb.crearProspecto(${Number(it.id)})">+ Pasar a Preventa / Prospectos</button>`);
+            }
+        } else if (sgKey === 'EMPRENDER_NODO') {
+            menuItems.push(`<div class="bw-more-sep"></div>`);
+            menuItems.push(`<a href="${esc(resolverUrlModulo(3005, '/centro-nodos?tab=radar'))}" target="_blank" rel="noopener" class="bw-more-item">🏘️ Abrir Centro Nodos ↗</a>`);
+        }
+        menuItems.push(`<div class="bw-more-sep"></div>`);
+        menuItems.push(it.carpeta === 'PAPELERA'
+            ? `<button type="button" class="bw-more-item" onclick="window.BandejaWeb.patch(${Number(it.id)}, { carpeta: 'RECIBIDOS' }, 'Restaurada a Recibidos')">↩ Restaurar a Recibidos</button>`
+            : `<button type="button" class="bw-more-item danger" onclick="window.BandejaWeb.patch(${Number(it.id)}, { carpeta: 'PAPELERA' }, 'Enviada a Papelera')">🗑️ Enviar a Papelera</button>`
+        );
+
+        const histCardHtml = hist.length > 0 ? `
+            <div class="bw-card">
+                <h3 class="bw-section-title">Historial de respuestas (${hist.length})</h3>
+                ${hist.map((r) => `
+                    <div class="bw-reply-hist-item">
+                        <div class="bw-reply-hist-meta">
+                            <span><strong>${esc(r.por || 'Operador')}</strong> · ${esc((r.canales || []).join(' + '))}${r.simulated ? ' (Simulado Lab)' : ''}</span>
+                            <span>${esc(fmtFechaHora(r.at))}</span>
+                        </div>
+                        ${r.asunto ? `<div style="font-size:0.78rem;color:#475569;margin-bottom:4px;"><strong>Asunto:</strong> ${esc(r.asunto)}</div>` : ''}
+                        <div style="white-space:pre-wrap;">${esc(r.mensaje)}</div>
                     </div>
-                    ${r.asunto ? `<div style="font-size:0.78rem;color:#475569;margin-bottom:4px;"><strong>Asunto:</strong> ${esc(r.asunto)}</div>` : ''}
-                    <div style="white-space:pre-wrap;">${esc(r.mensaje)}</div>
-                </div>
-            `).join('');
+                `).join('')}
+            </div>
+        ` : '';
+
+        const destResumen = [
+            esWa ? (telFmt ? `WA ${telFmt}` : '') : (it.email ? `Email ${it.email}` : ''),
+            esWa && it.email ? `Email ${it.email}` : (!esWa && telFmt ? `WA ${telFmt}` : '')
+        ].filter(Boolean).join(' · ');
 
         box.innerHTML = `
             <div class="bw-card">
                 <div class="bw-detail-head">
-                    <div>
+                    <div class="bw-detail-ident">
                         <h2 class="bw-detail-title">${esc(it.nombre)}</h2>
-                        <div class="bw-detail-meta">
-                            <span class="bw-badge ${sg.cls}">${esc(sg.icon)} ${esc(sg.label)}</span>
-                            ${fueRecal ? `<span class="bw-badge bw-badge-origin-muted">Entró por ${esc(it.pagina_origen || '/')} · Recalificado</span>` : `<span class="bw-badge bw-badge-origin-muted">Origen: ${esc(it.pagina_origen || '/')}</span>`}
-                            <span class="bw-badge ${esWa ? 'bw-badge-ok' : 'bw-badge-web'}">${esWa ? '✅ WhatsApp verificado OTP' : (it.estado_verificacion === 'VERIFICADO' ? '✅ Email verificado OTP' : '✉ Email')}</span>
-                            ${it.articulo_referencia ? `<span class="bw-badge bw-badge-seg">📦 ${esc(it.articulo_referencia)}</span>` : ''}
-                            <span style="font-family:monospace;">${esc(it.codigo_consulta)}</span>
-                            <span>${esc(contactoTxt)}</span>
-                            <span>${esc(fmtFechaHora(it.created_at))}</span>
-                            ${enPiz ? `<span class="bw-badge bw-badge-piz">🔔 Visible en Pizarra</span>` : ''}
+                        <div class="bw-detail-sub">${metaPartes.map((p) => `<span>${esc(p)}</span>`).join('<span style="color:#cbd5e1;">·</span>')}${it.articulo_referencia ? `<span style="color:#cbd5e1;">·</span><span>📦 ${esc(it.articulo_referencia)}</span>` : ''}</div>
+                    </div>
+                    <div class="bw-head-actions">
+                        <select class="bw-sg-select" title="${esc(crmHint)}" onchange="window.BandejaWeb.recalificarSubgrupo(${Number(it.id)}, this.value)">
+                            ${sgOptionsHtml}
+                        </select>
+                        <button type="button" class="bw-btn bw-btn-icon bw-btn-star ${it.destacado ? 'active' : ''}" onclick="window.BandejaWeb.toggleDestacado(${Number(it.id)}, ${!it.destacado})" title="${it.destacado ? 'Quitar destacado' : 'Destacar'}">${it.destacado ? '★' : '☆'}</button>
+                        ${it.carpeta === 'RECIBIDOS'
+                            ? `<button type="button" class="bw-btn" onclick="window.BandejaWeb.patch(${Number(it.id)}, { carpeta: 'ARCHIVADOS' }, 'Archivada')">📦 Archivar</button>`
+                            : `<button type="button" class="bw-btn" onclick="window.BandejaWeb.patch(${Number(it.id)}, { carpeta: 'RECIBIDOS' }, 'Movida a Recibidos')">📥 Recibidos</button>`
+                        }
+                        ${it.chat_pk
+                            ? `<a href="${esc(waDeepLink)}" target="lamda_pizarra_principal" class="bw-btn bw-btn-green" onclick="return window.BandejaWeb.abrirEnConsolaWa(event, ${Number(it.chat_pk)}, '${esc(it.chat_categoria_contacto || '')}', '${esc(waDeepLink)}')" title="Abrir este chat en Consola WhatsApp">💬 Consola WA ↗</a>`
+                            : ''
+                        }
+                        <div class="bw-more-wrap">
+                            <button type="button" class="bw-btn bw-btn-icon" onclick="event.stopPropagation(); window.BandejaWeb.toggleMenuMas(this)" title="Más acciones">⋯</button>
+                            <div class="bw-more-menu" onclick="event.stopPropagation()">${menuItems.join('')}</div>
                         </div>
-                    </div>
-                </div>
-                <div class="bw-toolbar">
-                    <button type="button" class="bw-btn bw-btn-star ${it.destacado ? 'active' : ''}" onclick="window.BandejaWeb.toggleDestacado(${Number(it.id)}, ${!it.destacado})">${it.destacado ? '★ Destacado' : '☆ Destacar'}</button>
-                    <button type="button" class="bw-btn" onclick="window.BandejaWeb.patch(${Number(it.id)}, { leido: ${!it.leido} })">${it.leido ? '📩 Marcar no leído' : '✅ Marcar leído'}</button>
-                    ${it.carpeta === 'RECIBIDOS'
-                        ? `<button type="button" class="bw-btn" onclick="window.BandejaWeb.patch(${Number(it.id)}, { carpeta: 'ARCHIVADOS' }, 'Archivada')">📦 Archivar</button>`
-                        : `<button type="button" class="bw-btn" onclick="window.BandejaWeb.patch(${Number(it.id)}, { carpeta: 'RECIBIDOS' }, 'Movida a Recibidos')">📥 Mover a Recibidos</button>`
-                    }
-                    ${it.despejado_pizarra
-                        ? `<button type="button" class="bw-btn" onclick="window.BandejaWeb.togglePizarraWeb(${Number(it.id)}, false)">📌 Volver a mostrar en Pizarra</button>`
-                        : `<button type="button" class="bw-btn" onclick="window.BandejaWeb.togglePizarraWeb(${Number(it.id)}, true)">✓ Despejar de Pizarra</button>`
-                    }
-                    ${atajoSubgrupoHtml}
-                    ${it.chat_pk
-                        ? `<a href="${esc(resolverUrlModulo(3000, '/'))}" target="_blank" class="bw-btn bw-btn-green" title="Abrir Pizarra para gestionar el chat en Consola WhatsApp">💬 Consola WhatsApp ↗</a>`
-                        : ''
-                    }
-                    ${it.carpeta === 'PAPELERA'
-                        ? `<button type="button" class="bw-btn" onclick="window.BandejaWeb.patch(${Number(it.id)}, { carpeta: 'RECIBIDOS' }, 'Restaurada a Recibidos')">↩ Restaurar</button>`
-                        : `<button type="button" class="bw-btn bw-btn-danger" onclick="window.BandejaWeb.patch(${Number(it.id)}, { carpeta: 'PAPELERA' }, 'Enviada a Papelera')">🗑️ Papelera</button>`
-                    }
-                </div>
-                <div class="bw-qual-box">
-                    <div class="bw-qual-head">
-                        <span>🎯 Subgrupo comercial (recalificación en 1 clic)</span>
-                        <span class="bw-qual-crm-note">${esc(crmNoteTxt)}</span>
-                    </div>
-                    <div class="bw-qual-pills">
-                        ${qualPillsHtml}
                     </div>
                 </div>
                 <div class="bw-msg-box">${esc(it.mensaje)}</div>
             </div>
 
             <div class="bw-card">
-                <h3 class="bw-section-title">Seguimiento y notas internas</h3>
-                <div class="bw-composer-grid" style="align-items:end;">
-                    <div class="bw-field" style="margin-bottom:0;">
-                        <label for="bw-seg-fecha">Fecha objetivo de seguimiento</label>
-                        <input type="date" id="bw-seg-fecha" value="${esc(segVal)}">
-                    </div>
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                        <button type="button" class="bw-btn bw-btn-plum" onclick="window.BandejaWeb.guardarSeguimiento(${Number(it.id)})">📌 Guardar seguimiento</button>
-                        ${segVal ? `<button type="button" class="bw-btn" onclick="window.BandejaWeb.patch(${Number(it.id)}, { fecha_seguimiento: null }, 'Seguimiento quitado')">Quitar fecha</button>` : ''}
+                <div class="bw-reply-head">
+                    <h3 class="bw-reply-title">Responder</h3>
+                    <div class="bw-reply-controls">
+                        <label><input type="checkbox" id="bw-chk-wa" ${esWa ? 'checked' : ''}> 💬 WhatsApp</label>
+                        <label><input type="checkbox" id="bw-chk-email" ${!esWa ? 'checked' : ''} onchange="document.getElementById('bw-grp-asunto').style.display=this.checked?'':'none'"> ✉ Email</label>
                     </div>
                 </div>
-                <div class="bw-field" style="margin-top:10px;margin-bottom:6px;">
-                    <label for="bw-notas-input">Notas internas (solo visibles en LAMDA)</label>
-                    <textarea id="bw-notas-input" style="min-height:64px;" placeholder="Anotá acuerdos, horarios, presupuesto enviado...">${esc(it.notas_internas || '')}</textarea>
+                <div class="bw-dest-summary">
+                    <span>Para: <strong>${esc(destResumen || 'Sin destino cargado')}</strong></span>
+                    <button type="button" class="bw-link-btn" onclick="window.BandejaWeb.toggleEditarDestino()">✏️ Editar destino</button>
                 </div>
-                <button type="button" class="bw-btn" onclick="window.BandejaWeb.guardarNotas(${Number(it.id)})">💾 Guardar notas</button>
-                <div class="bw-task-hook">
-                    <span>🗂️ <strong>Vínculo con Tareas LAMDA:</strong> ${it.tarea_vinculada_id ? `Tarea vinculada #${esc(it.tarea_vinculada_id)}` : 'Estructura lista para vincular/crear tareas en un próximo paso.'}</span>
-                    <button type="button" class="bw-btn" onclick="window.BandejaWeb.marcarTareaFutura()">+ Preparar tarea (próximamente)</button>
-                </div>
-            </div>
-
-            <div class="bw-card">
-                <h3 class="bw-section-title">Responder directamente (100% interno)</h3>
-                <div class="bw-channels">
-                    <label><input type="checkbox" id="bw-chk-wa" ${esWa ? 'checked' : ''}> 💬 WhatsApp (:3004)</label>
-                    <label><input type="checkbox" id="bw-chk-email" ${!esWa ? 'checked' : ''} onchange="document.getElementById('bw-grp-asunto').style.display=this.checked?'':'none'"> ✉ Email SMTP</label>
-                </div>
-                <div class="bw-composer-grid">
+                <div id="bw-dest-inputs" class="bw-composer-grid" style="display:${state.editarDestinoOpen ? 'grid' : 'none'};">
                     <div class="bw-field">
                         <label for="bw-tel">Teléfono WhatsApp destino</label>
                         <input type="text" id="bw-tel" value="${esc(it.telefono_canonico || it.telefono_raw || '')}" placeholder="5492215551234">
@@ -371,23 +384,43 @@
                     <input type="text" id="bw-asunto" value="${esc(defaultSubject)}">
                 </div>
                 <div class="bw-field">
-                    <label for="bw-msg-reply">Mensaje</label>
-                    <textarea id="bw-msg-reply" placeholder="Escribí tu respuesta acá...">Hola ${esc(it.nombre)}, gracias por escribirnos desde lamdaser.com.
+                    <textarea id="bw-msg-reply" placeholder="Escribí tu respuesta acá...">Hola ${esc(it.nombre)}, gracias por escribirnos.
 
 </textarea>
                 </div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                    <label style="font-size:0.8rem;color:#475569;display:inline-flex;align-items:center;gap:5px;">
-                        <input type="checkbox" id="bw-chk-atendido" checked> Marcar como atendida al enviar
+                    <label style="font-size:0.79rem;color:#475569;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                        <input type="checkbox" id="bw-chk-atendido" checked> Marcar como atendida
                     </label>
                     <button type="button" class="bw-btn bw-btn-plum" onclick="window.BandejaWeb.enviarRespuesta(${Number(it.id)})">Enviar respuesta</button>
                 </div>
             </div>
 
-            <div class="bw-card">
-                <h3 class="bw-section-title">Historial de respuestas (${hist.length})</h3>
-                ${histHtml}
-            </div>
+            ${histCardHtml}
+
+            <details class="bw-card bw-notes-acc" ${abrirNotas ? 'open' : ''}>
+                <summary>
+                    <span>Seguimiento y notas internas${segVal ? ` · ${esc(segVal)}` : ''}</span>
+                    <span style="font-size:0.72rem;color:#94a3b8;font-weight:600;">${notasVal ? 'Con notas' : 'Opcional'}</span>
+                </summary>
+                <div class="bw-notes-body">
+                    <div class="bw-composer-grid" style="align-items:end;margin-bottom:10px;">
+                        <div class="bw-field" style="margin-bottom:0;">
+                            <label for="bw-seg-fecha">Fecha objetivo de seguimiento</label>
+                            <input type="date" id="bw-seg-fecha" value="${esc(segVal)}">
+                        </div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                            <button type="button" class="bw-btn bw-btn-plum" onclick="window.BandejaWeb.guardarSeguimiento(${Number(it.id)})">📌 Guardar fecha</button>
+                            ${segVal ? `<button type="button" class="bw-btn" onclick="window.BandejaWeb.patch(${Number(it.id)}, { fecha_seguimiento: null }, 'Seguimiento quitado')">Quitar</button>` : ''}
+                        </div>
+                    </div>
+                    <div class="bw-field" style="margin-bottom:7px;">
+                        <label for="bw-notas-input">Notas internas (solo visibles en LAMDA)</label>
+                        <textarea id="bw-notas-input" style="min-height:64px;" placeholder="Anotá acuerdos, horarios, presupuesto enviado...">${esc(it.notas_internas || '')}</textarea>
+                    </div>
+                    <button type="button" class="bw-btn" onclick="window.BandejaWeb.guardarNotas(${Number(it.id)})">💾 Guardar notas</button>
+                </div>
+            </details>
         `;
     }
 
@@ -400,23 +433,23 @@
         box.innerHTML = `
             <div class="bw-card">
                 <div class="bw-detail-head">
-                    <div>
+                    <div class="bw-detail-ident">
                         <h2 class="bw-detail-title">${esc(p.nombre_fantasia || p.razon_social || 'Comercio')}</h2>
-                        <div class="bw-detail-meta">
-                            <span class="bw-badge bw-badge-b2b">🔑 Solicitud Alta Portal B2B</span>
-                            <span class="bw-badge bw-badge-ok">Lista sugerida interna: Lista ${esc(p.lista_precios_sugerida_id || 5)}</span>
-                            <span style="font-family:monospace;">${esc(p.codigo_prospecto)}</span>
+                        <div class="bw-detail-sub">
+                            <span class="bw-badge bw-badge-b2b">🔑 Alta Portal B2B</span>
+                            <span>${esc(p.codigo_prospecto)}</span>
                             <span>${esc(fmtFechaHora(p.created_at))}</span>
+                            <span style="color:#166534;font-weight:700;">Lista sugerida: ${esc(p.lista_precios_sugerida_id || 5)}</span>
                         </div>
                     </div>
-                </div>
-                <div class="bw-toolbar">
-                    <a href="${esc(prospUrl)}" target="_blank" rel="noopener" class="bw-btn bw-btn-blue">Revisar / Aprobar en Prospectos ↗</a>
-                    ${!esFinal ? (p.despejado_pizarra
-                        ? `<button type="button" class="bw-btn" onclick="window.BandejaWeb.togglePizarraB2B(${Number(p.id)}, false)">📌 Volver a mostrar en Pizarra</button>`
-                        : `<button type="button" class="bw-btn" onclick="window.BandejaWeb.togglePizarraB2B(${Number(p.id)}, true)">✓ Despejar de Pizarra</button>`
-                    ) : ''}
-                    ${!esFinal ? `<button type="button" class="bw-btn bw-btn-danger" onclick="window.BandejaWeb.descartarB2B(${Number(p.id)}, '${esc(p.nombre_fantasia || p.codigo_prospecto)}')">🗑️ Descartar solicitud</button>` : ''}
+                    <div class="bw-head-actions">
+                        <a href="${esc(prospUrl)}" target="_blank" rel="noopener" class="bw-btn bw-btn-blue">Revisar / Aprobar ↗</a>
+                        ${!esFinal ? (p.despejado_pizarra
+                            ? `<button type="button" class="bw-btn" onclick="window.BandejaWeb.togglePizarraB2B(${Number(p.id)}, false)">📌 Mostrar en Pizarra</button>`
+                            : `<button type="button" class="bw-btn" onclick="window.BandejaWeb.togglePizarraB2B(${Number(p.id)}, true)">✓ Despejar</button>`
+                        ) : ''}
+                        ${!esFinal ? `<button type="button" class="bw-btn" style="color:#be123c;border-color:#fecdd3;" onclick="window.BandejaWeb.descartarB2B(${Number(p.id)}, '${esc(p.nombre_fantasia || p.codigo_prospecto)}')">🗑️ Descartar</button>` : ''}
+                    </div>
                 </div>
                 <div class="bw-msg-box" style="background:#f0f9ff;border-color:#bae6fd;border-left-color:#0284c7;white-space:normal;line-height:1.7;">
                     <strong>Contacto:</strong> ${esc(p.contacto_nombre || '-')}<br>
@@ -441,7 +474,7 @@
         }
         const it = state.consultas.find((x) => Number(x.id) === Number(state.selectedId));
         if (it) renderDetalleWeb(it);
-        else document.getElementById('bw-detail-container').innerHTML = `<div class="bw-empty"><div style="font-size:2rem;margin-bottom:8px;">📥</div>Seleccioná una consulta de la lista para leerla, responderla o gestionarla.</div>`;
+        else document.getElementById('bw-detail-container').innerHTML = `<div class="bw-empty"><div style="font-size:2rem;margin-bottom:8px;">📥</div>Seleccioná una consulta de la lista para leerla y responder.</div>`;
     }
 
     async function cargar(opts = {}) {
@@ -476,6 +509,7 @@
     }
 
     async function patch(id, payload, msgOk) {
+        cerrarMenusMas();
         try {
             const res = await fetch(`/api/bandeja-web/consultas/${Number(id)}`, {
                 method: 'PATCH',
@@ -500,6 +534,7 @@
             state.carpeta = carpeta;
             state.selectedId = null;
             state.selectedB2BId = null;
+            state.editarDestinoOpen = false;
             cargar({ autoSelectFirst: true });
         },
         filtrarSubgrupo: (sg) => {
@@ -507,7 +542,63 @@
             state.selectedId = null;
             cargar({ autoSelectFirst: true });
         },
-        filtrarCanal: (c) => { state.canal = c; cargar({ autoSelectFirst: true }); },
+        filtrarCanal: (c) => {
+            state.canal = String(c || '').trim().toLowerCase();
+            state.selectedId = null;
+            cargar({ autoSelectFirst: true });
+        },
+        buscar: (val) => {
+            clearTimeout(state.searchTimer);
+            state.searchTimer = setTimeout(() => { state.q = String(val || '').trim(); cargar({ autoSelectFirst: true }); }, 180);
+        },
+        toggleMenuMas: (btn) => {
+            const menu = btn?.parentElement?.querySelector('.bw-more-menu');
+            const estaba = menu?.classList.contains('open');
+            cerrarMenusMas();
+            if (menu && !estaba) menu.classList.add('open');
+        },
+        toggleEditarDestino: () => {
+            state.editarDestinoOpen = !state.editarDestinoOpen;
+            const el = document.getElementById('bw-dest-inputs');
+            if (el) el.style.display = state.editarDestinoOpen ? 'grid' : 'none';
+        },
+        abrirEnConsolaWa: (ev, chatPk, categoria, fallbackUrl) => {
+            // Reutiliza la pestaña de Pizarra ya abierta mediante BroadcastChannel si responde en 180ms;
+            // si no hay otra pestaña abierta, permite la navegación natural del <a target="lamda_pizarra_principal">.
+            if (typeof BroadcastChannel === 'undefined') {
+                return true;
+            }
+            if (ev) ev.preventDefault();
+            const reqId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+            let ackRecibido = false;
+            let ch;
+            try {
+                ch = new BroadcastChannel('lamda_wa_nav');
+                ch.onmessage = (m) => {
+                    if (m?.data?.type === 'OPEN_WA_CHAT_ACK' && m.data.reqId === reqId) {
+                        ackRecibido = true;
+                        toast('success', 'Chat abierto en la pestaña de Pizarra');
+                        try { ch.close(); } catch (_) {}
+                    }
+                };
+                ch.postMessage({
+                    type: 'OPEN_WA_CHAT',
+                    reqId,
+                    chatId: Number(chatPk),
+                    categoria: String(categoria || '').toUpperCase()
+                });
+            } catch (_) {
+                window.open(fallbackUrl, 'lamda_pizarra_principal');
+                return false;
+            }
+            setTimeout(() => {
+                if (!ackRecibido) {
+                    try { ch.close(); } catch (_) {}
+                    window.open(fallbackUrl, 'lamda_pizarra_principal');
+                }
+            }, 180);
+            return false;
+        },
         toggleBotonCabeceraPizarra: async (activo) => {
             const flag = Boolean(activo);
             try {
@@ -523,7 +614,7 @@
                     return;
                 }
                 aplicarTogglePreferenciaUi(Boolean(data.preferencias_ui?.mostrar_boton_cabecera_pizarra));
-                toast('success', flag ? 'Botón rápido activado en cabecera de Pizarra' : 'Botón rápido oculto (acordeón automático activo)');
+                toast('success', flag ? 'Botón rápido activado en Pizarra' : 'Botón rápido oculto (acordeón automático activo)');
             } catch (err) {
                 aplicarTogglePreferenciaUi(!flag);
                 toast('error', err.message);
@@ -546,7 +637,7 @@
                 if (data.crm_sync?.synced) {
                     msg += ` · CRM → ${data.crm_sync.categoria_nueva}`;
                 } else if (data.crm_sync?.motivo === 'CLIENTE_BUNKER_PROTEGIDO') {
-                    msg += ' · Cliente Búnker intacto en CRM';
+                    msg += ' · Cliente Búnker intacto';
                 } else if (data.crm_sync?.motivo === 'NO_CALIFICA_NO_OCULTA_CRM') {
                     msg += ' · Chat CRM no ocultado';
                 }
@@ -557,6 +648,7 @@
             }
         },
         crearProspecto: async (id) => {
+            cerrarMenusMas();
             const it = state.consultas.find((x) => Number(x.id) === Number(id));
             const nombreDef = it?.nombre || 'Comercio Web';
             let payload = { nombre_fantasia: nombreDef, rubro: 'Dietética / Comercio' };
@@ -604,12 +696,9 @@
                 toast('error', err.message);
             }
         },
-        buscar: (val) => {
-            clearTimeout(state.searchTimer);
-            state.searchTimer = setTimeout(() => { state.q = String(val || '').trim(); cargar({ autoSelectFirst: true }); }, 180);
-        },
         seleccionarWeb: async (id) => {
             state.selectedId = Number(id);
+            state.editarDestinoOpen = false;
             const it = state.consultas.find((x) => Number(x.id) === Number(id));
             if (it && !it.leido) {
                 it.leido = true;
@@ -626,6 +715,7 @@
         },
         toggleDestacado: (id, valor) => patch(id, { destacado: valor }, valor ? 'Marcada como destacada' : 'Destacado quitado'),
         togglePizarraWeb: async (id, despejado) => {
+            cerrarMenusMas();
             const res = await fetch(`/api/pizarra/consultas-web/${Number(id)}/despejar-pizarra`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -660,16 +750,6 @@
         guardarNotas: (id) => {
             const val = document.getElementById('bw-notas-input')?.value || '';
             patch(id, { notas_internas: val }, 'Notas guardadas');
-        },
-        marcarTareaFutura: () => {
-            if (typeof Swal !== 'undefined') {
-                Swal.fire({
-                    icon: 'info',
-                    title: 'Vínculo con Tareas LAMDA',
-                    text: 'La columna tarea_vinculada_id ya está preparada en base de datos para conectar este mensaje con el futuro módulo de Tareas sin migraciones adicionales.',
-                    confirmButtonColor: '#82467E'
-                });
-            }
         },
         patch,
         enviarRespuesta: async (id) => {
@@ -747,6 +827,7 @@
         }
     };
 
+    document.addEventListener('click', () => cerrarMenusMas());
     document.addEventListener('DOMContentLoaded', () => {
         try {
             aplicarTogglePreferenciaUi(localStorage.getItem(BTN_HEADER_KEY) === '1');

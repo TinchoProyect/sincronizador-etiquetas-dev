@@ -39,10 +39,10 @@
             overflow: hidden;
         }
         .bw-topbar {
-            height: 58px;
+            height: 54px;
             flex-shrink: 0;
             background: #ffffff;
-            border-bottom: 1.5px solid var(--line);
+            border-bottom: 1px solid var(--line);
             display: flex;
             align-items: center;
             justify-content: space-between;
@@ -55,10 +55,10 @@
             gap: 10px;
             min-width: 0;
         }
-        .bw-brand img { height: 28px; width: auto; }
+        .bw-brand img { height: 26px; width: auto; }
         .bw-brand h1 {
             margin: 0;
-            font-size: 1.05rem;
+            font-size: 1rem;
             font-weight: 800;
             color: var(--plum-dark);
             white-space: nowrap;
@@ -76,8 +76,8 @@
             background: #ffffff;
             color: #334155;
             border-radius: 8px;
-            padding: 6px 12px;
-            font-size: 0.82rem;
+            padding: 5px 11px;
+            font-size: 0.8rem;
             font-weight: 700;
             cursor: pointer;
             text-decoration: none;
@@ -93,7 +93,7 @@
             color: var(--plum-dark);
             border-radius: 8px;
             padding: 5px 10px;
-            font-size: 0.78rem;
+            font-size: 0.77rem;
             font-weight: 700;
             display: inline-flex;
             align-items: center;
@@ -108,25 +108,25 @@
             flex: 1;
             min-height: 0;
             display: grid;
-            grid-template-columns: 228px 340px 1fr;
+            grid-template-columns: 204px 336px 1fr;
             overflow: hidden;
         }
-        /* Columna 1: Carpetas */
+        /* Columna 1: solo 6 carpetas limpias */
         .bw-col-folders {
             background: #ffffff;
             border-right: 1px solid var(--line);
-            padding: 12px 10px;
+            padding: 14px 10px;
             overflow-y: auto;
             display: flex;
             flex-direction: column;
-            gap: 4px;
+            gap: 3px;
         }
         .bw-folder-btn {
             width: 100%;
             border: none;
             background: transparent;
             color: #334155;
-            font-size: 0.86rem;
+            font-size: 0.85rem;
             font-weight: 600;
             padding: 8px 11px;
             border-radius: 8px;
@@ -147,88 +147,14 @@
             font-weight: 800;
             padding: 1px 7px;
             border-radius: 999px;
-            background: #e2e8f0;
-            color: #334155;
+            background: #f1f5f9;
+            color: #475569;
         }
         .bw-folder-btn.active .bw-folder-count {
             background: var(--plum);
             color: #fff;
         }
-        .bw-divider {
-            height: 1px;
-            background: var(--line);
-            margin: 10px 4px;
-        }
-        .bw-filter-title {
-            font-size: 0.71rem;
-            font-weight: 800;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-            color: var(--muted);
-            padding: 0 8px 4px;
-        }
-        .bw-chip-group {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 5px;
-            padding: 0 6px;
-        }
-        .bw-subgrupo-list {
-            display: flex;
-            flex-direction: column;
-            gap: 3px;
-            padding: 0 2px;
-        }
-        .bw-sg-btn {
-            width: 100%;
-            border: 1px solid transparent;
-            background: transparent;
-            color: #334155;
-            font-size: 0.78rem;
-            font-weight: 600;
-            padding: 6px 9px;
-            border-radius: 8px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 6px;
-            cursor: pointer;
-            text-align: left;
-        }
-        .bw-sg-btn:hover { background: #f1f5f9; }
-        .bw-sg-btn.active {
-            background: var(--plum);
-            color: #fff;
-            font-weight: 700;
-        }
-        .bw-sg-cnt {
-            font-size: 0.69rem;
-            font-weight: 800;
-            padding: 1px 6px;
-            border-radius: 999px;
-            background: #e2e8f0;
-            color: #334155;
-        }
-        .bw-sg-btn.active .bw-sg-cnt {
-            background: rgba(255,255,255,0.25);
-            color: #fff;
-        }
-        .bw-filter-chip {
-            border: 1px solid var(--line);
-            background: #fff;
-            color: var(--steel);
-            font-size: 0.72rem;
-            font-weight: 700;
-            padding: 3px 8px;
-            border-radius: 999px;
-            cursor: pointer;
-        }
-        .bw-filter-chip.active {
-            background: var(--plum);
-            border-color: var(--plum);
-            color: #fff;
-        }
-        /* Columna 2: Lista */
+        /* Columna 2: Buscador + 2 filtros compactos + lista respirable */
         .bw-col-list {
             background: #ffffff;
             border-right: 1px solid var(--line);
@@ -240,30 +166,54 @@
             padding: 10px;
             border-bottom: 1px solid var(--line);
             background: #fafafa;
+            display: flex;
+            flex-direction: column;
+            gap: 7px;
         }
         .bw-search {
             width: 100%;
             border: 1px solid #cbd5e1;
             border-radius: 8px;
-            padding: 7px 11px;
-            font-size: 0.84rem;
+            padding: 7px 10px;
+            font-size: 0.83rem;
+            background: #fff;
             outline: none;
         }
         .bw-search:focus {
             border-color: var(--plum);
             box-shadow: 0 0 0 2px rgba(130, 70, 126, 0.14);
         }
+        .bw-compact-filters {
+            display: grid;
+            grid-template-columns: 1fr 112px;
+            gap: 6px;
+        }
+        .bw-select {
+            border: 1px solid #cbd5e1;
+            border-radius: 7px;
+            padding: 5px 8px;
+            font-size: 0.76rem;
+            font-weight: 600;
+            color: #334155;
+            background: #fff;
+            cursor: pointer;
+            outline: none;
+            min-width: 0;
+        }
+        .bw-select:focus {
+            border-color: var(--plum);
+        }
         .bw-list-scroll {
             flex: 1;
             overflow-y: auto;
         }
         .bw-list-item {
-            padding: 10px 12px;
+            padding: 11px 12px;
             border-bottom: 1px solid #f1f5f9;
             cursor: pointer;
             display: flex;
             flex-direction: column;
-            gap: 4px;
+            gap: 5px;
             transition: background .12s;
         }
         .bw-list-item:hover { background: #faf5ff; }
@@ -277,7 +227,7 @@
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 6px;
+            gap: 8px;
         }
         .bw-item-left {
             display: flex;
@@ -290,10 +240,11 @@
             border: none;
             background: transparent;
             cursor: pointer;
-            font-size: 0.95rem;
-            padding: 0 2px;
-            color: #94a3b8;
+            font-size: 0.92rem;
+            padding: 0 1px;
+            color: #cbd5e1;
             line-height: 1;
+            flex-shrink: 0;
         }
         .bw-star-btn.on { color: #f59e0b; }
         .bw-unread-dot {
@@ -304,31 +255,44 @@
             flex-shrink: 0;
         }
         .bw-item-name {
-            font-size: 0.86rem;
+            font-size: 0.87rem;
             font-weight: 600;
             color: #334155;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
         }
-        .bw-item-time {
-            font-size: 0.71rem;
-            color: var(--muted);
-            white-space: nowrap;
-            flex-shrink: 0;
-        }
-        .bw-item-badges {
+        .bw-item-right {
             display: flex;
             align-items: center;
             gap: 4px;
-            flex-wrap: wrap;
+            flex-shrink: 0;
+            font-size: 0.71rem;
+            color: var(--muted);
+        }
+        .bw-item-row2 {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
+        }
+        .bw-item-snippet {
+            font-size: 0.78rem;
+            color: var(--muted);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            flex: 1;
+            min-width: 0;
         }
         .bw-badge {
             font-size: 0.67rem;
             font-weight: 700;
-            padding: 1px 6px;
+            padding: 1.5px 7px;
             border-radius: 999px;
             border: 1px solid transparent;
+            white-space: nowrap;
+            flex-shrink: 0;
         }
         .bw-badge-web { background: #f3e8ff; color: #6b21a8; border-color: #e9d5ff; }
         .bw-badge-emp { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
@@ -338,74 +302,15 @@
         .bw-badge-noc { background: #fee2e2; color: #991b1b; border-color: #fecaca; }
         .bw-badge-b2b { background: #e0f2fe; color: #0369a1; border-color: #7dd3fc; }
         .bw-badge-ok { background: #dcfce7; color: #166534; border-color: #86efac; }
-        .bw-badge-piz { background: #fae8ff; color: #86198f; border-color: #f0abfc; }
-        .bw-badge-seg { background: #ffedd5; color: #9a3412; border-color: #fdba74; }
-        .bw-badge-origin-muted { background: #f8fafc; color: #64748b; border-color: #e2e8f0; font-weight: 600; }
-        .bw-qual-box {
-            margin-top: 10px;
-            padding: 10px 12px;
-            background: #f8fafc;
-            border: 1px solid var(--line);
-            border-radius: 9px;
-        }
-        .bw-qual-head {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-            flex-wrap: wrap;
-            margin-bottom: 7px;
-            font-size: 0.74rem;
-            font-weight: 800;
-            color: var(--steel);
-            text-transform: uppercase;
-            letter-spacing: 0.04em;
-        }
-        .bw-qual-crm-note {
-            font-size: 0.72rem;
-            font-weight: 600;
-            text-transform: none;
-            letter-spacing: 0;
-            color: var(--muted);
-        }
-        .bw-qual-pills {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
-        }
-        .bw-qual-pill {
-            border: 1px solid #cbd5e1;
-            background: #fff;
-            color: #334155;
-            border-radius: 999px;
-            padding: 4px 10px;
-            font-size: 0.75rem;
-            font-weight: 700;
-            cursor: pointer;
-            transition: all .12s;
-        }
-        .bw-qual-pill:hover { border-color: var(--plum); background: #faf5ff; }
-        .bw-qual-pill.active {
-            background: var(--plum);
-            border-color: var(--plum);
-            color: #fff;
-        }
-        .bw-item-snippet {
-            font-size: 0.78rem;
-            color: var(--muted);
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-        /* Columna 3: Lectura y gestión */
+        /* Columna 3: Quién -> Qué dijo -> Responder */
         .bw-col-detail {
             background: var(--bg);
             overflow-y: auto;
-            padding: 18px 22px 28px;
+            padding: 16px 20px 28px;
         }
         .bw-empty {
             height: 100%;
-            min-height: 240px;
+            min-height: 220px;
             display: flex;
             flex-direction: column;
             align-items: center;
@@ -419,9 +324,9 @@
             background: #ffffff;
             border: 1px solid var(--line);
             border-radius: 12px;
-            padding: 16px 18px;
-            margin-bottom: 14px;
-            box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+            padding: 15px 18px;
+            margin-bottom: 12px;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.035);
         }
         .bw-detail-head {
             display: flex;
@@ -429,34 +334,50 @@
             align-items: flex-start;
             gap: 12px;
             flex-wrap: wrap;
-            margin-bottom: 12px;
+        }
+        .bw-detail-ident {
+            min-width: 0;
+            flex: 1;
         }
         .bw-detail-title {
-            margin: 0 0 4px;
-            font-size: 1.2rem;
+            margin: 0 0 3px;
+            font-size: 1.18rem;
             font-weight: 800;
             color: var(--ink);
+            line-height: 1.25;
         }
-        .bw-detail-meta {
-            font-size: 0.82rem;
-            color: var(--steel);
-            display: flex;
-            flex-wrap: wrap;
-            gap: 10px;
-            align-items: center;
-        }
-        .bw-toolbar {
+        .bw-detail-sub {
+            font-size: 0.79rem;
+            color: var(--muted);
             display: flex;
             flex-wrap: wrap;
             gap: 6px;
-            padding: 10px 0 0;
-            border-top: 1px solid #f1f5f9;
+            align-items: center;
         }
+        .bw-head-actions {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: wrap;
+            flex-shrink: 0;
+        }
+        .bw-sg-select {
+            border: 1px solid #d8b4fe;
+            background: #faf5ff;
+            color: #581c87;
+            border-radius: 8px;
+            padding: 5px 9px;
+            font-size: 0.77rem;
+            font-weight: 700;
+            cursor: pointer;
+            outline: none;
+        }
+        .bw-sg-select:focus { border-color: var(--plum); }
         .bw-btn {
             border: 1px solid #cbd5e1;
             background: #ffffff;
             color: #334155;
-            border-radius: 7px;
+            border-radius: 8px;
             padding: 5px 10px;
             font-size: 0.77rem;
             font-weight: 700;
@@ -465,29 +386,147 @@
             display: inline-flex;
             align-items: center;
             gap: 4px;
+            white-space: nowrap;
         }
         .bw-btn:hover { background: #f1f5f9; }
         .bw-btn-plum { background: var(--plum); color: #fff; border-color: var(--plum); }
         .bw-btn-plum:hover { filter: brightness(1.06); background: var(--plum); }
-        .bw-btn-green { background: var(--green); color: #fff; border-color: var(--green); }
+        .bw-btn-green { background: #16a34a; color: #fff; border-color: #16a34a; }
+        .bw-btn-green:hover { filter: brightness(1.05); background: #16a34a; }
         .bw-btn-blue { background: var(--blue); color: #fff; border-color: var(--blue); }
-        .bw-btn-danger { background: #fff1f2; color: var(--red); border-color: #fecdd3; }
         .bw-btn-star.active { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+        .bw-btn-icon { padding: 5px 8px; font-size: 0.9rem; line-height: 1; }
+        /* Menú desplegable "⋯" */
+        .bw-more-wrap {
+            position: relative;
+        }
+        .bw-more-menu {
+            display: none;
+            position: absolute;
+            right: 0;
+            top: calc(100% + 5px);
+            min-width: 225px;
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-radius: 10px;
+            box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+            padding: 5px;
+            z-index: 40;
+        }
+        .bw-more-menu.open { display: flex; flex-direction: column; gap: 2px; }
+        .bw-more-item {
+            width: 100%;
+            border: none;
+            background: transparent;
+            color: #1e293b;
+            font-size: 0.8rem;
+            font-weight: 600;
+            padding: 7px 10px;
+            border-radius: 7px;
+            text-align: left;
+            cursor: pointer;
+            text-decoration: none;
+            display: flex;
+            align-items: center;
+            gap: 7px;
+        }
+        .bw-more-item:hover { background: #f1f5f9; }
+        .bw-more-item.danger { color: var(--red); }
+        .bw-more-item.danger:hover { background: #fff1f2; }
+        .bw-more-sep { height: 1px; background: #f1f5f9; margin: 3px 6px; }
+        .bw-more-static {
+            font-size: 0.76rem;
+            font-weight: 700;
+            color: #166534;
+            padding: 6px 10px;
+        }
         .bw-msg-box {
-            background: var(--plum-soft);
+            background: #faf5ff;
             border: 1px solid var(--plum-border);
-            border-left: 4px solid var(--plum);
+            border-left: 3.5px solid var(--plum);
             border-radius: 8px;
-            padding: 12px 14px;
-            font-size: 0.93rem;
+            padding: 13px 15px;
+            font-size: 0.94rem;
             line-height: 1.55;
             white-space: pre-wrap;
             word-break: break-word;
-            margin-top: 10px;
+            margin-top: 12px;
+            color: var(--ink);
+        }
+        /* Compositor directo de respuesta */
+        .bw-reply-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-bottom: 9px;
+        }
+        .bw-reply-title {
+            margin: 0;
+            font-size: 0.82rem;
+            font-weight: 800;
+            color: var(--steel);
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+        }
+        .bw-reply-controls {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+            font-size: 0.8rem;
+            font-weight: 700;
+            color: #334155;
+        }
+        .bw-reply-controls label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+        .bw-dest-summary {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-size: 0.78rem;
+            color: var(--muted);
+            margin-bottom: 8px;
+            flex-wrap: wrap;
+        }
+        .bw-link-btn {
+            border: none;
+            background: transparent;
+            color: var(--plum-dark);
+            font-size: 0.76rem;
+            font-weight: 700;
+            cursor: pointer;
+            padding: 0;
+            text-decoration: underline;
+        }
+        .bw-field { margin-bottom: 9px; }
+        .bw-field label {
+            display: block;
+            font-size: 0.75rem;
+            font-weight: 700;
+            color: var(--steel);
+            margin-bottom: 3px;
+        }
+        .bw-field input, .bw-field textarea {
+            width: 100%;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            padding: 8px 10px;
+            font-size: 0.88rem;
+            font-family: inherit;
+            outline: none;
+        }
+        .bw-field input:focus, .bw-field textarea:focus { border-color: var(--plum); }
+        .bw-field textarea { min-height: 92px; resize: vertical; }
+        .bw-composer-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
         }
         .bw-section-title {
-            margin: 0 0 10px;
-            font-size: 0.84rem;
+            margin: 0 0 9px;
+            font-size: 0.79rem;
             font-weight: 800;
             text-transform: uppercase;
             letter-spacing: 0.04em;
@@ -500,10 +539,11 @@
             border-radius: 8px;
             padding: 9px 12px;
             margin-bottom: 8px;
-            font-size: 0.86rem;
+            font-size: 0.85rem;
         }
+        .bw-reply-hist-item:last-child { margin-bottom: 0; }
         .bw-reply-hist-meta {
-            font-size: 0.74rem;
+            font-size: 0.73rem;
             color: var(--muted);
             margin-bottom: 4px;
             display: flex;
@@ -511,63 +551,38 @@
             gap: 8px;
             flex-wrap: wrap;
         }
-        .bw-field {
-            margin-bottom: 9px;
+        /* Acordeón discreto Seguimiento y notas */
+        details.bw-notes-acc {
+            padding: 0;
+            overflow: hidden;
         }
-        .bw-field label {
-            display: block;
-            font-size: 0.76rem;
+        details.bw-notes-acc > summary {
+            list-style: none;
+            cursor: pointer;
+            padding: 11px 16px;
+            font-size: 0.81rem;
             font-weight: 700;
             color: var(--steel);
-            margin-bottom: 3px;
-        }
-        .bw-field input, .bw-field textarea {
-            width: 100%;
-            border: 1px solid #cbd5e1;
-            border-radius: 8px;
-            padding: 7px 10px;
-            font-size: 0.87rem;
-            font-family: inherit;
-        }
-        .bw-field textarea {
-            min-height: 88px;
-            resize: vertical;
-        }
-        .bw-composer-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 10px;
-        }
-        .bw-channels {
-            display: flex;
-            gap: 14px;
-            flex-wrap: wrap;
-            margin-bottom: 10px;
-            padding: 8px 10px;
-            background: var(--plum-soft);
-            border: 1px solid var(--plum-border);
-            border-radius: 8px;
-            font-size: 0.84rem;
-            font-weight: 700;
-        }
-        .bw-task-hook {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 8px;
-            flex-wrap: wrap;
-            padding: 8px 10px;
-            background: #f8fafc;
-            border: 1px dashed #cbd5e1;
-            border-radius: 8px;
-            font-size: 0.79rem;
-            color: var(--steel);
-            margin-top: 8px;
+            user-select: none;
         }
+        details.bw-notes-acc > summary::-webkit-details-marker { display: none; }
+        details.bw-notes-acc > summary::before {
+            content: '▸';
+            display: inline-block;
+            margin-right: 6px;
+            transition: transform .15s;
+        }
+        details.bw-notes-acc[open] > summary::before { transform: rotate(90deg); }
+        details.bw-notes-acc[open] > summary { border-bottom: 1px solid #f1f5f9; background: #fafafa; }
+        .bw-notes-body { padding: 12px 16px 14px; }
         @media (max-width: 1024px) {
             .bw-shell { height: auto; min-height: 100dvh; overflow: visible; }
             .bw-grid { grid-template-columns: 1fr; overflow: visible; }
             .bw-col-folders { border-right: none; border-bottom: 1px solid var(--line); flex-direction: row; flex-wrap: wrap; }
+            .bw-folder-btn { width: auto; }
             .bw-col-list { border-right: none; border-bottom: 1px solid var(--line); max-height: 360px; }
             .bw-composer-grid { grid-template-columns: 1fr; }
         }
@@ -578,7 +593,7 @@
         <header class="bw-topbar">
             <div class="bw-brand">
                 <img src="../img/logo_LAMDA.png" alt="LAMDA">
-                <h1>📥 Bandeja de Consultas Web &amp; Altas Portal B2B</h1>
+                <h1>📥 Bandeja de Consultas Web</h1>
             </div>
             <div class="bw-top-actions">
                 <label class="bw-pref-toggle" id="bw-pref-toggle-wrap" title="Muestra u oculta el botón rápido fijo en la cabecera de la Pizarra Principal (el acordeón automático de avisos siempre queda activo)">
@@ -586,7 +601,7 @@
                     <span>📌 Botón en Pizarra</span>
                 </label>
                 <button type="button" class="bw-nav-btn" onclick="window.BandejaWeb.recargar()">🔄 Actualizar</button>
-                <a href="../index.html" class="bw-nav-btn">← Volver a la Pizarra</a>
+                <a href="../index.html" class="bw-nav-btn">← Pizarra</a>
             </div>
         </header>
 
@@ -610,45 +625,27 @@
                 <button type="button" class="bw-folder-btn" data-folder="PAPELERA" onclick="window.BandejaWeb.cambiarCarpeta('PAPELERA')">
                     <span>🗑️ Papelera</span><span class="bw-folder-count" id="cnt-papelera">0</span>
                 </button>
-
-                <div class="bw-divider"></div>
-                <div class="bw-filter-title">Subgrupo comercial</div>
-                <div class="bw-subgrupo-list" id="bw-subgrupo-chips">
-                    <button type="button" class="bw-sg-btn active" data-subgrupo="" onclick="window.BandejaWeb.filtrarSubgrupo('')">
-                        <span>Todos</span><span class="bw-sg-cnt" id="cnt-sg-all">0</span>
-                    </button>
-                    <button type="button" class="bw-sg-btn" data-subgrupo="MAYORISTA_B2B" onclick="window.BandejaWeb.filtrarSubgrupo('MAYORISTA_B2B')">
-                        <span>🏪 Mayorista</span><span class="bw-sg-cnt" id="cnt-sg-MAYORISTA_B2B">0</span>
-                    </button>
-                    <button type="button" class="bw-sg-btn" data-subgrupo="EMPRENDER_NODO" onclick="window.BandejaWeb.filtrarSubgrupo('EMPRENDER_NODO')">
-                        <span>🚀 Emprendedor</span><span class="bw-sg-cnt" id="cnt-sg-EMPRENDER_NODO">0</span>
-                    </button>
-                    <button type="button" class="bw-sg-btn" data-subgrupo="CONSUMIDOR_FINAL" onclick="window.BandejaWeb.filtrarSubgrupo('CONSUMIDOR_FINAL')">
-                        <span>🛍️ Consumidor Final</span><span class="bw-sg-cnt" id="cnt-sg-CONSUMIDOR_FINAL">0</span>
-                    </button>
-                    <button type="button" class="bw-sg-btn" data-subgrupo="PRODUCTOR_PROVEEDOR" onclick="window.BandejaWeb.filtrarSubgrupo('PRODUCTOR_PROVEEDOR')">
-                        <span>🌾 Productor / Pool</span><span class="bw-sg-cnt" id="cnt-sg-PRODUCTOR_PROVEEDOR">0</span>
-                    </button>
-                    <button type="button" class="bw-sg-btn" data-subgrupo="CONSULTA_GENERAL" onclick="window.BandejaWeb.filtrarSubgrupo('CONSULTA_GENERAL')">
-                        <span>💬 Consulta General</span><span class="bw-sg-cnt" id="cnt-sg-CONSULTA_GENERAL">0</span>
-                    </button>
-                    <button type="button" class="bw-sg-btn" data-subgrupo="NO_CALIFICA" onclick="window.BandejaWeb.filtrarSubgrupo('NO_CALIFICA')">
-                        <span>🚫 Fuera de foco</span><span class="bw-sg-cnt" id="cnt-sg-NO_CALIFICA">0</span>
-                    </button>
-                </div>
-
-                <div class="bw-divider"></div>
-                <div class="bw-filter-title">Canal</div>
-                <div class="bw-chip-group" id="bw-canal-chips">
-                    <button type="button" class="bw-filter-chip active" data-canal="" onclick="window.BandejaWeb.filtrarCanal('')">Todos</button>
-                    <button type="button" class="bw-filter-chip" data-canal="whatsapp" onclick="window.BandejaWeb.filtrarCanal('whatsapp')">✅ WA</button>
-                    <button type="button" class="bw-filter-chip" data-canal="email" onclick="window.BandejaWeb.filtrarCanal('email')">✉ Email</button>
-                </div>
             </aside>
 
             <section class="bw-col-list">
                 <div class="bw-search-wrap">
-                    <input type="search" id="bw-search-input" class="bw-search" placeholder="🔍 Buscar nombre, código, texto, email, CUIT..." oninput="window.BandejaWeb.buscar(this.value)">
+                    <input type="search" id="bw-search-input" class="bw-search" placeholder="🔍 Buscar nombre, texto, código, CUIT..." oninput="window.BandejaWeb.buscar(this.value)">
+                    <div class="bw-compact-filters" id="bw-compact-filters">
+                        <select id="bw-filter-subgrupo" class="bw-select" onchange="window.BandejaWeb.filtrarSubgrupo(this.value)" title="Filtrar por subgrupo comercial">
+                            <option value="">Todos los subgrupos (0)</option>
+                            <option value="MAYORISTA_B2B">🏪 Mayorista (0)</option>
+                            <option value="EMPRENDER_NODO">🚀 Emprendedor (0)</option>
+                            <option value="CONSUMIDOR_FINAL">🛍️ Consumidor Final (0)</option>
+                            <option value="PRODUCTOR_PROVEEDOR">🌾 Productor / Pool (0)</option>
+                            <option value="CONSULTA_GENERAL">💬 Consulta General (0)</option>
+                            <option value="NO_CALIFICA">🚫 Fuera de foco (0)</option>
+                        </select>
+                        <select id="bw-filter-canal" class="bw-select" onchange="window.BandejaWeb.filtrarCanal(this.value)" title="Filtrar por canal">
+                            <option value="">Canal: Todos</option>
+                            <option value="whatsapp">💬 WhatsApp</option>
+                            <option value="email">✉ Email</option>
+                        </select>
+                    </div>
                 </div>
                 <div class="bw-list-scroll" id="bw-list-container">
                     <div class="bw-empty">Cargando consultas…</div>
@@ -658,12 +655,12 @@
             <main class="bw-col-detail" id="bw-detail-container">
                 <div class="bw-empty">
                     <div style="font-size:2rem;margin-bottom:8px;">📥</div>
-                    Seleccioná una consulta o solicitud de la lista para leerla, responderla o gestionarla.
+                    Seleccioná una consulta de la lista para leerla y responder.
                 </div>
             </main>
         </div>
     </div>
 
-    <script src="../js/bandeja-consultas-web.js?v=20261220_v2"></script>
+    <script src="../js/bandeja-consultas-web.js?v=20261220_v3"></script>
 </body>
 </html>
