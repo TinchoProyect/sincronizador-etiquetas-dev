@@ -22365,9 +22365,9 @@ async function generarLiquidacionFlexibleNodo(nodoId, payload = {}) {
                         cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante,
                         tipo_comprobante, comprobante_id, descripcion, fecha_movimiento,
                         creado_en, metadatos
-                     ) VALUES ($1,$2,$3,0,$4,$5,$6,NOW(),NOW(),$7::jsonb)
+                     ) VALUES ($1,$2,$3,0,$4,NULL,$5,NOW(),NOW(),$6::jsonb)
                      RETURNING id`,
-                    [Number(ccNodo.id), tipoMovNodo, montoCompensacionFinal, tipoCompNodo, Number(liqRow.id), descNodo, JSON.stringify({ ...metaComun, lado: 'NODO_LEDGER' })]
+                    [Number(ccNodo.id), tipoMovNodo, montoCompensacionFinal, tipoCompNodo, descNodo, JSON.stringify({ ...metaComun, lado: 'NODO_LEDGER' })]
                 );
                 movCcNodoId = Number(insMovN.rows[0].id);
             }
@@ -22382,13 +22382,12 @@ async function generarLiquidacionFlexibleNodo(nodoId, payload = {}) {
                         cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante,
                         tipo_comprobante, comprobante_id, descripcion, fecha_movimiento,
                         creado_en, metadatos
-                     ) VALUES ($1,$2,$3,0,'LIQUIDACION_NODO',$4,$5,NOW(),NOW(),$6::jsonb)
+                     ) VALUES ($1,$2,$3,0,'LIQUIDACION_NODO',NULL,$4,NOW(),NOW(),$5::jsonb)
                      RETURNING id`,
                     [
                         Number(ccMadre.id),
                         tipoMovMadre,
                         montoCompensacionFinal,
-                        Number(liqRow.id),
                         descMadre,
                         JSON.stringify({ ...metaComun, lado: 'TITULAR_COMERCIAL', movimiento_espejo_id: movCcNodoId })
                     ]

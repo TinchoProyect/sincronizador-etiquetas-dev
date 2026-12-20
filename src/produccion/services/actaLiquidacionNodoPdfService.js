@@ -199,11 +199,13 @@ async function generarPdfActaLiquidacionNodo(acta = {}) {
         if (i % 2 === 1) {
             doc.rect(left, y, contentW, 18).fill('#f8fafc');
         }
+        const mpRaw = String(o.medio_pago || 'TRANSFERENCIA').toUpperCase();
+        const mpLabel = mpRaw.includes('EFECT') ? 'Efectivo' : (mpRaw.includes('CORTES') ? 'Cortesía' : 'Transf.');
         let x = left + 5;
         const vals = [
             `#${o.codigo_pedido || o.pedido_id || ''}`,
             String(o.comprador || o.vecino_nombre || 'Consumidor Final').slice(0, 26),
-            String(o.medio_pago || 'TRANSF.').slice(0, 10),
+            mpLabel,
             fmtMoneda(o.venta_vecino ?? o.subtotal_productos ?? o.ingreso_bruto),
             fmtMoneda(o.costo_base_lamda),
             fmtMoneda(o.retencion_fiscal_margen),
@@ -215,7 +217,7 @@ async function generarPdfActaLiquidacionNodo(acta = {}) {
             else doc.font('Helvetica');
             if (idx === cols.length - 1) doc.fillColor('#065f46');
             else doc.fillColor('#1e293b');
-            doc.text(vals[idx], x, y + 5, { width: c.w - 8, align: c.align });
+            doc.text(vals[idx], x, y + 5, { width: c.w - 8, align: c.align, lineBreak: false });
             x += c.w;
         });
         y += 18;
