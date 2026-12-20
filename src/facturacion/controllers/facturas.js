@@ -646,11 +646,15 @@ const generarPDF = async (req, res) => {
 
         console.log(`📄 [FACTURACION-CTRL] ${items.length} items obtenidos para PDF`);
 
-        // Importar generador de PDF
+        // Importar generador de PDF y helper Marca Blanca
         const { generarPDF: generarPDFServicio } = require('../pdf/generador');
+        const { construirTextoDespachoMarcaBlanca } = require('../services/nodoB2cFacturaHelper');
 
-        // Generar PDF
-        const pdfBuffer = await generarPDFServicio(factura, items);
+        const formatoSolicitado = String(req.query?.formato || req.body?.formato || '').trim().toLowerCase();
+        const inlineMode = String(req.query?.inline || '') === '1';
+
+        // Generar PDF (Ticket 80mm por defecto para ventas B2C de Nodos)
+        const pdfBuffer = await generarPDFServicio(factura, items, { formato: formatoSolicitado });
 
         // Configurar headers de respuesta
         const fechaArchivo = new Date().toISOString().split('T')[0].replace(/-/g, '');
@@ -658,10 +662,14 @@ const generarPDF = async (req, res) => {
             `${String(factura.pto_vta).padStart(4, '0')}-${String(factura.cbte_nro).padStart(8, '0')}` :
             `BORRADOR-${factura.serie_interna}-${factura.nro_interno}`;
 
-        const nombreArchivo = `factura-${numeroComprobante}-${fechaArchivo}.pdf`;
+        let nombreArchivo = `factura-${numeroComprobante}-${fechaArchivo}.pdf`;
+        if (factura.es_venta_nodo_b2c && formatoSolicitado !== 'a4') {
+            const metaMb = construirTextoDespachoMarcaBlanca(factura, { nroComp: numeroComprobante });
+            nombreArchivo = metaMb.filename;
+        }
 
         res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `attachment; filename="${nombreArchivo}"`);
+        res.setHeader('Content-Disposition', `${inlineMode ? 'inline' : 'attachment'}; filename="${nombreArchivo}"`);
 
         console.log(`✅ [FACTURACION-CTRL] PDF generado exitosamente: ${nombreArchivo}`);
 

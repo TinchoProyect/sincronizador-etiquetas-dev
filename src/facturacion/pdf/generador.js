@@ -16,6 +16,7 @@ const { generateBarcodeImage } = require('../utils/barcode-image');
 const { obtenerAlicuota, formatearPorcentaje, normalizarCodigo } = require('../utils/iva-helper');
 const { sanitizarTextoServicioFinanciacion } = require('../services/trazabilidadFinanciacionPdfService');
 const { resolverLogoNodoParaFactura } = require('../services/nodoB2cFacturaHelper');
+const { generarTicketB2C } = require('./generadorTicketB2C');
 const { getPortalB2BUrl } = require('../../shared/portalUrlHelper');
 
 const pool = getSharedPool({ defaultMax: 10 });
@@ -28,8 +29,14 @@ console.log('🔍 [FACTURACION-PDF] Cargando generador de PDF...');
  * @param {Array} items - Items de la factura
  * @returns {Promise<Buffer>} Buffer del PDF
  */
-const generarPDF = async (factura, items) => {
-    console.log('📄 [FACTURACION-PDF] Generando PDF para factura ID:', factura.id);
+const generarPDF = async (factura, items, opciones = {}) => {
+    const formatoSolicitado = String(opciones?.formato || '').trim().toLowerCase();
+    const esVentaNodoB2CFlag = Boolean(factura && factura.es_venta_nodo_b2c);
+    if (formatoSolicitado === 'ticket' || (esVentaNodoB2CFlag && formatoSolicitado !== 'a4')) {
+        console.log('🧾 [FACTURACION-PDF] Generando Ticket Comercial 80mm Marca Blanca para factura ID:', factura.id);
+        return await generarTicketB2C(factura, items);
+    }
+    console.log('📄 [FACTURACION-PDF] Generando PDF A4 para factura ID:', factura.id);
     
     try {
         const esVentaNodoB2C = Boolean(factura.es_venta_nodo_b2c);
@@ -172,9 +179,15 @@ const construirPDF = async (doc, factura, items) => {
         // 1. Cargar Logo y Datos de Empresa (Marca Blanca B2C vs LAMDA tradicional)
         let hasLogo = false;
         if (esVentaNodoB2C) {
-            const logoNodo = resolverLogoNodoParaFactura(emisorNodo.slug);
-            if (logoNodo.path && fs.existsSync(logoNodo.path)) {
-                doc.image(logoNodo.path, leftColumn, localY, { fit: [130, 34] });
+            const logoNodo = resolverLogoNodoParaFactura(emisorNodo.slug, {
+                tema_visual: factura.nodo_tema_visual || null,
+                logo_original_base64: factura.nodo_logo_original_base64 || null,
+                logo_incluye_texto: emisorNodo.logo_incluye_texto
+            });
+            const incluyeTextoLogo = Boolean(emisorNodo.logo_incluye_texto || factura.nodo_logo_incluye_texto || logoNodo.incluyeTexto);
+            const imgSrc = factura.nodo_logo_buffer || (logoNodo.path && fs.existsSync(logoNodo.path) ? logoNodo.path : logoNodo.buffer);
+            if (imgSrc) {
+                doc.image(imgSrc, leftColumn, localY, { fit: [130, 34] });
                 hasLogo = true;
             } else {
                 doc.fontSize(14).font('Helvetica-Bold').fillColor(accentColor).text(emisorNodo.nombre_marca || 'Tienda', leftColumn, localY + 4);
@@ -182,24 +195,30 @@ const construirPDF = async (doc, factura, items) => {
             const companyY = localY + (hasLogo ? 38 : 24);
             doc.fontSize(8).font('Helvetica').fillColor('#1e293b');
             if (isPuesto90) {
-                if (hasLogo && emisorNodo.nombre_marca) {
-                    doc.font('Helvetica-Bold').text(emisorNodo.nombre_marca, leftColumn, companyY);
+                let nextY = companyY;
+                if (!incluyeTextoLogo && emisorNodo.nombre_marca) {
+                    doc.font('Helvetica-Bold').text(emisorNodo.nombre_marca, leftColumn, nextY);
                     doc.font('Helvetica');
+                    nextY += 10;
                 }
-                const respY = (hasLogo && emisorNodo.nombre_marca) ? (companyY + 10) : companyY;
                 if (emisorNodo.gestor_nombre) {
-                    doc.text(`Responsable: ${emisorNodo.gestor_nombre}`, leftColumn, respY);
+                    doc.text(`Responsable: ${emisorNodo.gestor_nombre}`, leftColumn, nextY);
+                    nextY += 9;
                 }
                 if (emisorNodo.gestor_telefono) {
-                    doc.text(`Tel / WA: ${emisorNodo.gestor_telefono}`, leftColumn, respY + (emisorNodo.gestor_nombre ? 9 : 0));
+                    doc.text(`Tel / WA: ${emisorNodo.gestor_telefono}`, leftColumn, nextY);
                 }
             } else {
-                doc.font('Helvetica-Bold').text(emisorNodo.nombre_marca || 'Tienda', leftColumn, companyY);
-                doc.font('Helvetica');
-                doc.text(`Titular Fiscal: ${fiscalTitular}`, leftColumn, companyY + 10);
-                doc.text(`Condición frente al IVA: Responsable Inscripto`, leftColumn, companyY + 19);
+                let nextY = companyY;
+                if (!incluyeTextoLogo && emisorNodo.nombre_marca) {
+                    doc.font('Helvetica-Bold').text(emisorNodo.nombre_marca, leftColumn, nextY);
+                    doc.font('Helvetica');
+                    nextY += 10;
+                }
+                doc.text(`Titular Fiscal: ${fiscalTitular}`, leftColumn, nextY);
+                doc.text(`Condición frente al IVA: Responsable Inscripto`, leftColumn, nextY + 9);
                 if (emisorNodo.gestor_telefono) {
-                    doc.text(`Tel / WA: ${emisorNodo.gestor_telefono}`, leftColumn, companyY + 28);
+                    doc.text(`Tel / WA: ${emisorNodo.gestor_telefono}`, leftColumn, nextY + 18);
                 }
             }
         } else {
@@ -596,11 +615,11 @@ const construirPDF = async (doc, factura, items) => {
         yPos += 10;
         
         doc.save();
-        // Recuadro CAE compactado (altura 110 pt)
-        doc.rect(leftColumn, yPos, contentWidth, 110).strokeColor('#8e4785').lineWidth(1).stroke();
+        // Recuadro CAE compactado (altura 110 pt) respetando accentColor en ventas B2C Marca Blanca
+        doc.rect(leftColumn, yPos, contentWidth, 110).strokeColor(accentColor).lineWidth(1).stroke();
         doc.restore();
         
-        doc.fontSize(8).font('Helvetica-Bold').fillColor('#8e4785').text('COMPROBANTE AUTORIZADO POR ARCA', leftColumn + 10, yPos + 6);
+        doc.fontSize(8).font('Helvetica-Bold').fillColor(accentColor).text('COMPROBANTE AUTORIZADO POR ARCA', leftColumn + 10, yPos + 6);
         
         const qrStartY = yPos + 16;
         

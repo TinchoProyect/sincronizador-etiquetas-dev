@@ -653,12 +653,249 @@
             .internal-control-id, .internal-control-block {
                 display: none !important;
             }
+
+            .ticket-mode-bar {
+                display: none !important;
+            }
+        }
+
+        /* ===== ESTILOS VISTA TICKET COMERCIAL 80mm MARCA BLANCA ===== */
+        .ticket-mode-bar {
+            display: none;
+            justify-content: center;
+            gap: 8px;
+            padding: 10px 16px;
+            background: #f8fafc;
+            border-bottom: 1px solid #e2e8f0;
+        }
+        .ticket-mode-btn {
+            border: 1.5px solid #cbd5e1;
+            background: #ffffff;
+            color: #334155;
+            padding: 6px 14px;
+            border-radius: 999px;
+            font-size: 12.5px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all 0.15s ease;
+        }
+        .ticket-mode-btn.active {
+            background: #0f172a;
+            color: #ffffff;
+            border-color: #0f172a;
+        }
+        .container.modo-ticket {
+            max-width: 410px;
+            border-radius: 14px;
+        }
+        .ticket-sheet {
+            padding: 0 22px 24px 22px;
+            background: #ffffff;
+            color: #1e293b;
+            font-family: var(--font-main);
+        }
+        .ticket-brand-stripe {
+            height: 7px;
+            margin: 0 -22px 16px -22px;
+        }
+        .ticket-header {
+            text-align: center;
+            padding-bottom: 12px;
+            border-bottom: 1.5px dashed #cbd5e1;
+        }
+        .ticket-logo {
+            max-width: 210px;
+            max-height: 62px;
+            width: auto;
+            height: auto;
+            object-fit: contain;
+            display: block;
+            margin: 0 auto 6px auto;
+        }
+        .ticket-brand-name {
+            font-family: var(--font-title);
+            font-size: 20px;
+            font-weight: 800;
+            margin-bottom: 2px;
+        }
+        .ticket-bajada {
+            font-size: 12px;
+            color: #64748b;
+            margin-bottom: 2px;
+        }
+        .ticket-contact {
+            font-size: 11px;
+            color: #64748b;
+        }
+        .ticket-doc-meta {
+            text-align: center;
+            padding: 12px 0;
+            border-bottom: 1.5px dashed #cbd5e1;
+        }
+        .ticket-letter-box {
+            width: 34px;
+            height: 34px;
+            border-radius: 6px;
+            color: #ffffff;
+            font-family: var(--font-title);
+            font-size: 20px;
+            font-weight: 800;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            margin-bottom: 4px;
+        }
+        .ticket-doc-code {
+            font-size: 9.5px;
+            font-weight: 800;
+            letter-spacing: 0.6px;
+            margin-bottom: 4px;
+        }
+        .ticket-doc-title {
+            font-family: var(--font-title);
+            font-size: 16px;
+            font-weight: 800;
+            letter-spacing: 0.4px;
+            margin-bottom: 2px;
+        }
+        .ticket-doc-sub {
+            font-size: 10.5px;
+            font-style: italic;
+            color: #64748b;
+            margin-bottom: 5px;
+        }
+        .ticket-doc-num {
+            font-size: 13px;
+            font-weight: 800;
+            color: #0f172a;
+        }
+        .ticket-doc-date {
+            font-size: 11.5px;
+            color: #475569;
+            margin-top: 2px;
+        }
+        .ticket-buyer-box {
+            margin: 12px 0;
+            padding: 10px 12px;
+            border-radius: 8px;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            font-size: 12px;
+            line-height: 1.45;
+        }
+        .ticket-buyer-label {
+            font-size: 9.5px;
+            font-weight: 800;
+            letter-spacing: 0.6px;
+            margin-bottom: 3px;
+        }
+        .ticket-items-head {
+            display: flex;
+            justify-content: space-between;
+            font-size: 10.5px;
+            font-weight: 800;
+            color: #64748b;
+            padding-bottom: 5px;
+            border-bottom: 2px solid #cbd5e1;
+            margin-bottom: 6px;
+        }
+        .ticket-item-row {
+            padding: 7px 0;
+            border-bottom: 1px dashed #e2e8f0;
+        }
+        .ticket-item-desc {
+            font-size: 12.8px;
+            font-weight: 700;
+            color: #0f172a;
+            margin-bottom: 3px;
+        }
+        .ticket-item-nums {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            font-size: 11.8px;
+            color: #64748b;
+        }
+        .ticket-item-nums strong {
+            font-size: 13.5px;
+            color: #0f172a;
+        }
+        .ticket-total-box {
+            margin-top: 12px;
+            padding: 12px 14px;
+            border-radius: 9px;
+            color: #ffffff;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .ticket-total-box span {
+            font-size: 13px;
+            font-weight: 800;
+            letter-spacing: 0.5px;
+        }
+        .ticket-total-box strong {
+            font-family: var(--font-title);
+            font-size: 21px;
+            font-weight: 800;
+        }
+        .ticket-paid-pill {
+            margin-top: 8px;
+            padding: 6px 10px;
+            border-radius: 7px;
+            background: #f0fdf4;
+            border: 1px solid #86efac;
+            color: #166534;
+            font-size: 11.8px;
+            font-weight: 800;
+            text-align: center;
+        }
+        .ticket-tax-note {
+            margin-top: 10px;
+            text-align: center;
+            font-size: 10.5px;
+            color: #475569;
+            line-height: 1.4;
+        }
+        .ticket-arca-box {
+            margin-top: 12px;
+            padding-top: 10px;
+            border-top: 1.5px dashed #cbd5e1;
+            text-align: center;
+        }
+        .ticket-arca-box .qr-image {
+            width: 124px;
+            height: 124px;
+            margin: 6px auto;
+            display: block;
+        }
+        .ticket-fiscal-footer {
+            margin-top: 10px;
+            padding-top: 8px;
+            border-top: 1px dashed #e2e8f0;
+            text-align: center;
+            font-size: 9.8px;
+            color: #64748b;
+            line-height: 1.42;
+        }
+        .ticket-thanks-footer {
+            margin-top: 14px;
+            padding-top: 10px;
+            border-top: 1.5px dashed #e2e8f0;
+            text-align: center;
+            font-size: 12px;
+            font-weight: 700;
+            line-height: 1.5;
         }
     </style>
 </head>
 
 <body>
-    <div class="container">
+    <div class="container" id="main-container">
+        <div class="ticket-mode-bar" id="ticket-mode-bar">
+            <button type="button" class="ticket-mode-btn active" id="btn-modo-ticket" onclick="cambiarFormatoVistaB2C('ticket')">🧾 Vista Ticket 80mm</button>
+            <button type="button" class="ticket-mode-btn" id="btn-modo-a4" onclick="cambiarFormatoVistaB2C('a4')">📄 Vista A4</button>
+        </div>
         <div id="loading" class="loading">
             <div class="loading-spinner"></div>
             <p>Cargando factura...</p>
@@ -697,6 +934,14 @@
 
         let companyConfig = null;
         let currentFactura = null;
+        let formatoVistaActual = String(urlParams.get('formato') || '').trim().toLowerCase() === 'a4' ? 'a4' : 'ticket';
+
+        window.cambiarFormatoVistaB2C = function(modo) {
+            formatoVistaActual = modo === 'a4' ? 'a4' : 'ticket';
+            if (currentFactura) {
+                renderizarFactura(currentFactura);
+            }
+        };
 
         // Inicializar el flujo de carga
         inicializar();
@@ -824,6 +1069,35 @@
                 ? factura.emisor_nodo_snapshot_json
                 : {};
 
+            const containerEl = document.getElementById('main-container');
+            const modeBarEl = document.getElementById('ticket-mode-bar');
+            const contentEl = document.getElementById('content');
+            if (esVentaNodoB2C && modeBarEl) {
+                modeBarEl.style.display = 'flex';
+                const btnT = document.getElementById('btn-modo-ticket');
+                const btnA = document.getElementById('btn-modo-a4');
+                if (btnT) btnT.classList.toggle('active', formatoVistaActual === 'ticket');
+                if (btnA) btnA.classList.toggle('active', formatoVistaActual === 'a4');
+            } else if (modeBarEl) {
+                modeBarEl.style.display = 'none';
+            }
+
+            if (esVentaNodoB2C && formatoVistaActual === 'ticket') {
+                if (containerEl) containerEl.classList.add('modo-ticket');
+                if (contentEl) contentEl.className = 'ticket-sheet';
+                renderizarVistaTicketB2C(factura, receptorNodo, emisorNodo);
+                const btnPrintT = document.getElementById('btn-print');
+                if (btnPrintT) btnPrintT.innerHTML = '🖨️ Imprimir Ticket';
+                const btnPdfT = document.querySelector('button[onclick="descargarPDF()"]');
+                if (btnPdfT) btnPdfT.innerHTML = '🧾 Descargar Ticket PDF';
+                return;
+            } else {
+                if (containerEl) containerEl.classList.remove('modo-ticket');
+                if (contentEl) contentEl.className = 'invoice-sheet';
+                const btnPdfA = document.querySelector('button[onclick="descargarPDF()"]');
+                if (btnPdfA) btnPdfA.innerHTML = '📄 Descargar PDF';
+            }
+
             const esNC = [3, 8, 13].includes(parseInt(factura.tipo_cbte || 0, 10));
             const esTipoE = [19, 20, 21].includes(parseInt(factura.tipo_cbte || 0, 10));
             // No discriminar IVA si es venta B2C de Nodo, puesto 2, puesto 90 o tipo E
@@ -885,6 +1159,7 @@
             const inicioActividad = companyConfig && companyConfig.inicioActividad ? companyConfig.inicioActividad : '01/01/2026';
 
             const marcaColor = (esVentaNodoB2C && emisorNodo.color_primario) ? emisorNodo.color_primario : '#8e4785';
+            const logoIncluyeTexto = Boolean(esVentaNodoB2C && (emisorNodo.logo_incluye_texto || factura.nodo_logo_incluye_texto));
             const bloqueLogoEmpresaHtml = esVentaNodoB2C
                 ? (factura.nodo_logo_data_url
                     ? `<img src="${factura.nodo_logo_data_url}" class="company-logo" alt="${emisorNodo.nombre_marca || 'Logo'}" style="max-height: 52px; max-width: 190px; object-fit: contain; margin-bottom: 6px;">`
@@ -895,13 +1170,13 @@
                 ? (isPuesto90
                     ? `
                         ${bloqueLogoEmpresaHtml}
-                        ${factura.nodo_logo_data_url ? `<div style="font-weight: 700; font-size: 12px; color: #1e293b;">${emisorNodo.nombre_marca || ''}</div>` : ''}
+                        ${(factura.nodo_logo_data_url && !logoIncluyeTexto) ? `<div style="font-weight: 700; font-size: 12px; color: #1e293b;">${emisorNodo.nombre_marca || ''}</div>` : ''}
                         ${emisorNodo.gestor_nombre ? `<div>Responsable: ${emisorNodo.gestor_nombre}</div>` : ''}
                         ${emisorNodo.gestor_telefono ? `<div>Tel / WA: ${emisorNodo.gestor_telefono}</div>` : ''}
                       `
                     : `
                         ${bloqueLogoEmpresaHtml}
-                        <div style="font-weight: 700; font-size: 12px; color: #1e293b;">${emisorNodo.nombre_marca || ''}</div>
+                        ${!logoIncluyeTexto ? `<div style="font-weight: 700; font-size: 12px; color: #1e293b;">${emisorNodo.nombre_marca || ''}</div>` : ''}
                         <div>Titular Fiscal: ${fiscalTitular}</div>
                         <div>Condición IVA: Responsable Inscripto</div>
                         ${emisorNodo.gestor_telefono ? `<div>Tel / WA: ${emisorNodo.gestor_telefono}</div>` : ''}
@@ -1627,9 +1902,228 @@
             return alicuotas[codigoNormalizado] || `${codigoNormalizado}%`;
         }
 
+        function renderizarVistaTicketB2C(factura, receptorNodo, emisorNodo) {
+            const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            const formatMoney = (num) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(num || 0);
+            const ptoVtaInt = parseInt(factura.pto_vta || 0, 10);
+            const tipoCbteInt = parseInt(factura.tipo_cbte || 6, 10);
+            const esNC = [3, 8, 13].includes(tipoCbteInt);
+            const isPuesto90 = ptoVtaInt === 90 || factura.requiere_afip === false;
+
+            const pal = (emisorNodo.paleta && typeof emisorNodo.paleta === 'object') ? emisorNodo.paleta : (factura.nodo_paleta || {});
+            const colorPrimario = pal.primario || emisorNodo.color_primario || '#2F6F4E';
+            const nombreMarca = String(emisorNodo.nombre_marca || factura.nodo_nombre_marca || 'Tienda').replace(/lamda/gi, '').trim() || 'Tienda';
+            const bajadaMarca = String(emisorNodo.bajada_marca || emisorNodo.subtitulo_marca || '').replace(/lamda/gi, '').trim();
+            const incluyeTexto = Boolean(emisorNodo.logo_incluye_texto || factura.nodo_logo_incluye_texto);
+            const telTienda = String(emisorNodo.gestor_telefono || '').replace(/lamda/gi, '').trim();
+            const igTienda = String(emisorNodo.instagram_usuario || '').replace(/^@+/, '').replace(/lamda/gi, '').trim();
+            const contacto = [telTienda ? `WA: ${telTienda}` : '', igTienda ? `@${igTienda}` : ''].filter(Boolean).join(' · ');
+
+            const tituloCbte = isPuesto90
+                ? (esNC ? 'NOTA DE CRÉDITO' : 'COMPROBANTE DE COMPRA')
+                : (esNC ? 'NOTA DE CRÉDITO B' : 'FACTURA B');
+            document.title = `${tituloCbte} - ${nombreMarca}`;
+
+            const compNumDisplay = (factura.estado === 'BORRADOR' && !factura.cbte_nro && !factura.nro_interno)
+                ? `Borrador #${factura.id}`
+                : (isPuesto90 && factura.nro_interno
+                    ? `Nº 0090-${String(factura.nro_interno).padStart(8, '0')}`
+                    : (factura.cbte_nro
+                        ? `Nº ${String(factura.pto_vta).padStart(4, '0')}-${String(factura.cbte_nro).padStart(8, '0')}`
+                        : `Nº #${factura.id}`));
+
+            const docTipoNum = Number(factura.doc_tipo ?? receptorNodo.doc_tipo ?? 99);
+            const docNroDigits = String(factura.doc_nro ?? receptorNodo.doc_nro ?? receptorNodo.dni ?? '').replace(/\D/g, '');
+            let docTexto = '';
+            if (docTipoNum === 80 && docNroDigits.length === 11) docTexto = `CUIT: ${docNroDigits}`;
+            else if (docTipoNum === 86 && docNroDigits.length === 11) docTexto = `CUIL: ${docNroDigits}`;
+            else if (docTipoNum === 96 && docNroDigits.length >= 7) docTexto = `DNI: ${docNroDigits}`;
+
+            const receptorNombre = String(receptorNodo.nombre || factura.razon_social || 'Consumidor Final').replace(/lamda/gi, '').trim();
+            const direccionEntrega = String(receptorNodo.direccion || factura.cliente_domicilio || '').replace(/lamda/gi, '').trim();
+            const codigoPedido = String(receptorNodo.codigo_pedido || emisorNodo.codigo_pedido || '').replace(/lamda/gi, '').trim();
+
+            let totalIvaSum = 0;
+            const itemsHtml = (factura.items || []).map(item => {
+                const qty = parseFloat(item.qty) || 0;
+                const impNeto = parseFloat(item.imp_neto) || 0;
+                const impIva = parseFloat(item.imp_iva) || 0;
+                totalIvaSum += impIva;
+                const impTotalLinea = impNeto + impIva;
+                const pUnitFinal = qty > 0 && impTotalLinea !== 0 ? (impTotalLinea / qty) : ((parseFloat(item.p_unit) || 0) * 1.21);
+                const subtotalFinal = impTotalLinea !== 0 ? impTotalLinea : (qty * pUnitFinal);
+                const qtyLabel = Number.isInteger(qty) ? String(qty) : String(Number(qty.toFixed(3)));
+                const descClean = String(item.descripcion || 'Producto').replace(/lamda/gi, '').trim();
+                return `
+                    <div class="ticket-item-row">
+                        <div class="ticket-item-desc">${esc(descClean)}</div>
+                        <div class="ticket-item-nums">
+                            <span>${esc(qtyLabel)} × ${formatMoney(pUnitFinal)}</span>
+                            <strong>${formatMoney(subtotalFinal)}</strong>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            const impTotal = parseFloat(factura.imp_total) || 0;
+            const estadoPagoUpper = String(emisorNodo.estado_pago || '').toUpperCase();
+            const estaPagado = Boolean(emisorNodo.esta_pagado || ['PAGADO', 'APROBADO', 'ACREDITADO', 'CONFIRMADO', 'CONCILIADO', 'CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR', 'CORTESIA_BONIFICADA'].includes(estadoPagoUpper));
+            const medioRaw = String(emisorNodo.medio_pago || 'TRANSFERENCIA').toUpperCase();
+            const medioLabel = medioRaw === 'EFECTIVO' ? 'Efectivo' : (medioRaw === 'CORTESIA' ? 'Cortesía' : 'Transferencia');
+
+            const fiscalTitular = (companyConfig && companyConfig.fiscalTitular) ? companyConfig.fiscalTitular : 'Serrano Martín Ignacio';
+            const fiscalAddress = (companyConfig && companyConfig.fiscalAddressNodos) ? companyConfig.fiscalAddressNodos : 'Av. 19 Nº 406, La Plata, Buenos Aires';
+            const cuitFmt = (companyConfig && companyConfig.cuitFmt) ? companyConfig.cuitFmt : '23-24892174-9';
+            const inicioAct = (companyConfig && companyConfig.inicioActividad) ? companyConfig.inicioActividad : '01/01/2026';
+
+            const logoHtml = factura.nodo_logo_data_url
+                ? `<img src="${factura.nodo_logo_data_url}" class="ticket-logo" alt="${esc(nombreMarca)}">`
+                : `<div class="ticket-brand-name" style="color:${colorPrimario};">${esc(nombreMarca)}</div>`;
+
+            let pieHtml = '';
+            if (!isPuesto90) {
+                if (totalIvaSum > 0) {
+                    pieHtml += `
+                        <div class="ticket-tax-note">
+                            <strong>Régimen de Transparencia Fiscal al Consumidor</strong><br>
+                            (Ley 27.743) — IVA Contenido: <strong>${formatMoney(totalIvaSum)}</strong>
+                        </div>
+                    `;
+                }
+                if (factura.cae) {
+                    pieHtml += `
+                        <div class="ticket-arca-box">
+                            <div style="font-size:10px;font-weight:800;color:#334155;letter-spacing:0.4px;">COMPROBANTE AUTORIZADO POR ARCA</div>
+                            <img id="qr-img" class="qr-image" alt="QR ARCA" />
+                            <div style="font-size:11.5px;font-weight:800;color:#0f172a;">CAE: ${esc(factura.cae)}</div>
+                            <div style="font-size:10.5px;color:#475569;">Vto. CAE: ${formatDate(factura.cae_vto)}</div>
+                        </div>
+                    `;
+                }
+                pieHtml += `
+                    <div class="ticket-fiscal-footer">
+                        Titular Fiscal: ${esc(fiscalTitular)}<br>
+                        CUIT: ${esc(cuitFmt)} · IVA Responsable Inscripto<br>
+                        IIBB: ${esc(cuitFmt)} · Inicio Act.: ${esc(inicioAct)}<br>
+                        Dom. Comercial: ${esc(fiscalAddress)}
+                    </div>
+                `;
+            } else {
+                pieHtml = `
+                    <div class="ticket-thanks-footer" style="color:${colorPrimario};">
+                        ¡Gracias por tu compra en ${esc(nombreMarca)}!
+                        ${contacto ? `<div style="font-size:10.5px;font-weight:600;color:#64748b;margin-top:2px;">${esc(contacto)}</div>` : ''}
+                    </div>
+                `;
+            }
+
+            document.getElementById('content').innerHTML = `
+                <div class="ticket-brand-stripe" style="background:${colorPrimario};"></div>
+                <div class="ticket-header">
+                    ${logoHtml}
+                    ${(factura.nodo_logo_data_url && !incluyeTexto) ? `<div class="ticket-brand-name" style="color:#0f172a;font-size:17px;">${esc(nombreMarca)}</div>` : ''}
+                    ${bajadaMarca ? `<div class="ticket-bajada">${esc(bajadaMarca)}</div>` : ''}
+                    ${contacto ? `<div class="ticket-contact">${esc(contacto)}</div>` : ''}
+                </div>
+                <div class="ticket-doc-meta">
+                    <div class="ticket-letter-box" style="background:${colorPrimario};">${isPuesto90 ? 'X' : 'B'}</div>
+                    ${!isPuesto90 ? `<div class="ticket-doc-code" style="color:${colorPrimario};">COD. ${String(tipoCbteInt).padStart(3, '0')}</div>` : ''}
+                    <div class="ticket-doc-title">${esc(tituloCbte)}</div>
+                    ${isPuesto90 ? `<div class="ticket-doc-sub">Documento no válido como factura</div>` : ''}
+                    <div class="ticket-doc-num">${esc(compNumDisplay)}</div>
+                    <div class="ticket-doc-date">Fecha: ${formatDate(factura.fecha_emision)}</div>
+                    ${codigoPedido ? `<div class="ticket-doc-date" style="color:${colorPrimario};font-weight:800;">Pedido #${esc(codigoPedido)}</div>` : ''}
+                </div>
+                <div class="ticket-buyer-box">
+                    <div class="ticket-buyer-label" style="color:${colorPrimario};">COMPRADOR</div>
+                    <div style="font-weight:800;color:#0f172a;">${esc(receptorNombre)}</div>
+                    <div style="color:#475569;font-size:11.2px;">Consumidor Final</div>
+                    ${docTexto ? `<div style="color:#475569;font-size:11.2px;">${esc(docTexto)}</div>` : ''}
+                    ${direccionEntrega ? `<div style="color:#475569;font-size:11px;margin-top:2px;">Entrega: ${esc(direccionEntrega)}</div>` : ''}
+                </div>
+                <div class="ticket-items-head">
+                    <span>DETALLE</span>
+                    <span>IMPORTE</span>
+                </div>
+                <div>${itemsHtml}</div>
+                <div class="ticket-total-box" style="background:${colorPrimario};">
+                    <span>TOTAL</span>
+                    <strong>${formatMoney(impTotal)}</strong>
+                </div>
+                ${estaPagado ? `<div class="ticket-paid-pill">✓ PAGADO · ${esc(medioLabel)}</div>` : ''}
+                ${pieHtml}
+            `;
+
+            // Mostrar botones de acción correspondientes
+            const btnWp = document.getElementById('btn-whatsapp');
+            if (btnWp && (factura.estado === 'APROBADA' || factura.estado === 'APROBADA_LOCAL')) {
+                btnWp.style.display = 'inline-block';
+                btnWp.innerHTML = '📤 Enviar Ticket';
+            }
+            const btnCae = document.getElementById('btn-obtener-cae');
+            if (btnCae) {
+                if ((factura.estado === 'BORRADOR' || factura.estado === 'RECHAZADA' || factura.estado === 'PENDIENTE_FACTURACION') && !factura.cae) {
+                    btnCae.style.display = 'inline-block';
+                    if (!factura.requiere_afip) {
+                        btnCae.innerHTML = '✅ Aprobar Comprobante Interno';
+                        btnCae.className = 'btn btn-success';
+                    } else if (factura.estado === 'RECHAZADA') {
+                        btnCae.innerHTML = '🔄 Reintentar Emisión ARCA';
+                        btnCae.className = 'btn btn-warning';
+                    } else if (factura.estado === 'PENDIENTE_FACTURACION') {
+                        btnCae.innerHTML = '🚀 Obtener CAE (Facturación Diferida)';
+                        btnCae.className = 'btn btn-success';
+                    } else {
+                        btnCae.innerHTML = '📄 Obtener CAE de ARCA';
+                        btnCae.className = 'btn btn-success';
+                    }
+                } else {
+                    btnCae.style.display = 'none';
+                }
+            }
+
+            // Renderizar QR oficial ARCA si tiene CAE
+            if (!isPuesto90 && factura.cae && typeof QRCode !== 'undefined') {
+                let qrUrl = factura.qr_url;
+                if (!qrUrl) {
+                    try {
+                        const cuitRaw = (companyConfig && companyConfig.cuitRaw) ? companyConfig.cuitRaw : '23248921749';
+                        const fechaStr = String(factura.fecha_emision || '').split('T')[0];
+                        const qrData = {
+                            ver: 1,
+                            fecha: fechaStr,
+                            cuit: parseInt(cuitRaw, 10),
+                            ptoVta: parseInt(factura.pto_vta || 0, 10),
+                            tipoCmp: parseInt(factura.tipo_cbte || 0, 10),
+                            nroCmp: parseInt(factura.cbte_nro || 0, 10),
+                            importe: parseFloat(factura.imp_total || 0),
+                            moneda: factura.moneda || 'PES',
+                            ctz: parseFloat(factura.mon_cotiz || 1),
+                            tipoDocRec: parseInt(factura.doc_tipo || 99, 10),
+                            nroDocRec: parseInt(factura.doc_nro || 0, 10),
+                            tipoCodAut: 'E',
+                            codAut: parseInt(factura.cae, 10)
+                        };
+                        qrUrl = `https://www.afip.gob.ar/fe/qr/?p=${btoa(unescape(encodeURIComponent(JSON.stringify(qrData))))}`;
+                    } catch (_) {}
+                }
+                if (qrUrl) {
+                    QRCode.toDataURL(qrUrl, { width: 180, margin: 1 }, function (err, url) {
+                        const img = document.getElementById('qr-img');
+                        if (!err && img) {
+                            img.src = url;
+                            img.setAttribute('src', url);
+                        }
+                    });
+                }
+            }
+        }
+
         async function descargarPDF() {
             try {
-                let downloadUrl = `${API_URL}/facturas/${facturaId}/pdf`;
+                const esB2C = Boolean(currentFactura && currentFactura.es_venta_nodo_b2c);
+                const fmtParam = esB2C ? `?formato=${encodeURIComponent(formatoVistaActual || 'ticket')}` : '';
+                let downloadUrl = `${API_URL}/facturas/${facturaId}/pdf${fmtParam}`;
                 let filename = `factura-${facturaId}.pdf`;
                 
                 if (presupuestoId) {
@@ -1646,6 +2140,10 @@
                 if (!response.ok) {
                     throw new Error(`Error ${response.status}: ${response.statusText}`);
                 }
+
+                const disp = response.headers.get('Content-Disposition') || '';
+                const mFile = disp.match(/filename="?([^";]+)"?/i);
+                if (mFile && mFile[1]) filename = mFile[1];
 
                 // Descargar el PDF
                 const blob = await response.blob();

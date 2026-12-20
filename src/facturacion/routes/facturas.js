@@ -146,6 +146,7 @@ router.get('/facturas', facturasController.listarFacturas);
  * @desc Generar PDF de factura
  * @access Privado
  */
+router.get('/facturas/:id/pdf', facturasController.generarPDF);
 router.post('/facturas/:id/pdf', facturasController.generarPDF);
 
 /**
