@@ -2585,6 +2585,18 @@
             const ptoVtaPad = String(factura.pto_vta || '0').padStart(4, '0');
             const cbtePad = String(factura.cbte_nro || factura.nro_interno || factura.id).padStart(8, '0');
             const nroComp = `${ptoVtaPad}-${cbtePad}`;
+            if (factura.es_venta_nodo_b2c) {
+                const emisor = (factura.emisor_nodo_snapshot_json && typeof factura.emisor_nodo_snapshot_json === 'object') ? factura.emisor_nodo_snapshot_json : {};
+                const receptor = (factura.receptor_snapshot_json && typeof factura.receptor_snapshot_json === 'object') ? factura.receptor_snapshot_json : {};
+                const marca = String(emisor.nombre_marca || factura.nodo_nombre_marca || 'Tienda').replace(/lamda/gi, '').trim() || 'Tienda';
+                const comprador = String(receptor.nombre || factura.razon_social || 'Cliente').replace(/lamda/gi, '').trim() || 'Cliente';
+                const codPed = String(receptor.codigo_pedido || emisor.codigo_pedido || '').replace(/lamda/gi, '').trim();
+                const esInterno = parseInt(factura.pto_vta || 0, 10) === 90 || factura.requiere_afip === false;
+                const esNCB2C = [3, 8, 13].includes(parseInt(factura.tipo_cbte || 0, 10));
+                const tipoB2C = esInterno ? (esNCB2C ? 'Nota de Crédito' : 'Comprobante de Compra') : (esNCB2C ? 'Nota de Crédito B' : 'Factura B');
+                const refPed = codPed ? ` de tu pedido #${codPed}` : '';
+                return `Hola ${comprador}, te enviamos el ${tipoB2C} Nº ${nroComp}${refPed} en ${marca}.\n¡Muchas gracias por tu compra!`;
+            }
             const esNC = [3, 8, 13].includes(parseInt(factura.tipo_cbte || 0, 10));
             const tipoComp = obtenerTipoComprobante(factura.tipo_cbte, factura.pto_vta);
 
@@ -2604,15 +2616,47 @@
                 return;
             }
 
-            const { wpContacts, emailContacts } = parsearContactosDespachoFactura(factura);
+            const esB2C = Boolean(factura.es_venta_nodo_b2c);
+            const emisorB2C = (esB2C && factura.emisor_nodo_snapshot_json && typeof factura.emisor_nodo_snapshot_json === 'object') ? factura.emisor_nodo_snapshot_json : {};
+            const receptorB2C = (esB2C && factura.receptor_snapshot_json && typeof factura.receptor_snapshot_json === 'object') ? factura.receptor_snapshot_json : {};
+            const marcaB2C = String(emisorB2C.nombre_marca || factura.nodo_nombre_marca || 'Tienda').replace(/lamda/gi, '').trim() || 'Tienda';
+
+            let wpContacts = [];
+            let emailContacts = [];
+            if (esB2C) {
+                const telComp = String(receptorB2C.telefono || '').trim();
+                const mailComp = String(receptorB2C.email || '').trim();
+                const telGestor = String(factura.nodo_gestor_telefono || emisorB2C.gestor_telefono || '').trim();
+                const mailGestor = String(factura.nodo_gestor_email || emisorB2C.gestor_email || '').trim();
+                if (telComp) {
+                    wpContacts.push({ numero: telComp, nombre: receptorB2C.nombre || factura.razon_social || 'Comprador final', cargo: 'Comprador final', default_factura: true, default_nc: true });
+                }
+                if (telGestor && telGestor.replace(/\D/g, '') !== telComp.replace(/\D/g, '')) {
+                    wpContacts.push({ numero: telGestor, nombre: emisorB2C.gestor_nombre || marcaB2C, cargo: `Copia Gestor ${marcaB2C}`, default_factura: false, default_nc: false });
+                }
+                if (mailComp) {
+                    emailContacts.push({ email: mailComp, nombre: receptorB2C.nombre || factura.razon_social || 'Comprador final', cargo: 'Comprador final', default_factura: true, default_nc: true });
+                }
+                if (mailGestor && mailGestor.toLowerCase() !== mailComp.toLowerCase()) {
+                    emailContacts.push({ email: mailGestor, nombre: emisorB2C.gestor_nombre || marcaB2C, cargo: `Copia Gestor ${marcaB2C}`, default_factura: false, default_nc: false });
+                }
+            } else {
+                const parsed = parsearContactosDespachoFactura(factura);
+                wpContacts = parsed.wpContacts;
+                emailContacts = parsed.emailContacts;
+            }
             const esNC = [3, 8, 13].includes(parseInt(factura.tipo_cbte || 0, 10));
-            const esServicioFin = Boolean(factura.es_servicio_financiacion);
+            const esServicioFin = !esB2C && Boolean(factura.es_servicio_financiacion);
             const ptoVtaPad = String(factura.pto_vta || '0').padStart(4, '0');
             const cbtePad = String(factura.cbte_nro || factura.nro_interno || factura.id).padStart(8, '0');
             const nroComp = `${ptoVtaPad}-${cbtePad}`;
-            const tipoComp = obtenerTipoComprobante(factura.tipo_cbte, factura.pto_vta);
+            const esInternoB2C = parseInt(factura.pto_vta || 0, 10) === 90 || factura.requiere_afip === false;
+            const tipoComp = esB2C
+                ? (esInternoB2C ? (esNC ? 'Nota de Crédito' : 'Comprobante de Compra') : (esNC ? 'Nota de Crédito B' : 'Factura B'))
+                : obtenerTipoComprobante(factura.tipo_cbte, factura.pto_vta);
             const defaultMessage = construirMensajeDefaultDespacho(factura, esServicioFin);
             const trazUrl = `${API_URL}/facturas/${factura.id}/trazabilidad-financiacion-pdf?inline=1`;
+            const ticketPdfUrl = `${API_URL}/facturas/${factura.id}/pdf?inline=1&formato=ticket`;
 
             let htmlContent = `
                 <div style="text-align: left; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;">
@@ -2620,6 +2664,20 @@
                         Comprobante: <strong>${escaparHtmlFactura(tipoComp)} Nº ${escaparHtmlFactura(nroComp)}</strong> — <strong>${escaparHtmlFactura(factura.razon_social || 'Cliente')}</strong> (${formatMoney(factura.imp_total)})
                     </p>
             `;
+
+            if (esB2C) {
+                htmlContent += `
+                    <div style="margin-bottom: 14px; padding: 10px 12px; background: #ecfdf5; border: 1.5px solid #10b981; border-radius: 8px; display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+                        <div>
+                            <div style="font-size: 12px; font-weight: 800; color: #065f46;">🏷️ Ticket Comercial 80mm — Marca Blanca (${escaparHtmlFactura(marcaB2C)})</div>
+                            <div style="font-size: 11px; color: #047857;">Se envía como "${escaparHtmlFactura(marcaB2C)}", sin logo ni menciones internas.</div>
+                        </div>
+                        <button type="button" onclick="window.open('${ticketPdfUrl}', '_blank')" style="background: #059669; color: white; border: none; border-radius: 6px; padding: 6px 10px; font-size: 11.5px; font-weight: 700; cursor: pointer; white-space: nowrap;">
+                            👁️ Ver Ticket
+                        </button>
+                    </div>
+                `;
+            }
 
             if (esServicioFin) {
                 htmlContent += `
@@ -2744,7 +2802,7 @@
                     </div>
             `;
 
-            if (factura.bunker_cliente_id) {
+            if (!esB2C && factura.bunker_cliente_id) {
                 htmlContent += `
                     <label style="display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed #cbd5e1; cursor: pointer; font-size: 12px; color: #475569;">
                         <input type="checkbox" id="swal-save-default" style="width: 15px; height: 15px; cursor: pointer;">
@@ -2756,12 +2814,12 @@
             htmlContent += `</div>`;
 
             const modalRes = await Swal.fire({
-                title: 'Despachar Comprobante',
+                title: esB2C ? `Despachar Ticket (${marcaB2C})` : 'Despachar Comprobante',
                 html: htmlContent,
                 width: '620px',
                 icon: 'question',
                 showCancelButton: true,
-                showDenyButton: Boolean(factura.bunker_cliente_id),
+                showDenyButton: Boolean(!esB2C && factura.bunker_cliente_id),
                 confirmButtonText: '📤 Despachar Ahora',
                 denyButtonText: '💾 Guardar Contactos',
                 cancelButtonText: 'Cancelar',
@@ -2797,6 +2855,10 @@
 
                     if (wps.length === 0 && emails.length === 0) {
                         Swal.showValidationMessage('Debe seleccionar o ingresar al menos un destinatario (WhatsApp o Correo).');
+                        return false;
+                    }
+                    if (esB2C && /lamda/i.test(messageText)) {
+                        Swal.showValidationMessage('Blindaje Marca Blanca: el mensaje al comprador final no puede mencionar "LAMDA".');
                         return false;
                     }
                     return { wps, emails, messageText, saveDefault, adjuntarTrazabilidadFinanciacion };

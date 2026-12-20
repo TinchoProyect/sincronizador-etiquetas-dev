@@ -10,6 +10,7 @@ const trazabilidadFinanciacionPdfService = require('../services/trazabilidadFina
 const { unirPdfsBuffers, contarPaginasPdf } = require('../../shared/pdfMergeUtil');
 const whatsappMensajesService = require('../../shared/whatsappMensajesService');
 const whatsappPermisosService = require('../../shared/whatsappPermisosService');
+const { construirTextoDespachoMarcaBlanca } = require('../services/nodoB2cFacturaHelper');
 
 /**
  * Devuelve un JSON limpio ante fallo de envío evitando códigos 502/503/504
@@ -130,29 +131,40 @@ const enviarFactura = async (req, res) => {
             origenContacto = 'Selección interactiva (UI)';
         }
 
+        const esB2C = Boolean(factura.es_venta_nodo_b2c);
+        const receptorB2C = (esB2C && factura.receptor_snapshot_json && typeof factura.receptor_snapshot_json === 'object')
+            ? factura.receptor_snapshot_json
+            : {};
+
         if (!tieneDestinatariosBody && (!whatsappDestinos || !whatsappDestinos.trim())) {
-            // Buscar primero en los clientes de Búnker locales
-            const queryBunker = `
-                SELECT codigo_bunker_cliente, cliente_nombre, whatsapp_facturas 
-                FROM public.bunker_clientes 
-                WHERE (CASE WHEN lomas_soft_id ~ '^\\d+$' THEN lomas_soft_id::integer ELSE NULL END) = $1
-                LIMIT 1
-            `;
-            const resBunker = await pool.query(queryBunker, [parseInt(factura.cliente_id)]);
-
-            if (resBunker.rows.length > 0 && resBunker.rows[0].whatsapp_facturas) {
-                whatsappDestinos = resBunker.rows[0].whatsapp_facturas;
-                origenContacto = `Búnker (${resBunker.rows[0].codigo_bunker_cliente})`;
+            if (esB2C) {
+                // Blindaje Marca Blanca: en B2C jamás caer a contactos de la Cuenta Madre B2B (ej. 9001)
+                whatsappDestinos = String(receptorB2C.telefono || '').trim();
+                origenContacto = 'Comprador final (snapshot B2C)';
             } else {
-                // Fallback: buscar en la tabla general de clientes sincronizados de Lomasoft
-                const queryLomas = 'SELECT telefono, celular FROM public.clientes WHERE cliente_id = $1 LIMIT 1';
-                const resLomas = await pool.query(queryLomas, [parseInt(factura.cliente_id)]);
+                // Buscar primero en los clientes de Búnker locales
+                const queryBunker = `
+                    SELECT codigo_bunker_cliente, cliente_nombre, whatsapp_facturas 
+                    FROM public.bunker_clientes 
+                    WHERE (CASE WHEN lomas_soft_id ~ '^\\d+$' THEN lomas_soft_id::integer ELSE NULL END) = $1
+                    LIMIT 1
+                `;
+                const resBunker = await pool.query(queryBunker, [parseInt(factura.cliente_id)]);
 
-                if (resLomas.rows.length > 0) {
-                    const c = resLomas.rows[0];
-                    // Preferir celular si existe, si no, teléfono
-                    whatsappDestinos = c.celular || c.telefono || '';
-                    origenContacto = 'Lomasoft (Sincronizado)';
+                if (resBunker.rows.length > 0 && resBunker.rows[0].whatsapp_facturas) {
+                    whatsappDestinos = resBunker.rows[0].whatsapp_facturas;
+                    origenContacto = `Búnker (${resBunker.rows[0].codigo_bunker_cliente})`;
+                } else {
+                    // Fallback: buscar en la tabla general de clientes sincronizados de Lomasoft
+                    const queryLomas = 'SELECT telefono, celular FROM public.clientes WHERE cliente_id = $1 LIMIT 1';
+                    const resLomas = await pool.query(queryLomas, [parseInt(factura.cliente_id)]);
+
+                    if (resLomas.rows.length > 0) {
+                        const c = resLomas.rows[0];
+                        // Preferir celular si existe, si no, teléfono
+                        whatsappDestinos = c.celular || c.telefono || '';
+                        origenContacto = 'Lomasoft (Sincronizado)';
+                    }
                 }
             }
 
@@ -206,16 +218,16 @@ const enviarFactura = async (req, res) => {
             });
         }
 
-        // 4. Generar buffer del PDF
-        console.log(`📄 [WHATSAPP-CTRL] Generando PDF para Factura ID ${id}...`);
-        const pdfBuffer = await generarPDFServicio(factura, items);
+        // 4. Generar buffer del PDF (Ticket 80 mm Marca Blanca si es venta B2C de Nodo)
+        console.log(`📄 [WHATSAPP-CTRL] Generando PDF${esB2C ? ' Ticket 80mm Marca Blanca' : ''} para Factura ID ${id}...`);
+        const pdfBuffer = await generarPDFServicio(factura, items, esB2C ? { formato: 'ticket' } : {});
 
         // Formatear número de factura amigable (ej: "0032-00000005")
         const ptoVtaPad = String(factura.pto_vta || '0').padStart(4, '0');
         const cbtePad = String(factura.cbte_nro || factura.nro_interno || id).padStart(8, '0');
         const nroComp = `${ptoVtaPad}-${cbtePad}`;
 
-        const esServicioFinanciacion = Boolean(
+        const esServicioFinanciacion = !esB2C && Boolean(
             factura.es_servicio_financiacion
             || (Array.isArray(items) && items.some(it => String(it.articulo_id || '').trim().toUpperCase() === 'SERV-FIN-LAMDA'))
         );
@@ -226,8 +238,12 @@ const enviarFactura = async (req, res) => {
         let paginasTotal = 1;
         let filenameOverride = null;
         let datosTraz = null;
+        const metaMb = esB2C ? construirTextoDespachoMarcaBlanca(factura, { nroComp }) : null;
 
-        if (adjuntarTrazabilidad && esServicioFinanciacion) {
+        if (esB2C && metaMb) {
+            filenameOverride = metaMb.filename;
+            paginasTotal = await contarPaginasPdf(pdfBuffer).catch(() => 1);
+        } else if (adjuntarTrazabilidad && esServicioFinanciacion) {
             const trazPdf = await trazabilidadFinanciacionPdfService.generarTrazabilidadFinanciacionPdfBuffer(factura.id);
             datosTraz = trazPdf.datos;
             const mergeRes = await unirPdfsBuffers([pdfBuffer, trazPdf.buffer]);
@@ -243,8 +259,17 @@ const enviarFactura = async (req, res) => {
         let mensajeFinal = (req.body && typeof req.body.mensajeTexto === 'string' && req.body.mensajeTexto.trim())
             ? req.body.mensajeTexto.trim()
             : null;
+        if (esB2C && mensajeFinal && /lamda/i.test(mensajeFinal)) {
+            return res.status(400).json({
+                success: false,
+                error: 'Bloqueo Marca Blanca',
+                message: 'El mensaje para un comprador final de tienda no puede mencionar la marca interna.'
+            });
+        }
         if (!mensajeFinal) {
-            if (esServicioFinanciacion) {
+            if (esB2C && metaMb) {
+                mensajeFinal = metaMb.mensaje;
+            } else if (esServicioFinanciacion) {
                 mensajeFinal = trazabilidadFinanciacionPdfService.construirMensajeDefaultServicioFinanciacion(
                     factura,
                     datosTraz,
@@ -297,6 +322,9 @@ const enviarFactura = async (req, res) => {
             data: {
                 destinatarios: whatsappDestinos,
                 origen: origenContacto,
+                es_venta_nodo_b2c: esB2C,
+                filename: filenameOverride || null,
+                mensaje_enviado: mensajeFinal,
                 es_servicio_financiacion: esServicioFinanciacion,
                 trazabilidad_consolidada: trazabilidadConsolidada,
                 paginas_total: paginasTotal,

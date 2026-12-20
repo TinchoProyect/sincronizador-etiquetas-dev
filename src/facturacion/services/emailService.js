@@ -302,6 +302,152 @@ const enviarFacturaPdf = async (factura, pdfBuffer, destinatarios, nroComprobant
         filenameOverride = null
     } = opciones || {};
 
+    const escapeHtml = (str) => String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/\n/g, '<br>');
+
+    // 🏷️ RAMA 100% MARCA BLANCA PARA VENTAS B2C DE NODOS / TIENDAS
+    if (factura && factura.es_venta_nodo_b2c) {
+        const {
+            construirTextoDespachoMarcaBlanca,
+            sanitizarSinLamda,
+            limpiarHexColorNodo,
+            resolverLogoNodoParaFactura
+        } = require('./nodoB2cFacturaHelper');
+
+        const emisor = (factura.emisor_nodo_snapshot_json && typeof factura.emisor_nodo_snapshot_json === 'object')
+            ? factura.emisor_nodo_snapshot_json
+            : {};
+        const receptor = (factura.receptor_snapshot_json && typeof factura.receptor_snapshot_json === 'object')
+            ? factura.receptor_snapshot_json
+            : {};
+        const pal = (emisor.paleta && typeof emisor.paleta === 'object')
+            ? emisor.paleta
+            : ((factura.nodo_paleta && typeof factura.nodo_paleta === 'object') ? factura.nodo_paleta : {});
+        const colorPrimario = limpiarHexColorNodo(pal.primario || emisor.color_primario, '#2F6F4E');
+        const metaMb = construirTextoDespachoMarcaBlanca(factura, { nroComp: nroComprobante });
+        const marca = metaMb.marca;
+        const clienteB2C = metaMb.cliente;
+        const isInterno = metaMb.esInterno;
+        const tipoCbteB2C = metaMb.tipoLabel;
+        const bajadaMarca = sanitizarSinLamda(emisor.bajada_marca || emisor.subtitulo_marca || '', '');
+        const telTienda = sanitizarSinLamda(emisor.gestor_telefono || '', '');
+        const igTienda = sanitizarSinLamda(String(emisor.instagram_usuario || '').replace(/^@+/, ''), '');
+        const contactoLine = [telTienda ? `WA: ${telTienda}` : '', igTienda ? `@${igTienda}` : ''].filter(Boolean).join(' · ');
+        const incluyeTexto = Boolean(emisor.logo_incluye_texto || factura.nodo_logo_incluye_texto);
+
+        let logoBuffer = factura.nodo_logo_buffer || null;
+        if (!logoBuffer) {
+            const logoRes = resolverLogoNodoParaFactura(emisor.slug, {
+                tema_visual: factura.nodo_tema_visual || null,
+                logo_original_base64: factura.nodo_logo_original_base64 || null,
+                logo_incluye_texto: emisor.logo_incluye_texto
+            });
+            logoBuffer = logoRes.buffer || null;
+        }
+
+        const mensajeRaw = (mensajeTextoCustom && String(mensajeTextoCustom).trim())
+            ? String(mensajeTextoCustom).trim()
+            : metaMb.mensaje;
+        if (/lamda/i.test(mensajeRaw)) {
+            throw new Error('El mensaje para un comprador final de tienda no puede mencionar la marca interna.');
+        }
+
+        const refPedido = metaMb.codPedido ? ` (Pedido #${metaMb.codPedido})` : '';
+        const subjectB2C = `${marca} — ${tipoCbteB2C} Nº ${nroComprobante}${refPedido}`;
+        const safeFilenameB2C = (filenameOverride && String(filenameOverride).trim())
+            ? sanitizarSinLamda(String(filenameOverride).trim(), metaMb.filename)
+            : metaMb.filename;
+
+        const attachmentsB2C = [{
+            filename: safeFilenameB2C,
+            content: pdfBuffer,
+            contentType: 'application/pdf'
+        }];
+
+        let headerBrandHtml = '';
+        if (logoBuffer && Buffer.isBuffer(logoBuffer)) {
+            attachmentsB2C.push({
+                filename: 'logo_tienda.png',
+                content: logoBuffer,
+                contentType: 'image/png',
+                cid: 'logo-tienda'
+            });
+            headerBrandHtml = `
+                <div style="background:#ffffff;border-radius:10px;display:inline-block;padding:10px 18px;margin-bottom:${incluyeTexto ? '0' : '8px'};">
+                    <img src="cid:logo-tienda" alt="${escapeHtml(marca)}" style="max-height:48px;max-width:190px;display:block;border:0;">
+                </div>
+                ${!incluyeTexto ? `<div style="font-size:20px;font-weight:800;color:#ffffff;margin-top:6px;">${escapeHtml(marca)}</div>` : ''}
+            `;
+        } else {
+            headerBrandHtml = `<div style="font-size:22px;font-weight:800;color:#ffffff;letter-spacing:0.3px;">${escapeHtml(marca)}</div>`;
+        }
+
+        const filasDetalleB2C = [
+            { label: 'Comprobante', value: `${tipoCbteB2C} Nº ${nroComprobante}` },
+            ...(metaMb.codPedido ? [{ label: 'Pedido', value: `#${metaMb.codPedido}` }] : []),
+            { label: 'Fecha', value: formatearFecha(factura.fecha_emision) },
+            { label: 'Total', value: `$${parseFloat(factura.imp_total || 0).toLocaleString('es-AR', { minimumFractionDigits: 2 })}` }
+        ];
+        if (!isInterno && factura.cae) {
+            filasDetalleB2C.push({ label: 'CAE', value: String(factura.cae) });
+            filasDetalleB2C.push({ label: 'Vto. CAE', value: formatearFecha(factura.cae_vto) });
+        }
+
+        const htmlBodyB2C = `
+        <!DOCTYPE html>
+        <html lang="es">
+        <head><meta charset="UTF-8"></head>
+        <body style="font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif;background-color:#f8fafc;color:#1e293b;margin:0;padding:24px 12px;">
+            <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 4px 16px rgba(15,23,42,0.06);">
+                <div style="background:${colorPrimario};padding:24px 20px;text-align:center;">
+                    ${headerBrandHtml}
+                    ${bajadaMarca ? `<div style="font-size:12px;color:rgba(255,255,255,0.92);margin-top:6px;">${escapeHtml(bajadaMarca)}</div>` : ''}
+                </div>
+                <div style="padding:24px 24px 20px;">
+                    <p style="margin:0 0 12px;font-size:15px;color:#0f172a;">Hola <strong>${escapeHtml(clienteB2C)}</strong>,</p>
+                    <p style="margin:0 0 18px;font-size:14px;line-height:1.55;color:#334155;">${escapeHtml(mensajeRaw)}</p>
+                    <table style="width:100%;border-collapse:collapse;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;font-size:13px;">
+                        ${filasDetalleB2C.map(r => `
+                            <tr>
+                                <td style="padding:9px 12px;color:#64748b;border-bottom:1px solid #e2e8f0;font-weight:600;">${escapeHtml(r.label)}</td>
+                                <td style="padding:9px 12px;color:#0f172a;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;">${escapeHtml(r.value)}</td>
+                            </tr>
+                        `).join('')}
+                    </table>
+                    <p style="margin:18px 0 0;font-size:12.5px;color:#64748b;">
+                        Adjuntamos tu ticket en formato PDF para que lo conserves.${isInterno ? ' (Documento no válido como factura).' : ''}
+                    </p>
+                </div>
+                <div style="padding:16px 20px;background:#f8fafc;border-top:1px solid #e2e8f0;text-align:center;font-size:12px;color:#64748b;">
+                    <div style="font-weight:700;color:${colorPrimario};">¡Gracias por tu compra en ${escapeHtml(marca)}!</div>
+                    ${contactoLine ? `<div style="margin-top:4px;">${escapeHtml(contactoLine)}</div>` : ''}
+                </div>
+            </div>
+        </body>
+        </html>`;
+
+        if (/lamda/i.test(subjectB2C) || /lamda/i.test(htmlBodyB2C) || /lamda/i.test(safeFilenameB2C)) {
+            throw new Error('Bloqueo de seguridad Marca Blanca: el correo B2C contiene referencias internas prohibidas.');
+        }
+
+        const replyToB2C = (emisor.gestor_email && String(emisor.gestor_email).includes('@') && !/lamda/i.test(emisor.gestor_email))
+            ? String(emisor.gestor_email).trim()
+            : null;
+
+        return await enviarEmail({
+            to: destinatarios,
+            subject: subjectB2C,
+            htmlBody: htmlBodyB2C,
+            attachments: attachmentsB2C,
+            fromName: marca,
+            omitirLogoLamda: true,
+            replyTo: replyToB2C
+        });
+    }
+
     const clienteNombre = factura.razon_social || 'Cliente';
     const ptoVtaInt = parseInt(factura.pto_vta || 0, 10);
     const tipoInt = parseInt(factura.tipo_cbte || 0, 10);
@@ -321,12 +467,6 @@ const enviarFacturaPdf = async (factura, pdfBuffer, destinatarios, nroComprobant
     const subject = esServicioFinanciacion
         ? `LAMDA - Servicio de Financiación: ${tipoComp} Nº ${nroComprobante}`
         : `LAMDA - Envío de Comprobante Electrónico: ${tipoComp} Nº ${nroComprobante}`;
-
-    const escapeHtml = (str) => String(str || '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/\n/g, '<br>');
 
     const mensajePrincipal = (mensajeTextoCustom && String(mensajeTextoCustom).trim())
         ? escapeHtml(String(mensajeTextoCustom).trim())

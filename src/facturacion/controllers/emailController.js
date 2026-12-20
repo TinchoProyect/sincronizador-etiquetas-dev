@@ -5,6 +5,7 @@ const { generarPDF: generarPDFServicio } = require('../pdf/generador');
 const trazabilidadFinanciacionPdfService = require('../services/trazabilidadFinanciacionPdfService');
 const { unirPdfsBuffers, contarPaginasPdf } = require('../../shared/pdfMergeUtil');
 const whatsappMensajesService = require('../../shared/whatsappMensajesService');
+const { construirTextoDespachoMarcaBlanca } = require('../services/nodoB2cFacturaHelper');
 
 /**
  * Enviar Factura PDF por Correo Electrónico
@@ -42,10 +43,20 @@ const enviarFactura = async (req, res) => {
             origenContacto = 'Selección interactiva (UI)';
         }
 
-        // Si no se proveyeron en el body, usar los configurados en la ficha del cliente
+        const esB2C = Boolean(factura.es_venta_nodo_b2c);
+        const receptorB2C = (esB2C && factura.receptor_snapshot_json && typeof factura.receptor_snapshot_json === 'object')
+            ? factura.receptor_snapshot_json
+            : {};
+
+        // Si no se proveyeron en el body, usar los configurados en la ficha (en B2C solo el snapshot del comprador)
         if (!tieneDestinatariosBody && (!emailDestinos || !emailDestinos.trim())) {
-            emailDestinos = factura.email_facturas || '';
-            origenContacto = 'Ficha del Cliente (Búnker)';
+            if (esB2C) {
+                emailDestinos = String(receptorB2C.email || '').trim();
+                origenContacto = 'Comprador final (snapshot B2C)';
+            } else {
+                emailDestinos = factura.email_facturas || '';
+                origenContacto = 'Ficha del Cliente (Búnker)';
+            }
         }
 
         // Si es formato JSON array, extraer solo los emails predeterminados
@@ -89,16 +100,16 @@ const enviarFactura = async (req, res) => {
             });
         }
 
-        // 3. Generar buffer del PDF
-        console.log(`📄 [EMAIL-CTRL] Generando PDF para Factura ID ${id}...`);
-        const pdfBuffer = await generarPDFServicio(factura, items);
+        // 3. Generar buffer del PDF (Ticket 80mm Marca Blanca si es venta B2C)
+        console.log(`📄 [EMAIL-CTRL] Generando PDF${esB2C ? ' Ticket 80mm Marca Blanca' : ''} para Factura ID ${id}...`);
+        const pdfBuffer = await generarPDFServicio(factura, items, esB2C ? { formato: 'ticket' } : {});
 
         // Formatear número de factura amigable (ej: "0032-00000005")
         const ptoVtaPad = String(factura.pto_vta || '0').padStart(4, '0');
         const cbtePad = String(factura.cbte_nro || factura.nro_interno || id).padStart(8, '0');
         const nroComp = `${ptoVtaPad}-${cbtePad}`;
 
-        const esServicioFinanciacion = Boolean(
+        const esServicioFinanciacion = !esB2C && Boolean(
             factura.es_servicio_financiacion
             || (Array.isArray(items) && items.some(it => String(it.articulo_id || '').trim().toUpperCase() === 'SERV-FIN-LAMDA'))
         );
@@ -109,8 +120,12 @@ const enviarFactura = async (req, res) => {
         let paginasTotal = 1;
         let filenameOverride = null;
         let datosTraz = null;
+        const metaMb = esB2C ? construirTextoDespachoMarcaBlanca(factura, { nroComp }) : null;
 
-        if (adjuntarTrazabilidad && esServicioFinanciacion) {
+        if (esB2C && metaMb) {
+            filenameOverride = metaMb.filename;
+            paginasTotal = await contarPaginasPdf(pdfBuffer).catch(() => 1);
+        } else if (adjuntarTrazabilidad && esServicioFinanciacion) {
             const trazPdf = await trazabilidadFinanciacionPdfService.generarTrazabilidadFinanciacionPdfBuffer(factura.id);
             datosTraz = trazPdf.datos;
             const mergeRes = await unirPdfsBuffers([pdfBuffer, trazPdf.buffer]);
@@ -126,7 +141,16 @@ const enviarFactura = async (req, res) => {
         let mensajeFinal = (req.body && typeof req.body.mensajeTexto === 'string' && req.body.mensajeTexto.trim())
             ? req.body.mensajeTexto.trim()
             : '';
-        if (!mensajeFinal && esServicioFinanciacion) {
+        if (esB2C && mensajeFinal && /lamda/i.test(mensajeFinal)) {
+            return res.status(400).json({
+                success: false,
+                error: 'Bloqueo Marca Blanca',
+                message: 'El mensaje para un comprador final de tienda no puede mencionar la marca interna.'
+            });
+        }
+        if (!mensajeFinal && esB2C && metaMb) {
+            mensajeFinal = metaMb.mensaje;
+        } else if (!mensajeFinal && esServicioFinanciacion) {
             mensajeFinal = trazabilidadFinanciacionPdfService.construirMensajeDefaultServicioFinanciacion(
                 factura,
                 datosTraz,
@@ -168,6 +192,10 @@ const enviarFactura = async (req, res) => {
                 origen: origenContacto,
                 messageId: resultado.messageId,
                 simulated: Boolean(resultado.simulated),
+                fromDisplay: resultado.fromDisplay || null,
+                omitirLogoLamda: Boolean(resultado.omitirLogoLamda),
+                ...(resultado.simulated ? { subject: resultado.subject || null } : {}),
+                es_venta_nodo_b2c: esB2C,
                 es_servicio_financiacion: esServicioFinanciacion,
                 trazabilidad_consolidada: trazabilidadConsolidada,
                 paginas_total: paginasTotal,
