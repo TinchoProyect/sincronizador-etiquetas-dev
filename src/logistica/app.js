@@ -257,11 +257,11 @@ function responderErrorWebContacto(res, error) {
 
 app.post('/api/public/web-contacto', express.json({ limit: '12kb' }), async (req, res) => {
     try {
-        const { registrarConsultaWebPublica } = require('./services/webContactoPublicoService');
+        const { registrarConsultaWebPublica, extraerIpRealCliente } = require('./services/webContactoPublicoService');
         const resultado = await registrarConsultaWebPublica({
             dbPool: req.db || require('./config/database').pool,
             payload: req.body || {},
-            ipOrigen: req.ip || req.headers['x-forwarded-for'] || '',
+            ipOrigen: extraerIpRealCliente(req),
             userAgent: req.headers['user-agent'] || ''
         });
         return res.status(201).json(resultado);
@@ -272,11 +272,11 @@ app.post('/api/public/web-contacto', express.json({ limit: '12kb' }), async (req
 
 app.post('/api/public/web-contacto/iniciar-otp', express.json({ limit: '12kb' }), async (req, res) => {
     try {
-        const { iniciarConsultaWhatsappConOtp } = require('./services/webContactoPublicoService');
-        const resultado = await iniciarConsultaWhatsappConOtp({
+        const { iniciarConsultaConOtp, extraerIpRealCliente } = require('./services/webContactoPublicoService');
+        const resultado = await iniciarConsultaConOtp({
             dbPool: req.db || require('./config/database').pool,
             payload: req.body || {},
-            ipOrigen: req.ip || req.headers['x-forwarded-for'] || '',
+            ipOrigen: extraerIpRealCliente(req),
             userAgent: req.headers['user-agent'] || ''
         });
         return res.status(201).json(resultado);
@@ -301,11 +301,11 @@ app.post('/api/public/web-contacto/confirmar-otp', express.json({ limit: '4kb' }
 
 app.post('/api/public/web-contacto/reenviar-otp', express.json({ limit: '4kb' }), async (req, res) => {
     try {
-        const { reenviarOtpConsultaWeb } = require('./services/webContactoPublicoService');
+        const { reenviarOtpConsultaWeb, extraerIpRealCliente } = require('./services/webContactoPublicoService');
         const resultado = await reenviarOtpConsultaWeb({
             dbPool: req.db || require('./config/database').pool,
             codigoConsulta: req.body?.codigo_consulta,
-            ipOrigen: req.ip || req.headers['x-forwarded-for'] || ''
+            ipOrigen: extraerIpRealCliente(req)
         });
         return res.status(200).json(resultado);
     } catch (error) {

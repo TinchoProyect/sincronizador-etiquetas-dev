@@ -1961,6 +1961,7 @@ function generarJsCoreWeb() {
 
   var _CONTACTO_STATE = {
     canal: 'whatsapp',
+    canalOtp: 'whatsapp',
     perfil: 'mayorista',
     origen: '',
     articuloRef: '',
@@ -1968,6 +1969,7 @@ function generarJsCoreWeb() {
     enviando: false,
     codigoConsultaPendiente: '',
     telefonoMascara: '',
+    destinoMascara: '',
     resendTimerId: null,
     resendSegs: 0
   };
@@ -1991,6 +1993,7 @@ function generarJsCoreWeb() {
       btn_send: 'Enviar consulta',
       btn_sending: 'Enviando...',
       btn_sending_otp: 'Enviando código...',
+      btn_sending_otp_email: 'Enviando código al correo...',
       sec_wa: '¿Estás en el celular? Abrir directamente en la app de WhatsApp ↗',
       sec_email: '📋 Copiar correo (' + EMAIL_DESTINO + ')',
       copied_email: '✓ ¡Correo copiado!',
@@ -1999,22 +2002,30 @@ function generarJsCoreWeb() {
       err_email: 'Ingresá una dirección de correo electrónico válida.',
       err_msg: 'Contanos brevemente tu consulta (al menos 5 caracteres).',
       err_net: 'No pudimos enviar la consulta ahora. Probá de nuevo en unos segundos.',
-      err_otp_len: 'Ingresá los 4 números del código que te enviamos por WhatsApp.',
+      err_otp_len: 'Ingresá los 4 números del código que te enviamos.',
       otp_title: 'Confirmá tu WhatsApp',
+      otp_title_email: 'Confirmá tu correo electrónico',
       otp_desc_pre: 'Te enviamos un código de 4 dígitos por WhatsApp al ',
       otp_desc_post: ' desde la cuenta oficial LAMDA.',
+      otp_desc_email_pre: 'Te enviamos un código de 4 dígitos a ',
+      otp_desc_email_post: '. Revisá tu bandeja de entrada (o Spam).',
       otp_btn: 'Confirmar consulta',
       otp_verifying: 'Verificando...',
       otp_resend: 'Reenviar código',
       otp_resend_wait: 'Reenviar código ({s} s)',
       otp_resent_ok: 'Listo, te enviamos un nuevo código por WhatsApp.',
+      otp_resent_ok_email: 'Listo, te enviamos un nuevo código a tu correo.',
       otp_fix_num: '← Corregir número',
-      otp_escape_email: '✉ ¿No tenés el celular a mano? Enviar por Email',
-      fb_email: '✉ Enviar por Email',
+      otp_fix_email: '← Corregir correo',
+      otp_escape_email: '✉ ¿No tenés el celular a mano? Validar por Email',
+      otp_escape_wa: '💬 ¿Preferís validar por WhatsApp?',
+      fb_email: '✉ Validar por Email',
+      fb_switch_wa: '💬 Cambiar a WhatsApp',
       fb_wa: '💬 Abrir app WhatsApp ↗',
       ok_title: '¡Consulta enviada!',
       ok_msg: 'Recibimos tu consulta. Te respondemos a la brevedad.',
       ok_msg_wa: '¡WhatsApp verificado! Recibimos tu consulta y te respondemos a la brevedad.',
+      ok_msg_email: '¡Correo verificado! Recibimos tu consulta y te respondemos a la brevedad.',
       ok_ref: 'Referencia: ',
       ok_close: 'Cerrar',
       opt_mayorista: 'Compra Mayorista / Comercio (B2B)',
@@ -2040,6 +2051,7 @@ function generarJsCoreWeb() {
       btn_send: '发送咨询',
       btn_sending: '发送中...',
       btn_sending_otp: '发送验证码中...',
+      btn_sending_otp_email: '正在发送邮箱验证码...',
       sec_wa: '正在用手机浏览？直接打开 WhatsApp 应用 ↗',
       sec_email: '📋 复制邮箱 (' + EMAIL_DESTINO + ')',
       copied_email: '✓ 邮箱已复制！',
@@ -2048,22 +2060,30 @@ function generarJsCoreWeb() {
       err_email: '请输入有效的电子邮箱地址。',
       err_msg: '请填写您的咨询内容（至少 5 个字符）。',
       err_net: '暂时无法发送咨询，请稍后重试。',
-      err_otp_len: '请输入我们在 WhatsApp 发送给您的 4 位数字验证码。',
+      err_otp_len: '请输入我们发送给您的 4 位数字验证码。',
       otp_title: '验证您的 WhatsApp 号码',
+      otp_title_email: '验证您的电子邮箱',
       otp_desc_pre: '我们已通过官方 LAMDA 账号向 ',
       otp_desc_post: ' 发送了 4 位验证码。',
+      otp_desc_email_pre: '我们已向 ',
+      otp_desc_email_post: ' 发送了 4 位验证码。请查收收件箱或垃圾邮件箱。',
       otp_btn: '确认提交咨询',
       otp_verifying: '验证中...',
       otp_resend: '重新发送验证码',
       otp_resend_wait: '重新发送 ({s} 秒)',
       otp_resent_ok: '已重新发送新的 4 位验证码。',
+      otp_resent_ok_email: '已向您的邮箱重新发送新的 4 位验证码。',
       otp_fix_num: '← 修改手机号',
-      otp_escape_email: '✉ 手机不在身边？改用电子邮件发送',
-      fb_email: '✉ 改用 Email 发送',
+      otp_fix_email: '← 修改邮箱',
+      otp_escape_email: '✉ 手机不在身边？改用邮箱验证',
+      otp_escape_wa: '💬 改用 WhatsApp 验证？',
+      fb_email: '✉ 改用 Email 验证',
+      fb_switch_wa: '💬 改用 WhatsApp',
       fb_wa: '💬 打开 WhatsApp 应用 ↗',
       ok_title: '咨询已发送！',
       ok_msg: '我们已收到您的留言，将尽快与您联系。',
       ok_msg_wa: 'WhatsApp 验证成功！我们已收到您的留言，将尽快回复您。',
+      ok_msg_email: '邮箱已验证！我们已收到您的咨询，将尽快回复您。',
       ok_ref: '编号：',
       ok_close: '关闭',
       opt_mayorista: '批发采购 / 店铺供应 (B2B)',
@@ -2263,18 +2283,22 @@ function generarJsCoreWeb() {
     if (secWaBtn) secWaBtn.textContent = dict.sec_wa;
     var secMailBtn = document.getElementById('btnCopiarEmailContacto');
     if (secMailBtn) secMailBtn.textContent = dict.sec_email;
-    setTxt('contactoOtpTitle', dict.otp_title);
+    var esOtpEmail = _CONTACTO_STATE.canalOtp === 'email';
+    setTxt('contactoOtpTitle', esOtpEmail ? dict.otp_title_email : dict.otp_title);
     var descEl = document.getElementById('contactoOtpDesc');
     if (descEl) {
-      descEl.innerHTML = escHtml(dict.otp_desc_pre) + '<strong id="contactoOtpMask">' + escHtml(_CONTACTO_STATE.telefonoMascara || '') + '</strong>' + escHtml(dict.otp_desc_post);
+      var pre = esOtpEmail ? dict.otp_desc_email_pre : dict.otp_desc_pre;
+      var post = esOtpEmail ? dict.otp_desc_email_post : dict.otp_desc_post;
+      var maskVal = _CONTACTO_STATE.destinoMascara || _CONTACTO_STATE.telefonoMascara || '';
+      descEl.innerHTML = escHtml(pre) + '<strong id="contactoOtpMask">' + escHtml(maskVal) + '</strong>' + escHtml(post);
     }
     if (!_CONTACTO_STATE.enviando) setTxt('btnConfirmarOtpWeb', dict.otp_btn);
-    setTxt('btnCorregirNumeroWeb', dict.otp_fix_num);
-    setTxt('btnEscapeEmailDesdeOtp', dict.otp_escape_email);
+    setTxt('btnCorregirNumeroWeb', esOtpEmail ? dict.otp_fix_email : dict.otp_fix_num);
+    setTxt('btnEscapeEmailDesdeOtp', esOtpEmail ? dict.otp_escape_wa : dict.otp_escape_email);
     actualizarBotonReenvioOtp();
     setTxt('contactoSuccessTitle', dict.ok_title);
     var okMsgEl = document.getElementById('contactoSuccessMsg');
-    if (okMsgEl) okMsgEl.textContent = _CONTACTO_STATE.canal === 'whatsapp' ? dict.ok_msg_wa : dict.ok_msg;
+    if (okMsgEl) okMsgEl.textContent = _CONTACTO_STATE.canalOtp === 'email' ? dict.ok_msg_email : dict.ok_msg_wa;
     setTxt('btnCerrarContactoOk', dict.ok_close);
     var sel = document.getElementById('contactoPerfilSelect');
     if (sel) {
@@ -2336,6 +2360,8 @@ function generarJsCoreWeb() {
     _CONTACTO_STATE.enviando = false;
     _CONTACTO_STATE.codigoConsultaPendiente = '';
     _CONTACTO_STATE.telefonoMascara = '';
+    _CONTACTO_STATE.destinoMascara = '';
+    _CONTACTO_STATE.canalOtp = canal;
 
     var errBox = document.getElementById('contactoErrorBox');
     var otpErr = document.getElementById('contactoOtpErrorBox');
@@ -2385,19 +2411,25 @@ function generarJsCoreWeb() {
 
   function volverACorregirNumeroContacto() {
     detenerTimerReenvioOtp();
-    cambiarCanalContacto('whatsapp');
+    var targetCanal = _CONTACTO_STATE.canalOtp === 'email' ? 'email' : 'whatsapp';
+    cambiarCanalContacto(targetCanal);
     setTimeout(function() {
-      var tel = document.getElementById('contactoTelefono');
-      if (tel) tel.focus();
+      var el = document.getElementById(targetCanal === 'email' ? 'contactoEmail' : 'contactoTelefono');
+      if (el) el.focus();
     }, 50);
   }
 
   function escaparAEmailDesdeOtp() {
     detenerTimerReenvioOtp();
-    cambiarCanalContacto('email');
+    var nextCanal = _CONTACTO_STATE.canal === 'email' ? 'whatsapp' : 'email';
+    if (document.getElementById('contactoOtpView')?.style.display !== 'none') {
+      nextCanal = _CONTACTO_STATE.canalOtp === 'email' ? 'whatsapp' : 'email';
+    }
+    _CONTACTO_STATE.canalOtp = nextCanal;
+    cambiarCanalContacto(nextCanal);
     setTimeout(function() {
-      var mail = document.getElementById('contactoEmail');
-      if (mail) mail.focus();
+      var el = document.getElementById(nextCanal === 'email' ? 'contactoEmail' : 'contactoTelefono');
+      if (el) el.focus();
     }, 50);
   }
 
@@ -2448,9 +2480,11 @@ function generarJsCoreWeb() {
   function mostrarErrorConFallback(errBox, msg, incluirFallback) {
     if (!errBox) return;
     var dict = dictModalActual();
+    var esEmailAct = _CONTACTO_STATE.canal === 'email' || (_CONTACTO_STATE.canalOtp === 'email' && document.getElementById('contactoOtpView')?.style.display !== 'none');
+    var altLbl = esEmailAct ? dict.fb_switch_wa : dict.fb_email;
     errBox.innerHTML = '<div>' + escHtml(msg) + '</div>' + (incluirFallback ? (
       '<div class="contacto-fallback-box">' +
-        '<button type="button" class="contacto-fallback-btn" onclick="window.LAMDAWeb.escaparAEmailDesdeOtp()">' + escHtml(dict.fb_email) + '</button>' +
+        '<button type="button" class="contacto-fallback-btn" onclick="window.LAMDAWeb.escaparAEmailDesdeOtp()">' + escHtml(altLbl) + '</button>' +
         '<button type="button" class="contacto-fallback-btn" onclick="window.LAMDAWeb.abrirWhatsappAppExterna()">' + escHtml(dict.fb_wa) + '</button>' +
       '</div>'
     ) : '');
@@ -2482,11 +2516,11 @@ function generarJsCoreWeb() {
     _CONTACTO_STATE.enviando = true;
     if (btnSend) {
       btnSend.disabled = true;
-      btnSend.textContent = canal === 'whatsapp' ? dict.btn_sending_otp : dict.btn_sending;
+      btnSend.textContent = canal === 'email' ? dict.btn_sending_otp_email : dict.btn_sending_otp;
     }
 
     var baseApi = resolverBaseApiWebContacto();
-    var targetUrl = canal === 'whatsapp' ? (baseApi + '/iniciar-otp') : baseApi;
+    var targetUrl = baseApi + '/iniciar-otp';
     var payload = {
       canal_preferido: canal,
       perfil: perfil,
@@ -2515,20 +2549,29 @@ function generarJsCoreWeb() {
         return json;
       });
     }).then(function(json) {
-      if (canal === 'whatsapp' && json.requiere_otp) {
+      if (json.requiere_otp) {
         _CONTACTO_STATE.codigoConsultaPendiente = json.codigo_consulta || '';
-        _CONTACTO_STATE.telefonoMascara = json.telefono_mascara || ('+54 9 ' + formatearTelARDisplay(telLocal));
+        _CONTACTO_STATE.canalOtp = json.canal_otp || canal;
+        var maskFallback = canal === 'email' ? email : ('+54 9 ' + formatearTelARDisplay(telLocal));
+        _CONTACTO_STATE.destinoMascara = json.destino_mascara || json.email_mascara || json.telefono_mascara || maskFallback;
+        _CONTACTO_STATE.telefonoMascara = _CONTACTO_STATE.destinoMascara;
         var otpInp = document.getElementById('contactoOtpInput');
         var otpErr = document.getElementById('contactoOtpErrorBox');
         if (otpInp) otpInp.value = '';
-        if (otpErr) { otpErr.style.display = 'none'; otpErr.textContent = ''; }
+        if (otpErr) {
+          otpErr.style.background = '';
+          otpErr.style.borderColor = '';
+          otpErr.style.color = '';
+          otpErr.style.display = 'none';
+          otpErr.textContent = '';
+        }
         aplicarIdiomaModalContacto(obtenerIdiomaActual());
         mostrarVistaModalContacto('otp');
-        iniciarTimerReenvioOtp(json.cooldown_segundos || 45);
+        iniciarTimerReenvioOtp(json.cooldown_segundos || (canal === 'email' ? 60 : 45));
         setTimeout(function() { if (otpInp) otpInp.focus(); }, 60);
-        registrarTelemetriaSitio('inicio_otp_contacto_web_' + perfil, {
+        registrarTelemetriaSitio('inicio_otp_contacto_web_' + canal + '_' + perfil, {
           termino_busqueda: json.codigo_consulta || '',
-          detalle: 'OTP iniciado (' + (json.codigo_consulta || '') + ') desde ' + obtenerPagePath()
+          detalle: 'OTP ' + canal + ' iniciado (' + (json.codigo_consulta || '') + ') desde ' + obtenerPagePath()
         });
       } else {
         var okMsgEl = document.getElementById('contactoSuccessMsg');
@@ -2592,12 +2635,13 @@ function generarJsCoreWeb() {
       detenerTimerReenvioOtp();
       var okMsgEl = document.getElementById('contactoSuccessMsg');
       var codeEl = document.getElementById('contactoSuccessCode');
-      if (okMsgEl) okMsgEl.textContent = dict.ok_msg_wa;
+      var esEmailOk = (json.canal_preferido || _CONTACTO_STATE.canalOtp) === 'email';
+      if (okMsgEl) okMsgEl.textContent = esEmailOk ? dict.ok_msg_email : dict.ok_msg_wa;
       if (codeEl) codeEl.textContent = dict.ok_ref + (json.codigo_consulta || _CONTACTO_STATE.codigoConsultaPendiente || 'OK');
       mostrarVistaModalContacto('ok');
       registrarTelemetriaSitio('envio_contacto_web_verificado_' + (_CONTACTO_STATE.perfil || 'mayorista'), {
         termino_busqueda: json.codigo_consulta || '',
-        detalle: 'Consulta WA verificada OTP (' + (json.codigo_consulta || '') + ') desde ' + obtenerPagePath()
+        detalle: 'Consulta ' + (esEmailOk ? 'Email' : 'WA') + ' verificada OTP (' + (json.codigo_consulta || '') + ') desde ' + obtenerPagePath()
       });
     }).catch(function(err) {
       if (otpErr) {
@@ -2635,12 +2679,13 @@ function generarJsCoreWeb() {
         return json;
       });
     }).then(function(json) {
-      iniciarTimerReenvioOtp(json.cooldown_segundos || 45);
+      var esEmailR = (json.canal_otp || _CONTACTO_STATE.canalOtp) === 'email';
+      iniciarTimerReenvioOtp(json.cooldown_segundos || (esEmailR ? 60 : 45));
       if (otpErr) {
         otpErr.style.background = '#ecfdf5';
         otpErr.style.borderColor = '#6ee7b7';
         otpErr.style.color = '#065f46';
-        otpErr.textContent = dict.otp_resent_ok;
+        otpErr.textContent = esEmailR ? dict.otp_resent_ok_email : dict.otp_resent_ok;
         otpErr.style.display = '';
         setTimeout(function() {
           if (otpErr) {

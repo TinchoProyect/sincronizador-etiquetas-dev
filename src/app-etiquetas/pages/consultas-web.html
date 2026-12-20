@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <script src="/lamda-cloud-runtime.js?v=20261130_estacion_deposito"></script>
+    <script src="/env-config.js"></script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bandeja de Consultas Web & Altas B2B — LAMDA</title>
+    <link rel="icon" type="image/png" href="/favicon.ico?v=2">
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <style>
+        :root {
+            --plum: #82467E;
+            --plum-dark: #581c87;
+            --plum-soft: #faf5ff;
+            --plum-border: #e9d5ff;
+            --ink: #0f172a;
+            --steel: #475569;
+            --muted: #64748b;
+            --line: #e2e8f0;
+            --bg: #f8fafc;
+            --green: #16a34a;
+            --blue: #0284c7;
+            --red: #be123c;
+        }
+        * { box-sizing: border-box; }
+        html, body {
+            margin: 0;
+            padding: 0;
+            height: 100%;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background: var(--bg);
+            color: var(--ink);
+        }
+        .bw-shell {
+            display: flex;
+            flex-direction: column;
+            height: 100dvh;
+            overflow: hidden;
+        }
+        .bw-topbar {
+            height: 58px;
+            flex-shrink: 0;
+            background: #ffffff;
+            border-bottom: 1.5px solid var(--line);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 18px;
+            gap: 12px;
+        }
+        .bw-brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 0;
+        }
+        .bw-brand img { height: 28px; width: auto; }
+        .bw-brand h1 {
+            margin: 0;
+            font-size: 1.05rem;
+            font-weight: 800;
+            color: var(--plum-dark);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .bw-top-actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-shrink: 0;
+        }
+        .bw-nav-btn {
+            border: 1px solid #cbd5e1;
+            background: #ffffff;
+            color: #334155;
+            border-radius: 8px;
+            padding: 6px 12px;
+            font-size: 0.82rem;
+            font-weight: 700;
+            cursor: pointer;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            white-space: nowrap;
+        }
+        .bw-nav-btn:hover { background: #f1f5f9; }
+        .bw-grid {
+            flex: 1;
+            min-height: 0;
+            display: grid;
+            grid-template-columns: 228px 340px 1fr;
+            overflow: hidden;
+        }
+        /* Columna 1: Carpetas */
+        .bw-col-folders {
+            background: #ffffff;
+            border-right: 1px solid var(--line);
+            padding: 12px 10px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .bw-folder-btn {
+            width: 100%;
+            border: none;
+            background: transparent;
+            color: #334155;
+            font-size: 0.86rem;
+            font-weight: 600;
+            padding: 8px 11px;
+            border-radius: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            cursor: pointer;
+            text-align: left;
+        }
+        .bw-folder-btn:hover { background: #f1f5f9; }
+        .bw-folder-btn.active {
+            background: #f3e8ff;
+            color: var(--plum-dark);
+            font-weight: 800;
+        }
+        .bw-folder-count {
+            font-size: 0.72rem;
+            font-weight: 800;
+            padding: 1px 7px;
+            border-radius: 999px;
+            background: #e2e8f0;
+            color: #334155;
+        }
+        .bw-folder-btn.active .bw-folder-count {
+            background: var(--plum);
+            color: #fff;
+        }
+        .bw-divider {
+            height: 1px;
+            background: var(--line);
+            margin: 10px 4px;
+        }
+        .bw-filter-title {
+            font-size: 0.71rem;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--muted);
+            padding: 0 8px 4px;
+        }
+        .bw-chip-group {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 5px;
+            padding: 0 6px;
+        }
+        .bw-filter-chip {
+            border: 1px solid var(--line);
+            background: #fff;
+            color: var(--steel);
+            font-size: 0.72rem;
+            font-weight: 700;
+            padding: 3px 8px;
+            border-radius: 999px;
+            cursor: pointer;
+        }
+        .bw-filter-chip.active {
+            background: var(--plum);
+            border-color: var(--plum);
+            color: #fff;
+        }
+        /* Columna 2: Lista */
+        .bw-col-list {
+            background: #ffffff;
+            border-right: 1px solid var(--line);
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+        }
+        .bw-search-wrap {
+            padding: 10px;
+            border-bottom: 1px solid var(--line);
+            background: #fafafa;
+        }
+        .bw-search {
+            width: 100%;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            padding: 7px 11px;
+            font-size: 0.84rem;
+            outline: none;
+        }
+        .bw-search:focus {
+            border-color: var(--plum);
+            box-shadow: 0 0 0 2px rgba(130, 70, 126, 0.14);
+        }
+        .bw-list-scroll {
+            flex: 1;
+            overflow-y: auto;
+        }
+        .bw-list-item {
+            padding: 10px 12px;
+            border-bottom: 1px solid #f1f5f9;
+            cursor: pointer;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            transition: background .12s;
+        }
+        .bw-list-item:hover { background: #faf5ff; }
+        .bw-list-item.active {
+            background: #f3e8ff;
+            border-left: 3.5px solid var(--plum);
+            padding-left: 9px;
+        }
+        .bw-list-item.unread .bw-item-name { font-weight: 800; color: #0f172a; }
+        .bw-item-row1 {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+        }
+        .bw-item-left {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            min-width: 0;
+            flex: 1;
+        }
+        .bw-star-btn {
+            border: none;
+            background: transparent;
+            cursor: pointer;
+            font-size: 0.95rem;
+            padding: 0 2px;
+            color: #94a3b8;
+            line-height: 1;
+        }
+        .bw-star-btn.on { color: #f59e0b; }
+        .bw-unread-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: var(--plum);
+            flex-shrink: 0;
+        }
+        .bw-item-name {
+            font-size: 0.86rem;
+            font-weight: 600;
+            color: #334155;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .bw-item-time {
+            font-size: 0.71rem;
+            color: var(--muted);
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+        .bw-item-badges {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            flex-wrap: wrap;
+        }
+        .bw-badge {
+            font-size: 0.67rem;
+            font-weight: 700;
+            padding: 1px 6px;
+            border-radius: 999px;
+            border: 1px solid transparent;
+        }
+        .bw-badge-web { background: #f3e8ff; color: #6b21a8; border-color: #e9d5ff; }
+        .bw-badge-emp { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+        .bw-badge-prod { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+        .bw-badge-min { background: #e0f2fe; color: #075985; border-color: #bae6fd; }
+        .bw-badge-b2b { background: #e0f2fe; color: #0369a1; border-color: #7dd3fc; }
+        .bw-badge-ok { background: #dcfce7; color: #166534; border-color: #86efac; }
+        .bw-badge-piz { background: #fae8ff; color: #86198f; border-color: #f0abfc; }
+        .bw-badge-seg { background: #ffedd5; color: #9a3412; border-color: #fdba74; }
+        .bw-item-snippet {
+            font-size: 0.78rem;
+            color: var(--muted);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        /* Columna 3: Lectura y gestión */
+        .bw-col-detail {
+            background: var(--bg);
+            overflow-y: auto;
+            padding: 18px 22px 28px;
+        }
+        .bw-empty {
+            height: 100%;
+            min-height: 240px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            color: var(--muted);
+            font-size: 0.9rem;
+            padding: 20px;
+        }
+        .bw-card {
+            background: #ffffff;
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            padding: 16px 18px;
+            margin-bottom: 14px;
+            box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+        }
+        .bw-detail-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 12px;
+        }
+        .bw-detail-title {
+            margin: 0 0 4px;
+            font-size: 1.2rem;
+            font-weight: 800;
+            color: var(--ink);
+        }
+        .bw-detail-meta {
+            font-size: 0.82rem;
+            color: var(--steel);
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+        }
+        .bw-toolbar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            padding: 10px 0 0;
+            border-top: 1px solid #f1f5f9;
+        }
+        .bw-btn {
+            border: 1px solid #cbd5e1;
+            background: #ffffff;
+            color: #334155;
+            border-radius: 7px;
+            padding: 5px 10px;
+            font-size: 0.77rem;
+            font-weight: 700;
+            cursor: pointer;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .bw-btn:hover { background: #f1f5f9; }
+        .bw-btn-plum { background: var(--plum); color: #fff; border-color: var(--plum); }
+        .bw-btn-plum:hover { filter: brightness(1.06); background: var(--plum); }
+        .bw-btn-green { background: var(--green); color: #fff; border-color: var(--green); }
+        .bw-btn-blue { background: var(--blue); color: #fff; border-color: var(--blue); }
+        .bw-btn-danger { background: #fff1f2; color: var(--red); border-color: #fecdd3; }
+        .bw-btn-star.active { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+        .bw-msg-box {
+            background: var(--plum-soft);
+            border: 1px solid var(--plum-border);
+            border-left: 4px solid var(--plum);
+            border-radius: 8px;
+            padding: 12px 14px;
+            font-size: 0.93rem;
+            line-height: 1.55;
+            white-space: pre-wrap;
+            word-break: break-word;
+            margin-top: 10px;
+        }
+        .bw-section-title {
+            margin: 0 0 10px;
+            font-size: 0.84rem;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--steel);
+        }
+        .bw-reply-hist-item {
+            background: #f8fafc;
+            border: 1px solid var(--line);
+            border-left: 3px solid var(--green);
+            border-radius: 8px;
+            padding: 9px 12px;
+            margin-bottom: 8px;
+            font-size: 0.86rem;
+        }
+        .bw-reply-hist-meta {
+            font-size: 0.74rem;
+            color: var(--muted);
+            margin-bottom: 4px;
+            display: flex;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .bw-field {
+            margin-bottom: 9px;
+        }
+        .bw-field label {
+            display: block;
+            font-size: 0.76rem;
+            font-weight: 700;
+            color: var(--steel);
+            margin-bottom: 3px;
+        }
+        .bw-field input, .bw-field textarea {
+            width: 100%;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            padding: 7px 10px;
+            font-size: 0.87rem;
+            font-family: inherit;
+        }
+        .bw-field textarea {
+            min-height: 88px;
+            resize: vertical;
+        }
+        .bw-composer-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+        }
+        .bw-channels {
+            display: flex;
+            gap: 14px;
+            flex-wrap: wrap;
+            margin-bottom: 10px;
+            padding: 8px 10px;
+            background: var(--plum-soft);
+            border: 1px solid var(--plum-border);
+            border-radius: 8px;
+            font-size: 0.84rem;
+            font-weight: 700;
+        }
+        .bw-task-hook {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+            padding: 8px 10px;
+            background: #f8fafc;
+            border: 1px dashed #cbd5e1;
+            border-radius: 8px;
+            font-size: 0.79rem;
+            color: var(--steel);
+            margin-top: 8px;
+        }
+        @media (max-width: 1024px) {
+            .bw-shell { height: auto; min-height: 100dvh; overflow: visible; }
+            .bw-grid { grid-template-columns: 1fr; overflow: visible; }
+            .bw-col-folders { border-right: none; border-bottom: 1px solid var(--line); flex-direction: row; flex-wrap: wrap; }
+            .bw-col-list { border-right: none; border-bottom: 1px solid var(--line); max-height: 360px; }
+            .bw-composer-grid { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+    <div class="bw-shell">
+        <header class="bw-topbar">
+            <div class="bw-brand">
+                <img src="../img/logo_LAMDA.png" alt="LAMDA">
+                <h1>📥 Bandeja de Consultas Web &amp; Altas Portal B2B</h1>
+            </div>
+            <div class="bw-top-actions">
+                <button type="button" class="bw-nav-btn" onclick="window.BandejaWeb.recargar()">🔄 Actualizar</button>
+                <a href="../index.html" class="bw-nav-btn">← Volver a la Pizarra</a>
+            </div>
+        </header>
+
+        <div class="bw-grid">
+            <aside class="bw-col-folders" id="bw-folders-panel">
+                <button type="button" class="bw-folder-btn active" data-folder="RECIBIDOS" onclick="window.BandejaWeb.cambiarCarpeta('RECIBIDOS')">
+                    <span>📥 Recibidos</span><span class="bw-folder-count" id="cnt-recibidos">0</span>
+                </button>
+                <button type="button" class="bw-folder-btn" data-folder="DESTACADOS" onclick="window.BandejaWeb.cambiarCarpeta('DESTACADOS')">
+                    <span>⭐ Destacados</span><span class="bw-folder-count" id="cnt-destacados">0</span>
+                </button>
+                <button type="button" class="bw-folder-btn" data-folder="SEGUIMIENTO" onclick="window.BandejaWeb.cambiarCarpeta('SEGUIMIENTO')">
+                    <span>📌 En seguimiento</span><span class="bw-folder-count" id="cnt-seguimiento">0</span>
+                </button>
+                <button type="button" class="bw-folder-btn" data-folder="PORTAL_B2B" onclick="window.BandejaWeb.cambiarCarpeta('PORTAL_B2B')">
+                    <span>🔑 Altas Portal B2B</span><span class="bw-folder-count" id="cnt-portal-b2b">0</span>
+                </button>
+                <button type="button" class="bw-folder-btn" data-folder="ARCHIVADOS" onclick="window.BandejaWeb.cambiarCarpeta('ARCHIVADOS')">
+                    <span>📦 Archivados</span><span class="bw-folder-count" id="cnt-archivados">0</span>
+                </button>
+                <button type="button" class="bw-folder-btn" data-folder="PAPELERA" onclick="window.BandejaWeb.cambiarCarpeta('PAPELERA')">
+                    <span>🗑️ Papelera</span><span class="bw-folder-count" id="cnt-papelera">0</span>
+                </button>
+
+                <div class="bw-divider"></div>
+                <div class="bw-filter-title">Origen</div>
+                <div class="bw-chip-group" id="bw-perfil-chips">
+                    <button type="button" class="bw-filter-chip active" data-perfil="" onclick="window.BandejaWeb.filtrarPerfil('')">Todos</button>
+                    <button type="button" class="bw-filter-chip" data-perfil="mayorista" onclick="window.BandejaWeb.filtrarPerfil('mayorista')">🏪 Mayorista</button>
+                    <button type="button" class="bw-filter-chip" data-perfil="emprender" onclick="window.BandejaWeb.filtrarPerfil('emprender')">🚀 Emprender</button>
+                    <button type="button" class="bw-filter-chip" data-perfil="minorista" onclick="window.BandejaWeb.filtrarPerfil('minorista')">🛍️ Minorista</button>
+                    <button type="button" class="bw-filter-chip" data-perfil="productores" onclick="window.BandejaWeb.filtrarPerfil('productores')">🌾 Productores</button>
+                </div>
+
+                <div class="bw-divider"></div>
+                <div class="bw-filter-title">Canal</div>
+                <div class="bw-chip-group" id="bw-canal-chips">
+                    <button type="button" class="bw-filter-chip active" data-canal="" onclick="window.BandejaWeb.filtrarCanal('')">Todos</button>
+                    <button type="button" class="bw-filter-chip" data-canal="whatsapp" onclick="window.BandejaWeb.filtrarCanal('whatsapp')">✅ WA</button>
+                    <button type="button" class="bw-filter-chip" data-canal="email" onclick="window.BandejaWeb.filtrarCanal('email')">✉ Email</button>
+                </div>
+            </aside>
+
+            <section class="bw-col-list">
+                <div class="bw-search-wrap">
+                    <input type="search" id="bw-search-input" class="bw-search" placeholder="🔍 Buscar nombre, código, texto, email, CUIT..." oninput="window.BandejaWeb.buscar(this.value)">
+                </div>
+                <div class="bw-list-scroll" id="bw-list-container">
+                    <div class="bw-empty">Cargando consultas…</div>
+                </div>
+            </section>
+
+            <main class="bw-col-detail" id="bw-detail-container">
+                <div class="bw-empty">
+                    <div style="font-size:2rem;margin-bottom:8px;">📥</div>
+                    Seleccioná una consulta o solicitud de la lista para leerla, responderla o gestionarla.
+                </div>
+            </main>
+        </div>
+    </div>
+
+    <script src="../js/bandeja-consultas-web.js?v=20261220_v1"></script>
+</body>
+</html>

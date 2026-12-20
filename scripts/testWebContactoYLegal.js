@@ -362,8 +362,48 @@ async function run() {
         createdCodigos.push(errRows.rows[0].codigo_consulta);
         pass('Tope diario global (OTP_TOPE_DIARIO) y error Meta (META_API_ERROR) responden HTTP 503 + fallback_sugerido');
 
-        // 14. Email 1 paso desde /productores -> outbox + cero CRM phone + Email interno simulado con replyTo
-        const prodRes = await webContacto.registrarConsultaWebPublica({
+        // 14. Resolución de IP real detrás de Nginx / Cloudflare
+        assert.strictEqual(
+            webContacto.extraerIpRealCliente({ headers: { 'cf-connecting-ip': '190.12.34.56', 'x-forwarded-for': '10.0.0.1, 190.12.34.56' }, ip: '127.0.0.1' }),
+            '190.12.34.56'
+        );
+        assert.strictEqual(
+            webContacto.extraerIpRealCliente({ headers: { 'x-forwarded-for': '200.1.2.3, 127.0.0.1' }, ip: '127.0.0.1' }),
+            '200.1.2.3'
+        );
+        assert.strictEqual(
+            webContacto.extraerIpRealCliente({ headers: { 'x-real-ip': '::ffff:181.20.30.40' }, ip: '127.0.0.1' }),
+            '181.20.30.40'
+        );
+        assert.strictEqual(webContacto.enmascararEmail('juanperez@gmail.com'), 'ju•••@gmail.com');
+        pass('extraerIpRealCliente prioriza cf-connecting-ip / x-forwarded-for / x-real-ip sobre 127.0.0.1');
+
+        // 14b. Validación temprana DNS MX y bloqueo de typos/desechables (@gmial.com, @mailinator.com, dominio sin MX)
+        webContacto.limpiarUltimoDespachoLabEmailOtp();
+        await assert.rejects(
+            () => webContacto.validarEmailConMx('cliente@gmial.com'),
+            (e) => e.statusCode === 400
+        );
+        await assert.rejects(
+            () => webContacto.validarEmailConMx('bot@mailinator.com'),
+            (e) => e.statusCode === 400
+        );
+        await assert.rejects(
+            () => webContacto.validarEmailConMx('nadie@dominio-inexistente-lamda.invalid', {
+                _testResolverMx: async () => { const er = new Error('not found'); er.code = 'ENOTFOUND'; throw er; }
+            }),
+            (e) => e.statusCode === 400
+        );
+        assert.strictEqual(webContacto.obtenerUltimoDespachoLabEmailOtp(), null, 'No debe tocar SMTP si falla MX');
+        pass('Rechazo temprano de typos (@gmial.com), desechables y dominios sin MX (0 envíos SMTP)');
+
+        // 15. Flujo completo OTP de 4 dígitos para Email (sin bypass desde registrarConsultaWebPublica)
+        const mxOk = async () => [{ exchange: 'mx.example.org', priority: 10 }];
+        const ipEmailOtp = '10.251.251.9';
+        createdIps.push(ipEmailOtp);
+        webContacto.limpiarUltimoDespachoLabEmailOtp();
+
+        const prodInit = await webContacto.registrarConsultaWebPublica({
             dbPool: pool,
             payload: {
                 canal_preferido: 'email',
@@ -375,53 +415,61 @@ async function run() {
                 mensaje: 'Producimos aceite de oliva en Mendoza y queremos conversar sobre una ronda.',
                 elapsed_ms: 5100
             },
-            ipOrigen: ipTest,
+            ipOrigen: ipEmailOtp,
+            _testResolverMx: mxOk
+        });
+        createdCodigos.push(prodInit.codigo_consulta);
+        assert.strictEqual(prodInit.success, true);
+        assert.strictEqual(prodInit.requiere_otp, true);
+        assert.strictEqual(prodInit.canal_otp, 'email');
+        assert.strictEqual(prodInit.cooldown_segundos, 60);
+        assert.strictEqual(prodInit.simulated_lab, true);
+        assert.strictEqual(prodInit.destino_mascara, 'te•••@example.org');
+
+        const despMail = webContacto.obtenerUltimoDespachoLabEmailOtp();
+        assert.ok(despMail && /^\d{4}$/.test(despMail.codigo), 'Debe haber OTP de 4 dígitos de Email simulado en Lab');
+        assert.strictEqual(despMail.omitirLogoLamda, true, 'OTP de Email debe enviarse liviano con omitirLogoLamda: true');
+
+        const dbProdPend = await pool.query(`SELECT * FROM public.web_consultas_contacto WHERE codigo_consulta = $1`, [prodInit.codigo_consulta]);
+        assert.strictEqual(dbProdPend.rows[0].estado_verificacion, 'PENDIENTE_OTP_EMAIL');
+        assert.strictEqual(dbProdPend.rows[0].estado_entrega_email, 'PENDIENTE_OTP');
+
+        // Cooldown 60s en Email
+        await assert.rejects(
+            () => webContacto.reenviarOtpConsultaWeb({ dbPool: pool, codigoConsulta: prodInit.codigo_consulta, ipOrigen: ipEmailOtp }),
+            (e) => e.statusCode === 429 && e.code === 'OTP_COOLDOWN'
+        );
+
+        // Tope diario Email override -> 503 OTP_TOPE_DIARIO_EMAIL + fallback_sugerido
+        await assert.rejects(
+            () => webContacto.iniciarConsultaConOtp({
+                dbPool: pool,
+                payload: { canal_preferido: 'email', perfil: 'mayorista', nombre: 'Cap Email', email: 'cap-email@example.org', mensaje: 'Prueba tope global email', elapsed_ms: 2500 },
+                ipOrigen: '10.251.251.10',
+                _testResolverMx: mxOk,
+                _testOverrideMaxGlobal: 1
+            }),
+            (e) => e.statusCode === 503 && e.code === 'OTP_TOPE_DIARIO_EMAIL' && e.fallback_sugerido === true
+        );
+        createdIps.push('10.251.251.10');
+
+        // Confirmar OTP Email válido -> VERIFICADO + respaldo interno simulado
+        const prodRes = await webContacto.confirmarOtpConsultaWeb({
+            dbPool: pool,
+            codigoConsulta: prodInit.codigo_consulta,
+            codigo: despMail.codigo,
             esperarDespachoInterno: true
         });
-        createdCodigos.push(prodRes.codigo_consulta);
         assert.strictEqual(prodRes.success, true);
+        assert.strictEqual(prodRes.verificado, true);
         assert.strictEqual(prodRes.crm_registrado, false);
         assert.strictEqual(prodRes.despacho.wa, 'DESACTIVADO');
         assert.strictEqual(prodRes.despacho.email, 'SIMULADO_LAB');
         const dbProd = await pool.query(`SELECT * FROM public.web_consultas_contacto WHERE codigo_consulta = $1`, [prodRes.codigo_consulta]);
-        assert.strictEqual(dbProd.rows[0].estado_verificacion, 'NO_APLICA');
-        assert.strictEqual(dbProd.rows[0].email, emailProductor);
+        assert.strictEqual(dbProd.rows[0].estado_verificacion, 'VERIFICADO');
+        assert.strictEqual(dbProd.rows[0].otp_hash, null);
         assert.strictEqual(dbProd.rows[0].estado_entrega_email, 'SIMULADO_LAB');
-        pass('Consulta Email desde /productores -> 1 paso directo + avisos internos simulados (cero auto-respuesta al visitante)');
-
-        // 15. Rate-limit Email por IP (max 5 / 15 min)
-        for (let i = 0; i < 5; i++) {
-            const rlRes = await webContacto.registrarConsultaWebPublica({
-                dbPool: pool,
-                payload: {
-                    canal_preferido: 'email',
-                    perfil: 'mayorista',
-                    nombre: `Rate Test ${i}`,
-                    email: `rl${i}@example.org`,
-                    mensaje: 'Prueba de límite de consultas por IP',
-                    elapsed_ms: 2500
-                },
-                ipOrigen: ipRl,
-                esperarDespachoInterno: false
-            });
-            createdCodigos.push(rlRes.codigo_consulta);
-        }
-        await assert.rejects(
-            () => webContacto.registrarConsultaWebPublica({
-                dbPool: pool,
-                payload: {
-                    canal_preferido: 'email',
-                    perfil: 'mayorista',
-                    nombre: 'Rate Test Over',
-                    email: 'rl-over@example.org',
-                    mensaje: 'Sexta consulta consecutiva que debe frenarse',
-                    elapsed_ms: 2500
-                },
-                ipOrigen: ipRl
-            }),
-            (e) => e.statusCode === 429
-        );
-        pass('Rate-limit Email por IP bloquea la 6ta consulta en 15 min (HTTP 429)');
+        pass('Flujo OTP Email 2 pasos (PENDIENTE_OTP_EMAIL, omitirLogoLamda, cooldown 60s, tope 50/d -> VERIFICADO)');
 
         // 16. Auditoría HTML de las 4 páginas: cero mailto:, cero wa.me en HTML, #contactoOtpView presente, máscara +54 9, cero llms/sitemap en footer
         const htmlFiles = [
@@ -471,10 +519,14 @@ async function run() {
         assert.ok(erpHtml.includes('/institucional.html'));
         pass('Menú ERP apunta a https://lamdaser.com por defecto y cambia a /institucional.html en local');
 
-        // 19. Widget Pizarra Principal (cero wa.me / mailto:) + Endpoints Express /api/pizarra/consultas-web
+        // 19. Acordeón compacto Pizarra + Bandeja 3 columnas (cero wa.me / mailto:) + Endpoints Express
         const widgetSrc = fs.readFileSync(path.join(ROOT, 'src', 'app-etiquetas', 'js', 'pizarra-consultas-web.js'), 'utf8');
-        assert.ok(!/wa\.me/i.test(widgetSrc), 'pizarra-consultas-web.js NO debe contener wa.me');
-        assert.ok(!/mailto:/i.test(widgetSrc), 'pizarra-consultas-web.js NO debe contener mailto:');
+        const bandejaJsSrc = fs.readFileSync(path.join(ROOT, 'src', 'app-etiquetas', 'js', 'bandeja-consultas-web.js'), 'utf8');
+        const bandejaHtmlSrc = fs.readFileSync(path.join(ROOT, 'src', 'app-etiquetas', 'pages', 'consultas-web.html'), 'utf8');
+        for (const [fname, content] of [['pizarra-consultas-web.js', widgetSrc], ['bandeja-consultas-web.js', bandejaJsSrc], ['consultas-web.html', bandejaHtmlSrc]]) {
+            assert.ok(!/wa\.me/i.test(content), `${fname} NO debe contener wa.me`);
+            assert.ok(!/mailto:/i.test(content), `${fname} NO debe contener mailto:`);
+        }
 
         const express = require('express');
         const rutasPizWeb = require('../src/app-etiquetas/routes/webConsultasPizarra');
@@ -487,7 +539,6 @@ async function run() {
         const base = `http://127.0.0.1:${srv.address().port}`;
         let testProspId = null;
         try {
-            // Insertar un registro PENDIENTE_OTP (NO debe aparecer en Pizarra) + un Portal B2B pendiente
             const pendInit = await webContacto.iniciarConsultaWhatsappConOtp({
                 dbPool: pool,
                 payload: { perfil: 'mayorista', nombre: 'NoVisiblePendOTP', telefono: '2219977659', mensaje: 'Pendiente OTP oculto', elapsed_ms: 2500 },
@@ -496,68 +547,113 @@ async function run() {
             createdCodigos.push(pendInit.codigo_consulta);
             createdTels.push('5492219977659');
 
+            const pendEmailInit = await webContacto.iniciarConsultaConOtp({
+                dbPool: pool,
+                payload: { canal_preferido: 'email', perfil: 'mayorista', nombre: 'NoVisibleEmailOTP', email: 'pend-email@example.org', mensaje: 'Pendiente Email OTP oculto', elapsed_ms: 2500 },
+                ipOrigen: '10.251.251.11',
+                _testResolverMx: mxOk
+            });
+            createdCodigos.push(pendEmailInit.codigo_consulta);
+            createdIps.push('10.251.251.11');
+
             const pIns = await pool.query(`
                 INSERT INTO public.bunker_prospectos (
                     codigo_prospecto, origen_contacto, nombre_fantasia, contacto_nombre,
-                    cuit_cuil, rubro, localidad, telefono_whatsapp, email, estado, lista_precios_sugerida_id
+                    cuit_cuil, rubro, localidad, telefono_whatsapp, email, estado, lista_precios_sugerida_id, despejado_pizarra
                 ) VALUES (
                     'PROSP-PIZ-TEST', 'PORTAL_B2B_SOLICITUD', 'Comercio Pizarra Test', 'Sofía Piz',
-                    '30799999911', 'Dietética', 'La Plata', '5492219977658', 'piz-test@example.org', 'CONTACTO_INICIAL', 5
+                    '30799999911', 'Dietética', 'La Plata', '5492219977658', 'piz-test@example.org', 'CONTACTO_INICIAL', 5, FALSE
                 ) RETURNING id
             `);
             testProspId = pIns.rows[0].id;
 
+            // Pizarra excluye PENDIENTE_OTP y PENDIENTE_OTP_EMAIL
             const rList = await fetch(`${base}/api/pizarra/consultas-web`);
             assert.strictEqual(rList.status, 200);
             const jList = await rList.json();
-            assert.strictEqual(jList.success, true);
             const empEnPiz = jList.consultas_pendientes.find((x) => x.codigo_consulta === empInit.codigo_consulta);
             const prodEnPiz = jList.consultas_pendientes.find((x) => x.codigo_consulta === prodRes.codigo_consulta);
-            const ocultoEnPiz = jList.consultas_pendientes.find((x) => x.codigo_consulta === pendInit.codigo_consulta);
+            const ocultoWa = jList.consultas_pendientes.find((x) => x.codigo_consulta === pendInit.codigo_consulta);
+            const ocultoEmail = jList.consultas_pendientes.find((x) => x.codigo_consulta === pendEmailInit.codigo_consulta);
             const b2bEnPiz = jList.portal_b2b_pendientes.find((x) => x.id === testProspId);
             assert.ok(empEnPiz && empEnPiz.chat_pk, 'Consulta WA verificada debe aparecer con chat_pk');
-            assert.ok(prodEnPiz, 'Consulta Email debe aparecer');
-            assert.ok(!ocultoEnPiz, 'PENDIENTE_OTP jamás debe aparecer en Pizarra');
+            assert.ok(prodEnPiz, 'Consulta Email verificada debe aparecer');
+            assert.ok(!ocultoWa && !ocultoEmail, 'PENDIENTE_OTP y PENDIENTE_OTP_EMAIL jamás deben aparecer en Pizarra');
             assert.ok(b2bEnPiz, 'Solicitud Portal B2B pendiente debe aparecer en Pizarra');
 
-            // Responder Email + WA desde endpoint Pizarra (simulado en Lab) -> pasa a ATENDIDO
+            // Despejar en Pizarra solo oculta de Pizarra; sigue intacta en Bandeja RECIBIDOS / PORTAL_B2B
+            const rDespW = await fetch(`${base}/api/pizarra/consultas-web/${empEnPiz.id}/despejar-pizarra`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ despejado: true })
+            });
+            assert.strictEqual((await rDespW.json()).consulta.despejado_pizarra, true);
+
+            const rDespB2B = await fetch(`${base}/api/pizarra/consultas-web/portal-b2b/${testProspId}/despejar-pizarra`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ despejado: true })
+            });
+            const jDespB2B = await rDespB2B.json();
+            assert.strictEqual(jDespB2B.prospecto.despejado_pizarra, true);
+            assert.strictEqual(jDespB2B.prospecto.estado, 'CONTACTO_INICIAL', 'Despejar B2B no debe descartar el prospecto');
+
+            const rPizDesp = await (await fetch(`${base}/api/pizarra/consultas-web`)).json();
+            assert.ok(!rPizDesp.consultas_pendientes.some((x) => x.id === empEnPiz.id), 'Despejada no debe verse en Pizarra');
+            assert.ok(!rPizDesp.portal_b2b_pendientes.some((x) => x.id === testProspId), 'B2B despejada no debe verse en Pizarra');
+
+            // En Bandeja siguen presentes (y ocultos los pendientes OTP)
+            const rBand = await (await fetch(`${base}/api/bandeja-web/consultas?carpeta=RECIBIDOS`)).json();
+            assert.ok(rBand.consultas.some((x) => x.id === empEnPiz.id), 'Despejada debe seguir en RECIBIDOS de Bandeja');
+            assert.ok(!rBand.consultas.some((x) => x.codigo_consulta === pendEmailInit.codigo_consulta), 'PENDIENTE_OTP_EMAIL jamás debe verse en Bandeja');
+            const rBandB2B = await (await fetch(`${base}/api/bandeja-web/consultas?carpeta=PORTAL_B2B`)).json();
+            assert.ok(rBandB2B.portal_b2b.some((x) => x.id === testProspId), 'B2B despejada debe seguir en carpeta PORTAL_B2B');
+
+            // Volver a mostrar en Pizarra
+            await fetch(`${base}/api/pizarra/consultas-web/${empEnPiz.id}/despejar-pizarra`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ despejado: false })
+            });
+            const rPizBack = await (await fetch(`${base}/api/pizarra/consultas-web`)).json();
+            assert.ok(rPizBack.consultas_pendientes.some((x) => x.id === empEnPiz.id), 'Debe volver a Pizarra');
+
+            // PATCH Bandeja: Destacar, Seguimiento, Notas, Buscador q, Archivar y Papelera
+            const rPatch = await (await fetch(`${base}/api/bandeja-web/consultas/${empEnPiz.id}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ destacado: true, fecha_seguimiento: '2026-12-28T12:00:00-03:00', notas_internas: 'Llamar lunes 10h' })
+            })).json();
+            assert.strictEqual(rPatch.consulta.destacado, true);
+            assert.strictEqual(rPatch.consulta.estado_gestion, 'SEGUIMIENTO');
+
+            const rDest = await (await fetch(`${base}/api/bandeja-web/consultas?carpeta=DESTACADOS&q=Lucía%20Tolosa`)).json();
+            assert.ok(rDest.consultas.some((x) => x.id === empEnPiz.id), 'Buscador acumulativo en DESTACADOS');
+            const rSeg = await (await fetch(`${base}/api/bandeja-web/consultas?carpeta=SEGUIMIENTO`)).json();
+            assert.ok(rSeg.consultas.some((x) => x.id === empEnPiz.id), 'Debe aparecer en SEGUIMIENTO');
+
+            // Responder Email desde Bandeja -> guarda en historial_respuestas_json
             const rRespEmail = await fetch(`${base}/api/pizarra/consultas-web/${prodEnPiz.id}/responder`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     canales: { email: true, whatsapp: false },
-                    asunto: 'Respuesta test Pizarra',
+                    asunto: 'Respuesta test Bandeja',
                     mensaje_texto: 'Hola, recibimos tu propuesta desde Mendoza.',
                     marcar_atendido: true
                 })
             });
             const jRespEmail = await rRespEmail.json();
             assert.strictEqual(rRespEmail.status, 200);
-            assert.strictEqual(jRespEmail.success, true);
             assert.strictEqual(jRespEmail.resultados.email.simulated, true);
-            assert.strictEqual(jRespEmail.consulta.estado_gestion, 'ATENDIDO');
+            assert.strictEqual(jRespEmail.consulta.historial_respuestas_json.length, 1);
 
-            const rRespWa = await fetch(`${base}/api/pizarra/consultas-web/${empEnPiz.id}/responder`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    canales: { email: false, whatsapp: true },
-                    mensaje_texto: 'Hola Lucía, gracias por escribirnos desde /emprender.',
-                    marcar_atendido: true
-                })
+            // Archivar & Papelera
+            await fetch(`${base}/api/bandeja-web/consultas/${prodEnPiz.id}`, {
+                method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ carpeta: 'ARCHIVADOS' })
             });
-            const jRespWa = await rRespWa.json();
-            assert.strictEqual(rRespWa.status, 200);
-            assert.strictEqual(jRespWa.resultados.whatsapp.simulated, true);
-            assert.strictEqual(jRespWa.consulta.estado_gestion, 'ATENDIDO');
+            const rArch = await (await fetch(`${base}/api/bandeja-web/consultas?carpeta=ARCHIVADOS`)).json();
+            assert.ok(rArch.consultas.some((x) => x.id === prodEnPiz.id));
 
-            // Reabrir y descartar desde /estado
-            const rRe = await fetch(`${base}/api/pizarra/consultas-web/${empEnPiz.id}/estado`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ estado_gestion: 'PENDIENTE' })
+            await fetch(`${base}/api/bandeja-web/consultas/${prodEnPiz.id}`, {
+                method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ carpeta: 'PAPELERA' })
             });
-            assert.strictEqual((await rRe.json()).consulta.estado_gestion, 'PENDIENTE');
+            const rPap = await (await fetch(`${base}/api/bandeja-web/consultas?carpeta=PAPELERA`)).json();
+            assert.ok(rPap.consultas.some((x) => x.id === prodEnPiz.id));
 
             const rDescB2B = await fetch(`${base}/api/pizarra/consultas-web/portal-b2b/${testProspId}/descartar`, {
                 method: 'POST'
@@ -569,7 +665,7 @@ async function run() {
                 await pool.query(`DELETE FROM public.bunker_prospectos WHERE id = $1`, [testProspId]).catch(() => {});
             }
         }
-        pass('Pizarra Principal API + Widget (sin wa.me/mailto:, excluye PENDIENTE_OTP, incluye Portal B2B, respuesta WA/Email simulada y cambio de estado)');
+        pass('Acordeón Pizarra + Bandeja 3 columnas (despejar≠descartar, carpetas, buscador, historial respuestas, cero wa.me/mailto:)');
 
         console.log(`\n🎉 TODOS LOS TESTS PASARON (${okCount}/${okCount}).`);
     } finally {

@@ -317,7 +317,7 @@ function renderLayoutWeb({
     <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png">
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon.png">
     <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png">
-    <link rel="stylesheet" href="/web-assets/lamda-web.css?v=20261220d">
+    <link rel="stylesheet" href="/web-assets/lamda-web.css?v=20261220e">
     <script type="application/ld+json">
 ${JSON.stringify(jsonLd, null, 2)}
     </script>
@@ -406,7 +406,7 @@ ${bodyHtml}
     ${modalWaHtml}
     ${modalContactoHtml}
 
-    <script src="/web-assets/lamda-web-core.js?v=20261220d" defer></script>
+    <script src="/web-assets/lamda-web-core.js?v=20261220e" defer></script>
     ${extraScriptsHtml}
 </body>
 </html>`;
