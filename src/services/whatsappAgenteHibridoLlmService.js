@@ -32,6 +32,7 @@ const _cacheRazonamientoHibrido = new Map();
 
 const CARRILES_AGENTES_WA = {
     ENTRANTE: [
+        'PROSPECTO_WEB_CALIFICACION',
         'VENTAS_COTIZADOR',
         'COBRANZA_COMPROBANTES',
         'LOGISTICA_ENTREGAS',
@@ -569,7 +570,8 @@ function resolverCarrilYAgenteEspecialista({
     nodoCaptacionJson = null,
     bunkerClienteId = null,
     clienteNombre = '',
-    contactoNombre = ''
+    contactoNombre = '',
+    contextoWebProspecto = null
 }) {
     const arrMsgs = Array.isArray(mensajesRecientes) ? mensajesRecientes : [];
     const ultMsg = arrMsgs.length > 0 ? arrMsgs[arrMsgs.length - 1] : null;
@@ -612,7 +614,10 @@ function resolverCarrilYAgenteEspecialista({
         }
     }
 
-    // 2. Evaluar Frente Captación de Nodos (respeta señal mayorista entrante inequívoca en clientes Búnker)
+    const subgrupoWeb = String(contextoWebProspecto?.consulta_web?.subgrupo_comercial || '').trim().toUpperCase();
+    const tieneFichaBunker = Number(bunkerClienteId) > 0;
+
+    // 2. Evaluar Frente Tienda Propia / Emprendedores (respeta señal mayorista entrante inequívoca en clientes Búnker)
     const detNodos = contextoNodos || nodosCaptacionCrm.detectarContextoHiloNodosWa({
         mensajesRecientes: arrMsgs,
         categoriaContacto,
@@ -621,14 +626,30 @@ function resolverCarrilYAgenteEspecialista({
         comprobanteLeido,
         clienteNombre,
         contactoNombre,
-        bunkerClienteId
+        bunkerClienteId,
+        subgrupoWeb
     });
 
-    if (detNodos && detNodos.esFrenteNodos) {
+    if ((subgrupoWeb === 'EMPRENDER_NODO' && !tieneFichaBunker) || (detNodos && detNodos.esFrenteNodos)) {
         return {
             carril,
             agente: carril === 'ENTRANTE' ? 'NODOS_RESPUESTA' : 'NODOS_SEGUIMIENTO'
         };
+    }
+
+    // 3. Prospectos nuevos / contactos web sin ficha Búnker -> PROSPECTO_WEB_CALIFICACION
+    //    (excepto si piden explícitamente cotizar kilos/bultos puntuales y no son consumidor final/productor)
+    if (!tieneFichaBunker && carril === 'ENTRANTE') {
+        const esPlantillaGenericaWeb = /(vi su pagina web|establecer contacto comercial|les escribo desde su pagina oficial)/i.test(txtEntranteNorm)
+            && !/\b\d+(?:[.,]\d+)?\s*(kg|kilos?|k\b|bolsas?|cajas?|bultos?|packs?|unidades?)\s+(de\s+)?[a-z]{3,}/i.test(txtEntranteNorm);
+        const pideCotizacionExplicita = detNodos?.senalMayoristaEntrante?.agenteSugerido === 'VENTAS_COTIZADOR'
+            && !esPlantillaGenericaWeb
+            && subgrupoWeb !== 'CONSUMIDOR_FINAL'
+            && subgrupoWeb !== 'PRODUCTOR_PROVEEDOR';
+        if (pideCotizacionExplicita) {
+            return { carril: 'ENTRANTE', agente: 'VENTAS_COTIZADOR' };
+        }
+        return { carril: 'ENTRANTE', agente: 'PROSPECTO_WEB_CALIFICACION' };
     }
 
     if (carril === 'ENTRANTE') {
@@ -691,8 +712,42 @@ function construirPromptEspecialistaWa({
     yaHablamosHoy,
     nodosReferencia = null,
     esProspectoSinFicha = false,
-    politicaVolumenDeterminista = null
+    politicaVolumenDeterminista = null,
+    contextoWebProspecto = null
 }) {
+    if (agente === 'PROSPECTO_WEB_CALIFICACION') {
+        const listaPublica = Array.isArray(nodosReferencia) && nodosReferencia.length > 0
+            ? nodosReferencia
+            : nodosCaptacionCrm.REFERENCIAS_NODOS_FALLBACK;
+        const tiendasTxt = listaPublica
+            .slice(0, 4)
+            .map(n => `  * ${n.nombre_marca}${n.barrio_zona ? ` (${n.barrio_zona})` : ''}: ${nodosCaptacionCrm.construirUrlPublicaTiendaNodo(n.slug)}`)
+            .join('\n');
+        const sgWeb = String(contextoWebProspecto?.consulta_web?.subgrupo_comercial || '').trim().toUpperCase();
+
+        return [
+            'Sos el copiloto personal de Martín (LAMDA) en WhatsApp para responder y calificar consultas de personas NUEVAS (sin ficha Búnker todavía) que llegan desde la web o por primera vez.',
+            'TONO Y REGLAS INNEGOCIABLES:',
+            '- Tono real y natural de Martín en WhatsApp: argentino rioplatense cercano, cálido, humano, claro y breve (2 a 4 líneas). Cero lenguaje robótico o corporativo. CERO signos de apertura "¿" ni "¡".',
+            '- JAMÁS prometas Cuenta Corriente, eCheq ni precios inventados. JAMÁS uses jerga interna como "Nodo", "Lista 5" o "Búnker".',
+            '- JAMÁS menciones tiendas en modo prueba; usá únicamente las tiendas públicas activas listadas abajo.',
+            yaHablamosHoy
+                ? '- YA HABLAMOS HOY: no repitas saludo inicial, seguí directo la charla.'
+                : '- Si abrís conversación hoy, saludá acorde a la franja horaria de Argentina indicada.',
+            '- Si existe "instruccion_operador_prioritaria", obedecela con prioridad absoluta.',
+            '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.',
+            '',
+            `SUBGRUPO ACTUAL EN BANDEJA WEB: ${sgWeb || 'SIN_DEFINIR'}`,
+            'GUÍA DE RESPUESTA SEGÚN EL CONTEXTO REAL:',
+            '- Si el último mensaje es genérico (ej. "vi su página web y me gustaría establecer contacto comercial") o todavía no está claro qué busca: presentate cortito como Martín de LAMDA y preguntale con buena onda qué está buscando (abastecimiento para comercio/mayorista, armar un emprendimiento con tienda online o compra para consumo personal) y de qué zona nos escribe.',
+            '- Si es MAYORISTA_B2B: si ya figura en "prospecto_bunker", reconocé su comercio/rubro y seguí el diálogo; si no, contale breve que hacemos abastecimiento mayorista en La Plata y región e invitalo a pedir su alta comercial con CUIT en https://portal.lamdaser.com (o preguntale rubro y zona si prefiere charlar antes).',
+            '- Si es CONSUMIDOR_FINAL: orientalo con calidez a comprar online directo en https://lamdaser.com/comprar y mencioná las tiendas públicas activas reales:',
+            tiendasTxt,
+            '- Si es PRODUCTOR_PROVEEDOR: hablale de igual a igual sobre sumar su mercadería como proveedor directo de LAMDA y/o armar rondas de Pool Mayorista (compras conjuntas programadas, https://lamdaser.com/productores), preguntando qué produce/acopia, origen y volúmenes.',
+            '- Si es EMPRENDER_NODO: explicá breve cómo funciona su propia tienda online con respaldo LAMDA (https://lamdaser.com/emprender) y ofrecé habilitar una Tienda en Modo Prueba.',
+            '- Si es CONSULTA_GENERAL o NO_CALIFICA: respuesta breve, educada y directa pidiendo precisión o cerrando con cortesía.'
+        ].join('\n');
+    }
     if (agente === 'PROVEEDOR_COMPRAS') {
         const reglasProveedor = [
             'Sos el copiloto de compras y abastecimiento de Martín en el WhatsApp de LAMDA hablando con un PROVEEDOR de materias primas, frutos secos, envases o servicios.',
@@ -734,12 +789,13 @@ function construirPromptEspecialistaWa({
 
     if (esAgenteEspecialistaNodos(agente)) {
         const reglasBaseNodos = [
-            'Sos el copiloto personal de Martín (dueño de LAMDA) en WhatsApp para invitar, explicar, responder dudas y coordinar reuniones del Proyecto de Nodos Comerciales de LAMDA.',
+            'Sos el copiloto personal de Martín (dueño de LAMDA) en WhatsApp para invitar, explicar, responder dudas y coordinar charlas sobre cómo abrir una tienda online propia con marca y respaldo de LAMDA (https://lamdaser.com/emprender).',
             'REGLAS INNEGOCIABLES:',
             '- Tono real de Martín: argentino rioplatense cercano, claro, humano, sobrio y breve (cero humo corporativo, cero tono de vendedor insistente). CERO signos de apertura "¿" ni "¡".',
+            '- PROHIBIDO usar jerga interna hacia el prospecto: NO digas "Nodo", "Nodos", "Proyecto de Nodos", "tienda de Nodo" ni "Panel de Gestor". Hablá siempre de "tu propia tienda online con tu marca" y "nuestro respaldo operativo".',
             '- PROHIBIDO usar la palabra "interés" o "intereses": siempre decir "financiación" si alguna vez surgiera el tema.',
-            '- AISLAMIENTO COMERCIAL ESTRICTO: PROHIBIDO mencionar saldos de Cuenta Corriente, cobranzas, reposición de stock mayorista viejo ni links del Portal B2B mayorista. Este mensaje es 100% sobre el Proyecto de Nodos / reunión.',
-            '- DOMINIO OFICIAL DE TIENDAS DE NODOS: Si alguna vez mencionás el dominio de tiendas, es SIEMPRE https://tienda.lamdaser.com/tienda/<slug> (JAMÁS menciones logistica.lamdaser.com).',
+            '- AISLAMIENTO COMERCIAL ESTRICTO: PROHIBIDO mencionar saldos de Cuenta Corriente, cobranzas, reposición de stock mayorista viejo ni links del Portal B2B mayorista.',
+            '- DOMINIO OFICIAL DE TIENDAS ACTIVAS: Si mencionás una tienda de ejemplo, es SIEMPRE https://tienda.lamdaser.com/tienda/<slug> de la lista pública activa (JAMÁS logistica.lamdaser.com ni tiendas en modo prueba).',
             yaHablamosHoy
                 ? '- YA HABLAMOS HOY con esta persona: NO vuelvas a saludar con "Hola X, buen día". Continuá directo al pie.'
                 : '- Si abrís conversación hoy, usá el saludo acorde a la franja horaria de Argentina indicada.',
@@ -759,23 +815,20 @@ function construirPromptEspecialistaWa({
 
         const bloqueNodos = agente === 'NODOS_RESPUESTA'
             ? [
-                'ESPECIALISTA ACTIVO: 📥 ENTRANTE · NODOS_RESPUESTA (Captación y Dudas de Nodos).',
-                '- Respondé con claridad, calidez y precisión a lo que planteó la persona apoyándote en el CONOCIMIENTO REAL DEL MODELO DE NODOS (sin recitarlo todo junto: contestá puntual lo que preguntó).',
-                '- Si pregunta por marca/paquetes, dejá claro que los paquetes salen de planta con la etiqueta térmica de su marca y que LAMDA no se esconde (jugamos en equipo: LAMDA en defensa poniendo stock/fraccionado/respaldo y ellos de goleador con su marca y su gente).',
-                '- Si pregunta por inversión/costos/márgenes, explicá que no requiere inversión inicial en stock y que desde su Panel de Gestor ve el costo base de depósito en vivo y fija libremente su margen.',
-                '- Si pregunta por la web o cómo compra su gente, explicá que es llave en mano con su marca/logo/colores (estética profunda en conjunto con LAMDA, día a día 100% autónomo; combos/presentaciones nuevas con aprobación y cotización base de LAMDA) y compra desde el celu sin contraseñas ni registros largos.',
-                '- Si propone día u horario para reunirse, confirmá con buena onda y dejá el paso claro.',
-                '- BURBUJA 2 (LINK_DEMO_NODO): Activá tipo_burbuja2_determinista="LINK_DEMO_NODO" y elegí "perfil_nodo_demo_sugerido" ("VECINOS", "REDES" o "LOCALES" según su perfil) ÚNICAMENTE si la persona pidió ver un ejemplo/web/catálogo o si lo pidió el operador. En ese caso NO pegues la URL dentro de burbuja1_dialogo porque la Capa Determinista la estampa limpia en Burbuja 2. Si NO pidió ver ejemplo, dejá tipo_burbuja2_determinista="VACIA".',
+                'ESPECIALISTA ACTIVO: 📥 ENTRANTE · TIENDA PROPIA / EMPRENDEDORES (Respuesta).',
+                '- Respondé con claridad, calidez y precisión a lo que planteó la persona apoyándote en el conocimiento real de https://lamdaser.com/emprender (sin recitarlo todo junto: contestá puntual lo que preguntó).',
+                '- Diferenciá de forma simple lo que gobierna ella/él (su marca, sus márgenes, retiro y/o reparto en sus propios horarios) de la carga que absorbe LAMDA ($0 alta y $0 abono mensual, $0 stock inicial, fraccionado y rotulado con su marca, entrega semanal armada por cliente, hoja de ruta digital y liquidaciones claras).',
+                '- Si pregunta cómo empezar o quiere verlo por dentro, ofrecé habilitarle una Tienda en Modo Prueba desde su celular (incluso si todavía no definió el nombre de su marca).',
+                '- Si propone día u horario para charlar, confirmá con buena onda y dejá el paso claro.',
+                '- BURBUJA 2 (LINK_DEMO_NODO): Activá tipo_burbuja2_determinista="LINK_DEMO_NODO" y elegí "perfil_nodo_demo_sugerido" ("VECINOS" o "LOCALES") ÚNICAMENTE si pidió ver un ejemplo/web/catálogo o si lo pidió el operador. En ese caso NO pegues la URL dentro de burbuja1_dialogo porque la Capa Determinista la estampa limpia en Burbuja 2. Si NO pidió ver ejemplo, dejá tipo_burbuja2_determinista="VACIA".',
                 '- Mantené burbuja3_cierre="" salvo que haga falta un cierre muy breve aparte.'
             ]
             : [
-                'ESPECIALISTA ACTIVO: 📤 SALIENTE · NODOS_SEGUIMIENTO (Invitación, Reunión y Retome de Nodos).',
+                'ESPECIALISTA ACTIVO: 📤 SALIENTE · TIENDA PROPIA / EMPRENDEDORES (Seguimiento).',
                 '- Leé con atención "historial_reciente_whatsapp" y "contexto_nodos_determinista" (etapa_actual, nota_nodos, evidencias, adjuntos como PDFs enviados).',
-                '- Si ya se envió un PDF ejecutivo (ej. "Propuesta Ejecutiva Proyecto Nodos") o quedaron en hablar en la semana porque estaba ocupado/en feria, redactá un retome breve, amable y cero invasivo preguntando si pudo mirarlo y proponiendo coordinar un ratito esta semana para verlo en vivo.',
-                '- Si quedaron en coordinar día y horario al volver de viaje o para esta semana/la semana que viene, escribí un toque cálido y concreto retomando exactamente ese compromiso (sin inventar temas que no existan).',
-                '- Si es un primer acercamiento o invitación inicial, presentá en 2-3 líneas naturales la idea de armar su propia tienda online de frutos secos/alimentos saludables con su marca y cero inversión en stock, trabajando en equipo con LAMDA, e invitá a charlar 15 minutos o tomar un café.',
-                '- Si hay un "[audio enviado por Martín sin transcripción disponible]" justo antes de que el interlocutor dijera "fijamos un día y horario para juntarnos la semana que viene", asumí que el audio fue la propuesta/invitación de Martín y retomá directo la coordinación de día y horario con naturalidad.',
-                '- BURBUJA 2: En saludos iniciales y coordinación de reuniones dejá SIEMPRE tipo_burbuja2_determinista="VACIA" y burbuja3_cierre="" para que el mensaje salga en 1 sola burbuja corta, humana y enfocada en concretar la charla. Solo usá tipo_burbuja2_determinista="LINK_DEMO_NODO" (y "perfil_nodo_demo_sugerido") si "instruccion_operador_prioritaria" lo pide explícitamente.'
+                '- Si ya se envió un PDF o quedaron en hablar en la semana, redactá un retome breve, amable y cero invasivo preguntando si pudo mirarlo y proponiendo coordinar unos minutos para mostrarle una Tienda en Modo Prueba.',
+                '- Si es un primer acercamiento, presentá en 2-3 líneas naturales la idea de tener su propia tienda online con su marca, $0 inversión en stock y respaldo operativo de LAMDA (https://lamdaser.com/emprender).',
+                '- BURBUJA 2: En saludos iniciales y coordinación de charlas dejá SIEMPRE tipo_burbuja2_determinista="VACIA" y burbuja3_cierre="" para que salga en 1 sola burbuja corta y humana. Solo usá tipo_burbuja2_determinista="LINK_DEMO_NODO" si "instruccion_operador_prioritaria" lo pide explícitamente.'
             ];
 
         return [...reglasBaseNodos, '', bloqueConocimiento, '', ...bloqueNodos].join('\n');
@@ -787,7 +840,7 @@ function construirPromptEspecialistaWa({
     const aprobTxt = String(aprobadorNombre || '').trim() || 'el titular';
 
     const reglaPortalBase = esProspectoSinFicha
-        ? '- PROSPECTO MAYORISTA SIN FICHA BÚNKER AÚN: Este contacto todavía no tiene cuenta dada de alta en LAMDA. PROHIBIDO prometerle Portal B2B, Cuenta Corriente, eCheq ni links de Punto de Entrega o Ensobrado. Dejá tipo_burbuja2_determinista="PRECIOS_SELECCIONADOS" si cotizás o "VACIA" (NUNCA "LINK_PORTAL" ni "LINK_SEGUIMIENTO_ORDEN"). Si decide avanzar, indicale que le damos de alta su ficha para enviarle los links.'
+        ? '- PROSPECTO MAYORISTA SIN FICHA BÚNKER AÚN: Este contacto todavía no tiene cuenta dada de alta en LAMDA. Podés indicarle que si busca comprar por mayor con lista completa, puede solicitar su alta validada con CUIT en https://portal.lamdaser.com. PROHIBIDO prometerle Cuenta Corriente, eCheq ni links de Punto de Entrega o Ensobrado. Dejá tipo_burbuja2_determinista="PRECIOS_SELECCIONADOS" si cotizás o "VACIA" (NUNCA "LINK_PORTAL" ni "LINK_SEGUIMIENTO_ORDEN").'
         : (esArmadorActivo
             ? `- ACCESO PORTAL DE ESTE CONTACTO (ENCARGADO_ARMADOR_PEDIDO): Esta persona NO usa el Portal de Titular ni ve Cuenta Corriente. Tiene un LINK ESPECIAL DE ARMADOR DE PEDIDO para armar la lista de mercadería y mandársela a ${aprobTxt} para que la apruebe.${requiereValidacion4Digitos ? ' La 1ra vez le pedirá los últimos 4 dígitos de su celular.' : ''} Hablale de "tu link para armar el pedido" (para que después lo apruebe ${aprobTxt}). PROHIBIDO hablarle de "activar cuenta/clave del Portal", "Portal de Titular", saldos o Cuenta Corriente.`
             : (esArmadorPendiente
@@ -948,6 +1001,7 @@ async function razonarAsistenciaHibridaClienteWa({
     nodosReferencia = null,
     nodoExistenteContacto = null,
     contextoNodosPrecalculado = null,
+    contextoWebProspecto = null,
     politicaVolumenDeterminista = null,
     forzarRecalculo = false
 }) {
@@ -975,6 +1029,7 @@ async function razonarAsistenciaHibridaClienteWa({
             || Number(estadoCuentaDeterminista?.saldo_total || 0) > 0
         );
 
+    const subgrupoWebCtx = String(contextoWebProspecto?.consulta_web?.subgrupo_comercial || '').trim().toUpperCase();
     const detNodos = contextoNodosPrecalculado || nodosCaptacionCrm.detectarContextoHiloNodosWa({
         mensajesRecientes,
         categoriaContacto,
@@ -983,7 +1038,8 @@ async function razonarAsistenciaHibridaClienteWa({
         comprobanteLeido,
         clienteNombre,
         contactoNombre,
-        bunkerClienteId
+        bunkerClienteId,
+        subgrupoWeb: subgrupoWebCtx
     });
 
     const { carril: carrilFinal, agente: agenteFinal } = resolverCarrilYAgenteEspecialista({
@@ -1001,12 +1057,14 @@ async function razonarAsistenciaHibridaClienteWa({
         nodoCaptacionJson,
         bunkerClienteId,
         clienteNombre,
-        contactoNombre
+        contactoNombre,
+        contextoWebProspecto
     });
 
     const esAgenteNodos = esAgenteEspecialistaNodos(agenteFinal);
     const esAgenteExternoLibre = esAgenteExternoNoB2B(agenteFinal);
-    const refsNodos = esAgenteNodos
+    const esAgenteProspectoWeb = agenteFinal === 'PROSPECTO_WEB_CALIFICACION';
+    const refsNodos = (esAgenteNodos || esAgenteProspectoWeb)
         ? (Array.isArray(nodosReferencia) && nodosReferencia.length > 0
             ? nodosReferencia
             : await nodosCaptacionCrm.obtenerReferenciasNodosActivos())
@@ -1022,7 +1080,8 @@ async function razonarAsistenciaHibridaClienteWa({
         clienteNombre,
         contactoNombre,
         rolNorm || '',
-        esAgenteNodos ? `NODOS:${etapaNodosClean}:${perfilNodosClean}:${notaNodosClean}` : (esAgenteExternoLibre ? agenteFinal : `${tipoPortalNorm}:${tieneFichaBunker ? 'B1' : 'B0'}:${echeqHabilitado ? 'E1' : 'E0'}`),
+        subgrupoWebCtx || '',
+        esAgenteNodos ? `NODOS:${etapaNodosClean}:${perfilNodosClean}:${notaNodosClean}` : (esAgenteProspectoWeb ? `PROSPECTO_WEB:${subgrupoWebCtx}` : (esAgenteExternoLibre ? agenteFinal : `${tipoPortalNorm}:${tieneFichaBunker ? 'B1' : 'B0'}:${echeqHabilitado ? 'E1' : 'E0'}`)),
         aprobadorClean,
         apodoConfirmadoClean,
         notaTratoClean,
@@ -1072,8 +1131,9 @@ async function razonarAsistenciaHibridaClienteWa({
         requiereValidacion4Digitos: Boolean(requiereValidacion4Digitos),
         yaHablamosHoy,
         nodosReferencia: refsNodos,
-        esProspectoSinFicha: !tieneFichaBunker && !esAgenteNodos && !esAgenteExternoLibre,
-        politicaVolumenDeterminista
+        esProspectoSinFicha: !tieneFichaBunker && !esAgenteNodos && !esAgenteExternoLibre && !esAgenteProspectoWeb,
+        politicaVolumenDeterminista,
+        contextoWebProspecto
     });
 
     const historialFormateado = mensajesRecientes.slice(-12).map(m => {
@@ -1098,6 +1158,7 @@ async function razonarAsistenciaHibridaClienteWa({
     const instMencionaProducto = instClean.length > 0 && /\b(precio|lista|coti|kilo|kg|bulto|caja|almendra|nuez|nueces|pasa|ciruela|casta[nñ]|datil|d[aá]til|higo|damasco|mix|granola|barrita|semilla|arandano|ar[aá]ndano|cereal|legumbre|avena|chia|ch[ií]a|lino|sesamo|s[eé]samo|girasol|coco|pistacho|avellana|man[ií]|harina|az[uú]car|pdf|cat[aá]logo|art[ií]culo|mercader|stock|produ|fracc)\b/i.test(instClean);
     const necesitaCatalogo = !esAgenteNodos
         && !esAgenteExternoLibre
+        && (!esAgenteProspectoWeb || instMencionaProducto)
         && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'REACTIVACION_PORTAL' || instMencionaProducto);
 
     let catalogoComercialLimpio = [];
@@ -1190,7 +1251,27 @@ async function razonarAsistenciaHibridaClienteWa({
             },
             historial_reciente_whatsapp: historialFormateado
         }
-        : (esAgenteExternoLibre
+        : (esAgenteProspectoWeb
+            ? {
+                carril_activo: carrilFinal,
+                especialista_activo: agenteFinal,
+                hora_local_argentina: `${ctxHorario.fechaHoraTxt} (${ctxHorario.franja} — saludo: "${ctxHorario.saludoObligatorio}")`,
+                ya_hablamos_hoy: yaHablamosHoy,
+                instruccion_operador_prioritaria: instClean || null,
+                interlocutor: {
+                    nombre: contactoNombre || clienteNombre || 'Contacto',
+                    apodo_confianza: apodoEfectivo || null,
+                    nota_trato: notaTratoClean || null
+                },
+                contexto_web_prospecto: contextoWebProspecto || { consulta_web: null, prospecto_bunker: null },
+                tiendas_activas_publicas: (refsNodos || []).slice(0, 4).map(n => ({
+                    nombre: n.nombre_marca,
+                    zona: n.barrio_zona || '',
+                    url_oficial: n.url_tienda
+                })),
+                historial_reciente_whatsapp: historialFormateado
+            }
+            : (esAgenteExternoLibre
             ? {
                 carril_activo: carrilFinal,
                 especialista_activo: agenteFinal,
@@ -1245,7 +1326,7 @@ async function razonarAsistenciaHibridaClienteWa({
                 articulos_habituales_cliente: habitualesLimpios.length > 0 ? habitualesLimpios : undefined,
                 historial_reciente_whatsapp: historialFormateado,
                 catalogo_bunker_codigo_nombre_kg_stock: catalogoComercialLimpio.length > 0 ? catalogoComercialLimpio : undefined
-            });
+            }));
 
     const responseSchema = {
         type: 'OBJECT',
@@ -1367,11 +1448,18 @@ async function razonarAsistenciaHibridaClienteWa({
         if (correspondeLinkDemo) {
             const perfilRaw = String(parsed.perfil_nodo_demo_sugerido || perfilNodosClean || 'VECINOS').trim().toUpperCase();
             perfilNodoDemoFinal = nodosCaptacionCrm.PERFILES_NODO_VALIDOS.has(perfilRaw) ? perfilRaw : (perfilNodosClean || 'VECINOS');
-            // Si el operador pidió explícitamente una marca en su instrucción, respetarla
+            // Solo forzar un slug si existe realmente entre las tiendas públicas activas (cero tiendas en modo_prueba)
             let slugForzado = '';
-            if (/\bparaiso|para[ií]so\b/i.test(instClean)) { slugForzado = 'paraiso'; perfilNodoDemoFinal = 'VECINOS'; }
-            else if (/\bmanso\b/i.test(instClean)) { slugForzado = 'manso'; perfilNodoDemoFinal = 'REDES'; }
-            else if (/\bmoro\b/i.test(instClean)) { slugForzado = 'moro'; perfilNodoDemoFinal = 'LOCALES'; }
+            const instNorm = String(instClean || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+            const matchRef = (refsNodos || []).find((n) => {
+                const sNorm = String(n.slug || '').toLowerCase();
+                const nomNorm = String(n.nombre_marca || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                return (sNorm && instNorm.includes(sNorm)) || (nomNorm && instNorm.includes(nomNorm));
+            });
+            if (matchRef) {
+                slugForzado = matchRef.slug;
+                perfilNodoDemoFinal = matchRef.perfil_operativo || perfilNodoDemoFinal;
+            }
             tipoB2Final = 'LINK_DEMO_NODO';
             burbuja2DemoNodoTexto = aplicarClavijasTextoDeterministaWa(
                 nodosCaptacionCrm.formatearBurbuja2DemoNodo({
@@ -1408,7 +1496,7 @@ async function razonarAsistenciaHibridaClienteWa({
     }
 
     // Blindaje determinista de link Portal por Rol (cero fugas de link titular hacia empleados, Nodos, prospectos o externos)
-    if (esAgenteExternoLibre) {
+    if (esAgenteExternoLibre || esAgenteProspectoWeb) {
         tipoB2Final = 'VACIA';
         codsSel = [];
         codsPdf = [];
@@ -1442,7 +1530,9 @@ async function razonarAsistenciaHibridaClienteWa({
 
     const frenteUtilizadoFinal = esAgenteNodos
         ? 'NODOS'
-        : (esAgenteExternoLibre ? (agenteFinal === 'PROVEEDOR_COMPRAS' ? 'PROVEEDOR' : 'PERSONAL') : 'MAYORISTA');
+        : (esAgenteProspectoWeb
+            ? 'PROSPECTO_WEB'
+            : (esAgenteExternoLibre ? (agenteFinal === 'PROVEEDOR_COMPRAS' ? 'PROVEEDOR' : 'PERSONAL') : 'MAYORISTA'));
 
     const resultadoBlindado = {
         usando_ia_real: true,
@@ -1500,5 +1590,6 @@ module.exports = {
     transcribirAudioOggConGemini,
     leerComprobanteImagenConGemini,
     resolverCarrilYAgenteEspecialista,
+    construirPromptEspecialistaWa,
     razonarAsistenciaHibridaClienteWa
 };

@@ -5145,6 +5145,43 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             ? body.nodoCaptacionJson
             : (chatRowDb?.nodo_captacion_json && typeof chatRowDb.nodo_captacion_json === 'object' ? chatRowDb.nodo_captacion_json : {});
 
+        // Contexto Bandeja Web + Preventa/Prospectos (solo lectura, protegido si la tabla no existe)
+        let contextoWebProspecto = null;
+        const telCanonCtx = String(chatRowDb?.telefono_normalizado || '').replace(/\D/g, '');
+        if (telCanonCtx && telCanonCtx.length >= 10) {
+            const telSuffix10 = telCanonCtx.slice(-10);
+            const [wcRes, bpRes] = await Promise.all([
+                pool.query(`
+                    SELECT id, codigo_consulta, perfil, subgrupo_comercial, calificado_manual,
+                           pagina_origen, articulo_referencia, mensaje, notas_internas, created_at
+                    FROM public.web_consultas_contacto
+                    WHERE telefono_canonico = $1
+                      AND (
+                          (canal_preferido = 'whatsapp' AND estado_verificacion = 'VERIFICADO')
+                          OR (canal_preferido = 'email' AND estado_verificacion IN ('VERIFICADO', 'NO_APLICA'))
+                      )
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                `, [telCanonCtx]).catch(() => ({ rows: [] })),
+                pool.query(`
+                    SELECT id, codigo_prospecto, origen_contacto, nombre_fantasia, rubro,
+                           localidad, cuit_cuil, estado, created_at
+                    FROM public.bunker_prospectos
+                    WHERE COALESCE(activo, TRUE) = TRUE
+                      AND LENGTH(REGEXP_REPLACE(COALESCE(telefono_whatsapp, ''), '\\D', '', 'g')) >= 10
+                      AND RIGHT(REGEXP_REPLACE(COALESCE(telefono_whatsapp, ''), '\\D', '', 'g'), 10) = $1
+                    ORDER BY updated_at DESC NULLS LAST, id DESC
+                    LIMIT 1
+                `, [telSuffix10]).catch(() => ({ rows: [] }))
+            ]);
+            if (wcRes.rows.length > 0 || bpRes.rows.length > 0) {
+                contextoWebProspecto = {
+                    consulta_web: wcRes.rows[0] || null,
+                    prospecto_bunker: bpRes.rows[0] || null
+                };
+            }
+        }
+
         const detNodos = nodosCaptacionCrm.detectarContextoHiloNodosWa({
             mensajesRecientes: mensajesArr,
             categoriaContacto: categoriaEfectiva,
@@ -5153,7 +5190,8 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             comprobanteLeido: body.comprobanteLeido || null,
             clienteNombre: body.clienteNombre || chatRowDb?.cliente_nombre || '',
             contactoNombre: body.contactoNombre || chatRowDb?.contacto_nombre || chatRowDb?.pushname_wa || '',
-            bunkerClienteId: effectiveCliId || null
+            bunkerClienteId: effectiveCliId || null,
+            subgrupoWeb: contextoWebProspecto?.consulta_web?.subgrupo_comercial || ''
         });
 
         const esProveedorOPersonal = agenteHibridoLlm.esAgenteExternoNoB2B(agenteObjNorm)
@@ -5166,13 +5204,15 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
 
         let nodosReferencia = null;
         let nodoExistenteContacto = null;
-        if (correEspecialistaNodos) {
+        if (correEspecialistaNodos || (!effectiveCliId && !esProveedorOPersonal)) {
             [nodosReferencia, nodoExistenteContacto] = await Promise.all([
                 nodosCaptacionCrm.obtenerReferenciasNodosActivos().catch(() => nodosCaptacionCrm.REFERENCIAS_NODOS_FALLBACK),
-                nodosCaptacionCrm.buscarNodoExistenteDeContacto({
-                    bunkerClienteId: effectiveCliId || null,
-                    telefonoNormalizado: chatRowDb?.telefono_normalizado || ''
-                }).catch(() => null)
+                correEspecialistaNodos
+                    ? nodosCaptacionCrm.buscarNodoExistenteDeContacto({
+                        bunkerClienteId: effectiveCliId || null,
+                        telefonoNormalizado: chatRowDb?.telefono_normalizado || ''
+                    }).catch(() => null)
+                    : Promise.resolve(null)
             ]);
         }
 
@@ -5282,6 +5322,7 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             nodosReferencia,
             nodoExistenteContacto,
             contextoNodosPrecalculado: detNodos,
+            contextoWebProspecto,
             forzarRecalculo: Boolean(body.forzarRecalculo)
         });
 
@@ -5336,6 +5377,7 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             razonamiento: resultado,
             nodos_referencia: nodosReferencia || undefined,
             contexto_nodos: detNodos,
+            contexto_web_prospecto: contextoWebProspecto || undefined,
             contexto_determinista: {
                 tramo_real: esExternoOFueraB2B ? 'NO_APLICA_NODO' : (enriquecido.estadoCuentaDeterminista?.tramo_real || 'EN_TERMINO'),
                 saldo_total: esExternoOFueraB2B ? 0 : Number(enriquecido.estadoCuentaDeterminista?.saldo_total || 0),

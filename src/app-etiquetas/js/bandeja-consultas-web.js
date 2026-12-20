@@ -3,7 +3,7 @@
  * Diseño respirable: Quién -> Qué dijo -> Responder en el primer pantallazo.
  * Deep-link real hacia Consola WhatsApp (`/?abrir_wa=1&wa_chat=<id>&wa_cat=<cat>`)
  * reutilizando la pestaña abierta vía BroadcastChannel('lamda_wa_nav').
- * Cero enlaces externos de despacho (`wa.me` / `mailto:`).
+ * Cero enlaces externos de despacho (todo sale por backend interno).
  */
 (function () {
     'use strict';

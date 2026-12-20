@@ -38,34 +38,22 @@ const REFERENCIAS_NODOS_FALLBACK = [
         nombre_marca: 'Paraíso',
         subtitulo_marca: 'Alimentos saludables',
         perfil_operativo: 'VECINOS',
-        perfil_label: 'Barrio / Vecinos',
-        barrio_zona: 'Barrio Paraíso',
+        perfil_label: 'Reparto y retiro barrial',
+        barrio_zona: 'La Plata',
         url_tienda: `${DOMINIO_TIENDA_NODOS_OFICIAL}/tienda/paraiso`,
         tiene_video_bienvenida: true
     },
     {
-        id: 2,
-        codigo_nodo: 'NODO-002',
-        slug: 'manso',
-        nombre_marca: 'MANSO',
-        subtitulo_marca: 'Frutos Secos · Snacks · Boxes',
-        perfil_operativo: 'REDES',
-        perfil_label: 'Redes / Contactos',
-        barrio_zona: 'Martinez',
-        url_tienda: `${DOMINIO_TIENDA_NODOS_OFICIAL}/tienda/manso`,
-        tiene_video_bienvenida: true
-    },
-    {
-        id: 3,
-        codigo_nodo: 'NODO-003',
-        slug: 'moro',
-        nombre_marca: 'MORO',
-        subtitulo_marca: 'Almacén de Bebidas',
+        id: 6,
+        codigo_nodo: 'NODO-006',
+        slug: 'agape',
+        nombre_marca: 'Ágape',
+        subtitulo_marca: 'Almacén natural',
         perfil_operativo: 'LOCALES',
-        perfil_label: 'Comercios / Locales',
-        barrio_zona: 'Centro, La Plata',
-        url_tienda: `${DOMINIO_TIENDA_NODOS_OFICIAL}/tienda/moro`,
-        tiene_video_bienvenida: true
+        perfil_label: 'Retiro y envíos locales',
+        barrio_zona: 'Berisso',
+        url_tienda: `${DOMINIO_TIENDA_NODOS_OFICIAL}/tienda/agape`,
+        tiene_video_bienvenida: false
     }
 ];
 
@@ -107,6 +95,8 @@ async function obtenerReferenciasNodosActivos({ forceRefresh = false } = {}) {
                    (config_video_bienvenida IS NOT NULL AND COALESCE((config_video_bienvenida->>'activo')::boolean, false)) AS tiene_video_bienvenida
             FROM public.nodos_maestro
             WHERE activo = true
+              AND COALESCE(modo_prueba, false) = false
+              AND COALESCE(mostrar_en_web_lamda, true) = true
             ORDER BY id ASC
         `);
         const rows = Array.isArray(res.rows) && res.rows.length > 0
@@ -141,12 +131,42 @@ async function obtenerReferenciasNodosActivos({ forceRefresh = false } = {}) {
 }
 
 async function buscarNodoExistenteDeContacto({ bunkerClienteId = null, telefonoNormalizado = '' } = {}) {
-    const refs = await obtenerReferenciasNodosActivos();
     const bId = Number(bunkerClienteId || 0);
     const telDig = String(telefonoNormalizado || '').replace(/\D/g, '');
     const cola8 = telDig.length >= 8 ? telDig.slice(-8) : '';
 
-    return refs.find(n => {
+    // Consulta propia incluyendo tiendas en modo_prueba = true para reconocer al gestor/dueño interno,
+    // sin exponerlas jamás en obtenerReferenciasNodosActivos().
+    let rows = [];
+    try {
+        const res = await pool.query(`
+            SELECT id, codigo_nodo, slug, nombre_marca, subtitulo_marca,
+                   perfil_operativo, barrio_zona, bunker_cliente_id, cliente_madre_bunker_id,
+                   gestor_nombre, gestor_telefono, COALESCE(modo_prueba, false) AS modo_prueba
+            FROM public.nodos_maestro
+            WHERE activo = true
+            ORDER BY id ASC
+        `);
+        rows = (res.rows || []).map(r => ({
+            id: Number(r.id),
+            codigo_nodo: r.codigo_nodo || '',
+            slug: String(r.slug || '').trim(),
+            nombre_marca: String(r.nombre_marca || '').trim(),
+            subtitulo_marca: String(r.subtitulo_marca || '').trim(),
+            perfil_operativo: String(r.perfil_operativo || 'VECINOS').trim().toUpperCase(),
+            barrio_zona: String(r.barrio_zona || '').trim(),
+            bunker_cliente_id: r.bunker_cliente_id ? Number(r.bunker_cliente_id) : null,
+            cliente_madre_bunker_id: r.cliente_madre_bunker_id ? Number(r.cliente_madre_bunker_id) : null,
+            gestor_nombre: String(r.gestor_nombre || '').trim(),
+            gestor_telefono: String(r.gestor_telefono || '').replace(/\D/g, ''),
+            modo_prueba: Boolean(r.modo_prueba),
+            url_tienda: construirUrlPublicaTiendaNodo(r.slug)
+        }));
+    } catch (_) {
+        rows = await obtenerReferenciasNodosActivos();
+    }
+
+    return rows.find(n => {
         if (bId > 0 && (Number(n.bunker_cliente_id) === bId || Number(n.cliente_madre_bunker_id) === bId)) {
             return true;
         }
@@ -158,9 +178,9 @@ async function buscarNodoExistenteDeContacto({ bunkerClienteId = null, telefonoN
 }
 
 /**
- * Formateador determinista de Burbuja 2 para compartir una tienda ejemplo de Nodo.
- * Usa SIEMPRE https://tienda.lamdaser.com/tienda/<slug> + aclaración natural sobre chusmear
- * sin confirmar pedido y precios con margen minorista de ese nodo.
+ * Formateador determinista de Burbuja 2 para compartir una tienda ejemplo activa y pública.
+ * Usa SIEMPRE https://tienda.lamdaser.com/tienda/<slug> (solo tiendas con modo_prueba = false)
+ * y lenguaje natural sin jerga interna ("Nodo").
  */
 function formatearBurbuja2DemoNodo({ perfil = 'VECINOS', slug = '', nodosReferencia = null } = {}) {
     const lista = Array.isArray(nodosReferencia) && nodosReferencia.length > 0
@@ -182,19 +202,18 @@ function formatearBurbuja2DemoNodo({ perfil = 'VECINOS', slug = '', nodosReferen
     }
 
     const url = construirUrlPublicaTiendaNodo(elegido.slug);
-    const perfilTxt = PERFIL_LABELS[elegido.perfil_operativo] || elegido.perfil_label || 'Nodo';
     const nombre = elegido.nombre_marca || elegido.slug;
 
     return [
-        `Te dejo un ejemplo en vivo de cómo queda una tienda de Nodo (${perfilTxt} — *${nombre}*):`,
+        `Te dejo un ejemplo real de una tienda online funcionando con nuestro respaldo (*${nombre}*):`,
         url,
-        `Podés chusmearla tranquilo desde el celu y probar el carrito sin confirmar el pedido al final. Tené en cuenta que los precios que figuran ahí ya tienen cargado el margen minorista que definió ese nodo.`
+        `Podés recorrerla desde el celular para ver cómo compran los clientes (los precios que ves ahí ya incluyen el margen minorista que definió esa marca).`
     ].join('\n');
 }
 
 /**
- * Bloque de conocimiento real del Modelo de Nodos de LAMDA para inyectar únicamente
- * cuando actúan los especialistas NODOS_RESPUESTA o NODOS_SEGUIMIENTO.
+ * Bloque de conocimiento real del modelo de Tienda Online Propia de LAMDA (sin jerga interna "Nodo")
+ * alineado a https://lamdaser.com/emprender.
  */
 function construirBloqueConocimientoModeloNodos(nodosReferencia = null) {
     const lista = Array.isArray(nodosReferencia) && nodosReferencia.length > 0
@@ -202,16 +221,18 @@ function construirBloqueConocimientoModeloNodos(nodosReferencia = null) {
         : REFERENCIAS_NODOS_FALLBACK;
     const ejemplosTxt = lista
         .slice(0, 4)
-        .map(n => `  * ${n.nombre_marca} (${n.perfil_label || n.perfil_operativo}): ${construirUrlPublicaTiendaNodo(n.slug)}`)
+        .map(n => `  * ${n.nombre_marca}${n.barrio_zona ? ` (${n.barrio_zona})` : ''}: ${construirUrlPublicaTiendaNodo(n.slug)}`)
         .join('\n');
 
     return [
-        'CONOCIMIENTO REAL DEL MODELO DE NODOS COMERCIALES DE LAMDA ("bajo la manga"):',
-        '1. PROPUESTA CENTRAL: Tienda online llave en mano con marca, logo y colores propios del referente, adaptable a 3 perfiles reales: barrio/vecinos (como Paraíso), redes/contactos (como MANSO) o comercios/locales (como MORO).',
-        '2. CERO INVERSIÓN INICIAL EN STOCK Y ESPÍRITU DE EQUIPO: LAMDA juega "en la defensa" (pone el capital en mercadería, el fraccionado en planta, paquetes y bolsas rotulados con etiqueta térmica con la marca del nodo, entrega consolidada semanal y asistencia constante) y el referente juega "de goleador" arriba moviendo su marca y atendiendo a su gente. MUY IMPORTANTE: que la marca del nodo vaya al frente NO significa que LAMDA se esconda (aparece tienda.lamdaser.com en el dominio y nuestro respaldo operativo/cobros/depósito); el espíritu real es formar equipo.',
-        '3. COMPRA SIN FRICCIÓN PARA EL CLIENTE FINAL: El comprador entra al link desde el celular, arma su carrito y confirma solo con nombre, teléfono y modalidad de entrega, sin contraseñas ni registros largos (el navegador lo recuerda solo para próximas compras).',
-        '4. ESQUEMA HÍBRIDO DEL PANEL DE GESTOR: El referente maneja 100% su día a día comercial desde su panel (prende/apaga productos, ve su costo base de depósito en vivo y define libremente su margen de ganancia, sube fotos y videos propios, configura su perfil/WhatsApp/Instagram y usa su Kit de Difusión y Radar). La estética estructural profunda se define en conjunto con LAMDA, y cuando el nodo propone combos o presentaciones nuevas, primero pasan por aprobación y cotización base de LAMDA antes de publicarse.',
-        '5. TIENDAS DE REFERENCIA REALES (SIEMPRE dominio oficial https://tienda.lamdaser.com/tienda/<slug>, JAMÁS logistica.lamdaser.com):',
+        'CONOCIMIENTO REAL — TIENDA ONLINE PROPIA CON RESPALDO LAMDA (https://lamdaser.com/emprender):',
+        '1. LENGUAJE OBLIGATORIO HACIA AFUERA: Hablá siempre de "tu propia tienda online con tu marca" y "nuestro respaldo operativo". PROHIBIDO usar jerga interna como "Nodo", "Nodos", "Proyecto de Nodos", "tienda de Nodo" o "Panel de Gestor".',
+        '2. QUÉ DECIDE Y GOBIERNA EL EMPRENDEDOR / COMERCIO: Su marca, logo y estilo; sus márgenes de ganancia sobre el costo base; si ofrece retiro en su domicilio/local, reparto a domicilio o ambos; y sus propios días y horarios de entrega.',
+        '3. QUÉ ABSORBE LAMDA DESDE ATRÁS: Plataforma web lista ($0 costo de alta y $0 abono mensual fijo), $0 inversión inicial en stock, mercadería fraccionada y rotulada con su marca, entrega semanal ya armada por cliente, herramienta digital de hoja de ruta de entregas, cobros online ordenados y liquidaciones claras de su ganancia.',
+        '4. COMPRA SIMPLE PARA SUS CLIENTES: El comprador entra desde el celular, arma el carrito y confirma con sus datos y modalidad de entrega, sin contraseñas ni registros largos.',
+        '5. PÁGINA CON EJEMPLOS Y SIMULADOR: https://lamdaser.com/emprender (tiene vistas reales y un simulador interactivo de ganancia).',
+        '6. PRÓXIMO PASO SIMPLE: Si le interesa probar cómo se ve y funciona por dentro antes de lanzar, podemos habilitarle una *Tienda en Modo Prueba* para que entre desde el celular y pruebe configurar precios y horarios (aunque todavía no tenga el nombre definitivo).',
+        '7. ÚNICAS TIENDAS PÚBLICAS ACTIVAS HOY PARA MOSTRAR COMO REFERENCIA (SIEMPRE https://tienda.lamdaser.com/tienda/<slug>, JAMÁS logistica.lamdaser.com ni tiendas en prueba):',
         ejemplosTxt
     ].join('\n');
 }
@@ -330,12 +351,14 @@ function detectarContextoHiloNodosWa({
     comprobanteLeido = null,
     clienteNombre = '',
     contactoNombre = '',
-    bunkerClienteId = null
+    bunkerClienteId = null,
+    subgrupoWeb = ''
 } = {}) {
     const arr = Array.isArray(mensajesRecientes) ? mensajesRecientes : [];
     const ventana = arr.slice(-14);
     const catNorm = String(categoriaContacto || '').trim().toUpperCase();
     const frenteNorm = String(frenteActivo || 'AUTO').trim().toUpperCase();
+    const subgrupoWebNorm = String(subgrupoWeb || '').trim().toUpperCase();
     const nodoJson = (nodoCaptacionJson && typeof nodoCaptacionJson === 'object') ? nodoCaptacionJson : {};
 
     const evidencias = [];
@@ -365,15 +388,15 @@ function detectarContextoHiloNodosWa({
         }
         if (esTextoSenalNodosParaCategoria(cuerpoNorm, fnNorm)) {
             senalFuerteNodos = true;
-            evidencias.push('Mención explícita al Proyecto / Modelo de Nodos');
+            evidencias.push('Mención explícita a tienda propia / emprendimiento');
         }
-        if (/\b(proyecto\s+nuevo)\b/i.test(cuerpoNorm) && /\b(contarte|juntarnos|charlar|paso\s+y\s+te\s+cuento|local|desarrollo|aplicacion)\b/i.test(cuerpoNorm)) {
+        if (/\b(proyecto\s+nuevo)\b/i.test(cuerpoNorm) && /\b(tienda|emprendimiento|marca\s+propia|web|catalogo|reparto)\b/i.test(cuerpoNorm)) {
             senalProyectoNuevo = true;
-            evidencias.push('Invitación a conversar sobre proyecto nuevo');
+            evidencias.push('Invitación a conversar sobre tienda online propia');
         }
-        if (esReciente6 && /\b(horarios?\s+para\s+juntarnos|juntarnos\s+(la\s+semana|esta\s+semana)|fijamos\s+(un\s+)?dia\s+y\s+horario|coordinamos\s+para\s+la\s+semana|coordinamos\s+y\s+nos\s+juntamos|cuando\s+estes\s+de\s+vuelta\s+y\s+coordinamos|avisame\s+que\s+dia\s+y\s+horario|vuelvo\s+.*lunes.*arreglamos|puedo\s+llamarte\s+el\s+lunes|ver\s+como\s+funciona\s+en\s+vivo|un\s+rato\s+para\s+juntarnos|reunion\s+.*nodo|coordinar\s+(una\s+)?reunion)\b/i.test(cuerpoNorm)) {
+        if (esReciente6 && /\b(reunion\s+.*(nodo|tienda)|coordinar\s+(una\s+)?reunion\s+.*(nodo|tienda)|ver\s+como\s+funciona\s+en\s+vivo\s+.*tienda)\b/i.test(cuerpoNorm)) {
             senalReunionPendiente = true;
-            evidencias.push('Coordinación de reunión pendiente en los últimos mensajes');
+            evidencias.push('Coordinación de reunión pendiente sobre tienda propia');
         }
         if (esReciente6 && /\b(nos\s+vemos\s+el\s+(lunes|martes|miercoles|jueves|viernes|sabado)|quedamos\s+el\s+(lunes|martes|miercoles|jueves|viernes|sabado)|agendado\s+para\s+el)\b/i.test(cuerpoNorm)) {
             senalReunionAgendada = true;
@@ -382,9 +405,9 @@ function detectarContextoHiloNodosWa({
             pideVerEjemplo = true;
         }
 
-        // Inferir perfil de Nodo si no estaba definido
+        // Inferir perfil de tienda si no estaba definido (sin nombres propios de clientes)
         if (!perfilInferido) {
-            if (/\b(local|mostrador|comercio|casa\s+dionisio|almacen|dietetica|feria|negocio|vinoteca|bebidas)\b/i.test(comb)) {
+            if (/\b(local|mostrador|comercio|almacen|dietetica|feria|negocio|vinoteca|bebidas)\b/i.test(comb)) {
                 perfilInferido = 'LOCALES';
             } else if (/\b(instagram|redes|seguidores|tiktok|envios?\s+por\s+correo|encomienda|influencer)\b/i.test(comb)) {
                 perfilInferido = 'REDES';
@@ -394,10 +417,9 @@ function detectarContextoHiloNodosWa({
         }
     }
 
-    // También inferir perfil LOCALES si es cliente con nombre de local/comercio
     if (!perfilInferido) {
         const nomComb = normalizarTextoNodos(`${clienteNombre} ${contactoNombre}`);
-        if (/\b(casa\s+dionisio|local|dietetica|almacen|mercado|tienda|vinoteca|panaderia|verduleria)\b/i.test(nomComb)) {
+        if (/\b(local|dietetica|almacen|mercado|tienda|vinoteca|panaderia|verduleria)\b/i.test(nomComb)) {
             perfilInferido = 'LOCALES';
         }
     }
@@ -407,29 +429,24 @@ function detectarContextoHiloNodosWa({
         comprobanteLeido
     });
 
-    // Determinar si hay vínculo/seguimiento de Nodos (para badge, solapa 🌐 Nodos y detección)
     const marcadoExplicitoNodos = (
         frenteNorm === 'NODOS'
         || catNorm === 'PROSPECTO_NODO'
+        || subgrupoWebNorm === 'EMPRENDER_NODO'
         || Boolean(nodoJson.activo)
     );
     const bloqueadoManualMayorista = frenteNorm === 'MAYORISTA';
 
-    // Detección automática del hilo: señal fuerte de Nodos O proyecto nuevo O reunión pendiente explícita sin contexto logístico/entrega
+    // Detección automática limpia: exige señal explícita de tienda propia/emprender (cero falsos positivos por "juntarnos" suelto)
     const detectadoAutoPorHilo = !bloqueadoManualMayorista && (
         senalFuerteNodos
         || senalProyectoNuevo
-        || (senalReunionPendiente && !senalMayoristaEntrante.esMayorista)
     );
 
     const enSeguimientoNodos = Boolean(
         !bloqueadoManualMayorista && (marcadoExplicitoNodos || detectadoAutoPorHilo)
     );
 
-    // ¿Debe activarse el especialista Nodos en modo AUTO?
-    // Regla de convivencia: si el cliente actual (o contacto) mandó en su ÚLTIMO mensaje entrante
-    // una señal mayorista inequívoca (pedido/comprobante/reclamo/camión), atiende eso en modo mayorista
-    // SIN borrar el estado de seguimiento Nodos.
     const ultimoMsg = ventana.length > 0 ? ventana[ventana.length - 1] : null;
     const ultimoEsEntrante = Boolean(ultimoMsg && !ultimoMsg.from_me);
     const cedeAMayoristaPorUltimoEntrante = Boolean(
@@ -442,7 +459,6 @@ function detectarContextoHiloNodosWa({
         enSeguimientoNodos && !cedeAMayoristaPorUltimoEntrante
     );
 
-    // Inferir etapa si no hay una fijada manualmente
     let etapaInferida = String(nodoJson.etapa || '').trim().toUpperCase();
     if (!ETAPAS_CAPTACION_VALIDAS.has(etapaInferida)) {
         if (senalReunionAgendada) {
@@ -460,13 +476,15 @@ function detectarContextoHiloNodosWa({
 
     let motivoDeteccion = '';
     if (frenteNorm === 'NODOS') {
-        motivoDeteccion = 'Modo Captación Nodo activado manualmente';
+        motivoDeteccion = 'Modo Tienda Propia activado manualmente';
+    } else if (subgrupoWebNorm === 'EMPRENDER_NODO') {
+        motivoDeteccion = 'Subgrupo Bandeja Web: Emprendedor / Tienda Propia';
     } else if (catNorm === 'PROSPECTO_NODO') {
-        motivoDeteccion = 'Contacto clasificado como Prospecto Nodo';
+        motivoDeteccion = 'Contacto clasificado para Tienda Propia';
     } else if (evidencias.length > 0) {
         motivoDeteccion = Array.from(new Set(evidencias)).slice(0, 2).join(' · ');
     } else if (nodoJson.activo) {
-        motivoDeteccion = `Seguimiento Nodo activo (${ETAPAS_CAPTACION_NODO[etapaInferida]?.corto || etapaInferida})`;
+        motivoDeteccion = `Seguimiento activo (${ETAPAS_CAPTACION_NODO[etapaInferida]?.corto || etapaInferida})`;
     }
 
     return {

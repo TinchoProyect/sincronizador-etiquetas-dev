@@ -23,9 +23,8 @@
         : 'https://portal.lamdaser.com';
     const DOMINIO_TIENDA_NODOS_OFICIAL = 'https://tienda.lamdaser.com';
     const REFERENCIAS_DEMO_NODOS_FALLBACK = [
-        { slug: 'paraiso', nombre_marca: 'Paraíso', perfil_operativo: 'VECINOS', perfil_label: 'Barrio / Vecinos', url_tienda: `${DOMINIO_TIENDA_NODOS_OFICIAL}/tienda/paraiso` },
-        { slug: 'manso', nombre_marca: 'MANSO', perfil_operativo: 'REDES', perfil_label: 'Redes / Contactos', url_tienda: `${DOMINIO_TIENDA_NODOS_OFICIAL}/tienda/manso` },
-        { slug: 'moro', nombre_marca: 'MORO', perfil_operativo: 'LOCALES', perfil_label: 'Comercios / Locales', url_tienda: `${DOMINIO_TIENDA_NODOS_OFICIAL}/tienda/moro` }
+        { slug: 'paraiso', nombre_marca: 'Paraíso', perfil_operativo: 'VECINOS', perfil_label: 'Reparto y retiro barrial', url_tienda: `${DOMINIO_TIENDA_NODOS_OFICIAL}/tienda/paraiso` },
+        { slug: 'agape', nombre_marca: 'Ágape', perfil_operativo: 'LOCALES', perfil_label: 'Retiro y envíos locales', url_tienda: `${DOMINIO_TIENDA_NODOS_OFICIAL}/tienda/agape` }
     ];
 
     function esEspecialistaNodosMesaWa(codigo) {
@@ -70,12 +69,11 @@
         if (!elegido) elegido = lista[0] || REFERENCIAS_DEMO_NODOS_FALLBACK[0];
         const cleanSlug = String(elegido.slug || 'paraiso').trim().replace(/^\/+|\/+$/g, '');
         const url = `${DOMINIO_TIENDA_NODOS_OFICIAL}/tienda/${encodeURIComponent(cleanSlug)}`;
-        const perfilTxt = elegido.perfil_label || (elegido.perfil_operativo === 'LOCALES' ? 'Comercios / Locales' : (elegido.perfil_operativo === 'REDES' ? 'Redes / Contactos' : 'Barrio / Vecinos'));
         const nombre = elegido.nombre_marca || cleanSlug;
         return limpiarSignosAperturaWa([
-            `Te dejo un ejemplo en vivo de cómo queda una tienda de Nodo (${perfilTxt} — *${nombre}*):`,
+            `Te dejo un ejemplo real de una tienda online funcionando con nuestro respaldo (*${nombre}*):`,
             url,
-            `Podés chusmearla tranquilo desde el celu y probar el carrito sin confirmar el pedido al final. Tené en cuenta que los precios que figuran ahí ya tienen cargado el margen minorista que definió ese nodo.`
+            `Podés recorrerla desde el celular para ver cómo compran los clientes (los precios que ves ahí ya incluyen el margen minorista que definió esa marca).`
         ].join('\n'));
     }
     window.construirBloqueDemoNodoDeterministaWa = construirBloqueDemoNodoDeterministaWa;
@@ -667,9 +665,11 @@
         try {
             const esObjNodos = esEspecialistaNodosMesaWa(agenteObjetivo);
             const esObjExterno = esEspecialistaExternoLibreMesaWa(agenteObjetivo);
+            const esObjProspectoWeb = agenteObjetivo === 'PROSPECTO_WEB_CALIFICACION';
             const instPideProducto = instClean.length > 0 && /\b(precio|lista|coti|kilo|kg|bulto|caja|almendra|nuez|nueces|pasa|ciruela|casta[nñ]|datil|d[aá]til|higo|damasco|mix|granola|barrita|semilla|arandano|ar[aá]ndano|cereal|legumbre|avena|chia|ch[ií]a|lino|sesamo|s[eé]samo|girasol|coco|pistacho|avellana|man[ií]|harina|az[uú]car|pdf|cat[aá]logo|art[ií]culo|mercader|stock|produ|fracc)\b/i.test(instClean);
             const enviarCatalogo = !esObjNodos
                 && !esObjExterno
+                && (!esObjProspectoWeb || instPideProducto)
                 && (agenteObjetivo === 'AUTO' || agenteObjetivo === 'VENTAS_COTIZADOR' || agenteObjetivo === 'REACTIVACION_PORTAL' || instPideProducto);
 
             const catalogoCompactoIa = enviarCatalogo

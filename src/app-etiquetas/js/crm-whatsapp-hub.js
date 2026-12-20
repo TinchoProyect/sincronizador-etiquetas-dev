@@ -9785,8 +9785,9 @@
         const catUpper = String(st.categoriaContacto || '').toUpperCase();
         const pildoras = carril === 'ENTRANTE'
             ? [
-                { id: 'AUTO', label: '🧠 Auto', title: 'Clasificador automático del Carril Entrante (detecta Nodos y Mayorista)' },
-                { id: 'NODOS_RESPUESTA', label: '🌐 Nodos', title: 'Captación de Nodos: dudas del modelo, diseño, marca, costos base, compra sin clave y reuniones' },
+                { id: 'AUTO', label: '🧠 Auto', title: 'Clasificador automático del Carril Entrante (detecta Bandeja Web, Tienda Propia y Mayorista)' },
+                ...(!st.clienteId || agenteActivo === 'PROSPECTO_WEB_CALIFICACION' ? [{ id: 'PROSPECTO_WEB_CALIFICACION', label: '🌱 Prospecto Web', title: 'Calificación cálida de contactos nuevos según subgrupo en Bandeja Web' }] : []),
+                { id: 'NODOS_RESPUESTA', label: '🌐 Tienda Propia', title: 'Tienda Propia / Emprendedores (https://lamdaser.com/emprender)' },
                 { id: 'VENTAS_COTIZADOR', label: '💲 Ventas', title: 'Especialista en cotizaciones, fracciones vs. bultos y exclusiones' },
                 { id: 'COBRANZA_COMPROBANTES', label: '💳 Cobranza', title: 'Saldo exacto, acuse de comprobante leído y CBU Galicia' },
                 { id: 'LOGISTICA_ENTREGAS', label: '🚚 Logística', title: 'Estado real del último pedido, hoja de ruta y chofer' },
@@ -9795,7 +9796,7 @@
                 ...(catUpper === 'PERSONAL' || agenteActivo === 'LIBRE_NO_COMERCIAL' ? [{ id: 'LIBRE_NO_COMERCIAL', label: '💬 Personal', title: 'Redacción natural sin jerga comercial' }] : [])
             ]
             : [
-                { id: 'NODOS_SEGUIMIENTO', label: '🌐 Nodos', title: 'Invitación a Nodo, seguimiento de propuesta enviada y coordinación de reuniones' },
+                { id: 'NODOS_SEGUIMIENTO', label: '🌐 Tienda Propia', title: 'Seguimiento de Tienda Propia / Emprendedores (https://lamdaser.com/emprender)' },
                 { id: 'CUENTA_CORRIENTE', label: '💰 Cuenta Corriente', title: 'Gestión proactiva de saldo adaptada al tramo real (En término / Gracia / Comodín / Financiado)' },
                 { id: 'REACTIVACION_PORTAL', label: '🔄 Reactivación', title: 'Anclada en artículos habituales reales y Portal B2B (Invitación vs. Link)' },
                 { id: 'POST_ENTREGA', label: '📦 Post-Entrega', title: 'Chequeo breve sobre la mercadería entregada real' },
@@ -9806,8 +9807,9 @@
 
         const etiquetasEspecialistas = {
             AUTO: 'Auto',
-            NODOS_RESPUESTA: 'Nodos · Respuesta',
-            NODOS_SEGUIMIENTO: 'Nodos · Seguimiento',
+            PROSPECTO_WEB_CALIFICACION: 'Prospecto Web',
+            NODOS_RESPUESTA: 'Tienda Propia · Respuesta',
+            NODOS_SEGUIMIENTO: 'Tienda Propia · Seguimiento',
             VENTAS_COTIZADOR: 'Ventas',
             COBRANZA_COMPROBANTES: 'Cobranza',
             LOGISTICA_ENTREGAS: 'Logística',
@@ -9958,8 +9960,9 @@
         const agenteNorm = String(agenteCodigo || 'AUTO').toUpperCase();
         const nombresEsp = {
             AUTO: 'Auto',
-            NODOS_RESPUESTA: 'Nodos · Respuesta',
-            NODOS_SEGUIMIENTO: 'Nodos · Seguimiento',
+            PROSPECTO_WEB_CALIFICACION: 'Prospecto Web',
+            NODOS_RESPUESTA: 'Tienda Propia · Respuesta',
+            NODOS_SEGUIMIENTO: 'Tienda Propia · Seguimiento',
             VENTAS_COTIZADOR: 'Ventas',
             COBRANZA_COMPROBANTES: 'Cobranza',
             LOGISTICA_ENTREGAS: 'Logística',
