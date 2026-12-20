@@ -204,7 +204,7 @@ function generarPaginaProductores() {
                     <p class="sub">15 minutos por llamada o WhatsApp alcanzan para definir si conviene arrancar como proveedor directo, con una ronda piloto de Pool Mayorista o combinando ambas vías.</p>
                     <div class="cta-row">
                         <button type="button" class="btn btn-wa" onclick="window.LAMDAWeb.abrirWhatsappPerfil('productores','cierre_productores')">💬 WhatsApp directo (${WHATSAPP_DISPLAY})</button>
-                        <a href="mailto:${EMAIL_CONTACTO}?subject=Consulta%20Productor%20%2F%20Pool%20Mayorista%20-%20LAMDA" class="btn btn-ghost-light">✉ Escribir por correo</a>
+                        <button type="button" class="btn btn-ghost-light" onclick="window.LAMDAWeb.abrirModalContacto({ canal: 'email', perfil: 'productores', origen: 'cierre_productores_email' })">✉ Escribir por correo</button>
                         <a href="${PORTAL_B2B_URL}" target="_blank" rel="noopener" class="btn btn-ghost-light" onclick="window.LAMDAWeb.registrarClicPortalB2B('productores')">Ver Portal B2B ↗</a>
                     </div>
                 </div>

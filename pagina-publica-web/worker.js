@@ -24,7 +24,7 @@ const HTML_PRIVACIDAD = `<!DOCTYPE html>
 </head>
 <body>
     <header>
-        <a href="https://lamdaser.com/">← Volver a LAMDA (lamdaser.com)</a>
+        <a href="/">← Volver a LAMDA (lamdaser.com)</a>
     </header>
     <main>
         <h1>Política de Privacidad</h1>
@@ -61,7 +61,7 @@ const HTML_PRIVACIDAD = `<!DOCTYPE html>
         <p>Implementamos cifrado en tránsito (HTTPS/TLS), validación criptográfica de webhooks mediante HMAC-SHA256 y aislamiento por sesión autenticada. Conservamos los datos únicamente durante el tiempo necesario para cumplir obligaciones comerciales, fiscales y de soporte posventa.</p>
 
         <h2>5. Derechos ARCO y eliminación de datos (Ley 25.326 — Argentina)</h2>
-        <p>Conforme a la Ley N° 25.326 de Protección de los Datos Personales de la República Argentina, todo titular puede ejercer gratuitamente sus derechos de acceso, rectificación, actualización o supresión de sus datos personales en cualquier momento. El procedimiento detallado para solicitar la baja y eliminación de datos se encuentra disponible en <a href="https://lamdaser.com/eliminacion-datos">https://lamdaser.com/eliminacion-datos</a>.</p>
+        <p>Conforme a la Ley N° 25.326 de Protección de los Datos Personales de la República Argentina, todo titular puede ejercer gratuitamente sus derechos de acceso, rectificación, actualización o supresión de sus datos personales en cualquier momento. El procedimiento detallado para solicitar la baja y eliminación de datos se encuentra disponible en <a href="/eliminacion-datos">/eliminacion-datos</a>.</p>
     </main>
     <footer>
         Titular: <strong>SERRANO MARTIN IGNACIO</strong> · CUIT 23-24892174-9 · 19 E 40 Y 41 406, La Plata (1900), Buenos Aires, Argentina
@@ -96,8 +96,8 @@ const HTML_ELIMINACION = `<!DOCTYPE html>
 </head>
 <body>
     <header>
-        <a href="https://lamdaser.com/">← Inicio (lamdaser.com)</a>
-        <a href="https://lamdaser.com/privacidad">Política de Privacidad</a>
+        <a href="/">← Inicio (lamdaser.com)</a>
+        <a href="/privacidad">Política de Privacidad</a>
     </header>
     <main>
         <h1>Instrucciones para la Eliminación de Datos de Usuario</h1>

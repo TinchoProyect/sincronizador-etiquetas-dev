@@ -31,6 +31,7 @@ const { generarPaginaMayorista } = require('./sitio-web/pageMayorista');
 const { generarPaginaComprar } = require('./sitio-web/pageComprar');
 const { generarPaginaEmprender } = require('./sitio-web/pageEmprender');
 const { generarPaginaProductores } = require('./sitio-web/pageProductores');
+const { HTML_PRIVACIDAD, HTML_ELIMINACION } = require('../src/shared/lamdaLegalPages');
 
 const pool = new Pool({
     user: process.env.DB_USER,
@@ -532,6 +533,8 @@ Sitemap: ${SITE_URL}/sitemap.xml
     fs.mkdirSync(path.join(PAGINA_PUBLICA_DIST, 'comprar'), { recursive: true });
     fs.mkdirSync(path.join(PAGINA_PUBLICA_DIST, 'emprender'), { recursive: true });
     fs.mkdirSync(path.join(PAGINA_PUBLICA_DIST, 'productores'), { recursive: true });
+    fs.mkdirSync(path.join(PAGINA_PUBLICA_DIST, 'privacidad'), { recursive: true });
+    fs.mkdirSync(path.join(PAGINA_PUBLICA_DIST, 'eliminacion-datos'), { recursive: true });
     fs.mkdirSync(path.join(PAGINA_PUBLICA_DIST, 'web-assets'), { recursive: true });
 
     fs.writeFileSync(path.join(PAGINA_PUBLICA_DIST, 'index.html'), htmlMayorista, 'utf8');
@@ -539,6 +542,8 @@ Sitemap: ${SITE_URL}/sitemap.xml
     fs.writeFileSync(path.join(PAGINA_PUBLICA_DIST, 'comprar', 'index.html'), htmlComprar, 'utf8');
     fs.writeFileSync(path.join(PAGINA_PUBLICA_DIST, 'emprender', 'index.html'), htmlEmprender, 'utf8');
     fs.writeFileSync(path.join(PAGINA_PUBLICA_DIST, 'productores', 'index.html'), htmlProductores, 'utf8');
+    fs.writeFileSync(path.join(PAGINA_PUBLICA_DIST, 'privacidad', 'index.html'), HTML_PRIVACIDAD, 'utf8');
+    fs.writeFileSync(path.join(PAGINA_PUBLICA_DIST, 'eliminacion-datos', 'index.html'), HTML_ELIMINACION, 'utf8');
     fs.writeFileSync(path.join(PAGINA_PUBLICA_DIST, 'web-assets', 'lamda-web.css'), cssWeb, 'utf8');
     fs.writeFileSync(path.join(PAGINA_PUBLICA_DIST, 'web-assets', 'lamda-web-core.js'), jsCoreWeb, 'utf8');
     fs.writeFileSync(path.join(PAGINA_PUBLICA_DIST, '_headers'), cfHeaders, 'utf8');

@@ -112,7 +112,7 @@ function esContactoProveedorPorNombre(pushname, contactoNombre) {
 function esMensajeConsultaWebLamda(cuerpo = '') {
     const c = normalizarTextoSimple(cuerpo || '');
     if (!c) return false;
-    return /(vi su pagina web|establecer contacto comercial|les escribo desde su pagina oficial|desde su pagina oficial|consulta desde el portal b2b|desde lamdaser com|vi en lamdaser com|te escribo desde lamdaser|lamdaser com comprar|lamdaser com emprender|lamdaser com productores|abrir mi propia tienda online|tienda online de alimentos saludables|abastecimiento mayorista|compra minorista|consumo personal|rondas de compra conjunta|pool de compras|pool mayorista|productor proveedor|productor\s*\/\s*proveedor|modelo de nodos|tienda marca blanca|solicite el alta mayorista en portal lamdaser|habilitar mi celular en portal lamdaser|alta comercial en portal lamdaser)/i.test(c);
+    return /(vi su pagina web|establecer contacto comercial|les escribo desde su pagina oficial|desde su pagina oficial|consulta desde el portal b2b|consulta web lamdaser|desde lamdaser com|vi en lamdaser com|te escribo desde lamdaser|lamdaser com comprar|lamdaser com emprender|lamdaser com productores|abrir mi propia tienda online|tienda online de alimentos saludables|abastecimiento mayorista|compra minorista|consumo personal|rondas de compra conjunta|pool de compras|pool mayorista|productor proveedor|productor\s*\/\s*proveedor|modelo de nodos|tienda marca blanca|solicite el alta mayorista en portal lamdaser|habilitar mi celular en portal lamdaser|alta comercial en portal lamdaser)/i.test(c);
 }
 
 function esContactoProspectoPorTexto(pushname, contactoNombre, cuerpo = '', mediaFilename = '') {

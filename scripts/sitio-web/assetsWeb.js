@@ -7,6 +7,7 @@ const {
     TIENDA_PUBLICA_BASE_URL,
     WHATSAPP_DISPLAY,
     WHATSAPP_WA,
+    EMAIL_CONTACTO,
     WA_PLANTILLAS,
     FACTOR_NETO_MARGEN
 } = require('./configWeb');
@@ -1561,6 +1562,202 @@ details.faq-item p {
   font-size: 12px;
 }
 
+.footer-action-link {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-size: 13.5px;
+  color: var(--lamda-charcoal);
+  cursor: pointer;
+  text-align: left;
+  transition: color .15s;
+}
+
+.footer-action-link:hover {
+  color: var(--lamda-plum);
+  text-decoration: underline;
+}
+
+.footer-legal-link {
+  color: var(--lamda-muted);
+  text-decoration: none;
+  transition: color .15s;
+}
+
+.footer-legal-link:hover {
+  color: var(--lamda-plum);
+  text-decoration: underline;
+}
+
+/* ==================== MODAL DE CONTACTO DIRECTO ==================== */
+.modal-card-contacto {
+  max-width: 520px;
+  max-height: 92vh;
+  overflow-y: auto;
+}
+
+.contacto-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: #f3f2f4;
+  padding: 4px;
+  border-radius: 10px;
+  margin-bottom: 14px;
+}
+
+.contacto-tab {
+  border: none;
+  background: transparent;
+  color: var(--lamda-steel);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  padding: 9px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background .15s, color .15s, box-shadow .15s;
+}
+
+.contacto-tab.active {
+  background: #ffffff;
+  color: var(--lamda-ink);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+
+.contacto-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 11px;
+}
+
+.contacto-field label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--lamda-charcoal);
+}
+
+.contacto-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid #d5d7dc;
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--lamda-ink);
+  background: #ffffff;
+  transition: border-color .15s, box-shadow .15s;
+}
+
+.contacto-input:focus {
+  outline: none;
+  border-color: var(--lamda-plum);
+  box-shadow: 0 0 0 3px rgba(130, 70, 126, 0.14);
+}
+
+.contacto-textarea {
+  resize: vertical;
+  min-height: 92px;
+  line-height: 1.45;
+}
+
+.contacto-art-ref {
+  margin-bottom: 11px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--lamda-plum-tint);
+  border: 1px solid var(--lamda-plum-line);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--lamda-plum-dark);
+}
+
+.contacto-error {
+  margin-bottom: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.contacto-submit-btn {
+  width: 100%;
+  justify-content: center;
+  padding: 12px 16px;
+  font-size: 14.5px;
+}
+
+.contacto-secondary {
+  margin-top: 11px;
+  text-align: center;
+}
+
+.contacto-link-btn {
+  background: none;
+  border: none;
+  padding: 4px 6px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--lamda-steel);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.contacto-link-btn:hover {
+  color: var(--lamda-plum-dark);
+}
+
+.contacto-success {
+  text-align: center;
+  padding: 18px 8px 10px;
+}
+
+.contacto-success-icon {
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 12px;
+  border-radius: 999px;
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 24px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.contacto-success h4 {
+  margin: 0 0 6px;
+  font-size: 18px;
+  color: var(--lamda-ink);
+}
+
+.contacto-success p {
+  margin: 0;
+  font-size: 14px;
+  color: var(--lamda-steel);
+  line-height: 1.5;
+}
+
+.contacto-success-code {
+  margin: 12px auto 0;
+  display: table;
+  padding: 5px 12px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  font-family: monospace;
+  font-size: 12.5px;
+  color: var(--lamda-charcoal);
+}
+
 /* ==================== RESPONSIVE ==================== */
 @media (max-width: 1024px) {
   .brand-sub { display: none; }
@@ -1598,10 +1795,100 @@ function generarJsCoreWeb() {
     return `/* LAMDA Sitio Institucional Multipágina — Telemetría, WA Guiado, Hidratación y Simulador */
 (function() {
   var WA_PHONE = '${WHATSAPP_WA}';
+  var EMAIL_DESTINO = '${EMAIL_CONTACTO}';
   var WA_PLANTILLAS = ${JSON.stringify(WA_PLANTILLAS)};
   var DIRECTORIO_PUBLICO_URL = '${TIENDA_PUBLICA_BASE_URL}/api/produccion/nodos/publico/directorio-activo';
   var PORTAL_B2B_URL = '${PORTAL_B2B_URL}';
   var FACTOR_NETO_MARGEN = ${FACTOR_NETO_MARGEN};
+
+  var _CONTACTO_STATE = {
+    canal: 'whatsapp',
+    perfil: 'mayorista',
+    origen: '',
+    articuloRef: '',
+    openedAt: 0,
+    enviando: false
+  };
+
+  var I18N_MODAL_CONTACTO = {
+    es: {
+      title: 'Escribinos a LAMDA',
+      subtitle: 'Dejanos tu mensaje y te respondemos sin abrir aplicaciones externas.',
+      tab_wa: '💬 Por WhatsApp',
+      tab_email: '✉ Por Email',
+      lbl_motivo: 'Motivo',
+      lbl_nombre: 'Tu nombre *',
+      ph_nombre: 'Ej: Ana García',
+      lbl_tel: 'Tu WhatsApp *',
+      ph_tel: 'Ej: 221 555-1234',
+      lbl_email: 'Tu Email *',
+      ph_email: 'Ej: compras@tucomercio.com',
+      lbl_msg: 'Tu consulta *',
+      ph_msg: 'Contanos qué necesitás y tu localidad...',
+      btn_send: 'Enviar consulta',
+      btn_sending: 'Enviando...',
+      sec_wa: '¿Estás en el celular? Abrir directamente en la app de WhatsApp ↗',
+      sec_email: '📋 Copiar correo (' + EMAIL_DESTINO + ')',
+      copied_email: '✓ ¡Correo copiado!',
+      err_nombre: 'Ingresá tu nombre para que podamos responderte.',
+      err_tel: 'Ingresá un número de WhatsApp válido con código de área.',
+      err_email: 'Ingresá una dirección de correo electrónico válida.',
+      err_msg: 'Contanos brevemente tu consulta (al menos 5 caracteres).',
+      err_net: 'No pudimos enviar la consulta ahora. Probá de nuevo en unos segundos o abrí la app de WhatsApp.',
+      ok_title: '¡Consulta enviada!',
+      ok_msg: 'Recibimos tu consulta. Te respondemos a la brevedad.',
+      ok_ref: 'Referencia: ',
+      ok_close: 'Cerrar',
+      opt_mayorista: 'Compra Mayorista / Comercio (B2B)',
+      opt_emprender: 'Abrir mi propia tienda online',
+      opt_minorista: 'Compra Minorista / Consumo Personal',
+      opt_productores: 'Productor de Origen / Pool Mayorista'
+    },
+    zh: {
+      title: '联系 LAMDA',
+      subtitle: '直接在网页留言，无需弹出外部应用程序，我们会尽快回复您。',
+      tab_wa: '💬 WhatsApp 回复',
+      tab_email: '✉ 电子邮件回复',
+      lbl_motivo: '咨询类型',
+      lbl_nombre: '您的姓名 *',
+      ph_nombre: '例如：陈先生 / Ana García',
+      lbl_tel: '您的 WhatsApp 号码 *',
+      ph_tel: '例如：221 555-1234',
+      lbl_email: '您的电子邮箱 *',
+      ph_email: '例如：compras@tucomercio.com',
+      lbl_msg: '咨询内容 *',
+      ph_msg: '请简述您的需求与所在地区...',
+      btn_send: '发送咨询',
+      btn_sending: '发送中...',
+      sec_wa: '正在用手机浏览？直接打开 WhatsApp 应用 ↗',
+      sec_email: '📋 复制邮箱 (' + EMAIL_DESTINO + ')',
+      copied_email: '✓ 邮箱已复制！',
+      err_nombre: '请输入您的姓名以便我们回复。',
+      err_tel: '请输入有效的 WhatsApp 号码（含区号）。',
+      err_email: '请输入有效的电子邮箱地址。',
+      err_msg: '请填写您的咨询内容（至少 5 个字符）。',
+      err_net: '暂时无法发送咨询，请稍后重试或直接打开 WhatsApp。',
+      ok_title: '咨询已发送！',
+      ok_msg: '我们已收到您的留言，将尽快与您联系。',
+      ok_ref: '编号：',
+      ok_close: '关闭',
+      opt_mayorista: '批发采购 / 店铺供应 (B2B)',
+      opt_emprender: '开设专属线上门店',
+      opt_minorista: '个人零售采购',
+      opt_productores: '源头生产者 / 联合拼单 (Pool)'
+    }
+  };
+
+  function resolverUrlWebContacto() {
+    var hostActual = window.location.hostname || '';
+    if (hostActual === 'lamdaser.com' || hostActual === 'www.lamdaser.com' || hostActual.includes('workers.dev') || hostActual.includes('pages.dev')) {
+      return 'https://logistica.lamdaser.com/api/public/web-contacto';
+    }
+    if (window.location.port === '3000' || window.location.port === '5173') {
+      return 'http://' + hostActual + ':3005/api/public/web-contacto';
+    }
+    return '/api/public/web-contacto';
+  }
 
   function escHtml(s) {
     return String(s == null ? '' : s)
@@ -1689,15 +1976,258 @@ function generarJsCoreWeb() {
     } catch (_) {}
   }
 
+  function dictModalActual() {
+    return I18N_MODAL_CONTACTO[obtenerIdiomaActual()] || I18N_MODAL_CONTACTO.es;
+  }
+
+  function aplicarIdiomaModalContacto(lang) {
+    var dict = I18N_MODAL_CONTACTO[lang === 'zh' ? 'zh' : 'es'] || I18N_MODAL_CONTACTO.es;
+    var setTxt = function(id, txt) { var el = document.getElementById(id); if (el) el.textContent = txt; };
+    var setPh = function(id, txt) { var el = document.getElementById(id); if (el) el.placeholder = txt; };
+    setTxt('contactoModalTitle', dict.title);
+    setTxt('contactoModalSubtitle', dict.subtitle);
+    setTxt('tabContactoWa', dict.tab_wa);
+    setTxt('tabContactoEmail', dict.tab_email);
+    setTxt('lblContactoMotivo', dict.lbl_motivo);
+    setTxt('lblContactoNombre', dict.lbl_nombre);
+    setPh('contactoNombre', dict.ph_nombre);
+    setTxt('lblContactoTelefono', dict.lbl_tel);
+    setPh('contactoTelefono', dict.ph_tel);
+    setTxt('lblContactoEmail', dict.lbl_email);
+    setPh('contactoEmail', dict.ph_email);
+    setTxt('lblContactoMensaje', dict.lbl_msg);
+    setPh('contactoMensaje', dict.ph_msg);
+    if (!_CONTACTO_STATE.enviando) setTxt('btnEnviarContactoWeb', dict.btn_send);
+    var secWaBtn = document.querySelector('#contactoSecWa button');
+    if (secWaBtn) secWaBtn.textContent = dict.sec_wa;
+    var secMailBtn = document.getElementById('btnCopiarEmailContacto');
+    if (secMailBtn) secMailBtn.textContent = dict.sec_email;
+    setTxt('contactoSuccessTitle', dict.ok_title);
+    setTxt('contactoSuccessMsg', dict.ok_msg);
+    setTxt('btnCerrarContactoOk', dict.ok_close);
+    var sel = document.getElementById('contactoPerfilSelect');
+    if (sel) {
+      Array.from(sel.options).forEach(function(opt) {
+        if (opt.value === 'mayorista') opt.textContent = dict.opt_mayorista;
+        if (opt.value === 'emprender') opt.textContent = dict.opt_emprender;
+        if (opt.value === 'minorista') opt.textContent = dict.opt_minorista;
+        if (opt.value === 'productores') opt.textContent = dict.opt_productores;
+      });
+    }
+  }
+
+  function cambiarCanalContacto(canal) {
+    var c = canal === 'email' ? 'email' : 'whatsapp';
+    _CONTACTO_STATE.canal = c;
+    var tabWa = document.getElementById('tabContactoWa');
+    var tabMail = document.getElementById('tabContactoEmail');
+    var grpTel = document.getElementById('grpContactoTelefono');
+    var grpMail = document.getElementById('grpContactoEmail');
+    var secWa = document.getElementById('contactoSecWa');
+    var secMail = document.getElementById('contactoSecEmail');
+    var btnSend = document.getElementById('btnEnviarContactoWeb');
+    if (tabWa) { tabWa.classList.toggle('active', c === 'whatsapp'); tabWa.setAttribute('aria-selected', String(c === 'whatsapp')); }
+    if (tabMail) { tabMail.classList.toggle('active', c === 'email'); tabMail.setAttribute('aria-selected', String(c === 'email')); }
+    if (grpTel) grpTel.style.display = c === 'whatsapp' ? '' : 'none';
+    if (grpMail) grpMail.style.display = c === 'email' ? '' : 'none';
+    if (secWa) secWa.style.display = c === 'whatsapp' ? '' : 'none';
+    if (secMail) secMail.style.display = c === 'email' ? '' : 'none';
+    if (btnSend) {
+      btnSend.className = 'btn contacto-submit-btn ' + (c === 'whatsapp' ? 'btn-wa' : 'btn-plum');
+    }
+    var errBox = document.getElementById('contactoErrorBox');
+    if (errBox) errBox.style.display = 'none';
+  }
+
+  function abrirModalContacto(opts) {
+    opts = opts || {};
+    var modal = document.getElementById('modalContactoWeb');
+    if (!modal) return;
+    var perfil = WA_PLANTILLAS[opts.perfil] ? opts.perfil : (WA_PLANTILLAS[obtenerPageId()] ? obtenerPageId() : 'mayorista');
+    var canal = opts.canal === 'email' ? 'email' : 'whatsapp';
+    _CONTACTO_STATE.perfil = perfil;
+    _CONTACTO_STATE.origen = opts.origen || obtenerPageId();
+    _CONTACTO_STATE.articuloRef = opts.articuloRef || '';
+    _CONTACTO_STATE.openedAt = Date.now();
+    _CONTACTO_STATE.enviando = false;
+
+    var form = document.getElementById('formContactoWeb');
+    var okView = document.getElementById('contactoSuccessView');
+    var errBox = document.getElementById('contactoErrorBox');
+    var sel = document.getElementById('contactoPerfilSelect');
+    var msgEl = document.getElementById('contactoMensaje');
+    var artBox = document.getElementById('contactoArtRefBox');
+    var hpEl = document.getElementById('contactoHoneypot');
+    if (form) form.style.display = '';
+    if (okView) okView.style.display = 'none';
+    if (errBox) { errBox.style.display = 'none'; errBox.textContent = ''; }
+    if (sel) sel.value = perfil;
+    if (hpEl) hpEl.value = '';
+    if (artBox) {
+      if (_CONTACTO_STATE.articuloRef) {
+        artBox.textContent = '📦 ' + _CONTACTO_STATE.articuloRef;
+        artBox.style.display = '';
+      } else {
+        artBox.style.display = 'none';
+      }
+    }
+    if (msgEl) {
+      msgEl.value = opts.mensajeInicial ? String(opts.mensajeInicial) : '';
+    }
+    aplicarIdiomaModalContacto(obtenerIdiomaActual());
+    cambiarCanalContacto(canal);
+
+    modal.classList.add('open');
+    document.body.style.overflow = 'hidden';
+    registrarTelemetriaSitio('apertura_modal_contacto_' + canal, {
+      termino_busqueda: _CONTACTO_STATE.origen,
+      detalle: 'Modal contacto (' + canal + ' / ' + perfil + ') desde ' + obtenerPagePath()
+    });
+    setTimeout(function() {
+      var nom = document.getElementById('contactoNombre');
+      if (nom) nom.focus();
+    }, 60);
+  }
+
+  function cerrarModalContacto() {
+    var modal = document.getElementById('modalContactoWeb');
+    if (!modal) return;
+    modal.classList.remove('open');
+    document.body.style.overflow = '';
+  }
+
+  function abrirWhatsappAppExterna() {
+    var sel = document.getElementById('contactoPerfilSelect');
+    var perfil = (sel && WA_PLANTILLAS[sel.value]) ? sel.value : (_CONTACTO_STATE.perfil || 'mayorista');
+    var msgEl = document.getElementById('contactoMensaje');
+    var nomEl = document.getElementById('contactoNombre');
+    var custom = msgEl && msgEl.value.trim() ? msgEl.value.trim() : '';
+    var texto = custom
+      ? (WA_PLANTILLAS[perfil] + (nomEl && nomEl.value.trim() ? nomEl.value.trim() + ' — ' : '') + custom)
+      : WA_PLANTILLAS[perfil];
+    registrarTelemetriaSitio('clic_whatsapp_externo_' + perfil, {
+      termino_busqueda: _CONTACTO_STATE.origen || obtenerPageId(),
+      detalle: 'App externa WA ' + perfil + ' desde ' + obtenerPagePath()
+    });
+    var url = 'https://wa.me/' + WA_PHONE + '?text=' + encodeURIComponent(texto);
+    window.open(url, '_blank', 'noopener');
+  }
+
+  function copiarEmailContacto() {
+    var dict = dictModalActual();
+    var btn = document.getElementById('btnCopiarEmailContacto');
+    var marcar = function() {
+      if (!btn) return;
+      btn.textContent = dict.copied_email;
+      setTimeout(function() { btn.textContent = dict.sec_email; }, 2200);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(EMAIL_DESTINO).then(marcar).catch(marcar);
+    } else {
+      var ta = document.createElement('textarea');
+      ta.value = EMAIL_DESTINO;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (_) {}
+      document.body.removeChild(ta);
+      marcar();
+    }
+    registrarTelemetriaSitio('copiar_email_contacto', {
+      termino_busqueda: _CONTACTO_STATE.origen || obtenerPageId(),
+      detalle: 'Copió email ' + EMAIL_DESTINO + ' desde ' + obtenerPagePath()
+    });
+  }
+
+  function enviarFormularioContacto(ev) {
+    if (ev && ev.preventDefault) ev.preventDefault();
+    if (_CONTACTO_STATE.enviando) return false;
+    var dict = dictModalActual();
+    var errBox = document.getElementById('contactoErrorBox');
+    var mostrarErr = function(msg) {
+      if (!errBox) return;
+      errBox.textContent = msg;
+      errBox.style.display = '';
+    };
+    if (errBox) errBox.style.display = 'none';
+
+    var sel = document.getElementById('contactoPerfilSelect');
+    var perfil = (sel && sel.value) || _CONTACTO_STATE.perfil || 'mayorista';
+    var canal = _CONTACTO_STATE.canal === 'email' ? 'email' : 'whatsapp';
+    var nombre = (document.getElementById('contactoNombre')?.value || '').trim();
+    var telefono = (document.getElementById('contactoTelefono')?.value || '').trim();
+    var email = (document.getElementById('contactoEmail')?.value || '').trim();
+    var mensaje = (document.getElementById('contactoMensaje')?.value || '').trim();
+    var website = (document.getElementById('contactoHoneypot')?.value || '').trim();
+
+    if (nombre.length < 2) { mostrarErr(dict.err_nombre); return false; }
+    if (canal === 'whatsapp' && telefono.replace(/\\D/g, '').length < 8) { mostrarErr(dict.err_tel); return false; }
+    if (canal === 'email' && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) { mostrarErr(dict.err_email); return false; }
+    if (mensaje.length < 5) { mostrarErr(dict.err_msg); return false; }
+
+    var btnSend = document.getElementById('btnEnviarContactoWeb');
+    _CONTACTO_STATE.enviando = true;
+    if (btnSend) { btnSend.disabled = true; btnSend.textContent = dict.btn_sending; }
+
+    var payload = {
+      canal_preferido: canal,
+      perfil: perfil,
+      pagina_origen: obtenerPagePath(),
+      origen_cta: _CONTACTO_STATE.origen || null,
+      articulo_referencia: _CONTACTO_STATE.articuloRef || null,
+      nombre: nombre,
+      telefono: canal === 'whatsapp' ? telefono : '',
+      email: canal === 'email' ? email : '',
+      mensaje: mensaje,
+      website: website,
+      elapsed_ms: _CONTACTO_STATE.openedAt ? (Date.now() - _CONTACTO_STATE.openedAt) : 3000
+    };
+
+    fetch(resolverUrlWebContacto(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function(res) {
+      return res.json().catch(function() { return {}; }).then(function(json) {
+        if (!res.ok || !json.success) {
+          throw new Error(json.message || dict.err_net);
+        }
+        return json;
+      });
+    }).then(function(json) {
+      var form = document.getElementById('formContactoWeb');
+      var okView = document.getElementById('contactoSuccessView');
+      var codeEl = document.getElementById('contactoSuccessCode');
+      if (form) form.style.display = 'none';
+      if (okView) okView.style.display = '';
+      if (codeEl) codeEl.textContent = dict.ok_ref + (json.codigo_consulta || 'OK');
+      registrarTelemetriaSitio('envio_contacto_web_' + perfil, {
+        termino_busqueda: canal,
+        detalle: 'Consulta enviada (' + (json.codigo_consulta || 'OK') + ') vía modal ' + canal + ' desde ' + obtenerPagePath()
+      });
+    }).catch(function(err) {
+      mostrarErr(err.message || dict.err_net);
+    }).finally(function() {
+      _CONTACTO_STATE.enviando = false;
+      if (btnSend) { btnSend.disabled = false; btnSend.textContent = dict.btn_send; }
+    });
+
+    return false;
+  }
+
   function abrirWhatsappPerfil(perfil, origen, textoCustom) {
     var key = WA_PLANTILLAS[perfil] ? perfil : 'mayorista';
-    var texto = textoCustom || WA_PLANTILLAS[key];
     registrarTelemetriaSitio('clic_whatsapp_' + key, {
       termino_busqueda: origen || obtenerPageId(),
       detalle: 'WA ' + key + ' desde ' + obtenerPagePath() + ' (' + (origen || 'cta') + ')'
     });
-    var url = 'https://wa.me/' + WA_PHONE + '?text=' + encodeURIComponent(texto);
-    window.open(url, '_blank', 'noopener');
+    abrirModalContacto({
+      canal: 'whatsapp',
+      perfil: key,
+      origen: origen || obtenerPageId(),
+      mensajeInicial: textoCustom || ''
+    });
   }
 
   function registrarClicPortalB2B(origen) {
@@ -1871,6 +2401,13 @@ function generarJsCoreWeb() {
   window.LAMDAWeb = {
     registrarTelemetriaSitio: registrarTelemetriaSitio,
     abrirWhatsappPerfil: abrirWhatsappPerfil,
+    abrirModalContacto: abrirModalContacto,
+    cerrarModalContacto: cerrarModalContacto,
+    cambiarCanalContacto: cambiarCanalContacto,
+    copiarEmailContacto: copiarEmailContacto,
+    abrirWhatsappAppExterna: abrirWhatsappAppExterna,
+    enviarFormularioContacto: enviarFormularioContacto,
+    aplicarIdiomaModalContacto: aplicarIdiomaModalContacto,
     registrarClicPortalB2B: registrarClicPortalB2B,
     registrarClicTiendaActiva: registrarClicTiendaActiva,
     abrirModalSelectorWa: abrirModalSelectorWa,

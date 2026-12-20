@@ -157,6 +157,12 @@ const staticPath = path.join(__dirname);
 const PAGINA_PUBLICA_DIST = path.join(__dirname, '../../pagina-publica-web/dist');
 const fsPublico = require('fs');
 const { registrarAccesoServidorSitio } = require('./controllers/cloudflareAnalyticsController');
+const {
+    META_VERIFICATION_PATH,
+    META_VERIFICATION_CONTENT,
+    HTML_PRIVACIDAD,
+    HTML_ELIMINACION
+} = require('../shared/lamdaLegalPages');
 app.use((req, res, next) => {
     const host = (req.headers.host || '').toLowerCase();
     const recursosPublicos = ['/institucional.html', '/llms.txt', '/llms-full.txt', '/catalogo-publico.json', '/sitemap.xml', '/robots.txt'];
@@ -166,6 +172,21 @@ app.use((req, res, next) => {
 
     if (req.method === 'GET' || req.method === 'HEAD') {
         const cleanPath = (req.path || '/').replace(/\/+$/, '') || '/';
+        if (cleanPath === META_VERIFICATION_PATH) {
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            return res.status(200).send(META_VERIFICATION_CONTENT);
+        }
+        if (cleanPath === '/privacidad') {
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.setHeader('Cache-Control', 'public, max-age=300');
+            return res.status(200).send(HTML_PRIVACIDAD);
+        }
+        if (cleanPath === '/eliminacion-datos') {
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.setHeader('Cache-Control', 'public, max-age=300');
+            return res.status(200).send(HTML_ELIMINACION);
+        }
         const rutasMultipagina = {
             '/comprar': path.join(PAGINA_PUBLICA_DIST, 'comprar', 'index.html'),
             '/emprender': path.join(PAGINA_PUBLICA_DIST, 'emprender', 'index.html'),
@@ -216,6 +237,29 @@ app.use((req, res, next) => {
 // Endpoints públicos de Pre-Alta Comercial B2B desde portal.lamdaser.com (rate-limit + honeypot en servicio)
 app.get('/api/b2b/lookup-cuit/:cuit', require('./controllers/b2bOnboardingController').lookupCuitAltaB2B);
 app.post('/api/b2b/solicitud-alta-prospecto', express.json({ limit: '16kb' }), require('./controllers/b2bOnboardingController').recibirSolicitudAltaProspecto);
+
+// Endpoint público de consultas web (modal directo en lamdaser.com, outbox + CRM + avisos internos async)
+app.post('/api/public/web-contacto', express.json({ limit: '12kb' }), async (req, res) => {
+    try {
+        const { registrarConsultaWebPublica } = require('./services/webContactoPublicoService');
+        const resultado = await registrarConsultaWebPublica({
+            dbPool: req.db || require('./config/database').pool,
+            payload: req.body || {},
+            ipOrigen: req.ip || req.headers['x-forwarded-for'] || '',
+            userAgent: req.headers['user-agent'] || ''
+        });
+        return res.status(201).json(resultado);
+    } catch (error) {
+        const status = error.statusCode || 500;
+        if (error.retryAfterSeconds) {
+            res.setHeader('Retry-After', String(error.retryAfterSeconds));
+        }
+        return res.status(status).json({
+            success: false,
+            message: error.message || 'No pudimos enviar tu consulta en este momento.'
+        });
+    }
+});
 
 // 🛡️ Escudo Unificado de Autenticación Cloud 24/7 (Cookie HttpOnly lamda_cloud_jwt + Bearer)
 // Protege /pages/*, /gw/3000..3004 y /api/* salvo la lista blanca pública

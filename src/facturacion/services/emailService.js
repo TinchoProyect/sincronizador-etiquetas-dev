@@ -35,7 +35,7 @@ function esModoPruebaNubeEmail() {
     return false;
 }
 
-const enviarEmail = async ({ to, subject, htmlBody, attachments = [], fromName = null, omitirLogoLamda = false }) => {
+const enviarEmail = async ({ to, subject, htmlBody, attachments = [], fromName = null, omitirLogoLamda = false, replyTo = null }) => {
     console.log(`✉️ [EMAIL-SERVICE] Intentando enviar correo a: ${to} | Asunto: "${subject}"`);
     const displayFromName = (fromName && String(fromName).trim())
         ? String(fromName).trim().replace(/"/g, '')
@@ -54,15 +54,18 @@ const enviarEmail = async ({ to, subject, htmlBody, attachments = [], fromName =
         throw new Error('Ninguna de las direcciones de correo electrónico provistas es válida.');
     }
 
+    const replyToClean = (replyTo && String(replyTo).includes('@')) ? String(replyTo).trim() : null;
+
     // 🔒 1) MODO LABORATORIO LOCAL (sin prueba de envío en nube): simular sin disparar SMTP externo
     const docAttachments = attachments.filter(a => !a.cid);
     if (esModoLaboratorioEmail() && !esModoPruebaNubeEmail()) {
-        console.log(`🔒 [EMAIL-GUARD] Envío de correo SIMULADO en Modo Laboratorio (No enviado por SMTP). Destinatarios originales: [${recipients.join(', ')}] | Adjuntos: ${docAttachments.map(a => a.filename).join(', ')}`);
+        console.log(`🔒 [EMAIL-GUARD] Envío de correo SIMULADO en Modo Laboratorio (No enviado por SMTP). Destinatarios originales: [${recipients.join(', ')}]${replyToClean ? ` | Reply-To: ${replyToClean}` : ''} | Adjuntos: ${docAttachments.map(a => a.filename).join(', ')}`);
         return {
             success: true,
             simulated: true,
             messageId: `sim-lab-${Date.now()}`,
             recipients,
+            replyTo: replyToClean,
             subject,
             htmlBody,
             fromDisplay: displayFromName,
@@ -116,6 +119,9 @@ const enviarEmail = async ({ to, subject, htmlBody, attachments = [], fromName =
         html: finalHtmlBody,
         attachments
     };
+    if (replyToClean) {
+        mailOptions.replyTo = replyToClean;
+    }
 
     const info = await transporter.sendMail(mailOptions);
     console.log(`✅ [EMAIL-SERVICE] Correo enviado exitosamente. MessageID: ${info.messageId}`);

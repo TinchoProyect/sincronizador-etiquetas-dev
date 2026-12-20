@@ -406,9 +406,9 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
                 d1_tag: "Consumo personal", d1_title: "¿Comprás para tu casa?", d1_desc: "Pedí frutos secos, mixes y cereales fraccionados directo en las tiendas online activas de tu zona.", d1_cta: "Ir a Comprar online →",
                 d2_tag: "Emprendedores", d2_title: "¿Querés tu propia tienda online?", d2_desc: "Con tu marca, tus márgenes y tus horarios. $0 alta, $0 abono y $0 stock inicial con respaldo LAMDA.", d2_cta: "Ver Tu propia tienda →",
                 d3_tag: "Origen y volumen", d3_title: "¿Sos productor del interior?", d3_desc: "Distribución directa y rondas de Pool Mayorista en Gran La Plata en un único viaje consolidado.", d3_cta: "Ir a Productores y Pool →",
-                cat_modal_title: "Consultar artículo por WhatsApp",
+                cat_modal_title: "Consultar artículo",
                 cat_modal_may_t: "🏪 Consultar cotización mayorista (B2B)",
-                cat_modal_may_d: "Se abre WhatsApp con el código y nombre del artículo precargados.",
+                cat_modal_may_d: "Abre el formulario con el código y nombre del artículo precargados.",
                 cat_modal_min_t: "🛍️ ¿Es para consumo personal?",
                 cat_modal_min_d: "Mirá las tiendas online activas para comprar fraccionado.",
                 search_placeholder: "Buscar artículo (ej: almendra, nuez, cacao, granola, 1kg, 5kg)..."
@@ -471,9 +471,9 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
                 d1_tag: "个人零售", d1_title: "为家庭或自己购买？", d1_desc: "前往活跃合作线上门店直接下单小包装坚果与谷物。", d1_cta: "前往在线购买 →",
                 d2_tag: "创业开店", d2_title: "想拥有自己的线上门店？", d2_desc: "独立品牌、自主定价、零库存启动，LAMDA 负责分装与后台物流。", d2_cta: "了解开店方案 →",
                 d3_tag: "源头厂家", d3_title: "外地生产者或工厂？", d3_desc: "直供拉普拉塔市场或通过联合拼单 (Pool) 一次集中发货。", d3_cta: "了解厂家合作 →",
-                cat_modal_title: "通过 WhatsApp 咨询该商品",
+                cat_modal_title: "咨询该商品",
                 cat_modal_may_t: "🏪 批发报价咨询 (B2B)",
-                cat_modal_may_d: "自动预填商品编号与名称打开 WhatsApp。",
+                cat_modal_may_d: "自动预填商品编号与名称打开联系表单。",
                 cat_modal_min_t: "🛍️ 个人购买？",
                 cat_modal_min_d: "查看活跃合作线上门店购买小包装。",
                 search_placeholder: "搜索商品（例如：almendra 杏仁, nuez 核桃, granola, 1kg, 5kg）..."
@@ -564,7 +564,13 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
                     detalle: 'Consulta mayorista catálogo: [' + _ART_SEL.codigo + '] ' + _ART_SEL.nombre
                 });
                 window.cerrarModalConsultaArticulo();
-                window.LAMDAWeb.abrirWhatsappPerfil('mayorista', 'catalogo_modal', texto);
+                window.LAMDAWeb.abrirModalContacto({
+                    canal: 'whatsapp',
+                    perfil: 'mayorista',
+                    origen: 'catalogo_modal',
+                    articuloRef: (_ART_SEL.codigo ? '[' + _ART_SEL.codigo + '] ' : '') + _ART_SEL.nombre,
+                    mensajeInicial: 'Quisiera consultar precio mayorista y disponibilidad de ' + (_ART_SEL.codigo ? '[' + _ART_SEL.codigo + '] ' : '') + _ART_SEL.nombre + '.'
+                });
             }
         };
 
@@ -591,6 +597,9 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
                     if (txt) opt.textContent = txt;
                 });
             }
+            if (window.LAMDAWeb && window.LAMDAWeb.aplicarIdiomaModalContacto) {
+                window.LAMDAWeb.aplicarIdiomaModalContacto(window.__LAMDA_LANG);
+            }
             filtrarCatalogo();
         };
 
@@ -601,7 +610,10 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
             var select = document.getElementById('filtroRubroInstitucional');
             if (input) {
                 input.addEventListener('input', function() {
-                    filtrarCatalogo();
+                    if (window.LAMDAWeb && window.LAMDAWeb.aplicarIdiomaModalContacto) {
+                window.LAMDAWeb.aplicarIdiomaModalContacto(window.__LAMDA_LANG);
+            }
+            filtrarCatalogo();
                     clearTimeout(timerBusq);
                     var val = (input.value || '').trim();
                     if (val.length >= 3 && window.LAMDAWeb) {
@@ -616,7 +628,10 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
             }
             if (select) {
                 select.addEventListener('change', function() {
-                    filtrarCatalogo();
+                    if (window.LAMDAWeb && window.LAMDAWeb.aplicarIdiomaModalContacto) {
+                window.LAMDAWeb.aplicarIdiomaModalContacto(window.__LAMDA_LANG);
+            }
+            filtrarCatalogo();
                     if (select.value && window.LAMDAWeb) {
                         window.LAMDAWeb.registrarTelemetriaSitio('busqueda_catalogo', {
                             termino_busqueda: select.value,

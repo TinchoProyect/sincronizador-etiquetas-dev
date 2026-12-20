@@ -115,7 +115,7 @@ function renderLayoutWeb({
     }).join('\n');
 
     const waFabOnClick = waFabPerfil
-        ? `window.LAMDAWeb.abrirWhatsappPerfil('${waFabPerfil}','fab')`
+        ? `window.LAMDAWeb.abrirModalContacto({ canal: 'whatsapp', perfil: '${waFabPerfil}', origen: 'fab' })`
         : `window.LAMDAWeb.abrirModalSelectorWa('fab')`;
 
     // Nota: en /emprender evitamos mostrar nombres de tiendas activas o la palabra "nodos" dentro del modal compartido
@@ -125,12 +125,12 @@ function renderLayoutWeb({
             <div class="modal-head">
                 <div>
                     <h3 id="waModalTitle">¿Sobre qué nos escribís?</h3>
-                    <p style="font-size:13px;color:var(--lamda-steel);margin-top:2px;">Elegí tu motivo en un toque para abrir WhatsApp (${WHATSAPP_DISPLAY}) con el mensaje listo.</p>
+                    <p style="font-size:13px;color:var(--lamda-steel);margin-top:2px;">Elegí tu motivo para abrir el formulario de contacto rápido con el mensaje prearmado.</p>
                 </div>
                 <button type="button" class="modal-close" aria-label="Cerrar" onclick="window.LAMDAWeb.cerrarModalSelectorWa()">✕</button>
             </div>
             <div id="waModalMainView" class="wa-opt-list">
-                <button type="button" class="wa-opt is-recommended" onclick="window.LAMDAWeb.abrirWhatsappPerfil('emprender','modal')">
+                <button type="button" class="wa-opt is-recommended" onclick="window.LAMDAWeb.cerrarModalSelectorWa();window.LAMDAWeb.abrirModalContacto({ canal: 'whatsapp', perfil: 'emprender', origen: 'modal' })">
                     <strong>🚀 Abrir mi propia tienda online</strong>
                     <span>Tu marca, tus precios y tus horarios con respaldo completo de LAMDA.</span>
                 </button>
@@ -154,16 +154,16 @@ function renderLayoutWeb({
             <div class="modal-head">
                 <div>
                     <h3 id="waModalTitle">¿Sobre qué nos escribís?</h3>
-                    <p style="font-size:13px;color:var(--lamda-steel);margin-top:2px;">Elegí tu motivo en un toque para abrir WhatsApp (${WHATSAPP_DISPLAY}) con el mensaje listo.</p>
+                    <p style="font-size:13px;color:var(--lamda-steel);margin-top:2px;">Elegí tu motivo en un toque para escribirnos sin salir de la página (o abrir WhatsApp si estás en el celular).</p>
                 </div>
                 <button type="button" class="modal-close" aria-label="Cerrar" onclick="window.LAMDAWeb.cerrarModalSelectorWa()">✕</button>
             </div>
             <div id="waModalMainView" class="wa-opt-list">
-                <button type="button" class="wa-opt${pageId === 'mayorista' ? ' is-recommended' : ''}" onclick="window.LAMDAWeb.abrirWhatsappPerfil('mayorista','modal')">
+                <button type="button" class="wa-opt${pageId === 'mayorista' ? ' is-recommended' : ''}" onclick="window.LAMDAWeb.cerrarModalSelectorWa();window.LAMDAWeb.abrirModalContacto({ canal: 'whatsapp', perfil: 'mayorista', origen: 'modal' })">
                     <strong>🏪 Compra Mayorista / Comercio (B2B)</strong>
                     <span>Dietéticas, supermercados, heladerías, panaderías y gastronomía.</span>
                 </button>
-                <button type="button" class="wa-opt${pageId === 'emprender' ? ' is-recommended' : ''}" onclick="window.LAMDAWeb.abrirWhatsappPerfil('emprender','modal')">
+                <button type="button" class="wa-opt${pageId === 'emprender' ? ' is-recommended' : ''}" onclick="window.LAMDAWeb.cerrarModalSelectorWa();window.LAMDAWeb.abrirModalContacto({ canal: 'whatsapp', perfil: 'emprender', origen: 'modal' })">
                     <strong>🚀 Abrir mi propia tienda online</strong>
                     <span>Tu marca, tus precios y tus horarios con respaldo de LAMDA ($0 stock inicial).</span>
                 </button>
@@ -171,7 +171,7 @@ function renderLayoutWeb({
                     <strong>🛍️ Compra Minorista / Consumo Personal</strong>
                     <span>Para tu casa o pequeños elaboradores artesanales. Ver tiendas activas online.</span>
                 </button>
-                <button type="button" class="wa-opt${pageId === 'productores' ? ' is-recommended' : ''}" onclick="window.LAMDAWeb.abrirWhatsappPerfil('productores','modal')">
+                <button type="button" class="wa-opt${pageId === 'productores' ? ' is-recommended' : ''}" onclick="window.LAMDAWeb.cerrarModalSelectorWa();window.LAMDAWeb.abrirModalContacto({ canal: 'whatsapp', perfil: 'productores', origen: 'modal' })">
                     <strong>🌾 Productor de Origen / Pool Mayorista</strong>
                     <span>Distribución directa en Gran La Plata o rondas de compra conjunta programadas.</span>
                 </button>
@@ -181,11 +181,86 @@ function renderLayoutWeb({
                 <div id="waMinoristaTiendasList" class="wa-opt-list" style="margin-bottom:12px;">
                     ${minListHtml}
                 </div>
-                <button type="button" class="wa-opt" onclick="window.LAMDAWeb.abrirWhatsappPerfil('minorista','modal_otra_zona')">
-                    <strong>💬 Consultar por WhatsApp (otra zona / producto)</strong>
+                <button type="button" class="wa-opt" onclick="window.LAMDAWeb.cerrarModalSelectorWa();window.LAMDAWeb.abrirModalContacto({ canal: 'whatsapp', perfil: 'minorista', origen: 'modal_otra_zona' })">
+                    <strong>💬 Consultar por otra zona o producto</strong>
                     <span>Te orientamos si llegamos a tu barrio o localidad.</span>
                 </button>
                 <button type="button" class="btn btn-outline btn-sm" style="margin-top:12px;" onclick="window.LAMDAWeb.volverOpcionesWa()">← Volver a opciones</button>
+            </div>
+        </div>
+    </div>`;
+
+    const modalContactoHtml = `
+    <div id="modalContactoWeb" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="contactoModalTitle">
+        <div class="modal-card modal-card-contacto">
+            <div class="modal-head">
+                <div>
+                    <h3 id="contactoModalTitle">Escribinos a LAMDA</h3>
+                    <p id="contactoModalSubtitle" style="font-size:13px;color:var(--lamda-steel);margin-top:2px;">Dejanos tu mensaje y te respondemos sin abrir aplicaciones externas.</p>
+                </div>
+                <button type="button" class="modal-close" aria-label="Cerrar" onclick="window.LAMDAWeb.cerrarModalContacto()">✕</button>
+            </div>
+
+            <div class="contacto-tabs" role="tablist" aria-label="Canal de respuesta">
+                <button type="button" role="tab" id="tabContactoWa" class="contacto-tab active" aria-selected="true" onclick="window.LAMDAWeb.cambiarCanalContacto('whatsapp')">💬 Por WhatsApp</button>
+                <button type="button" role="tab" id="tabContactoEmail" class="contacto-tab" aria-selected="false" onclick="window.LAMDAWeb.cambiarCanalContacto('email')">✉ Por Email</button>
+            </div>
+
+            <form id="formContactoWeb" onsubmit="return window.LAMDAWeb.enviarFormularioContacto(event)" novalidate>
+                <input type="text" name="website" id="contactoHoneypot" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0;">
+
+                <div class="contacto-field">
+                    <label id="lblContactoMotivo" for="contactoPerfilSelect">Motivo</label>
+                    <select id="contactoPerfilSelect" class="contacto-input">
+                        <option value="mayorista">Compra Mayorista / Comercio (B2B)</option>
+                        <option value="emprender">Abrir mi propia tienda online</option>
+                        <option value="minorista">Compra Minorista / Consumo Personal</option>
+                        <option value="productores">Productor de Origen / Pool Mayorista</option>
+                    </select>
+                </div>
+
+                <div id="contactoArtRefBox" class="contacto-art-ref" style="display:none;"></div>
+
+                <div class="contacto-field">
+                    <label id="lblContactoNombre" for="contactoNombre">Tu nombre *</label>
+                    <input type="text" id="contactoNombre" class="contacto-input" maxlength="120" required placeholder="Ej: Ana García">
+                </div>
+
+                <div class="contacto-field" id="grpContactoTelefono">
+                    <label id="lblContactoTelefono" for="contactoTelefono">Tu WhatsApp *</label>
+                    <input type="tel" id="contactoTelefono" class="contacto-input" maxlength="40" placeholder="Ej: 221 555-1234">
+                </div>
+
+                <div class="contacto-field" id="grpContactoEmail" style="display:none;">
+                    <label id="lblContactoEmail" for="contactoEmail">Tu Email *</label>
+                    <input type="email" id="contactoEmail" class="contacto-input" maxlength="140" placeholder="Ej: compras@tucomercio.com">
+                </div>
+
+                <div class="contacto-field">
+                    <label id="lblContactoMensaje" for="contactoMensaje">Tu consulta *</label>
+                    <textarea id="contactoMensaje" class="contacto-input contacto-textarea" rows="4" maxlength="1500" required placeholder="Contanos qué necesitás y tu localidad..."></textarea>
+                </div>
+
+                <div id="contactoErrorBox" class="contacto-error" role="alert" style="display:none;"></div>
+
+                <button type="submit" id="btnEnviarContactoWeb" class="btn btn-wa contacto-submit-btn">Enviar consulta</button>
+
+                <div class="contacto-secondary" id="contactoSecWa">
+                    <button type="button" class="contacto-link-btn" onclick="window.LAMDAWeb.abrirWhatsappAppExterna()">¿Estás en el celular? Abrir directamente en la app de WhatsApp ↗</button>
+                </div>
+                <div class="contacto-secondary" id="contactoSecEmail" style="display:none;">
+                    <button type="button" id="btnCopiarEmailContacto" class="contacto-link-btn" onclick="window.LAMDAWeb.copiarEmailContacto()">📋 Copiar correo (${EMAIL_CONTACTO})</button>
+                </div>
+            </form>
+
+            <div id="contactoSuccessView" class="contacto-success" style="display:none;">
+                <div class="contacto-success-icon">✓</div>
+                <h4 id="contactoSuccessTitle">¡Consulta enviada!</h4>
+                <p id="contactoSuccessMsg">Recibimos tu consulta. Te respondemos a la brevedad.</p>
+                <div id="contactoSuccessCode" class="contacto-success-code"></div>
+                <div style="margin-top:14px;">
+                    <button type="button" id="btnCerrarContactoOk" class="btn btn-outline btn-sm" onclick="window.LAMDAWeb.cerrarModalContacto()">Cerrar</button>
+                </div>
             </div>
         </div>
     </div>`;
@@ -208,6 +283,7 @@ function renderLayoutWeb({
     <meta property="og:image" content="${escHtmlServer(ogImgUrl)}">
     <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large">
     <link rel="canonical" href="${escHtmlServer(canonicalUrl)}">
+    <link rel="sitemap" type="application/xml" title="Sitemap" href="/sitemap.xml">
     <link rel="alternate" type="text/plain" title="LLMs Summary" href="/llms.txt">
     <link rel="alternate" type="text/plain" title="LLMs Full Catalog" href="/llms-full.txt">
     <link rel="alternate" type="application/json" title="Catálogo Público JSON" href="/catalogo-publico.json">
@@ -216,7 +292,7 @@ function renderLayoutWeb({
     <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png">
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon.png">
     <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png">
-    <link rel="stylesheet" href="/web-assets/lamda-web.css?v=20261219">
+    <link rel="stylesheet" href="/web-assets/lamda-web.css?v=20261220">
     <script type="application/ld+json">
 ${JSON.stringify(jsonLd, null, 2)}
     </script>
@@ -282,19 +358,17 @@ ${bodyHtml}
                     </ul>
                 </div>
                 <div class="footer-col">
-                    <h4>Contacto y Legal</h4>
+                    <h4>Contacto</h4>
                     <ul class="footer-links">
-                        <li><a href="#" onclick="event.preventDefault();${waFabOnClick}">WhatsApp: ${WHATSAPP_DISPLAY}</a></li>
-                        <li><a href="mailto:${EMAIL_CONTACTO}">${EMAIL_CONTACTO}</a></li>
-                        <li><a href="/privacidad">Política de Privacidad</a></li>
-                        <li><a href="/eliminacion-datos">Eliminación de Datos</a></li>
-                        <li><a href="/llms.txt" target="_blank">llms.txt</a> · <a href="/sitemap.xml" target="_blank">sitemap.xml</a></li>
+                        <li><button type="button" class="footer-action-link" onclick="window.LAMDAWeb.abrirModalContacto({ canal: 'whatsapp', perfil: '${pageId}', origen: 'footer_wa' })">💬 WhatsApp: ${WHATSAPP_DISPLAY}</button></li>
+                        <li><button type="button" class="footer-action-link" onclick="window.LAMDAWeb.abrirModalContacto({ canal: 'email', perfil: '${pageId}', origen: 'footer_email' })">✉ ${EMAIL_CONTACTO}</button></li>
+                        <li><span style="color:var(--lamda-steel);font-size:13px;">Depósito: ${DOMICILIO_DEPOSITO}</span></li>
                     </ul>
                 </div>
             </div>
             <div class="footer-bottom">
-                <span><strong>LAMDA</strong> · ${DOMICILIO_DEPOSITO} · Actualizado ${fechaActual}</span>
-                <span>WhatsApp ${WHATSAPP_DISPLAY} · lamdaser.com</span>
+                <span><strong>LAMDA</strong> · ${DOMICILIO_DEPOSITO} · <a href="/privacidad" class="footer-legal-link">Privacidad</a> · <a href="/eliminacion-datos" class="footer-legal-link">Eliminación de datos</a></span>
+                <span>Actualizado ${fechaActual} · lamdaser.com</span>
             </div>
         </div>
     </footer>
@@ -305,8 +379,9 @@ ${bodyHtml}
     </button>
 
     ${modalWaHtml}
+    ${modalContactoHtml}
 
-    <script src="/web-assets/lamda-web-core.js?v=20261219" defer></script>
+    <script src="/web-assets/lamda-web-core.js?v=20261220" defer></script>
     ${extraScriptsHtml}
 </body>
 </html>`;

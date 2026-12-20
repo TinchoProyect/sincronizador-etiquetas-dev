@@ -531,16 +531,24 @@
                 </a>
               </li>
               <li>
-                <a href="/institucional.html" target="_blank" onclick="closeSidebar();" class="tree-sublink">
-                  <span>Ver Página Institucional (Local)</span>
+                <a id="linkPaginaInstitucionalDinamico" href="https://lamdaser.com" target="_blank" rel="noopener" onclick="closeSidebar();" class="tree-sublink">
+                  <span id="lblPaginaInstitucionalDinamico">Ver Página Institucional (lamdaser.com)</span>
                   <span class="tree-ext-arrow">↗</span>
                 </a>
-              </li>
-              <li>
-                <a href="https://lamdaser.com" target="_blank" onclick="closeSidebar();" class="tree-sublink">
-                  <span>Abrir Dominio Público (lamdaser.com)</span>
-                  <span class="tree-ext-arrow">↗</span>
-                </a>
+                <script>
+                  (function () {
+                    try {
+                      var h = String(window.location.hostname || '').toLowerCase();
+                      var esLocal = (h === 'localhost' || h === '127.0.0.1' || h.indexOf('192.168.') === 0 || h.indexOf('10.') === 0);
+                      if (esLocal) {
+                        var a = document.getElementById('linkPaginaInstitucionalDinamico');
+                        var lbl = document.getElementById('lblPaginaInstitucionalDinamico');
+                        if (a) a.setAttribute('href', '/institucional.html');
+                        if (lbl) lbl.textContent = 'Ver Página Institucional (Laboratorio Local)';
+                      }
+                    } catch (_) {}
+                  })();
+                </script>
               </li>
               <li>
                 <a href="javascript:void(0)" onclick="window.abrirTelemetriaCloudflareMenu(); closeSidebar();" class="tree-sublink">
