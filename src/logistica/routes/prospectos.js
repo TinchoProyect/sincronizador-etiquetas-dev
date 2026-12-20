@@ -67,6 +67,10 @@ router.post('/:id/visita-ruta', ProspectosController.registrarVisitaEnRuta);
 // Conversión a cliente formal
 router.post('/:id/convertir', ProspectosController.convertir);
 
+// Aprobación en 1 clic de solicitud Portal B2B + Envío omnicanal previo
+router.post('/:id/aprobar-portal', ProspectosController.aprobarPortal);
+router.post('/:id/enviar-bienvenida-omnicanal', ProspectosController.enviarBienvenidaOmnicanal);
+
 // Despacho automatizado de catálogo PDF oficial vía WhatsApp centralizado
 router.post('/:id/enviar-catalogo-whatsapp', ProspectosController.enviarCatalogoWhatsApp);
 

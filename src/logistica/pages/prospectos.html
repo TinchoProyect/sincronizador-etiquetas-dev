@@ -286,6 +286,23 @@
             border: 1px solid #bfdbfe;
         }
 
+        .badge-origen-portal {
+            background: #ecfdf5;
+            color: #047857;
+            border: 1px solid #6ee7b7;
+        }
+
+        .btn-table-aprobar-portal {
+            background: #059669;
+            color: #ffffff;
+            border-color: #047857;
+            font-weight: 800;
+        }
+
+        .btn-table-aprobar-portal:hover {
+            background: #047857;
+        }
+
         .badge-status {
             font-size: 0.74rem;
             font-weight: 800;
@@ -530,6 +547,7 @@
 
                     <select id="filtro-origen" class="filter-select" onchange="filtrarTodo()">
                         <option value="">Canal: Todos</option>
+                        <option value="PORTAL_B2B_SOLICITUD">🌐 Portal B2B</option>
                         <option value="CALLE">📱 Calle</option>
                         <option value="MOSTRADOR_DEPOSITO">🏢 Mostrador Depósito</option>
                         <option value="TELEFONICO">📞 Telefónico</option>
@@ -810,6 +828,8 @@
                         p.direccion,
                         p.zona,
                         p.telefono_whatsapp,
+                        p.cuit_cuil,
+                        p.razon_social,
                         p.notas,
                         p.rubro
                     ].filter(Boolean).join(' ').toLowerCase();
@@ -870,9 +890,24 @@
 
             let html = '';
             prospectosFiltrados.forEach(p => {
-                const origenBadge = p.origen_contacto === 'MOSTRADOR_DEPOSITO'
-                    ? '<span class="badge badge-origen-deposito">🏢 Mostrador</span>'
-                    : '<span class="badge badge-origen-calle">📱 Calle</span>';
+                const origenBadge = p.origen_contacto === 'PORTAL_B2B_SOLICITUD'
+                    ? '<span class="badge badge-origen-portal">🌐 Portal B2B</span>'
+                    : p.origen_contacto === 'MOSTRADOR_DEPOSITO'
+                        ? '<span class="badge badge-origen-deposito">🏢 Mostrador</span>'
+                        : '<span class="badge badge-origen-calle">📱 Calle</span>';
+
+                const cuitDigits = String(p.cuit_cuil || '').replace(/\D/g, '');
+                const cuitFmt = cuitDigits.length === 11
+                    ? `${cuitDigits.slice(0, 2)}-${cuitDigits.slice(2, 10)}-${cuitDigits.slice(10)}`
+                    : '';
+                const fiscalMeta = [
+                    cuitFmt ? `CUIT ${cuitFmt}` : '',
+                    p.razon_social && p.razon_social !== p.nombre_fantasia ? p.razon_social : '',
+                    p.condicion_iva || ''
+                ].filter(Boolean).join(' · ');
+                const listaSugLabel = p.lista_precios_nombre
+                    ? `Lista ${p.lista_precios_sugerida_id} · ${p.lista_precios_nombre}`
+                    : (p.origen_contacto === 'PORTAL_B2B_SOLICITUD' ? 'Lista 5 · Dietetica (default)' : '');
 
                 const statusBadge = getStatusBadge(p.estado);
 
@@ -902,6 +937,8 @@
                         <td>${origenBadge}</td>
                         <td>
                             <b style="color: #0f172a; font-size: 0.95rem;">${p.nombre_fantasia}</b>
+                            ${fiscalMeta ? `<div style="font-size:0.72rem; color:#0f766e; font-weight:600; margin-top:2px;">${fiscalMeta}</div>` : ''}
+                            ${listaSugLabel ? `<div style="font-size:0.7rem; color:#475569; margin-top:1px;">📋 ${listaSugLabel}</div>` : ''}
                         </td>
                         <td><span style="font-size:0.8rem; background:#f1f5f9; padding:2px 6px; border-radius:4px; font-weight:600;">${p.rubro || '-'}</span></td>
                         <td>
@@ -946,11 +983,14 @@
                             </button>
 
                             ${p.estado !== 'CONVERTIDO' ? `
+                                <button type="button" class="btn-table-action btn-table-aprobar-portal" onclick="aprobarPortalDesktop(${p.id})" title="Aprobar en 1 clic, crear cliente y habilitar Portal B2B">
+                                    ✅ Aprobar Portal
+                                </button>
                                 <button type="button" class="btn-table-action btn-table-convert" onclick="convertirAClienteDesktop(${p.id})" title="Convertir a Cliente">
                                     🚀 Convertir
                                 </button>
                             ` : `
-                                <span style="font-size: 0.75rem; color: #16a34a; font-weight: 800;">✅ Cliente</span>
+                                <span style="font-size: 0.75rem; color: #16a34a; font-weight: 800;">✅ Cliente${p.cliente_convertido_codigo ? ` (${p.cliente_convertido_codigo})` : ''}</span>
                             `}
                         </td>
                     </tr>
@@ -1848,6 +1888,207 @@ Quedo a tu total disposición por cualquier pedido o consulta. ¡Muchas gracias!
 
             if (res.isConfirmed) {
                 window.location.href = `listado-clientes.html?fromProspecto=${p.id}&nombre=${encodeURIComponent(p.nombre_fantasia)}&direccion=${encodeURIComponent(p.direccion || '')}&telefono=${encodeURIComponent(p.telefono_whatsapp || '')}`;
+            }
+        }
+
+        function escHtml(val) {
+            return String(val || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        async function aprobarPortalDesktop(id) {
+            const p = prospectos.find(x => x.id === id);
+            if (!p) return;
+
+            const defaultListaId = Number(p.lista_precios_sugerida_id || 5);
+            const opcionesListas = listasPrecios.map(l => `
+                <option value="${l.id}" ${Number(l.id) === defaultListaId ? 'selected' : ''}>
+                    Lista ${l.id} · ${escHtml(l.nombre)}${Number(l.id) === 5 ? ' (Default web)' : ''}
+                </option>
+            `).join('');
+
+            const cuitDigits = String(p.cuit_cuil || '').replace(/\D/g, '');
+            const cuitFmt = cuitDigits.length === 11
+                ? `${cuitDigits.slice(0, 2)}-${cuitDigits.slice(2, 10)}-${cuitDigits.slice(10)}`
+                : (p.cuit_cuil || 'Sin informar');
+
+            const { value: formRes, isConfirmed } = await Swal.fire({
+                title: '✅ Aprobar y habilitar Portal B2B',
+                width: 560,
+                html: `
+                    <div style="text-align:left; font-size:0.88rem; color:#334155; line-height:1.5;">
+                        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:12px; margin-bottom:12px;">
+                            <div><b>Comercio:</b> ${escHtml(p.nombre_fantasia)}</div>
+                            <div><b>Contacto:</b> ${escHtml(p.contacto_nombre || '-')} · ${escHtml(formatearTelefono(p.telefono_whatsapp || ''))}</div>
+                            <div><b>CUIT:</b> ${escHtml(cuitFmt)} ${p.condicion_iva ? `· <b>${escHtml(p.condicion_iva)}</b>` : ''}</div>
+                            ${p.razon_social ? `<div><b>Razón Social:</b> ${escHtml(p.razon_social)}</div>` : ''}
+                            <div><b>Rubro / Localidad:</b> ${escHtml(p.rubro || '-')} · ${escHtml(p.localidad || p.zona || '-')}</div>
+                            ${p.email ? `<div><b>Email:</b> ${escHtml(p.email)}</div>` : ''}
+                        </div>
+                        <label for="swal-aprobar-lista-id" style="display:block; font-weight:700; margin-bottom:6px; color:#0f172a;">
+                            Lista de precios a asignar (uso interno):
+                        </label>
+                        <select id="swal-aprobar-lista-id" style="width:100%; padding:10px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.9rem; background:#fff; color:#0f172a;">
+                            ${opcionesListas || '<option value="5" selected>Lista 5 · Dietetica (Default web)</option>'}
+                        </select>
+                        <p style="font-size:0.78rem; color:#64748b; margin-top:10px; margin-bottom:0;">
+                            Se creará el cliente vinculado en Búnker y en el maestro de facturación, y se habilitará su WhatsApp para ingresar por código OTP. <b>No se envía ningún mensaje automático</b> hasta que confirmes en el paso siguiente.
+                        </p>
+                    </div>
+                `,
+                showCancelButton: true,
+                confirmButtonText: '✅ Aprobar y crear cliente',
+                cancelButtonText: 'Cancelar',
+                confirmButtonColor: '#059669',
+                preConfirm: () => {
+                    const listaId = parseInt(document.getElementById('swal-aprobar-lista-id')?.value || '5', 10);
+                    return { lista_precio_id: listaId };
+                }
+            });
+
+            if (!isConfirmed || !formRes) return;
+
+            Swal.fire({ title: 'Creando cliente y habilitando Portal...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+
+            try {
+                const resp = await fetch(`/api/logistica/prospectos/${id}/aprobar-portal`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ lista_precio_id: formRes.lista_precio_id })
+                });
+                const json = await resp.json();
+                if (!resp.ok || !json.success) {
+                    throw new Error(json.error || 'No se pudo aprobar el prospecto.');
+                }
+
+                await Promise.all([cargarProspectos(), cargarMetricas()]);
+                await abrirModalBienvenidaOmnicanal(id, json);
+            } catch (e) {
+                Swal.fire('No se pudo aprobar', e.message, 'error');
+            }
+        }
+
+        async function abrirModalBienvenidaOmnicanal(prospectoId, dataAprob) {
+            const cli = dataAprob.cliente || {};
+            const tels = dataAprob.contactos_disponibles?.telefonos || [];
+            const mails = dataAprob.contactos_disponibles?.emails || [];
+            const tpl = dataAprob.plantilla_bienvenida || {};
+
+            const telsHtml = tels.length > 0
+                ? tels.map((t, i) => `
+                    <label style="display:flex; align-items:center; gap:6px; font-size:0.82rem; margin:3px 0; cursor:pointer;">
+                        <input type="checkbox" class="omni-tel-chk" value="${escHtml(t.numero)}" checked>
+                        <span><b>${escHtml(t.nombre || 'Contacto')}</b> (${escHtml(t.numero)})</span>
+                    </label>
+                `).join('')
+                : '<div style="font-size:0.78rem; color:#94a3b8;">Sin teléfonos precargados.</div>';
+
+            const mailsHtml = mails.length > 0
+                ? mails.map((m) => `
+                    <label style="display:flex; align-items:center; gap:6px; font-size:0.82rem; margin:3px 0; cursor:pointer;">
+                        <input type="checkbox" class="omni-mail-chk" value="${escHtml(m.email)}" checked>
+                        <span><b>${escHtml(m.nombre || 'Email')}</b> (${escHtml(m.email)})</span>
+                    </label>
+                `).join('')
+                : '<div style="font-size:0.78rem; color:#94a3b8;">Sin emails precargados.</div>';
+
+            const { value: omniRes, isConfirmed } = await Swal.fire({
+                title: `Cliente creado: ${escHtml(cli.codigo_bunker_cliente || '')}`,
+                width: 640,
+                html: `
+                    <div style="text-align:left; font-size:0.84rem; color:#334155; line-height:1.45;">
+                        <div style="background:#ecfdf5; border:1px solid #6ee7b7; border-radius:8px; padding:8px 12px; margin-bottom:10px; color:#065f46;">
+                            <b>${escHtml(cli.cliente_nombre || '')}</b> · Nº interno <b>${escHtml(cli.lomas_soft_id || '')}</b> · Lista <b>${escHtml(cli.lista_precio_id || '')} (${escHtml(cli.lista_precio_nombre || '')})</b>
+                        </div>
+                        <div style="font-weight:700; color:#0f172a; margin-bottom:6px;">Avisar al cliente (Modal Omnicanal):</div>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+                            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px;">
+                                <label style="display:flex; align-items:center; gap:6px; font-weight:700; color:#047857; margin-bottom:4px; cursor:pointer;">
+                                    <input type="checkbox" id="omni-canal-wa" ${tels.length > 0 ? 'checked' : ''}>
+                                    WhatsApp (Motor :3004)
+                                </label>
+                                ${telsHtml}
+                                <input id="omni-tel-manual" type="text" placeholder="Otro WhatsApp opcional" style="width:100%; margin-top:6px; padding:6px; border:1px solid #cbd5e1; border-radius:6px; font-size:0.78rem;">
+                            </div>
+                            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px;">
+                                <label style="display:flex; align-items:center; gap:6px; font-weight:700; color:#1d4ed8; margin-bottom:4px; cursor:pointer;">
+                                    <input type="checkbox" id="omni-canal-email" ${mails.length > 0 ? 'checked' : ''}>
+                                    Email corporativo (SMTP)
+                                </label>
+                                ${mailsHtml}
+                                <input id="omni-mail-manual" type="email" placeholder="Otro email opcional" style="width:100%; margin-top:6px; padding:6px; border:1px solid #cbd5e1; border-radius:6px; font-size:0.78rem;">
+                            </div>
+                        </div>
+                        <label style="display:block; font-weight:700; margin-bottom:3px; color:#0f172a;">Asunto (para Email):</label>
+                        <input id="omni-asunto" type="text" value="${escHtml(tpl.asunto || '')}" style="width:100%; margin-bottom:8px; padding:7px 9px; border:1px solid #cbd5e1; border-radius:6px; font-size:0.83rem;">
+                        <label style="display:block; font-weight:700; margin-bottom:3px; color:#0f172a;">Vista previa del mensaje:</label>
+                        <textarea id="omni-mensaje" rows="8" style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:6px; font-size:0.82rem; font-family:inherit; resize:vertical;">${escHtml(tpl.mensaje_texto || '')}</textarea>
+                    </div>
+                `,
+                showCancelButton: true,
+                confirmButtonText: '📤 Enviar bienvenida',
+                cancelButtonText: 'Cerrar sin enviar',
+                confirmButtonColor: '#0f766e',
+                preConfirm: () => {
+                    const useWa = document.getElementById('omni-canal-wa')?.checked;
+                    const useMail = document.getElementById('omni-canal-email')?.checked;
+                    if (!useWa && !useMail) {
+                        Swal.showValidationMessage('Seleccioná al menos un canal (WhatsApp o Email).');
+                        return false;
+                    }
+                    const telefonos = Array.from(document.querySelectorAll('.omni-tel-chk:checked')).map(el => el.value);
+                    const telManual = document.getElementById('omni-tel-manual')?.value.trim();
+                    if (telManual) telefonos.push(telManual);
+
+                    const emails = Array.from(document.querySelectorAll('.omni-mail-chk:checked')).map(el => el.value);
+                    const mailManual = document.getElementById('omni-mail-manual')?.value.trim();
+                    if (mailManual) emails.push(mailManual);
+
+                    if (useWa && telefonos.length === 0) {
+                        Swal.showValidationMessage('Indicá al menos un teléfono para enviar por WhatsApp.');
+                        return false;
+                    }
+                    if (useMail && emails.length === 0) {
+                        Swal.showValidationMessage('Indicá al menos un email para enviar por correo.');
+                        return false;
+                    }
+                    return {
+                        canales: { whatsapp: Boolean(useWa), email: Boolean(useMail) },
+                        telefonos,
+                        emails,
+                        asunto: document.getElementById('omni-asunto')?.value.trim() || '',
+                        mensajeTexto: document.getElementById('omni-mensaje')?.value.trim() || ''
+                    };
+                }
+            });
+
+            if (!isConfirmed || !omniRes) return;
+
+            Swal.fire({ title: 'Enviando bienvenida...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+            try {
+                const resp = await fetch(`/api/logistica/prospectos/${prospectoId}/enviar-bienvenida-omnicanal`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(omniRes)
+                });
+                const json = await resp.json();
+                const resumen = [];
+                if (json.resultados?.whatsapp?.solicitado) {
+                    resumen.push(`WhatsApp: ${json.resultados.whatsapp.ok ? (json.resultados.whatsapp.simulated ? 'Simulado (Modo Lab)' : 'Enviado') : 'Error'}`);
+                }
+                if (json.resultados?.email?.solicitado) {
+                    resumen.push(`Email: ${json.resultados.email.ok ? (json.resultados.email.simulated ? 'Simulado (Modo Lab)' : 'Enviado') : 'Error'}`);
+                }
+                Swal.fire({
+                    icon: json.success ? 'success' : 'warning',
+                    title: json.success ? 'Despacho procesado' : 'Resultado parcial',
+                    text: resumen.join(' · ') || 'Operación finalizada.'
+                });
+            } catch (e) {
+                Swal.fire('Error al enviar', e.message, 'error');
             }
         }
     </script>

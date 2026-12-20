@@ -9,16 +9,52 @@ import {
   ChevronDown,
   ChevronUp,
   RefreshCw,
-  CheckCircle2
+  CheckCircle2,
+  Building2,
+  UserPlus,
+  Store,
+  MapPin,
+  Sparkles,
+  ExternalLink
 } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { supabase } from '../supabaseClient';
 import { encontrarClienteB2BAsync, buscarInvitacionActivaCloud } from '../utils/clientesB2B';
 import { API_BASE_URL, esEmailSintetico } from '../utils/portalConfig';
 
+const TIPOS_NEGOCIO_PORTAL = [
+  'Dietética',
+  'Panadería / Pastelería',
+  'Heladería',
+  'Autoservicio / Supermercado',
+  'Gastronomía',
+  'Elaborador',
+  'Otro'
+];
+
+function validarCuitLocal(raw) {
+  const cuit = String(raw || '').replace(/\D/g, '').trim();
+  if (cuit.length !== 11 || /^(\d)\1{10}$/.test(cuit)) return false;
+  const pesos = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2];
+  let suma = 0;
+  for (let i = 0; i < 10; i++) suma += parseInt(cuit[i], 10) * pesos[i];
+  const resto = suma % 11;
+  let dv = 11 - resto;
+  if (dv === 11) dv = 0;
+  if (dv === 10) dv = 9;
+  return dv === parseInt(cuit[10], 10);
+}
+
+function formatearCuitDisplay(raw) {
+  const d = String(raw || '').replace(/\D/g, '').slice(0, 11);
+  if (d.length <= 2) return d;
+  if (d.length <= 10) return `${d.slice(0, 2)}-${d.slice(2)}`;
+  return `${d.slice(0, 2)}-${d.slice(2, 10)}-${d.slice(10)}`;
+}
+
 export default function Login({ onNavigate, onLabLogin }) {
-  // Flujo principal: Acceso sin contraseña por WhatsApp (multi-contacto)
-  const [waStep, setWaStep] = useState('IDENTIFICAR'); // IDENTIFICAR | ELEGIR_EMPRESA | ELEGIR_CONTACTO | VERIFICAR_CODIGO
+  // Flujo principal: Acceso sin contraseña por WhatsApp (multi-contacto) + Pre-Alta B2B
+  const [waStep, setWaStep] = useState('IDENTIFICAR'); // IDENTIFICAR | NO_ENCONTRADO | SOLICITAR_ALTA | ALTA_ENVIADA | ELEGIR_EMPRESA | ELEGIR_CONTACTO | VERIFICAR_CODIGO
   const [waIdentificador, setWaIdentificador] = useState('');
   const [waLoading, setWaLoading] = useState(false);
   const [waError, setWaError] = useState('');
@@ -29,6 +65,27 @@ export default function Login({ onNavigate, onLabLogin }) {
   const [waContactoSeleccionado, setWaContactoSeleccionado] = useState(null);
   const [waCodigo, setWaCodigo] = useState('');
   const [waCooldown, setWaCooldown] = useState(0);
+
+  // Estado de Pre-Alta Comercial (Opción 1)
+  const [noEncontradoInfo, setNoEncontradoInfo] = useState({ tipo: '', valor: '' });
+  const [altaForm, setAltaForm] = useState({
+    cuit: '',
+    tipo_negocio: '',
+    nombre_fantasia: '',
+    contacto_nombre: '',
+    telefono_whatsapp: '',
+    localidad: '',
+    email: '',
+    razon_social: '',
+    condicion_iva: '',
+    domicilio_fiscal: '',
+    website: ''
+  });
+  const [cuitLookupLoading, setCuitLookupLoading] = useState(false);
+  const [cuitLookupState, setCuitLookupState] = useState(null); // null | { status: 'OK_ARCA' | 'YA_EXISTE' | 'NO_ARCA' | 'INVALIDO', ... }
+  const [altaSubmitting, setAltaSubmitting] = useState(false);
+  const [altaError, setAltaError] = useState('');
+  const [altaResultado, setAltaResultado] = useState(null);
 
   // Flujo secundario (acordeón clásico con usuario y contraseña)
   const [showPasswordLogin, setShowPasswordLogin] = useState(false);
@@ -95,6 +152,15 @@ export default function Login({ onNavigate, onLabLogin }) {
         })
       });
       const json = await res.json();
+      if (res.status === 404 && (json.code === 'CLIENTE_NO_ENCONTRADO' || String(json.message || '').toLowerCase().includes('no encontramos una cuenta'))) {
+        setWaError('');
+        setNoEncontradoInfo({
+          tipo: json.tipo_identificador || '',
+          valor: json.identificador_normalizado || targetIdent
+        });
+        setWaStep('NO_ENCONTRADO');
+        return;
+      }
       if (!res.ok || !json.success) {
         throw new Error(json.message || 'No pudimos enviar el acceso por WhatsApp.');
       }
@@ -133,6 +199,141 @@ export default function Login({ onNavigate, onLabLogin }) {
       setWaError(err.message || 'No se pudo procesar tu solicitud.');
     } finally {
       setWaLoading(false);
+    }
+  };
+
+  const consultarCuitPadron = async (cuitRaw) => {
+    const cuitDigits = String(cuitRaw || '').replace(/\D/g, '').trim();
+    if (cuitDigits.length < 11) {
+      setCuitLookupState(null);
+      setAltaForm((prev) => ({ ...prev, razon_social: '', condicion_iva: '', domicilio_fiscal: '' }));
+      return;
+    }
+    if (!validarCuitLocal(cuitDigits)) {
+      setCuitLookupState({ status: 'INVALIDO', mensaje: 'El dígito verificador del CUIT no coincide. Revisá los 11 números.' });
+      setAltaForm((prev) => ({ ...prev, razon_social: '', condicion_iva: '', domicilio_fiscal: '' }));
+      return;
+    }
+
+    setCuitLookupLoading(true);
+    setCuitLookupState(null);
+    try {
+      const resp = await fetch(`${API_BASE_URL}/api/public/pool/prospecto/lookup-cuit/${cuitDigits}`);
+      const json = await resp.json();
+      if (!resp.ok || !json.success) {
+        setCuitLookupState({ status: 'NO_ARCA', mensaje: 'No pudimos consultar el padrón ahora, igual podés enviar tu solicitud.' });
+        return;
+      }
+      if (json.es_cliente_b2b_existente) {
+        setCuitLookupState({
+          status: 'YA_EXISTE',
+          mensaje: 'Este CUIT ya tiene una cuenta mayorista registrada en LAMDA. Escribinos por WhatsApp para vincular tu número de celular.'
+        });
+        setAltaForm((prev) => ({ ...prev, razon_social: '', condicion_iva: '', domicilio_fiscal: '' }));
+        return;
+      }
+      if (json.arca && json.arca.razon_social) {
+        setAltaForm((prev) => ({
+          ...prev,
+          razon_social: json.arca.razon_social || '',
+          condicion_iva: json.arca.condicion_iva || '',
+          domicilio_fiscal: json.arca.domicilio_fiscal || ''
+        }));
+        setCuitLookupState({
+          status: 'OK_ARCA',
+          razon_social: json.arca.razon_social,
+          condicion_iva: json.arca.condicion_iva || ''
+        });
+      } else {
+        setCuitLookupState({
+          status: 'NO_ARCA',
+          mensaje: 'CUIT válido. Validaremos los datos fiscales al aprobar tu solicitud.'
+        });
+      }
+    } catch (_) {
+      setCuitLookupState({ status: 'NO_ARCA', mensaje: 'CUIT válido. Validaremos los datos fiscales al aprobar tu solicitud.' });
+    } finally {
+      setCuitLookupLoading(false);
+    }
+  };
+
+  const abrirFormularioAlta = (prefillTipo = '', prefillValor = '') => {
+    const raw = String(prefillValor || waIdentificador || '').trim();
+    const digits = raw.replace(/\D/g, '');
+    const esCuit = prefillTipo === 'CUIT' || (digits.length === 11 && validarCuitLocal(digits));
+    const esTel = prefillTipo === 'TELEFONO' || (!esCuit && digits.length >= 8 && digits.length <= 15);
+    const esMail = prefillTipo === 'EMAIL' || raw.includes('@');
+
+    setAltaError('');
+    setAltaResultado(null);
+    setWaError('');
+    setAltaForm((prev) => ({
+      ...prev,
+      cuit: esCuit ? digits : prev.cuit,
+      telefono_whatsapp: esTel ? raw : prev.telefono_whatsapp,
+      email: esMail ? raw : prev.email,
+      website: ''
+    }));
+    setWaStep('SOLICITAR_ALTA');
+    if (esCuit) {
+      setTimeout(() => consultarCuitPadron(digits), 50);
+    }
+  };
+
+  const handleAltaSubmit = async (e) => {
+    e.preventDefault();
+    setAltaError('');
+    const cuitDigits = String(altaForm.cuit || '').replace(/\D/g, '').trim();
+    if (!validarCuitLocal(cuitDigits)) {
+      setAltaError('Ingresá un número de CUIT válido de 11 dígitos.');
+      return;
+    }
+    if (!altaForm.tipo_negocio) {
+      setAltaError('Seleccioná el tipo de negocio de tu comercio.');
+      return;
+    }
+    if (cuitLookupState?.status === 'YA_EXISTE') {
+      setAltaError('Este CUIT ya tiene una cuenta activa. Usá el botón de WhatsApp para vincular tu celular.');
+      return;
+    }
+
+    setAltaSubmitting(true);
+    try {
+      const resp = await fetch(`${API_BASE_URL}/api/b2b/solicitud-alta-prospecto`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cuit: cuitDigits,
+          tipo_negocio: altaForm.tipo_negocio,
+          nombre_fantasia: altaForm.nombre_fantasia.trim(),
+          contacto_nombre: altaForm.contacto_nombre.trim(),
+          telefono_whatsapp: altaForm.telefono_whatsapp.trim(),
+          localidad: altaForm.localidad.trim(),
+          email: altaForm.email.trim(),
+          razon_social: altaForm.razon_social,
+          condicion_iva: altaForm.condicion_iva,
+          domicilio_fiscal: altaForm.domicilio_fiscal,
+          website: altaForm.website
+        })
+      });
+      const json = await resp.json();
+      if (!resp.ok || !json.success) {
+        throw new Error(json.message || 'No pudimos registrar tu solicitud.');
+      }
+      if (json.ya_es_cliente) {
+        setCuitLookupState({
+          status: 'YA_EXISTE',
+          mensaje: json.mensaje,
+          whatsapp_texto: json.whatsapp_contacto_texto
+        });
+        return;
+      }
+      setAltaResultado(json);
+      setWaStep('ALTA_ENVIADA');
+    } catch (err) {
+      setAltaError(err.message || 'Ocurrió un error al enviar tu solicitud.');
+    } finally {
+      setAltaSubmitting(false);
     }
   };
 
@@ -372,8 +573,17 @@ export default function Login({ onNavigate, onLabLogin }) {
         {/* FLUJO PRINCIPAL: INGRESO RÁPIDO SIN CONTRASEÑA POR WHATSAPP */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-primary)', fontWeight: 700, fontSize: '0.98rem' }}>
-            <MessageSquare size={18} style={{ color: '#25D366' }} />
-            <span>Ingresar con WhatsApp (sin contraseña)</span>
+            {waStep === 'SOLICITAR_ALTA' || waStep === 'ALTA_ENVIADA' ? (
+              <>
+                <UserPlus size={18} style={{ color: 'var(--accent)' }} />
+                <span>{waStep === 'ALTA_ENVIADA' ? 'Solicitud recibida' : 'Solicitud de alta mayorista'}</span>
+              </>
+            ) : (
+              <>
+                <MessageSquare size={18} style={{ color: '#25D366' }} />
+                <span>Ingresar con WhatsApp (sin contraseña)</span>
+              </>
+            )}
           </div>
 
           {waError && (
@@ -442,7 +652,460 @@ export default function Login({ onNavigate, onLabLogin }) {
                   </>
                 )}
               </button>
+
+              <div
+                style={{
+                  marginTop: '0.2rem',
+                  padding: '0.75rem 0.9rem',
+                  borderRadius: '10px',
+                  border: '1px solid rgba(56, 189, 248, 0.22)',
+                  background: 'rgba(56, 189, 248, 0.06)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '0.5rem',
+                  flexWrap: 'wrap'
+                }}
+              >
+                <span style={{ fontSize: '0.79rem', color: 'var(--text-secondary)' }}>
+                  ¿Todavía no sos cliente mayorista?
+                </span>
+                <button
+                  type="button"
+                  data-testid="abrir-solicitar-alta-btn"
+                  onClick={() => abrirFormularioAlta('', waIdentificador)}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#38bdf8',
+                    fontSize: '0.8rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    padding: 0
+                  }}
+                >
+                  Solicitar alta comercial →
+                </button>
+              </div>
             </form>
+          )}
+
+          {waStep === 'NO_ENCONTRADO' && (
+            <div
+              data-testid="b2b-no-encontrado-card"
+              style={{
+                background: 'rgba(14, 165, 233, 0.08)',
+                border: '1px solid rgba(56, 189, 248, 0.32)',
+                borderRadius: '14px',
+                padding: '1.1rem',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.85rem'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#e0f2fe', fontWeight: 700, fontSize: '0.96rem' }}>
+                <Sparkles size={18} style={{ color: '#38bdf8', flexShrink: 0 }} />
+                <span>¡Todavía no encontramos una cuenta con ese dato!</span>
+              </div>
+              <p style={{ margin: 0, fontSize: '0.83rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                Si tenés una dietética, panadería, heladería, gastronomía o comercio y querés operar con LAMDA, completá tus datos en 1 minuto para solicitar el alta mayorista.
+              </p>
+
+              <button
+                type="button"
+                data-testid="no-encontrado-solicitar-alta-btn"
+                className="btn-primary"
+                onClick={() => abrirFormularioAlta(noEncontradoInfo.tipo, noEncontradoInfo.valor)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '0.5rem'
+                }}
+              >
+                <UserPlus size={17} />
+                <span>Solicitar alta comercial</span>
+              </button>
+
+              <a
+                href={`https://wa.me/5492216615746?text=${encodeURIComponent(`Hola LAMDA, necesito habilitar mi celular en Portal lamdaser.com. Intenté ingresar con: ${noEncontradoInfo.valor || waIdentificador}.`)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  fontSize: '0.79rem',
+                  color: '#86efac',
+                  textDecoration: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '0.35rem',
+                  fontWeight: 600
+                }}
+              >
+                <span>¿Ya sos cliente y cambiaste de celular? Escribinos</span>
+                <ExternalLink size={13} />
+              </a>
+
+              <button
+                type="button"
+                onClick={() => { setWaStep('IDENTIFICAR'); setWaError(''); }}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  fontSize: '0.8rem',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '0.3rem',
+                  padding: '0.15rem 0'
+                }}
+              >
+                <ArrowLeft size={14} /> Probar con otro número o CUIT
+              </button>
+            </div>
+          )}
+
+          {waStep === 'SOLICITAR_ALTA' && (
+            <form
+              data-testid="b2b-solicitar-alta-form"
+              onSubmit={handleAltaSubmit}
+              style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}
+            >
+              <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                Completá los datos de tu comercio. El CUIT y el tipo de negocio son obligatorios para habilitar el acceso mayorista.
+              </p>
+
+              {altaError && (
+                <div
+                  data-testid="b2b-alta-error"
+                  style={{
+                    background: 'rgba(239, 68, 68, 0.12)',
+                    border: '1px solid rgba(239, 68, 68, 0.35)',
+                    borderRadius: '10px',
+                    padding: '0.65rem 0.85rem',
+                    color: '#fca5a5',
+                    fontSize: '0.8rem'
+                  }}
+                >
+                  {altaError}
+                </div>
+              )}
+
+              {/* Honeypot anti-spam oculto */}
+              <input
+                type="text"
+                name="website"
+                tabIndex={-1}
+                autoComplete="off"
+                value={altaForm.website}
+                onChange={(e) => setAltaForm((p) => ({ ...p, website: e.target.value }))}
+                style={{ position: 'absolute', left: '-9999px', opacity: 0, height: 0, width: 0 }}
+                aria-hidden="true"
+              />
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label" htmlFor="alta-cuit">CUIT del comercio (11 dígitos) *</label>
+                <div className="input-wrapper">
+                  <Building2 className="input-icon" size={17} />
+                  <input
+                    id="alta-cuit"
+                    data-testid="alta-cuit-input"
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    disabled={altaSubmitting}
+                    className="form-input"
+                    placeholder="20-12345678-9"
+                    value={formatearCuitDisplay(altaForm.cuit)}
+                    onChange={(e) => {
+                      const d = e.target.value.replace(/\D/g, '').slice(0, 11);
+                      setAltaForm((prev) => ({ ...prev, cuit: d }));
+                      if (d.length === 11) {
+                        consultarCuitPadron(d);
+                      } else {
+                        setCuitLookupState(null);
+                      }
+                    }}
+                    onBlur={() => {
+                      if (altaForm.cuit.length === 11 && !cuitLookupState) {
+                        consultarCuitPadron(altaForm.cuit);
+                      }
+                    }}
+                  />
+                </div>
+                {cuitLookupLoading && (
+                  <span style={{ fontSize: '0.73rem', color: '#7dd3fc', marginTop: '0.25rem', display: 'block' }}>
+                    Verificando CUIT en padrón...
+                  </span>
+                )}
+                {cuitLookupState?.status === 'OK_ARCA' && (
+                  <div
+                    data-testid="alta-padron-ok"
+                    style={{
+                      marginTop: '0.35rem',
+                      padding: '0.5rem 0.65rem',
+                      borderRadius: '8px',
+                      background: 'rgba(16, 185, 129, 0.12)',
+                      border: '1px solid rgba(16, 185, 129, 0.35)',
+                      fontSize: '0.74rem',
+                      color: '#a7f3d0',
+                      lineHeight: 1.35
+                    }}
+                  >
+                    <strong>{cuitLookupState.razon_social}</strong>
+                    {cuitLookupState.condicion_iva ? ` · ${cuitLookupState.condicion_iva}` : ''}
+                  </div>
+                )}
+                {cuitLookupState?.status === 'YA_EXISTE' && (
+                  <div
+                    data-testid="alta-cuit-ya-existe"
+                    style={{
+                      marginTop: '0.35rem',
+                      padding: '0.6rem 0.7rem',
+                      borderRadius: '8px',
+                      background: 'rgba(245, 158, 11, 0.12)',
+                      border: '1px solid rgba(245, 158, 11, 0.4)',
+                      fontSize: '0.75rem',
+                      color: '#fde68a',
+                      lineHeight: 1.4
+                    }}
+                  >
+                    <div>{cuitLookupState.mensaje}</div>
+                    <a
+                      href={`https://wa.me/5492216615746?text=${encodeURIComponent(cuitLookupState.whatsapp_texto || `Hola LAMDA, necesito habilitar mi celular en Portal lamdaser.com para la cuenta con CUIT ${formatearCuitDisplay(altaForm.cuit)}.`)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{ color: '#4ade80', fontWeight: 700, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', marginTop: '0.35rem' }}
+                    >
+                      Vincular mi celular por WhatsApp <ExternalLink size={12} />
+                    </a>
+                  </div>
+                )}
+                {cuitLookupState?.status === 'INVALIDO' && (
+                  <span style={{ fontSize: '0.73rem', color: '#fca5a5', marginTop: '0.25rem', display: 'block' }}>
+                    {cuitLookupState.mensaje}
+                  </span>
+                )}
+                {cuitLookupState?.status === 'NO_ARCA' && (
+                  <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)', marginTop: '0.25rem', display: 'block' }}>
+                    {cuitLookupState.mensaje}
+                  </span>
+                )}
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label" htmlFor="alta-tipo-negocio">Tipo de negocio *</label>
+                <select
+                  id="alta-tipo-negocio"
+                  data-testid="alta-tipo-negocio-select"
+                  required
+                  disabled={altaSubmitting}
+                  className="form-input"
+                  value={altaForm.tipo_negocio}
+                  onChange={(e) => setAltaForm((p) => ({ ...p, tipo_negocio: e.target.value }))}
+                  style={{ paddingLeft: '0.85rem', backgroundColor: 'rgba(15, 23, 42, 0.85)', color: 'var(--text-primary)' }}
+                >
+                  <option value="">Seleccioná tu rubro...</option>
+                  {TIPOS_NEGOCIO_PORTAL.map((t) => (
+                    <option key={t} value={t} style={{ background: '#0f172a', color: '#f8fafc' }}>{t}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label" htmlFor="alta-fantasia">Nombre de fantasía / comercio *</label>
+                <div className="input-wrapper">
+                  <Store className="input-icon" size={17} />
+                  <input
+                    id="alta-fantasia"
+                    data-testid="alta-fantasia-input"
+                    type="text"
+                    required
+                    disabled={altaSubmitting}
+                    className="form-input"
+                    placeholder="Ej: Dietética Raíces"
+                    value={altaForm.nombre_fantasia}
+                    onChange={(e) => setAltaForm((p) => ({ ...p, nombre_fantasia: e.target.value }))}
+                  />
+                </div>
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label" htmlFor="alta-contacto">Persona de contacto *</label>
+                <input
+                  id="alta-contacto"
+                  data-testid="alta-contacto-input"
+                  type="text"
+                  required
+                  disabled={altaSubmitting}
+                  className="form-input"
+                  style={{ paddingLeft: '0.85rem' }}
+                  placeholder="Tu nombre y apellido"
+                  value={altaForm.contacto_nombre}
+                  onChange={(e) => setAltaForm((p) => ({ ...p, contacto_nombre: e.target.value }))}
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label" htmlFor="alta-whatsapp">WhatsApp *</label>
+                  <input
+                    id="alta-whatsapp"
+                    data-testid="alta-whatsapp-input"
+                    type="tel"
+                    required
+                    disabled={altaSubmitting}
+                    className="form-input"
+                    style={{ paddingLeft: '0.85rem' }}
+                    placeholder="221 555-1234"
+                    value={altaForm.telefono_whatsapp}
+                    onChange={(e) => setAltaForm((p) => ({ ...p, telefono_whatsapp: e.target.value }))}
+                  />
+                </div>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label" htmlFor="alta-localidad">Localidad *</label>
+                  <div className="input-wrapper">
+                    <MapPin className="input-icon" size={16} />
+                    <input
+                      id="alta-localidad"
+                      data-testid="alta-localidad-input"
+                      type="text"
+                      required
+                      disabled={altaSubmitting}
+                      className="form-input"
+                      placeholder="La Plata"
+                      value={altaForm.localidad}
+                      onChange={(e) => setAltaForm((p) => ({ ...p, localidad: e.target.value }))}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label" htmlFor="alta-email">Email (opcional)</label>
+                <div className="input-wrapper">
+                  <Mail className="input-icon" size={17} />
+                  <input
+                    id="alta-email"
+                    data-testid="alta-email-input"
+                    type="email"
+                    disabled={altaSubmitting}
+                    className="form-input"
+                    placeholder="compras@tucomercio.com"
+                    value={altaForm.email}
+                    onChange={(e) => setAltaForm((p) => ({ ...p, email: e.target.value }))}
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                data-testid="alta-enviar-btn"
+                className="btn-primary"
+                disabled={altaSubmitting || cuitLookupState?.status === 'YA_EXISTE' || cuitLookupState?.status === 'INVALIDO'}
+                style={{ marginTop: '0.25rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem' }}
+              >
+                {altaSubmitting ? (
+                  <>
+                    <Loader2 className="spinner" style={{ width: '18px', height: '18px' }} />
+                    <span>Enviando solicitud...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 size={17} />
+                    <span>Enviar solicitud de alta</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { setWaStep('IDENTIFICAR'); setAltaError(''); }}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  fontSize: '0.8rem',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '0.3rem',
+                  padding: '0.15rem 0'
+                }}
+              >
+                <ArrowLeft size={14} /> Volver al ingreso
+              </button>
+            </form>
+          )}
+
+          {waStep === 'ALTA_ENVIADA' && (
+            <div
+              data-testid="b2b-alta-enviada-card"
+              style={{
+                background: 'rgba(16, 185, 129, 0.1)',
+                border: '1px solid rgba(16, 185, 129, 0.35)',
+                borderRadius: '14px',
+                padding: '1.25rem 1.1rem',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.85rem',
+                textAlign: 'center'
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'center' }}>
+                <CheckCircle2 size={38} style={{ color: '#34d399' }} />
+              </div>
+              <p style={{ margin: 0, fontSize: '0.93rem', color: '#ecfdf5', fontWeight: 600, lineHeight: 1.5 }}>
+                Recibimos tu solicitud. Estamos verificando los datos para habilitar tu acceso mayorista al Portal B2B.
+              </p>
+              {altaResultado?.codigo_prospecto && (
+                <div style={{ fontSize: '0.78rem', color: '#a7f3d0', fontFamily: 'monospace' }}>
+                  Referencia: {altaResultado.codigo_prospecto}
+                </div>
+              )}
+              <a
+                href={`https://wa.me/5492216615746?text=${encodeURIComponent(altaResultado?.whatsapp_contacto_texto || 'Hola LAMDA, solicite el alta mayorista en Portal lamdaser.com.')}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '0.45rem',
+                  padding: '0.7rem 1rem',
+                  borderRadius: '10px',
+                  background: 'linear-gradient(135deg, #16a34a 0%, #15803d 100%)',
+                  color: '#fff',
+                  textDecoration: 'none',
+                  fontSize: '0.84rem',
+                  fontWeight: 700
+                }}
+              >
+                <MessageSquare size={16} />
+                <span>Avisarnos por WhatsApp</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => { setWaStep('IDENTIFICAR'); setWaError(''); setAltaResultado(null); }}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  fontSize: '0.8rem',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '0.3rem',
+                  padding: '0.15rem 0'
+                }}
+              >
+                <ArrowLeft size={14} /> Volver al inicio de sesión
+              </button>
+            </div>
           )}
 
           {waStep === 'ELEGIR_EMPRESA' && (

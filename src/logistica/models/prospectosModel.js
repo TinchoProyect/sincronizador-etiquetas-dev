@@ -36,13 +36,27 @@ class ProspectosModel {
     }
 
     /**
+     * Asegurar de forma idempotente columnas fiscales de bunker_prospectos antes de consultar/escribir.
+     */
+    static async _asegurarEsquemaFiscal() {
+        try {
+            const { asegurarEsquemaSolicitudesAltaB2B } = require('../services/b2bSolicitudAltaService');
+            await asegurarEsquemaSolicitudesAltaB2B(pool);
+        } catch (err) {
+            console.warn('[PROSPECTOS-MODEL] Aviso asegurando esquema fiscal:', err.message);
+        }
+    }
+
+    /**
      * Obtener prospectos con filtros avanzados
      */
     static async obtenerTodos({ search, zona, estado, origen, soloHoy, limit = 200, offset = 0 } = {}) {
+        await this._asegurarEsquemaFiscal();
         let query = `
             SELECT p.id, p.codigo_prospecto, p.origen_contacto, p.nombre_fantasia, p.rubro,
                    p.direccion, p.localidad, p.zona, p.latitud, p.longitud,
                    p.contacto_nombre, p.contacto_rol, p.telefono_whatsapp, p.email,
+                   p.cuit_cuil, p.razon_social, p.condicion_iva,
                    p.estado, p.fecha_revisita, p.notas, p.lista_precios_sugerida_id,
                    p.creado_por, p.convertido_cliente_id, p.convertido_at, p.activo,
                    p.imagen_url, p.web_redes, p.id_ruta, p.orden_entrega, p.estado_ruta, p.fecha_visita_ruta,
@@ -74,6 +88,8 @@ class ProspectosModel {
                 OR LOWER(COALESCE(p.direccion, '')) ILIKE $${pIndex}
                 OR LOWER(COALESCE(p.zona, '')) ILIKE $${pIndex}
                 OR LOWER(COALESCE(p.telefono_whatsapp, '')) ILIKE $${pIndex}
+                OR LOWER(COALESCE(p.cuit_cuil, '')) ILIKE $${pIndex}
+                OR LOWER(COALESCE(p.razon_social, '')) ILIKE $${pIndex}
                 OR LOWER(COALESCE(p.notas, '')) ILIKE $${pIndex}
                 OR LOWER(p.codigo_prospecto) ILIKE $${pIndex}
             )`;
@@ -149,6 +165,7 @@ class ProspectosModel {
      * Crear un nuevo prospecto
      */
     static async crear(datos) {
+        await this._asegurarEsquemaFiscal();
         const codigo = datos.codigo_prospecto || await this.generarSiguienteCodigo();
         const origen = datos.origen_contacto || 'CALLE';
         const nombreFantasia = (datos.nombre_fantasia || '').trim();
@@ -162,6 +179,9 @@ class ProspectosModel {
         const contactoRol = (datos.contacto_rol || 'OTRO').toUpperCase().trim();
         const telefonoWhatsapp = (datos.telefono_whatsapp || '').trim() || null;
         const email = (datos.email || '').trim() || null;
+        const cuitCuil = datos.cuit_cuil ? (String(datos.cuit_cuil).replace(/\D/g, '').trim() || null) : null;
+        const razonSocial = (datos.razon_social || '').trim() || null;
+        const condicionIva = (datos.condicion_iva || '').trim() || null;
         const estado = (datos.estado || 'POR_VISITAR').toUpperCase().trim();
         const fechaRevisita = datos.fecha_revisita ? new Date(datos.fecha_revisita) : null;
         const notas = (datos.notas || '').trim() || null;
@@ -182,6 +202,7 @@ class ProspectosModel {
                 codigo_prospecto, origen_contacto, nombre_fantasia, rubro,
                 direccion, localidad, zona, latitud, longitud,
                 contacto_nombre, contacto_rol, telefono_whatsapp, email,
+                cuit_cuil, razon_social, condicion_iva,
                 estado, fecha_revisita, notas, lista_precios_sugerida_id,
                 creado_por, imagen_url, web_redes,
                 rutas_zona_ids, dias_turnos_puntuales, entramos_local
@@ -189,9 +210,10 @@ class ProspectosModel {
                 $1, $2, $3, $4,
                 $5, $6, $7, $8, $9,
                 $10, $11, $12, $13,
-                $14, $15, $16, $17,
-                $18, $19, $20,
-                $21::jsonb, $22::jsonb, $23
+                $14, $15, $16,
+                $17, $18, $19, $20,
+                $21, $22, $23,
+                $24::jsonb, $25::jsonb, $26
             ) RETURNING *;
         `;
 
@@ -199,6 +221,7 @@ class ProspectosModel {
             codigo, origen, nombreFantasia, rubro,
             direccion, localidad, zona, latitud, longitud,
             contactoNombre, contactoRol, telefonoWhatsapp, email,
+            cuitCuil, razonSocial, condicionIva,
             estado, fechaRevisita, notas, listaSugeridaId,
             creadoPor, imagenUrl, webRedes,
             rutasZonaIds, diasTurnosPuntuales, entramosLocal
@@ -212,6 +235,7 @@ class ProspectosModel {
      * Actualizar datos de un prospecto
      */
     static async actualizar(id, datos) {
+        await this._asegurarEsquemaFiscal();
         const existente = await this.obtenerPorId(id);
         if (!existente) {
             throw new Error(`Prospecto #${id} no encontrado.`);
@@ -228,6 +252,9 @@ class ProspectosModel {
         const contactoRol = datos.contacto_rol !== undefined ? datos.contacto_rol.toUpperCase().trim() : existente.contacto_rol;
         const telefonoWhatsapp = datos.telefono_whatsapp !== undefined ? (datos.telefono_whatsapp ? datos.telefono_whatsapp.trim() : null) : existente.telefono_whatsapp;
         const email = datos.email !== undefined ? (datos.email ? datos.email.trim() : null) : existente.email;
+        const cuitCuil = datos.cuit_cuil !== undefined ? (datos.cuit_cuil ? String(datos.cuit_cuil).replace(/\D/g, '').trim() || null : null) : existente.cuit_cuil;
+        const razonSocial = datos.razon_social !== undefined ? (datos.razon_social ? datos.razon_social.trim() : null) : existente.razon_social;
+        const condicionIva = datos.condicion_iva !== undefined ? (datos.condicion_iva ? datos.condicion_iva.trim() : null) : existente.condicion_iva;
         const estado = datos.estado !== undefined ? datos.estado.toUpperCase().trim() : existente.estado;
         const fechaRevisita = datos.fecha_revisita !== undefined ? (datos.fecha_revisita ? new Date(datos.fecha_revisita) : null) : existente.fecha_revisita;
         const notas = datos.notas !== undefined ? (datos.notas ? datos.notas.trim() : null) : existente.notas;
@@ -255,24 +282,27 @@ class ProspectosModel {
                 contacto_rol = $9,
                 telefono_whatsapp = $10,
                 email = $11,
-                estado = $12,
-                fecha_revisita = $13,
-                notas = $14,
-                lista_precios_sugerida_id = $15,
-                imagen_url = $16,
-                web_redes = $17,
-                rutas_zona_ids = $18::jsonb,
-                dias_turnos_puntuales = $19::jsonb,
-                entramos_local = $20,
+                cuit_cuil = $12,
+                razon_social = $13,
+                condicion_iva = $14,
+                estado = $15,
+                fecha_revisita = $16,
+                notas = $17,
+                lista_precios_sugerida_id = $18,
+                imagen_url = $19,
+                web_redes = $20,
+                rutas_zona_ids = $21::jsonb,
+                dias_turnos_puntuales = $22::jsonb,
+                entramos_local = $23,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE id = $21
+            WHERE id = $24
             RETURNING *;
         `;
 
         const values = [
             nombreFantasia, rubro, direccion, localidad, zona,
             latitud, longitud, contactoNombre, contactoRol, telefonoWhatsapp,
-            email, estado, fechaRevisita, notas, listaSugeridaId,
+            email, cuitCuil, razonSocial, condicionIva, estado, fechaRevisita, notas, listaSugeridaId,
             imagenUrl, webRedes, rutasZonaIds, diasTurnosPuntuales, entramosLocal,
             id
         ];

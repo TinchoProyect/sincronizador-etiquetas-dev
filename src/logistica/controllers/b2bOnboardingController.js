@@ -2498,9 +2498,40 @@ exports.solicitarAuthWhatsapp = async (req, res) => {
         if (error.retryAfterSeconds) {
             res.setHeader('Retry-After', String(error.retryAfterSeconds));
         }
-        return res.status(status).json({
+        const payloadErr = {
             success: false,
             message: error.message || 'No pudimos procesar la solicitud de acceso por WhatsApp.'
+        };
+        if (error.code) payloadErr.code = error.code;
+        if (error.tipo_identificador) payloadErr.tipo_identificador = error.tipo_identificador;
+        if (error.identificador_normalizado) payloadErr.identificador_normalizado = error.identificador_normalizado;
+        return res.status(status).json(payloadErr);
+    }
+};
+
+/**
+ * 13b. Pre-Alta Pública de Comercio Nuevo desde portal.lamdaser.com (Opción 1)
+ * POST /api/b2b/solicitud-alta-prospecto
+ */
+exports.recibirSolicitudAltaProspecto = async (req, res) => {
+    try {
+        const b2bSolicitudAltaService = require('../services/b2bSolicitudAltaService');
+        const resultado = await b2bSolicitudAltaService.recibirSolicitudAltaProspecto({
+            dbPool: pool,
+            supabaseAdmin,
+            payload: req.body || {},
+            ipOrigen: req.ip || req.headers['x-forwarded-for'] || '',
+            userAgent: req.headers['user-agent'] || ''
+        });
+        return res.status(resultado.ya_es_cliente ? 200 : 201).json(resultado);
+    } catch (error) {
+        const status = error.statusCode || 500;
+        if (error.retryAfterSeconds) {
+            res.setHeader('Retry-After', String(error.retryAfterSeconds));
+        }
+        return res.status(status).json({
+            success: false,
+            message: error.message || 'No pudimos registrar tu solicitud en este momento.'
         });
     }
 };

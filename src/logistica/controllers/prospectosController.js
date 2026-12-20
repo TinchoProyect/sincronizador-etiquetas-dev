@@ -1237,6 +1237,57 @@ class ProspectosController {
             return res.status(400).json({ success: false, error: e.message });
         }
     }
+
+    /**
+     * POST /api/logistica/prospectos/:id/aprobar-portal
+     * Aprobación en 1 clic desde /pages/prospectos.html:
+     * Crea bunker_clientes + public.clientes (lomas_soft_id), asigna lista de precios,
+     * configura whatsapp_facturas para login OTP y marca el prospecto como CONVERTIDO.
+     * NO envía mensajes automáticos al cliente; devuelve contactos + plantilla para el Modal Omnicanal.
+     */
+    static async aprobarPortal(req, res) {
+        try {
+            const { id } = req.params;
+            const { lista_precio_id } = req.body || {};
+            const usuarioAprobador = req.lamdaUser?.nombre || req.lamdaUser?.email || req.user?.usuario || req.user?.nombre || 'admin';
+            const b2bSolicitudAltaService = require('../services/b2bSolicitudAltaService');
+            const resultado = await b2bSolicitudAltaService.aprobarYHabilitarPortalProspecto({
+                dbPool: req.db || require('../config/database').pool,
+                prospectoId: id,
+                listaPrecioId: lista_precio_id,
+                usuarioAprobador
+            });
+            return res.json(resultado);
+        } catch (e) {
+            console.error('❌ [PROSPECTOS-CONTROLLER] Error en aprobarPortal:', e);
+            return res.status(e.statusCode || 400).json({ success: false, error: e.message });
+        }
+    }
+
+    /**
+     * POST /api/logistica/prospectos/:id/enviar-bienvenida-omnicanal
+     * Despacho desde el Modal Omnicanal Previo Obligatorio (WhatsApp :3004 y/o Email SMTP).
+     */
+    static async enviarBienvenidaOmnicanal(req, res) {
+        try {
+            const { id } = req.params;
+            const { canales, telefonos, emails, asunto, mensajeTexto } = req.body || {};
+            const b2bSolicitudAltaService = require('../services/b2bSolicitudAltaService');
+            const resultado = await b2bSolicitudAltaService.enviarBienvenidaOmnicanal({
+                dbPool: req.db || require('../config/database').pool,
+                prospectoId: id,
+                canales: canales || {},
+                telefonos: telefonos || [],
+                emails: emails || [],
+                asunto: asunto || '',
+                mensajeTexto: mensajeTexto || ''
+            });
+            return res.status(resultado.success ? 200 : 207).json(resultado);
+        } catch (e) {
+            console.error('❌ [PROSPECTOS-CONTROLLER] Error en enviarBienvenidaOmnicanal:', e);
+            return res.status(e.statusCode || 400).json({ success: false, error: e.message });
+        }
+    }
 }
 
 module.exports = ProspectosController;

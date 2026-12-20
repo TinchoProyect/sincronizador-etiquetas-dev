@@ -93,7 +93,7 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
                         </p>
                         <div class="cta-row">
                             <button type="button" class="btn btn-wa" onclick="window.LAMDAWeb.abrirWhatsappPerfil('mayorista','hero_mayorista')" data-i18n="cta_wa_may">💬 Consultar abastecimiento mayorista</button>
-                            <a href="${PORTAL_B2B_URL}" target="_blank" rel="noopener" class="btn btn-plum" onclick="window.LAMDAWeb.registrarClicPortalB2B('hero_mayorista')" data-i18n="cta_portal">Portal Clientes B2B ↗</a>
+                            <a href="${PORTAL_B2B_URL}" target="_blank" rel="noopener" class="btn btn-outline" onclick="window.LAMDAWeb.registrarClicPortalB2B('hero_mayorista')" data-i18n="cta_portal">Ya soy cliente (Portal B2B) ↗</a>
                             <a href="#catalogo-articulos" class="btn btn-outline" data-i18n="cta_catalog">Ver catálogo ↓</a>
                         </div>
                     </div>
@@ -345,7 +345,8 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
                 hero_title: "Abastecimiento mayorista claro y previsible para tu comercio o producción",
                 hero_lead: "Comercializamos y elaboramos <strong>frutos secos, semillas, cereales, legumbres, especias, harinas y mezclas propias</strong> para dietéticas, supermercados, autoservicios, heladerías, panaderías y gastronomía en La Plata y región.",
                 cta_wa_may: "💬 Consultar abastecimiento mayorista",
-                cta_portal: "Portal Clientes B2B ↗",
+                hdr_portal: "Soy cliente · Portal ↗",
+                cta_portal: "Ya soy cliente (Portal B2B) ↗",
                 cta_catalog: "Ver catálogo ↓",
                 sheet_title: "Ficha Operativa Mayorista",
                 sh1_lbl: "Depósito central",
@@ -417,7 +418,8 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
                 hero_title: "为您的店铺与食品生产提供清晰、可预期的大宗批发供应",
                 hero_lead: "我们批发并自主分装生产<strong>坚果、种子、谷物、豆类、香料、面粉及混合谷物</strong>，服务拉普拉塔及周边华人超市、健康食品店、冰淇淋店、烘焙坊与餐饮企业。",
                 cta_wa_may: "💬 批发业务 WhatsApp 咨询",
-                cta_portal: "B2B 客户门户 ↗",
+                hdr_portal: "老客户入口 ↗",
+                cta_portal: "已有批发账号 (登录门户) ↗",
                 cta_catalog: "查看参考目录 ↓",
                 sheet_title: "批发运营概览",
                 sh1_lbl: "自有中心仓库",
@@ -634,7 +636,7 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
         keywords: 'mayorista frutos secos la plata, proveedor dieteticas la plata, semillas por mayor la plata, distribuidora mayorista alimentos saludables, cereales legumbres por mayor la plata',
         jsonLd,
         enableLangSwitcher: true,
-        headerCtaHtml: `<a href="${PORTAL_B2B_URL}" target="_blank" rel="noopener" class="hdr-cta" onclick="window.LAMDAWeb.registrarClicPortalB2B('header_mayorista')">Portal B2B ↗</a>`,
+        headerCtaHtml: `<a href="${PORTAL_B2B_URL}" target="_blank" rel="noopener" class="hdr-cta outline" onclick="window.LAMDAWeb.registrarClicPortalB2B('header_mayorista')" data-i18n="hdr_portal">Soy cliente · Portal ↗</a>`,
         bodyHtml,
         extraScriptsHtml,
         waFabLabel: 'WhatsApp'

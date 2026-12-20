@@ -584,7 +584,25 @@ async function solicitarAccesoWhatsapp({
     }
 
     if (!busqueda.cliente) {
-        throw crearHttpError(404, 'No encontramos una cuenta asociada a ese número, código de cliente o CUIT.');
+        let extraNotFound = { code: 'CLIENTE_NO_ENCONTRADO', tipo_identificador: 'DESCONOCIDO', identificador_normalizado: '' };
+        try {
+            const { registrarIntentoLoginNoCliente, clasificarIdentificadorLogin } = require('./b2bSolicitudAltaService');
+            const info = clasificarIdentificadorLogin(identificador);
+            extraNotFound = {
+                code: 'CLIENTE_NO_ENCONTRADO',
+                tipo_identificador: info.tipo,
+                identificador_normalizado: info.normalizado
+            };
+            registrarIntentoLoginNoCliente({
+                dbPool,
+                supabaseAdmin,
+                identificador,
+                ipOrigen,
+                userAgent: req?.headers?.['user-agent'] || '',
+                origenUrl: req?.headers?.referer || req?.headers?.origin || ''
+            }).catch(() => {});
+        } catch (_) {}
+        throw crearHttpError(404, 'No encontramos una cuenta asociada a ese número, código de cliente o CUIT.', extraNotFound);
     }
 
     const cli = busqueda.cliente;
@@ -1027,6 +1045,8 @@ async function enviarAccesoAContactoAutorizado({ dbPool, supabaseAdmin, req, con
 }
 
 module.exports = {
+    esEntornoLaboratorioRuntime,
+    despacharMensajeWhatsappSeguro,
     asegurarEsquemaPortalB2BOtp,
     extraerContactosWhatsappAutorizados,
     buscarClienteYContactosPorIdentificador,
