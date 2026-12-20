@@ -16,6 +16,7 @@ const path = require('path');
 
 const MIGRATION_41_PATH = path.resolve(__dirname, '../../../migrations/41_nodos_productos_y_reservas_locales.sql');
 const MIGRATION_42_PATH = path.resolve(__dirname, '../../../migrations/42_nodos_modo_prueba_default_true.sql');
+const MIGRATION_43_PATH = path.resolve(__dirname, '../../../migrations/43_nodos_liquidaciones_flexible.sql');
 
 async function esquemaEtapa15YaAplicado(client) {
     const res = await client.query(
@@ -41,10 +42,13 @@ async function esquemaEtapa15YaAplicado(client) {
                 WHERE table_schema = 'public' AND table_name = 'nodos_maestro'
                   AND column_name = 'modo_prueba'
                   AND COALESCE(column_default, '') ILIKE 'true%'
-            ) AS default_modo_prueba_ok`
+            ) AS default_modo_prueba_ok,
+            (SELECT COUNT(*)::int FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'nodos_liquidaciones_lote'
+               AND column_name IN ('destino_pago', 'referencia_pago', 'lotes_canasto_ids_json')) = 3 AS cols_liq_flex_ok`
     );
     const r = res.rows[0] || {};
-    return Boolean(r.tablas_indices_ok && r.col_flag_ok && r.col_cfg_ok && r.default_modo_prueba_ok);
+    return Boolean(r.tablas_indices_ok && r.col_flag_ok && r.col_cfg_ok && r.default_modo_prueba_ok && r.cols_liq_flex_ok);
 }
 
 async function ejecutarMigracionEsquemaEtapa15Nodos(client) {
@@ -52,6 +56,8 @@ async function ejecutarMigracionEsquemaEtapa15Nodos(client) {
     await client.query(sql41);
     const sql42 = fs.readFileSync(MIGRATION_42_PATH, 'utf8');
     await client.query(sql42);
+    const sql43 = fs.readFileSync(MIGRATION_43_PATH, 'utf8');
+    await client.query(sql43);
 }
 
 async function asegurarEsquemaEtapa15Nodos(clientOrDb = null, opciones = {}) {
