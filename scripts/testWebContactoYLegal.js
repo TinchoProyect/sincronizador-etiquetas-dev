@@ -89,10 +89,10 @@ async function run() {
         assert.strictEqual(cols.rowCount, 9);
         pass('Tablas web_consultas_contacto (9 columnas OTP) y web_contacto_otp_eventos aseguradas');
 
-        // 3. Honeypot anti-spam (éxito silencioso sin persistir ni enviar)
+        // 3. Honeypot anti-spam no semántico (lamda_hp_x9k2) -> éxito silencioso sin persistir ni enviar
         const hpRes = await webContacto.iniciarConsultaWhatsappConOtp({
             dbPool: pool,
-            payload: { website: 'http://spam.example', nombre: 'Bot', mensaje: 'Spam' },
+            payload: { lamda_hp_x9k2: 'http://spam.example', nombre: 'Bot', mensaje: 'Spam' },
             ipOrigen: ipTest
         });
         assert.strictEqual(hpRes.success, true);
@@ -101,7 +101,9 @@ async function run() {
         const hpDb = await pool.query(`SELECT id FROM public.web_consultas_contacto WHERE nombre = 'Bot' AND ip_origen = $1`, [ipTest]);
         assert.strictEqual(hpDb.rowCount, 0);
         assert.strictEqual(metaOtpSender.obtenerUltimoDespachoLabMetaOtp(), null);
-        pass('Honeypot anti-spam responde éxito silencioso sin persistir ni disparar OTP');
+        assert.strictEqual(webContacto.esAlertaWaPersonalActiva(), false, 'Alerta WA personal debe estar apagada por defecto');
+        assert.strictEqual(webContacto.esAlertaEmailInternoActiva(), true, 'Alerta Email respaldo debe estar activa por defecto');
+        pass('Honeypot anti-autofill (lamda_hp_x9k2) + política defaults (WA personal OFF / Email ON)');
 
         // 4. Tiempo mínimo de llenado (< 1200ms -> HTTP 400)
         await assert.rejects(
@@ -213,7 +215,7 @@ async function run() {
         assert.strictEqual(empConf.verificado, true);
         assert.strictEqual(empConf.crm_registrado, true);
         assert.strictEqual(empConf.crm_categoria, 'PROSPECTO_NODO');
-        assert.strictEqual(empConf.despacho.wa, 'SIMULADO_LAB');
+        assert.strictEqual(empConf.despacho.wa, 'DESACTIVADO');
         assert.strictEqual(empConf.despacho.email, 'SIMULADO_LAB');
 
         const dbEmpOk = await pool.query(`SELECT * FROM public.web_consultas_contacto WHERE codigo_consulta = $1`, [empInit.codigo_consulta]);
@@ -379,7 +381,7 @@ async function run() {
         createdCodigos.push(prodRes.codigo_consulta);
         assert.strictEqual(prodRes.success, true);
         assert.strictEqual(prodRes.crm_registrado, false);
-        assert.strictEqual(prodRes.despacho.wa, 'SIMULADO_LAB');
+        assert.strictEqual(prodRes.despacho.wa, 'DESACTIVADO');
         assert.strictEqual(prodRes.despacho.email, 'SIMULADO_LAB');
         const dbProd = await pool.query(`SELECT * FROM public.web_consultas_contacto WHERE codigo_consulta = $1`, [prodRes.codigo_consulta]);
         assert.strictEqual(dbProd.rows[0].estado_verificacion, 'NO_APLICA');
@@ -438,6 +440,8 @@ async function run() {
             assert.ok(html.includes('id="contactoOtpView"'), `Falta #contactoOtpView en ${rel}`);
             assert.ok(html.includes('id="contactoOtpInput"'), `Falta #contactoOtpInput en ${rel}`);
             assert.ok(html.includes('+54 9'), `Falta prefijo +54 9 en ${rel}`);
+            assert.ok(html.includes('name="lamda_hp_x9k2"'), `Falta honeypot lamda_hp_x9k2 en ${rel}`);
+            assert.ok(!/name="website"/i.test(html), `Honeypot vulnerable name="website" encontrado en ${rel}`);
             const footerMatch = html.match(/<footer[\s\S]*?<\/footer>/i);
             assert.ok(footerMatch, `Falta footer en ${rel}`);
             const footerHtml = footerMatch[0];
@@ -466,6 +470,106 @@ async function run() {
         assert.ok(erpHtml.includes('href="https://lamdaser.com"'));
         assert.ok(erpHtml.includes('/institucional.html'));
         pass('Menú ERP apunta a https://lamdaser.com por defecto y cambia a /institucional.html en local');
+
+        // 19. Widget Pizarra Principal (cero wa.me / mailto:) + Endpoints Express /api/pizarra/consultas-web
+        const widgetSrc = fs.readFileSync(path.join(ROOT, 'src', 'app-etiquetas', 'js', 'pizarra-consultas-web.js'), 'utf8');
+        assert.ok(!/wa\.me/i.test(widgetSrc), 'pizarra-consultas-web.js NO debe contener wa.me');
+        assert.ok(!/mailto:/i.test(widgetSrc), 'pizarra-consultas-web.js NO debe contener mailto:');
+
+        const express = require('express');
+        const rutasPizWeb = require('../src/app-etiquetas/routes/webConsultasPizarra');
+        const appTest = express();
+        appTest.use(express.json());
+        appTest.use('/api', rutasPizWeb);
+        const srv = await new Promise((resolve) => {
+            const s = appTest.listen(0, '127.0.0.1', () => resolve(s));
+        });
+        const base = `http://127.0.0.1:${srv.address().port}`;
+        let testProspId = null;
+        try {
+            // Insertar un registro PENDIENTE_OTP (NO debe aparecer en Pizarra) + un Portal B2B pendiente
+            const pendInit = await webContacto.iniciarConsultaWhatsappConOtp({
+                dbPool: pool,
+                payload: { perfil: 'mayorista', nombre: 'NoVisiblePendOTP', telefono: '2219977659', mensaje: 'Pendiente OTP oculto', elapsed_ms: 2500 },
+                ipOrigen: ipTest
+            });
+            createdCodigos.push(pendInit.codigo_consulta);
+            createdTels.push('5492219977659');
+
+            const pIns = await pool.query(`
+                INSERT INTO public.bunker_prospectos (
+                    codigo_prospecto, origen_contacto, nombre_fantasia, contacto_nombre,
+                    cuit_cuil, rubro, localidad, telefono_whatsapp, email, estado, lista_precios_sugerida_id
+                ) VALUES (
+                    'PROSP-PIZ-TEST', 'PORTAL_B2B_SOLICITUD', 'Comercio Pizarra Test', 'Sofía Piz',
+                    '30799999911', 'Dietética', 'La Plata', '5492219977658', 'piz-test@example.org', 'CONTACTO_INICIAL', 5
+                ) RETURNING id
+            `);
+            testProspId = pIns.rows[0].id;
+
+            const rList = await fetch(`${base}/api/pizarra/consultas-web`);
+            assert.strictEqual(rList.status, 200);
+            const jList = await rList.json();
+            assert.strictEqual(jList.success, true);
+            const empEnPiz = jList.consultas_pendientes.find((x) => x.codigo_consulta === empInit.codigo_consulta);
+            const prodEnPiz = jList.consultas_pendientes.find((x) => x.codigo_consulta === prodRes.codigo_consulta);
+            const ocultoEnPiz = jList.consultas_pendientes.find((x) => x.codigo_consulta === pendInit.codigo_consulta);
+            const b2bEnPiz = jList.portal_b2b_pendientes.find((x) => x.id === testProspId);
+            assert.ok(empEnPiz && empEnPiz.chat_pk, 'Consulta WA verificada debe aparecer con chat_pk');
+            assert.ok(prodEnPiz, 'Consulta Email debe aparecer');
+            assert.ok(!ocultoEnPiz, 'PENDIENTE_OTP jamás debe aparecer en Pizarra');
+            assert.ok(b2bEnPiz, 'Solicitud Portal B2B pendiente debe aparecer en Pizarra');
+
+            // Responder Email + WA desde endpoint Pizarra (simulado en Lab) -> pasa a ATENDIDO
+            const rRespEmail = await fetch(`${base}/api/pizarra/consultas-web/${prodEnPiz.id}/responder`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    canales: { email: true, whatsapp: false },
+                    asunto: 'Respuesta test Pizarra',
+                    mensaje_texto: 'Hola, recibimos tu propuesta desde Mendoza.',
+                    marcar_atendido: true
+                })
+            });
+            const jRespEmail = await rRespEmail.json();
+            assert.strictEqual(rRespEmail.status, 200);
+            assert.strictEqual(jRespEmail.success, true);
+            assert.strictEqual(jRespEmail.resultados.email.simulated, true);
+            assert.strictEqual(jRespEmail.consulta.estado_gestion, 'ATENDIDO');
+
+            const rRespWa = await fetch(`${base}/api/pizarra/consultas-web/${empEnPiz.id}/responder`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    canales: { email: false, whatsapp: true },
+                    mensaje_texto: 'Hola Lucía, gracias por escribirnos desde /emprender.',
+                    marcar_atendido: true
+                })
+            });
+            const jRespWa = await rRespWa.json();
+            assert.strictEqual(rRespWa.status, 200);
+            assert.strictEqual(jRespWa.resultados.whatsapp.simulated, true);
+            assert.strictEqual(jRespWa.consulta.estado_gestion, 'ATENDIDO');
+
+            // Reabrir y descartar desde /estado
+            const rRe = await fetch(`${base}/api/pizarra/consultas-web/${empEnPiz.id}/estado`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ estado_gestion: 'PENDIENTE' })
+            });
+            assert.strictEqual((await rRe.json()).consulta.estado_gestion, 'PENDIENTE');
+
+            const rDescB2B = await fetch(`${base}/api/pizarra/consultas-web/portal-b2b/${testProspId}/descartar`, {
+                method: 'POST'
+            });
+            assert.strictEqual((await rDescB2B.json()).prospecto.estado, 'DESCARTADO');
+        } finally {
+            srv.close();
+            if (testProspId) {
+                await pool.query(`DELETE FROM public.bunker_prospectos WHERE id = $1`, [testProspId]).catch(() => {});
+            }
+        }
+        pass('Pizarra Principal API + Widget (sin wa.me/mailto:, excluye PENDIENTE_OTP, incluye Portal B2B, respuesta WA/Email simulada y cambio de estado)');
 
         console.log(`\n🎉 TODOS LOS TESTS PASARON (${okCount}/${okCount}).`);
     } finally {

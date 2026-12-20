@@ -976,7 +976,7 @@ async function actualizarAlertasPizarra({ force = false } = {}) {
 
     // Tramo 1: Todas las lecturas locales rápidas en paralelo en un único RTT
     const resumenUrl = `/api/pizarra/resumen_operativo?modo=rapido${force ? '&force=1' : ''}`;
-    const [rProd, rCarpas, rPiz, rWa, rCrm, rMamus] = await Promise.all([
+    const [rProd, rCarpas, rPiz, rWa, rCrm, rMamus, rConsultasWeb] = await Promise.all([
       fetchJsonSafe('/api/pizarra/resumen_faltantes_parciales'),
       fetchJsonSafe('/api/pizarra/mantenimiento_carpas'),
       fetchJsonSafe(resumenUrl),
@@ -986,7 +986,10 @@ async function actualizarAlertasPizarra({ force = false } = {}) {
       typeof window.consultarSeguimientosResumen === 'function'
         ? window.consultarSeguimientosResumen().catch((errCrm) => { console.warn('Error consultando seguimientos CRM:', errCrm); return { hoy: [], proximos: [] }; })
         : Promise.resolve({ hoy: [], proximos: [] }),
-      fetchJsonSafe('/api/produccion/ingredientes/retiros-mamus')
+      fetchJsonSafe('/api/produccion/ingredientes/retiros-mamus'),
+      typeof window.consultarConsultasWebPizarra === 'function'
+        ? window.consultarConsultasWebPizarra().catch((errWeb) => { console.warn('Error consultas web Pizarra:', errWeb); return null; })
+        : Promise.resolve(null)
     ]);
 
     if (!esCicloVigente()) return;
@@ -1008,6 +1011,7 @@ async function actualizarAlertasPizarra({ force = false } = {}) {
     let presupuestosFacturados12h = [];
     const alertasWaEntrantes = rWa || { alertas: [], contadores: {} };
     const seguimientosCrmResumen = rCrm || { hoy: [], proximos: [] };
+    const consultasWebPizarra = rConsultasWeb || null;
     const dataMamus = rMamus.data || {};
     const retirosMamusRecientes = (rMamus.ok && Array.isArray(dataMamus.retiros)) ? dataMamus.retiros : [];
 
@@ -1519,6 +1523,11 @@ async function actualizarAlertasPizarra({ force = false } = {}) {
         html += `<div class="pizarra-alert-item completed" style="font-size: 1.02rem; font-weight: 700; color: #15803d; padding: 3px 0;">✅ ${t.text}</div>`;
       });
       html += `</div>`;
+    }
+
+    // Renderizar sección de Consultas Web verificadas (lamdaser.com) + Solicitudes de Alta Portal B2B
+    if (typeof window.construirHtmlConsultasWebPizarra === 'function') {
+      html += window.construirHtmlConsultasWebPizarra(consultasWebPizarra);
     }
 
     // Renderizar sección de Mensajes Entrantes de Clientes por WhatsApp (CRM Bidireccional con Auto-Apagado)

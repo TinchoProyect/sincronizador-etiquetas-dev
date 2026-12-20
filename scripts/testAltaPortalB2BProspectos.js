@@ -116,16 +116,21 @@ async function run() {
         );
         pass('Rechaza CUIT inválido y tipo_negocio faltante (HTTP 400)');
 
-        // 5. Honeypot anti-spam
+        // 5. Honeypot anti-spam no semántico (lamda_hp_b2b_9k) + auditoría Login.jsx
+        const fs = require('fs');
+        const path = require('path');
+        const loginSrc = fs.readFileSync(path.join(__dirname, '..', 'b2b-portal', 'src', 'pages', 'Login.jsx'), 'utf8');
+        assert.ok(loginSrc.includes('name="lamda_hp_b2b_9k"'), 'Login.jsx debe usar honeypot lamda_hp_b2b_9k');
+        assert.ok(!/name="website"/i.test(loginSrc), 'Login.jsx no debe conservar name="website"');
         const hpRes = await b2bAlta.recibirSolicitudAltaProspecto({
             dbPool: pool,
-            payload: { website: 'http://bot-spam.example', cuit: testCuit },
+            payload: { lamda_hp_b2b_9k: 'http://bot-spam.example', cuit: testCuit },
             ipOrigen: testIp
         });
         assert.strictEqual(hpRes.success, true);
         const checkHp = await pool.query(`SELECT id FROM public.bunker_prospectos WHERE cuit_cuil = $1`, [testCuit]);
         assert.strictEqual(checkHp.rowCount, 0, 'Honeypot no debe persistir en BD');
-        pass('Honeypot anti-spam responde éxito silencioso sin persistir');
+        pass('Honeypot anti-autofill (lamda_hp_b2b_9k) verificado en Login.jsx y backend');
 
         // 6. CUIT ya existente en bunker_clientes -> no duplica prospecto
         const exCli = await pool.query(`
@@ -182,7 +187,9 @@ async function run() {
             ipOrigen: '10.250.250.97'
         });
         assert.strictEqual(altaRes.success, true);
-        assert.strictEqual(altaRes.alerta_interna.simulated, true, 'Alerta WA debe simularse en Laboratorio');
+        assert.strictEqual(altaRes.alerta_interna.wa_desactivado, true, 'Alerta WA personal debe estar apagada por defecto');
+        assert.strictEqual(altaRes.alerta_interna.email_simulated, true, 'Alerta Email respaldo debe simularse en Laboratorio');
+        assert.strictEqual(altaRes.alerta_interna.simulated, true, 'Alerta interna debe simularse en Laboratorio');
         const publicJsonStr = JSON.stringify(altaRes).toLowerCase();
         assert.ok(!publicJsonStr.includes('dietetica') && !publicJsonStr.includes('dietética') && !publicJsonStr.includes('lista 5'),
             'La respuesta pública NO debe exponer Lista Dietética ni Lista 5');

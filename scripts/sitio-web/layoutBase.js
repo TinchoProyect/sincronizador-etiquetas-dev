@@ -207,7 +207,7 @@ function renderLayoutWeb({
             </div>
 
             <form id="formContactoWeb" onsubmit="return window.LAMDAWeb.enviarFormularioContacto(event)" novalidate>
-                <input type="text" name="website" id="contactoHoneypot" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0;">
+                <input type="text" name="lamda_hp_x9k2" id="contactoHoneypot" tabindex="-1" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" aria-hidden="true" style="position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;">
 
                 <div class="contacto-field">
                     <label id="lblContactoMotivo" for="contactoPerfilSelect">Motivo</label>
@@ -317,7 +317,7 @@ function renderLayoutWeb({
     <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png">
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon.png">
     <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png">
-    <link rel="stylesheet" href="/web-assets/lamda-web.css?v=20261220c">
+    <link rel="stylesheet" href="/web-assets/lamda-web.css?v=20261220d">
     <script type="application/ld+json">
 ${JSON.stringify(jsonLd, null, 2)}
     </script>
@@ -406,7 +406,7 @@ ${bodyHtml}
     ${modalWaHtml}
     ${modalContactoHtml}
 
-    <script src="/web-assets/lamda-web-core.js?v=20261220c" defer></script>
+    <script src="/web-assets/lamda-web-core.js?v=20261220d" defer></script>
     ${extraScriptsHtml}
 </body>
 </html>`;

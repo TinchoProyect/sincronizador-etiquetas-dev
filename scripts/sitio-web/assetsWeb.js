@@ -2471,7 +2471,7 @@ function generarJsCoreWeb() {
     var telLocal = normalizarDigitosTelAR(document.getElementById('contactoTelefono')?.value || '');
     var email = (document.getElementById('contactoEmail')?.value || '').trim();
     var mensaje = (document.getElementById('contactoMensaje')?.value || '').trim();
-    var website = (document.getElementById('contactoHoneypot')?.value || '').trim();
+    var hpVal = (document.getElementById('contactoHoneypot')?.value || '').trim();
 
     if (nombre.length < 2) { mostrarErrorConFallback(errBox, dict.err_nombre, false); return false; }
     if (canal === 'whatsapp' && telLocal.length !== 10) { mostrarErrorConFallback(errBox, dict.err_tel, false); return false; }
@@ -2497,7 +2497,7 @@ function generarJsCoreWeb() {
       telefono: canal === 'whatsapp' ? ('549' + telLocal) : '',
       email: canal === 'email' ? email : '',
       mensaje: mensaje,
-      website: website,
+      lamda_hp_x9k2: hpVal,
       elapsed_ms: _CONTACTO_STATE.openedAt ? (Date.now() - _CONTACTO_STATE.openedAt) : 3000
     };
 

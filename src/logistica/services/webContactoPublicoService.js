@@ -156,6 +156,12 @@ async function asegurarEsquemaWebConsultas(dbPool = defaultPool) {
                 crm_categoria VARCHAR(40),
                 estado_entrega_wa VARCHAR(30) NOT NULL DEFAULT 'PENDIENTE',
                 estado_entrega_email VARCHAR(30) NOT NULL DEFAULT 'PENDIENTE',
+                estado_gestion VARCHAR(20) NOT NULL DEFAULT 'PENDIENTE',
+                atendido_at TIMESTAMPTZ,
+                atendido_por VARCHAR(80),
+                ultima_respuesta_at TIMESTAMPTZ,
+                ultima_respuesta_canal VARCHAR(20),
+                notas_internas TEXT,
                 estado_verificacion VARCHAR(30) NOT NULL DEFAULT 'VERIFICADO',
                 otp_hash VARCHAR(180),
                 otp_salt VARCHAR(64),
@@ -171,6 +177,12 @@ async function asegurarEsquemaWebConsultas(dbPool = defaultPool) {
             );
 
             ALTER TABLE public.web_consultas_contacto
+                ADD COLUMN IF NOT EXISTS estado_gestion VARCHAR(20) NOT NULL DEFAULT 'PENDIENTE',
+                ADD COLUMN IF NOT EXISTS atendido_at TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS atendido_por VARCHAR(80),
+                ADD COLUMN IF NOT EXISTS ultima_respuesta_at TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS ultima_respuesta_canal VARCHAR(20),
+                ADD COLUMN IF NOT EXISTS notas_internas TEXT,
                 ADD COLUMN IF NOT EXISTS estado_verificacion VARCHAR(30) NOT NULL DEFAULT 'VERIFICADO',
                 ADD COLUMN IF NOT EXISTS otp_hash VARCHAR(180),
                 ADD COLUMN IF NOT EXISTS otp_salt VARCHAR(64),
@@ -183,6 +195,9 @@ async function asegurarEsquemaWebConsultas(dbPool = defaultPool) {
 
             CREATE INDEX IF NOT EXISTS idx_web_consultas_contacto_created
                 ON public.web_consultas_contacto (created_at DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_web_consultas_gestion_created
+                ON public.web_consultas_contacto (estado_gestion, created_at DESC);
 
             CREATE INDEX IF NOT EXISTS idx_web_consultas_contacto_perfil_created
                 ON public.web_consultas_contacto (perfil, created_at DESC);
@@ -287,6 +302,24 @@ function construirHtmlEmailInterno({ codigoConsulta, canalPreferido, perfilInfo,
     </div>`;
 }
 
+function esAlertaWaPersonalActiva() {
+    return String(process.env.WEB_CONTACTO_ALERTA_WA_PERSONAL || '').trim().toLowerCase() === 'true';
+}
+
+function esAlertaEmailInternoActiva() {
+    return String(process.env.WEB_CONTACTO_ALERTA_EMAIL || 'true').trim().toLowerCase() !== 'false';
+}
+
+function detectarHoneypotWeb(payload = {}) {
+    const campos = ['lamda_hp_x9k2', 'empresa_url_honeypot', 'website'];
+    for (const campo of campos) {
+        if (String(payload[campo] || '').trim()) {
+            return { disparado: true, campo };
+        }
+    }
+    return { disparado: false, campo: null };
+}
+
 async function despacharAlertasInternasAsync({
     dbPool,
     consultaId,
@@ -303,58 +336,62 @@ async function despacharAlertasInternasAsync({
     crmCategoria,
     verificadoOtp = false
 }) {
-    const estado = { wa: 'PENDIENTE', email: 'PENDIENTE' };
+    const estado = { wa: 'DESACTIVADO', email: 'DESACTIVADO' };
 
-    const textoWaInterno = [
-        `🌐 *Nueva consulta web* (${codigoConsulta})${verificadoOtp ? ' · ✅ WA verificado' : ''}`,
-        `• Perfil: ${perfilInfo.label}`,
-        `• Prefiere respuesta por: ${canalPreferido === 'email' ? 'Email' : 'WhatsApp'}`,
-        `• Nombre: ${nombre}`,
-        telCanon ? `• WhatsApp: +${telCanon}` : null,
-        emailClean ? `• Email: ${emailClean}` : null,
-        `• Origen: ${paginaOrigen || perfilInfo.rutaDefault}${origenCta ? ` (${origenCta})` : ''}`,
-        articuloRef ? `• Artículo: ${articuloRef}` : null,
-        crmCategoria ? `• CRM: ${crmCategoria}` : null,
-        `• Mensaje: ${mensaje}`
-    ].filter(Boolean).join('\n');
+    if (esAlertaWaPersonalActiva()) {
+        const textoWaInterno = [
+            `🌐 *Nueva consulta web* (${codigoConsulta})${verificadoOtp ? ' · ✅ WA verificado' : ''}`,
+            `• Perfil: ${perfilInfo.label}`,
+            `• Prefiere respuesta por: ${canalPreferido === 'email' ? 'Email' : 'WhatsApp'}`,
+            `• Nombre: ${nombre}`,
+            telCanon ? `• WhatsApp: +${telCanon}` : null,
+            emailClean ? `• Email: ${emailClean}` : null,
+            `• Origen: ${paginaOrigen || perfilInfo.rutaDefault}${origenCta ? ` (${origenCta})` : ''}`,
+            articuloRef ? `• Artículo: ${articuloRef}` : null,
+            crmCategoria ? `• CRM: ${crmCategoria}` : null,
+            `• Mensaje: ${mensaje}`
+        ].filter(Boolean).join('\n');
 
-    try {
-        const waRes = await despacharMensajeWhatsappSeguro({
-            telefonoCanonico: WHATSAPP_OPERATIVO_INTERNO,
-            mensajeTexto: textoWaInterno
-        });
-        estado.wa = waRes?.simulated ? 'SIMULADO_LAB' : (waRes?.ok ? 'ENVIADO' : 'ERROR');
-    } catch (waErr) {
-        console.warn(`[WEB-CONTACTO] Aviso WA interno (${codigoConsulta}):`, waErr.message);
-        estado.wa = 'ERROR';
+        try {
+            const waRes = await despacharMensajeWhatsappSeguro({
+                telefonoCanonico: WHATSAPP_OPERATIVO_INTERNO,
+                mensajeTexto: textoWaInterno
+            });
+            estado.wa = waRes?.simulated ? 'SIMULADO_LAB' : (waRes?.ok ? 'ENVIADO' : 'ERROR');
+        } catch (waErr) {
+            console.warn(`[WEB-CONTACTO] Aviso WA interno (${codigoConsulta}):`, waErr.message);
+            estado.wa = 'ERROR';
+        }
     }
 
-    try {
-        const { enviarEmail } = require('../../facturacion/services/emailService');
-        const mailRes = await enviarEmail({
-            to: EMAIL_OPERATIVO_INTERNO,
-            subject: `[Web LAMDA ${codigoConsulta}]${verificadoOtp ? ' [WA Verificado]' : ''} ${perfilInfo.label} — ${nombre}`,
-            htmlBody: construirHtmlEmailInterno({
-                codigoConsulta,
-                canalPreferido,
-                perfilInfo,
-                paginaOrigen,
-                origenCta,
-                articuloRef,
-                nombre,
-                telCanon,
-                emailClean,
-                mensaje,
-                crmCategoria,
-                verificadoOtp
-            }),
-            fromName: 'LAMDA · Consulta Web',
-            replyTo: emailClean || null
-        });
-        estado.email = mailRes?.simulated ? 'SIMULADO_LAB' : (mailRes?.success ? 'ENVIADO' : 'ERROR');
-    } catch (mailErr) {
-        console.warn(`[WEB-CONTACTO] Aviso Email interno (${codigoConsulta}):`, mailErr.message);
-        estado.email = 'ERROR';
+    if (esAlertaEmailInternoActiva()) {
+        try {
+            const { enviarEmail } = require('../../facturacion/services/emailService');
+            const mailRes = await enviarEmail({
+                to: EMAIL_OPERATIVO_INTERNO,
+                subject: `[Web LAMDA ${codigoConsulta}]${verificadoOtp ? ' [WA Verificado]' : ''} ${perfilInfo.label} — ${nombre}`,
+                htmlBody: construirHtmlEmailInterno({
+                    codigoConsulta,
+                    canalPreferido,
+                    perfilInfo,
+                    paginaOrigen,
+                    origenCta,
+                    articuloRef,
+                    nombre,
+                    telCanon,
+                    emailClean,
+                    mensaje,
+                    crmCategoria,
+                    verificadoOtp
+                }),
+                fromName: 'LAMDA · Consulta Web',
+                replyTo: emailClean || null
+            });
+            estado.email = mailRes?.simulated ? 'SIMULADO_LAB' : (mailRes?.success ? 'ENVIADO' : 'ERROR');
+        } catch (mailErr) {
+            console.warn(`[WEB-CONTACTO] Aviso Email interno (${codigoConsulta}):`, mailErr.message);
+            estado.email = 'ERROR';
+        }
     }
 
     try {
@@ -475,8 +512,9 @@ async function iniciarConsultaWhatsappConOtp({
     await asegurarEsquemaWebConsultas(dbPool);
 
     // 1. Honeypot anti-spam
-    const honeypot = String(payload.website || payload.empresa_url_honeypot || '').trim();
-    if (honeypot) {
+    const hp = detectarHoneypotWeb(payload);
+    if (hp.disparado) {
+        console.warn('[WEB-CONTACTO] Honeypot disparado:', { campo: hp.campo, ip: limpiarIp(ipOrigen), perfil: payload.perfil || '' });
         return {
             success: true,
             requiere_otp: false,
@@ -901,8 +939,9 @@ async function registrarConsultaWebPublica({
 
     await asegurarEsquemaWebConsultas(dbPool);
 
-    const honeypot = String(payload.website || payload.empresa_url_honeypot || '').trim();
-    if (honeypot) {
+    const hp = detectarHoneypotWeb(payload);
+    if (hp.disparado) {
+        console.warn('[WEB-CONTACTO] Honeypot disparado:', { campo: hp.campo, ip: limpiarIp(ipOrigen), perfil: payload.perfil || '' });
         return {
             success: true,
             codigo_consulta: 'WEB-OK',
@@ -1017,6 +1056,9 @@ module.exports = {
     OTP_MAX_IP_15M,
     OTP_MAX_IP_24H,
     asegurarEsquemaWebConsultas,
+    esAlertaWaPersonalActiva,
+    esAlertaEmailInternoActiva,
+    detectarHoneypotWeb,
     enmascararTelefonoAR,
     iniciarConsultaWhatsappConOtp,
     reenviarOtpConsultaWeb,

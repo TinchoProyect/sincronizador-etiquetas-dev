@@ -46,6 +46,7 @@ const rutasJornadas = require('../usuarios/rutasJornadas');
 const rutasCrmSeguimientos = require('./routes/crmSeguimientos');
 const rutasCrmWhatsappHub = require('./routes/crmWhatsappHub');
 const rutasOfertasDinamicas = require('./routes/ofertasDinamicasRoutes');
+const rutasWebConsultasPizarra = require('./routes/webConsultasPizarra');
 
 // Middleware para registrar todas las solicitudes
 app.use((req, res, next) => {
@@ -2057,6 +2058,7 @@ app.use('/api', rutasJornadas); // ⏱️ NUEVAS rutas de jornadas de colaborado
 app.use('/api', rutasCrmSeguimientos); // 📱 NUEVAS rutas de seguimientos CRM WhatsApp
 app.use('/api', rutasCrmWhatsappHub); // 💬 NUEVAS rutas horizontales WhatsApp CRM Bidireccional & Consola 3 Columnas
 app.use('/api', rutasOfertasDinamicas); // 🏷️ NUEVAS rutas de ofertas dinámicas y cuotas de stock
+app.use('/api', rutasWebConsultasPizarra); // 🌐 Consultas Web verificadas (lamdaser.com) + Solicitudes Alta Portal B2B en Pizarra
 
 // Atajos directos al Portal B2B local en Modo Laboratorio
 let puertoB2BLabActivo = parseInt(process.env.B2B_LAB_PORT || '3006', 10);

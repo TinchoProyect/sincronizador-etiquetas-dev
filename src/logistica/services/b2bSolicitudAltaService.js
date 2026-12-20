@@ -39,6 +39,33 @@ const { getPortalB2BUrl } = require('../../shared/portalUrlHelper');
 
 const LISTA_PRECIOS_DEFAULT_ID = 5; // Dietetica (regla interna)
 const WHATSAPP_OPERATIVO_INTERNO = '5492216615746';
+const EMAIL_OPERATIVO_INTERNO = 'miserrano75@gmail.com';
+
+function esAlertaWaPersonalActiva() {
+    return String(process.env.WEB_CONTACTO_ALERTA_WA_PERSONAL || '').trim().toLowerCase() === 'true';
+}
+
+function esAlertaEmailInternoActiva() {
+    return String(process.env.WEB_CONTACTO_ALERTA_EMAIL || 'true').trim().toLowerCase() !== 'false';
+}
+
+function detectarHoneypotAltaB2B(payload = {}) {
+    const campos = ['lamda_hp_b2b_9k', 'lamda_hp_x9k2', 'empresa_url_honeypot', 'website'];
+    for (const campo of campos) {
+        if (String(payload[campo] || '').trim()) {
+            return { disparado: true, campo };
+        }
+    }
+    return { disparado: false, campo: null };
+}
+
+function escHtmlB2B(raw) {
+    return String(raw || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
 
 const TIPOS_NEGOCIO_VALIDOS = [
     'Dietética',
@@ -345,8 +372,9 @@ async function recibirSolicitudAltaProspecto({
     await asegurarEsquemaSolicitudesAltaB2B(dbPool);
 
     // 1. Honeypot anti-spam (responde éxito falso silencioso sin guardar)
-    const honeypot = String(payload.website || payload.empresa_url_honeypot || '').trim();
-    if (honeypot) {
+    const hp = detectarHoneypotAltaB2B(payload);
+    if (hp.disparado) {
+        console.warn('[B2B-ALTA] Honeypot disparado:', { campo: hp.campo, ip: limpiarIp(ipOrigen) });
         return {
             success: true,
             codigo_prospecto: 'PROSP-OK',
@@ -565,31 +593,83 @@ async function recibirSolicitudAltaProspecto({
         dispositivo: `${tipoNegocio} | ${localidad} | ${cuitCheck.cuit}`
     });
 
-    // 9. Aviso interno a WhatsApp operativo (221 661-5746) protegido por guardia de Laboratorio
-    const textoAlertaInterna = [
-        `🌐 *Nueva solicitud de alta Portal B2B* (${prospectoRow.codigo_prospecto}${yaExistiaSolicitud ? ' · actualizada' : ''})`,
-        `• Comercio: ${nombreFantasia}`,
-        `• Contacto: ${contactoNombre}`,
-        `• CUIT: ${cuitCheck.formateado}`,
-        razonSocial ? `• Razón Social: ${razonSocial}` : null,
-        condicionIva ? `• Cond. IVA: ${condicionIva}` : null,
-        `• Rubro: ${tipoNegocio}`,
-        `• Localidad: ${localidad}`,
-        `• WhatsApp: ${telCanon}`,
-        emailClean ? `• Email: ${emailClean}` : null,
-        `• Lista sugerida por defecto: Lista ${LISTA_PRECIOS_DEFAULT_ID} (${listaDefaultNombre})`,
-        `Revisar y aprobar en /pages/prospectos.html`
-    ].filter(Boolean).join('\n');
+    // 9. Notificaciones internas: WhatsApp personal APAGADO por defecto (evita invadir celular),
+    //    Email a miserrano75@gmail.com ACTIVO por defecto como respaldo de auditoría.
+    const alertaWaActiva = esAlertaWaPersonalActiva();
+    const alertaEmailActiva = esAlertaEmailInternoActiva();
 
-    let alertaInterna = { ok: false, simulated: false };
-    try {
-        alertaInterna = await despacharMensajeWhatsappSeguro({
-            telefonoCanonico: WHATSAPP_OPERATIVO_INTERNO,
-            mensajeTexto: textoAlertaInterna
-        });
-    } catch (waErr) {
-        console.warn('[B2B-ALTA] No se pudo enviar alerta interna WA:', waErr.message);
-        alertaInterna = { ok: false, simulated: esEntornoLaboratorioRuntime(), error: waErr.message };
+    let waOk = false;
+    let waSim = false;
+    if (alertaWaActiva) {
+        const textoAlertaInterna = [
+            `🌐 *Nueva solicitud de alta Portal B2B* (${prospectoRow.codigo_prospecto}${yaExistiaSolicitud ? ' · actualizada' : ''})`,
+            `• Comercio: ${nombreFantasia}`,
+            `• Contacto: ${contactoNombre}`,
+            `• CUIT: ${cuitCheck.formateado}`,
+            razonSocial ? `• Razón Social: ${razonSocial}` : null,
+            condicionIva ? `• Cond. IVA: ${condicionIva}` : null,
+            `• Rubro: ${tipoNegocio}`,
+            `• Localidad: ${localidad}`,
+            `• WhatsApp: ${telCanon}`,
+            emailClean ? `• Email: ${emailClean}` : null,
+            `• Lista sugerida por defecto: Lista ${LISTA_PRECIOS_DEFAULT_ID} (${listaDefaultNombre})`,
+            `Revisar y aprobar en /pages/prospectos.html`
+        ].filter(Boolean).join('\n');
+
+        try {
+            const waRes = await despacharMensajeWhatsappSeguro({
+                telefonoCanonico: WHATSAPP_OPERATIVO_INTERNO,
+                mensajeTexto: textoAlertaInterna
+            });
+            waOk = Boolean(waRes.ok);
+            waSim = Boolean(waRes.simulated);
+        } catch (waErr) {
+            console.warn('[B2B-ALTA] No se pudo enviar alerta interna WA:', waErr.message);
+            waOk = false;
+            waSim = esEntornoLaboratorioRuntime();
+        }
+    }
+
+    let emailOk = false;
+    let emailSim = false;
+    if (alertaEmailActiva) {
+        try {
+            const { enviarEmail } = require('../../facturacion/services/emailService');
+            const htmlEmail = `
+            <div style="font-family:Segoe UI,Arial,sans-serif;max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+                <div style="background:#82467E;color:#ffffff;padding:16px 22px;">
+                    <div style="font-size:12px;opacity:.88;letter-spacing:.04em;text-transform:uppercase;">Solicitud Alta Portal B2B · ${escHtmlB2B(prospectoRow.codigo_prospecto)}${yaExistiaSolicitud ? ' · Actualizada' : ''}</div>
+                    <div style="font-size:18px;font-weight:700;margin-top:4px;">${escHtmlB2B(nombreFantasia)}</div>
+                </div>
+                <div style="padding:20px 22px;color:#1e293b;font-size:14px;line-height:1.6;">
+                    <table style="width:100%;border-collapse:collapse;font-size:13.5px;margin-bottom:14px;">
+                        <tr><td style="padding:5px 0;color:#64748b;width:160px;">Contacto:</td><td style="padding:5px 0;font-weight:700;">${escHtmlB2B(contactoNombre)}</td></tr>
+                        <tr><td style="padding:5px 0;color:#64748b;">CUIT:</td><td style="padding:5px 0;font-weight:700;">${escHtmlB2B(cuitCheck.formateado)}</td></tr>
+                        ${razonSocial ? `<tr><td style="padding:5px 0;color:#64748b;">Razón Social:</td><td style="padding:5px 0;">${escHtmlB2B(razonSocial)}</td></tr>` : ''}
+                        ${condicionIva ? `<tr><td style="padding:5px 0;color:#64748b;">Condición IVA:</td><td style="padding:5px 0;">${escHtmlB2B(condicionIva)}</td></tr>` : ''}
+                        <tr><td style="padding:5px 0;color:#64748b;">Rubro:</td><td style="padding:5px 0;">${escHtmlB2B(tipoNegocio)}</td></tr>
+                        <tr><td style="padding:5px 0;color:#64748b;">Localidad:</td><td style="padding:5px 0;">${escHtmlB2B(localidad)}</td></tr>
+                        <tr><td style="padding:5px 0;color:#64748b;">WhatsApp:</td><td style="padding:5px 0;">+${escHtmlB2B(telCanon)}</td></tr>
+                        ${emailClean ? `<tr><td style="padding:5px 0;color:#64748b;">Email:</td><td style="padding:5px 0;">${escHtmlB2B(emailClean)}</td></tr>` : ''}
+                        <tr><td style="padding:5px 0;color:#64748b;">Lista sugerida (interna):</td><td style="padding:5px 0;font-weight:700;color:#0f766e;">Lista ${LISTA_PRECIOS_DEFAULT_ID} (${escHtmlB2B(listaDefaultNombre)})</td></tr>
+                    </table>
+                    <p style="margin:12px 0 0;font-size:13px;color:#475569;">Podés revisarla y aprobarla desde la <strong>Pizarra Principal</strong> o en <code>/pages/prospectos.html</code>.</p>
+                </div>
+            </div>`;
+            const mailRes = await enviarEmail({
+                to: EMAIL_OPERATIVO_INTERNO,
+                subject: `[Alta Portal B2B ${prospectoRow.codigo_prospecto}] ${nombreFantasia} (${cuitCheck.formateado})`,
+                htmlBody: htmlEmail,
+                fromName: 'LAMDA · Solicitud Alta B2B',
+                replyTo: emailClean || null
+            });
+            emailOk = Boolean(mailRes?.success || mailRes?.simulated);
+            emailSim = Boolean(mailRes?.simulated);
+        } catch (mailErr) {
+            console.warn('[B2B-ALTA] No se pudo enviar email interno de auditoría:', mailErr.message);
+            emailOk = false;
+            emailSim = esEntornoLaboratorioRuntime();
+        }
     }
 
     // IMPORTANTE: Respuesta pública SIN mencionar "Lista Dietética" ni "Lista 5"
@@ -601,8 +681,13 @@ async function recibirSolicitudAltaProspecto({
         condicion_iva_padron: condicionIva || '',
         mensaje: 'Recibimos tu solicitud. Estamos verificando los datos para habilitar tu acceso mayorista al Portal B2B.',
         alerta_interna: {
-            ok: Boolean(alertaInterna.ok),
-            simulated: Boolean(alertaInterna.simulated)
+            ok: Boolean(emailOk || waOk),
+            wa_desactivado: !alertaWaActiva,
+            wa_ok: Boolean(waOk),
+            wa_simulated: Boolean(waSim),
+            email_ok: Boolean(emailOk),
+            email_simulated: Boolean(emailSim),
+            simulated: Boolean(emailSim || waSim)
         },
         whatsapp_contacto_texto: `Hola LAMDA, solicite el alta mayorista en Portal lamdaser.com (${prospectoRow.codigo_prospecto} · CUIT ${cuitCheck.formateado} · ${nombreFantasia}).`
     };

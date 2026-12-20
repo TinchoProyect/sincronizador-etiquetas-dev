@@ -79,7 +79,7 @@ export default function Login({ onNavigate, onLabLogin }) {
     razon_social: '',
     condicion_iva: '',
     domicilio_fiscal: '',
-    website: ''
+    lamda_hp_b2b_9k: ''
   });
   const [cuitLookupLoading, setCuitLookupLoading] = useState(false);
   const [cuitLookupState, setCuitLookupState] = useState(null); // null | { status: 'OK_ARCA' | 'YA_EXISTE' | 'NO_ARCA' | 'INVALIDO', ... }
@@ -272,7 +272,7 @@ export default function Login({ onNavigate, onLabLogin }) {
       cuit: esCuit ? digits : prev.cuit,
       telefono_whatsapp: esTel ? raw : prev.telefono_whatsapp,
       email: esMail ? raw : prev.email,
-      website: ''
+      lamda_hp_b2b_9k: ''
     }));
     setWaStep('SOLICITAR_ALTA');
     if (esCuit) {
@@ -313,7 +313,7 @@ export default function Login({ onNavigate, onLabLogin }) {
           razon_social: altaForm.razon_social,
           condicion_iva: altaForm.condicion_iva,
           domicilio_fiscal: altaForm.domicilio_fiscal,
-          website: altaForm.website
+          lamda_hp_b2b_9k: altaForm.lamda_hp_b2b_9k
         })
       });
       const json = await resp.json();
@@ -793,15 +793,17 @@ export default function Login({ onNavigate, onLabLogin }) {
                 </div>
               )}
 
-              {/* Honeypot anti-spam oculto */}
+              {/* Honeypot anti-spam oculto (nombre no semántico anti-autofill) */}
               <input
                 type="text"
-                name="website"
+                name="lamda_hp_b2b_9k"
                 tabIndex={-1}
-                autoComplete="off"
-                value={altaForm.website}
-                onChange={(e) => setAltaForm((p) => ({ ...p, website: e.target.value }))}
-                style={{ position: 'absolute', left: '-9999px', opacity: 0, height: 0, width: 0 }}
+                autoComplete="new-password"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                value={altaForm.lamda_hp_b2b_9k}
+                onChange={(e) => setAltaForm((p) => ({ ...p, lamda_hp_b2b_9k: e.target.value }))}
+                style={{ position: 'fixed', left: '-9999px', top: '-9999px', opacity: 0, height: 1, width: 1, pointerEvents: 'none' }}
                 aria-hidden="true"
               />
 
