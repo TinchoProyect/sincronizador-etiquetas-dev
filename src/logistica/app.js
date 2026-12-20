@@ -154,6 +154,8 @@ app.all('/logout', (req, res) => {
 
 // Configurar archivos estáticos
 const staticPath = path.join(__dirname);
+const PAGINA_PUBLICA_DIST = path.join(__dirname, '../../pagina-publica-web/dist');
+const fsPublico = require('fs');
 const { registrarAccesoServidorSitio } = require('./controllers/cloudflareAnalyticsController');
 app.use((req, res, next) => {
     const host = (req.headers.host || '').toLowerCase();
@@ -161,6 +163,37 @@ app.use((req, res, next) => {
     if (recursosPublicos.includes(req.path)) {
         registrarAccesoServidorSitio(req, req.path);
     }
+
+    if (req.method === 'GET' || req.method === 'HEAD') {
+        const cleanPath = (req.path || '/').replace(/\/+$/, '') || '/';
+        const rutasMultipagina = {
+            '/comprar': path.join(PAGINA_PUBLICA_DIST, 'comprar', 'index.html'),
+            '/emprender': path.join(PAGINA_PUBLICA_DIST, 'emprender', 'index.html'),
+            '/productores': path.join(PAGINA_PUBLICA_DIST, 'productores', 'index.html')
+        };
+        if (rutasMultipagina[cleanPath] && fsPublico.existsSync(rutasMultipagina[cleanPath])) {
+            registrarAccesoServidorSitio(req, cleanPath);
+            return res.sendFile(rutasMultipagina[cleanPath]);
+        }
+        if ((req.path || '').startsWith('/web-assets/')) {
+            const assetsRoot = path.resolve(PAGINA_PUBLICA_DIST, 'web-assets');
+            const rel = req.path.slice('/web-assets/'.length);
+            const targetFile = path.resolve(assetsRoot, rel);
+            if (targetFile.startsWith(assetsRoot + path.sep) && fsPublico.existsSync(targetFile) && fsPublico.statSync(targetFile).isFile()) {
+                return res.sendFile(targetFile);
+            }
+            return res.status(404).end();
+        }
+        const activosRaizWeb = new Set(['/logo_LAMDA.png', '/favicon.ico', '/favicon-48x48.png', '/favicon-96x96.png', '/favicon.png', '/icon-192.png']);
+        if (activosRaizWeb.has(req.path)) {
+            const localCandidate = path.join(staticPath, req.path.slice(1));
+            const distCandidate = path.join(PAGINA_PUBLICA_DIST, req.path.slice(1));
+            if (!fsPublico.existsSync(localCandidate) && fsPublico.existsSync(distCandidate)) {
+                return res.sendFile(distCandidate);
+            }
+        }
+    }
+
     if ((host === 'lamdaser.com' || host === 'www.lamdaser.com') && req.path === '/') {
         registrarAccesoServidorSitio(req, '/institucional.html');
         return res.sendFile(path.join(staticPath, 'institucional.html'));

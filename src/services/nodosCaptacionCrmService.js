@@ -228,7 +228,7 @@ function esTextoSenalNodosParaCategoria(cuerpo = '', mediaFilename = '') {
     const c = normalizarTextoNodos(cuerpo);
     if (!c) return false;
     if (/tienda\.lamdaser\.com\/tienda\//i.test(c)) return true;
-    if (/\b(proyecto\s+(de\s+)?nodos?|nodos?\s+(de\s+venta|comercial(es)?|barrial(es)?|vecinal(es)?|lamda)|propuesta\s+(ejecutiva\s+)?.*nodos?|modelo\s+de\s+nodos?|sistema\s+de\s+nodos?|esquema\s+de\s+nodos?|red\s+de\s+nodos?|panel\s+(de|del)\s+gestor|kit\s+de\s+difusion|sumar(me|se|te)?\s+(como\s+|a\s+)?(un\s+)?nodo\b|ser\s+(un\s+)?nodo\b|armar\s+(tu|un|mi)\s+nodo\b|por\s+(el\s+tema\s+de\s+|lo\s+de\s+)?(los\s+)?nodos?\b|tienda\s+marca\s+blanca|abrir\s+mi\s+(propia\s+)?tienda|mi\s+propia\s+tienda|plataforma\s+(de\s+)?tienda\s+online)\b/i.test(c)) {
+    if (/\b(proyecto\s+(de\s+)?nodos?|nodos?\s+(de\s+venta|comercial(es)?|barrial(es)?|vecinal(es)?|lamda)|propuesta\s+(ejecutiva\s+)?.*nodos?|modelo\s+de\s+nodos?|sistema\s+de\s+nodos?|esquema\s+de\s+nodos?|red\s+de\s+nodos?|panel\s+(de|del)\s+gestor|kit\s+de\s+difusion|sumar(me|se|te)?\s+(como\s+|a\s+)?(un\s+)?nodo\b|ser\s+(un\s+)?nodo\b|armar\s+(tu|un|mi)\s+nodo\b|por\s+(el\s+tema\s+de\s+|lo\s+de\s+)?(los\s+)?nodos?\b|tienda\s+marca\s+blanca|abrir\s+mi\s+(propia\s+)?tienda|mi\s+propia\s+tienda|plataforma\s+(de\s+)?tienda\s+online|lamdaser\.com\/emprender|lamdaser\s+com\s+emprender|tienda\s+online\s+de\s+alimentos\s+saludables)\b/i.test(c)) {
         return true;
     }
     return false;
