@@ -4403,6 +4403,55 @@ router.post('/liquidacion/canastos/:canastoId/cerrar-liquidacion', async (req, r
 });
 
 /**
+ * POST /api/produccion/nodos/liquidacion/nodos/:nodoId/liquidar-flexible
+ * Motor unificado flexible: liquida 1 venta, varias ventas o múltiples canastos hacia la Cuenta Comercial
+ * del titular (`CUENTA_CORRIENTE_TITULAR`) o como Pago Directo externo (`PAGO_DIRECTO_GESTOR`).
+ */
+router.post('/liquidacion/nodos/:nodoId/liquidar-flexible', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.generarLiquidacionFlexibleNodo(req.params.nodoId, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /liquidacion/nodos/:nodoId/liquidar-flexible:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * GET /api/produccion/nodos/liquidacion/actas/:liquidacionId
+ * Detalle auditable de un Acta de Liquidación (consumido por Centro de Nodos, Liquidaciones y Cuenta Corriente Búnker).
+ */
+router.get('/liquidacion/actas/:liquidacionId', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const acta = await nodosService.obtenerDetalleActaLiquidacionNodo(req.params.liquidacionId);
+        res.json({ ok: true, acta });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /liquidacion/actas/:liquidacionId:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * GET /api/produccion/nodos/liquidacion/actas/:liquidacionId/pdf
+ * PDF ejecutivo A4 del Acta de Liquidación para descargar o compartir con el titular.
+ */
+router.get('/liquidacion/actas/:liquidacionId/pdf', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const acta = await nodosService.obtenerDetalleActaLiquidacionNodo(req.params.liquidacionId);
+        const { generarPdfActaLiquidacionNodo } = require('../services/actaLiquidacionNodoPdfService');
+        const pdfBuffer = await generarPdfActaLiquidacionNodo(acta);
+        const inline = String(req.query?.inline || '') === '1';
+        const safeCode = String(acta.codigo_liquidacion || `LIQ-${acta.id}`).replace(/[^a-zA-Z0-9_-]/g, '-');
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="Acta_${safeCode}.pdf"`);
+        res.send(pdfBuffer);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /liquidacion/actas/:liquidacionId/pdf:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * POST /api/produccion/nodos/liquidacion/nodos/:nodoId/corte-fulfillment
  * Genera un Corte de Liquidación Continua sobre todas las órdenes despachadas con pago conciliado pendientes de corte
  */

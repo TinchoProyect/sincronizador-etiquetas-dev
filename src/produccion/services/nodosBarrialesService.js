@@ -21871,9 +21871,91 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
         });
     }
 
+    // Bandeja unificada de operaciones pendientes de liquidar (canastos + fulfillment)
+    const canastoByIdMap = new Map(canastosRes.rows.map(c => [Number(c.id), c]));
+    const operacionesPendientesLiquidar = [];
+    for (const p of pedidosRes.rows) {
+        const estOpUpper = String(p.estado_operativo || '').toUpperCase();
+        if (['ANULADO', 'DEVUELTO_SIN_ENTREGAR'].includes(estOpUpper)) continue;
+        if (p.liquidacion_id) continue;
+        const nidP = Number(p.nodo_id);
+        const nRow = mapaNodosLiq.get(nidP);
+        if (!nRow) continue;
+        const cid = p.lote_canasto_id ? Number(p.lote_canasto_id) : null;
+        const cRow = cid ? canastoByIdMap.get(cid) : null;
+        const resPago = pagosBancariosService.enriquecerPedidoConResumenPago(p, mapaPagosLiquidacion.get(Number(p.id)));
+        const pagoOk = Boolean(resPago.pago_confirmado) ||
+            Boolean(p.impactado_cta_cte_pago) ||
+            Boolean(p.es_cortesia) ||
+            ['CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR', 'CORTESIA_BONIFICADA', 'PAGADO', 'CONCILIADO'].includes(String(p.estado_pago || '').toUpperCase());
+        const secLamdaUpper = String(p.secuencia_operativa_lamda || '').toUpperCase();
+        const entregadoOk = ['ENTREGADO', 'ENTREGADO_VECINO', 'ENTREGADO_AL_VECINO', 'ENTREGADO_AL_GESTOR', 'DESPACHADO'].includes(estOpUpper) ||
+            secLamdaUpper === 'ENTREGADO' ||
+            Number(p.hito_tracking_actual || 0) >= 6 ||
+            Boolean(p.fecha_entregado_vecino) ||
+            (Boolean(p.debito_cta_cte_registrado) && !cid);
+        const esCortesia = Boolean(p.es_cortesia) || String(p.estado_pago || '').toUpperCase() === 'CORTESIA_BONIFICADA';
+        const esEfectivo = !esCortesia && (String(p.medio_pago || '').toUpperCase() === 'EFECTIVO' || String(p.estado_pago || '').toUpperCase() === 'COBRADO_EFECTIVO_GESTOR');
+        const ventaVec = Number(p.total_vecino || 0);
+        const baseLamda = Number(p.total_base_lamda || 0);
+        const retFiscal = esCortesia ? 0 : Number(p.retencion_fiscal_margen || 0);
+        const costoEmp = Number(p.costo_empaque_lamda || 0);
+        const costoFlete = Number(p.postal_costo_flete_lamda || p.costo_flete_lamda || 0);
+        const utilidadNeta = esCortesia ? 0 : Number((p.ganancia_total_gestor ?? (ventaVec - baseLamda - retFiscal - costoEmp - costoFlete)) || 0);
+
+        let motivoBloqueo = null;
+        if (!pagoOk) motivoBloqueo = 'Pago pendiente de conciliar';
+        else if (!entregadoOk) motivoBloqueo = 'Entrega pendiente';
+
+        operacionesPendientesLiquidar.push({
+            id: Number(p.id),
+            pedido_id: Number(p.id),
+            nodo_id: nidP,
+            nombre_marca: nRow.nombre_marca,
+            codigo_pedido: p.codigo_pedido,
+            fecha: p.created_at,
+            comprador: p.vecino_nombre || 'Consumidor Final',
+            lote_canasto_id: cid,
+            codigo_canasto: cRow ? cRow.codigo_canasto : null,
+            canasto_debito_registrado: cRow ? Boolean(cRow.debito_cta_cte_registrado) : Boolean(p.debito_cta_cte_registrado),
+            medio_pago: esCortesia ? 'CORTESIA' : (esEfectivo ? 'EFECTIVO' : 'TRANSFERENCIA'),
+            estado_pago: p.estado_pago,
+            estado_operativo: p.estado_operativo,
+            pago_confirmado: pagoOk,
+            entregado: entregadoOk,
+            es_cortesia: esCortesia,
+            es_simulacion: Boolean(p.es_simulacion),
+            elegible_liquidar: pagoOk && entregadoOk,
+            motivo_bloqueo: motivoBloqueo,
+            total_venta_vecino: Number(ventaVec.toFixed(2)),
+            total_base_lamda: Number(baseLamda.toFixed(2)),
+            retencion_fiscal_margen: Number(retFiscal.toFixed(2)),
+            costo_empaque_lamda: Number(costoEmp.toFixed(2)),
+            costo_flete_lamda: Number(costoFlete.toFixed(2)),
+            utilidad_neta_gestor: Number(utilidadNeta.toFixed(2)),
+            items: itemsPorPedido.get(Number(p.id)) || []
+        });
+    }
+
+    // Historial de actas de liquidación enriquecidas
+    const liquidacionesHistoricas = liqRes.rows.map(lq => {
+        const nRow = mapaNodosLiq.get(Number(lq.nodo_id));
+        const cRow = lq.lote_canasto_id ? canastoByIdMap.get(Number(lq.lote_canasto_id)) : null;
+        return {
+            ...lq,
+            nombre_marca: nRow?.nombre_marca || null,
+            codigo_nodo: nRow?.codigo_nodo || null,
+            codigo_bunker_subcuenta: nRow?.codigo_bunker_cliente || null,
+            codigo_bunker_cliente_madre: nRow?.codigo_bunker_cliente_madre || null,
+            codigo_canasto: cRow?.codigo_canasto || null
+        };
+    });
+
     return {
         nodos: nodosEnriquecidos,
         lotes,
+        operaciones_pendientes_liquidar: operacionesPendientesLiquidar,
+        liquidaciones_historicas: liquidacionesHistoricas,
         tiendas_fulfillment: tiendasFulfillment,
         cortes_fulfillment: cortesFulfillment,
         conciliador_galicia: conciliadorGalicia,
@@ -21884,6 +21966,606 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
         compensaciones_recientes: Array.from(compensacionesPorNodoMap.values()).flat().sort((a, b) => new Date(b.fecha_movimiento) - new Date(a.fecha_movimiento)).slice(0, 30),
         telefono_whatsapp_pruebas: '5492216615746',
         telefono_whatsapp_pruebas_display: '221 661 5746'
+    };
+}
+
+/**
+ * Motor unificado y flexible de liquidación de Tiendas/Nodos:
+ * Permite liquidar 1 venta, un subconjunto de ventas o múltiples canastos/envíos entregados y cobrados,
+ * aislando siempre la operatoria bruta en `CB-NODO-xxx` y acreditando únicamente la utilidad/compensación
+ * neta en la cuenta comercial del titular (`CB-XXXX`) o registrándola como Pago Directo externo.
+ */
+async function generarLiquidacionFlexibleNodo(nodoId, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const nid = Number(nodoId || 0);
+    if (!nid) {
+        const err = new Error('ID de Tienda/Nodo requerido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const pedidoIdsReq = Array.isArray(payload.pedido_ids)
+        ? [...new Set(payload.pedido_ids.map(Number).filter(n => Number.isInteger(n) && n > 0))]
+        : [];
+    const canastoIdsReq = Array.isArray(payload.canasto_ids)
+        ? [...new Set(payload.canasto_ids.map(Number).filter(n => Number.isInteger(n) && n > 0))]
+        : [];
+
+    if (pedidoIdsReq.length === 0 && canastoIdsReq.length === 0) {
+        const err = new Error('Seleccioná al menos 1 venta o 1 canasto para liquidar.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const destinoPagoRaw = String(payload.destino_pago || 'CUENTA_CORRIENTE_TITULAR').trim().toUpperCase();
+    const destinoPago = destinoPagoRaw === 'PAGO_DIRECTO_GESTOR' ? 'PAGO_DIRECTO_GESTOR' : 'CUENTA_CORRIENTE_TITULAR';
+    const referenciaPago = payload.referencia_pago ? String(payload.referencia_pago).trim().slice(0, 150) : null;
+    const observaciones = payload.observaciones ? String(payload.observaciones).trim().slice(0, 400) : null;
+    const actor = payload.actor ? String(payload.actor).trim().slice(0, 100) : 'Administración LAMDA';
+
+    // Paso previo idempotente fuera de transacción: asegurar débito base en CB-NODO-xxx de canastos involucrados
+    const prePedsRes = await db.query(
+        `SELECT id, lote_canasto_id, COALESCE(es_simulacion, false) AS es_simulacion
+         FROM public.nodos_pedidos_vecinos
+         WHERE nodo_id = $1::int
+           AND liquidacion_id IS NULL
+           AND COALESCE(estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+           AND (
+               ($2::int[] IS NOT NULL AND cardinality($2::int[]) > 0 AND id = ANY($2::int[]))
+               OR ($3::int[] IS NOT NULL AND cardinality($3::int[]) > 0 AND lote_canasto_id = ANY($3::int[]))
+           )`,
+        [nid, pedidoIdsReq, canastoIdsReq]
+    );
+    const canastosPre = [...new Set(prePedsRes.rows.filter(r => r.lote_canasto_id && !r.es_simulacion).map(r => Number(r.lote_canasto_id)))];
+    for (const cid of canastosPre) {
+        const cChk = await db.query('SELECT debito_cta_cte_registrado FROM public.nodos_lotes_estacion WHERE id = $1::int', [cid]);
+        if (cChk.rows.length > 0 && !cChk.rows[0].debito_cta_cte_registrado) {
+            await confirmarRetiroCanastoPorGestor(cid, { retirado_por: actor });
+        }
+    }
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+
+        const nodoRes = await client.query(
+            `SELECT nm.*
+             FROM public.nodos_maestro nm
+             WHERE nm.id = $1::int
+             FOR UPDATE`,
+            [nid]
+        );
+        if (nodoRes.rows.length === 0) {
+            const err = new Error('Tienda/Nodo no encontrado.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const nodo = nodoRes.rows[0];
+
+        if (destinoPago === 'CUENTA_CORRIENTE_TITULAR' && !nodo.codigo_bunker_cliente_madre) {
+            const err = new Error(`La tienda ${nodo.nombre_marca} no tiene una cuenta comercial titular vinculada. Elegí "Pago Directo al Gestor" o vinculá un titular en la Ficha.`);
+            err.statusCode = 400;
+            throw err;
+        }
+
+        const pedsRes = await client.query(
+            `SELECT npv.*,
+                    nle.codigo_canasto,
+                    COALESCE(nle.debito_cta_cte_registrado, false) AS canasto_debito_registrado,
+                    npep.costo_flete_lamda AS postal_costo_flete_lamda,
+                    npep.costo_envio_cliente AS postal_costo_envio_cliente
+             FROM public.nodos_pedidos_vecinos npv
+             LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = npv.lote_canasto_id
+             LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
+             WHERE npv.nodo_id = $1::int
+               AND (
+                   ($2::int[] IS NOT NULL AND cardinality($2::int[]) > 0 AND npv.id = ANY($2::int[]))
+                   OR ($3::int[] IS NOT NULL AND cardinality($3::int[]) > 0 AND npv.lote_canasto_id = ANY($3::int[]))
+               )
+             ORDER BY npv.id ASC
+             FOR UPDATE OF npv`,
+            [nid, pedidoIdsReq, canastoIdsReq]
+        );
+
+        const ordenes = pedsRes.rows || [];
+        if (ordenes.length === 0) {
+            const err = new Error('No se encontraron pedidos elegibles para los filtros indicados.');
+            err.statusCode = 400;
+            throw err;
+        }
+
+        const hasSim = ordenes.some(o => Boolean(o.es_simulacion));
+        const hasReal = ordenes.some(o => !o.es_simulacion);
+        if (hasSim && hasReal) {
+            const err = new Error('No se pueden mezclar pedidos reales y simulados en una misma Acta de Liquidación.');
+            err.statusCode = 400;
+            throw err;
+        }
+        const esSimulacion = hasSim;
+
+        // Validar cada pedido
+        const errores = [];
+        for (const o of ordenes) {
+            const cod = o.codigo_pedido || `#${o.id}`;
+            if (o.liquidacion_id) {
+                errores.push(`${cod} ya fue liquidado (Acta #${o.liquidacion_id})`);
+                continue;
+            }
+            const estOp = String(o.estado_operativo || '').toUpperCase();
+            if (['ANULADO', 'DEVUELTO_SIN_ENTREGAR'].includes(estOp)) {
+                errores.push(`${cod} está ${estOp}`);
+                continue;
+            }
+            const estPago = String(o.estado_pago || '').toUpperCase();
+            const pagoOk = Boolean(o.impactado_cta_cte_pago) ||
+                Boolean(o.es_cortesia) ||
+                ['CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR', 'CORTESIA_BONIFICADA', 'PAGADO', 'CONCILIADO'].includes(estPago);
+            if (!pagoOk) {
+                errores.push(`${cod} tiene pago pendiente de conciliar`);
+                continue;
+            }
+            const secLamda = String(o.secuencia_operativa_lamda || '').toUpperCase();
+            const entregadoOk = ['ENTREGADO', 'ENTREGADO_VECINO', 'ENTREGADO_AL_VECINO', 'ENTREGADO_AL_GESTOR', 'DESPACHADO'].includes(estOp) ||
+                secLamda === 'ENTREGADO' ||
+                Number(o.hito_tracking_actual || 0) >= 6 ||
+                Boolean(o.fecha_entregado_vecino) ||
+                (Boolean(o.debito_cta_cte_registrado) && !o.lote_canasto_id);
+            if (!entregadoOk) {
+                errores.push(`${cod} aún no fue entregado`);
+            }
+        }
+        if (errores.length > 0) {
+            const err = new Error(`No se puede liquidar la selección: ${errores.join('; ')}.`);
+            err.statusCode = 400;
+            throw err;
+        }
+
+        // Cargar items oficiales LAMDA por pedido
+        const orderIds = ordenes.map(o => Number(o.id));
+        const itemsRes = await client.query(
+            `SELECT npi.pedido_id, npi.cantidad, npi.subtotal_vecino, npi.subtotal_base_lamda,
+                    COALESCE(nac.sku_nodo, npi.sku_nodo) AS sku_oficial_lamda,
+                    COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, npi.nombre_publico) AS nombre_oficial_lamda
+             FROM public.nodos_pedidos_items npi
+             LEFT JOIN public.nodos_articulos_catalogo nac ON nac.id = npi.articulo_catalogo_id
+             LEFT JOIN public.bunker_articulos ba ON UPPER(ba.articulo_id) = UPPER(COALESCE(nac.sku_nodo, npi.sku_nodo))
+             WHERE npi.pedido_id = ANY($1::int[])
+             ORDER BY npi.id ASC`,
+            [orderIds]
+        );
+        const itemsPorPedido = new Map();
+        for (const it of itemsRes.rows) {
+            const pid = Number(it.pedido_id);
+            if (!itemsPorPedido.has(pid)) itemsPorPedido.set(pid, []);
+            const skuOf = it.sku_oficial_lamda || '';
+            const nomOf = it.nombre_oficial_lamda || '';
+            itemsPorPedido.get(pid).push({
+                sku_nodo: skuOf,
+                nombre_oficial_lamda: nomOf,
+                etiqueta_oficial_lamda: formatearEtiquetaTecnicaArticulo(skuOf, nomOf),
+                cantidad: Number(it.cantidad || 1),
+                subtotal_vecino: Number(it.subtotal_vecino || 0),
+                subtotal_base_lamda: Number(it.subtotal_base_lamda || 0)
+            });
+        }
+
+        const r2 = (v) => Number((Number(v || 0)).toFixed(2));
+        let totalVenta = 0;
+        let totalBase = 0;
+        let totalRetIva = 0;
+        let totalRetIibb = 0;
+        let totalRetFiscal = 0;
+        let totalEmpNeto = 0;
+        let totalEmpIva = 0;
+        let totalEmpLamda = 0;
+        let totalEnvioCobrado = 0;
+        let totalFleteLamda = 0;
+        let totalUtilidad = 0;
+        let totalTransfLamda = 0;
+        let totalEfvoGestor = 0;
+        let totalCortesias = 0;
+        let cantCortesias = 0;
+
+        const detalleOrdenes = ordenes.map(o => {
+            const esCortesia = Boolean(o.es_cortesia) || String(o.estado_pago || '').toUpperCase() === 'CORTESIA_BONIFICADA';
+            const esEfectivo = !esCortesia && (String(o.medio_pago || '').toUpperCase() === 'EFECTIVO' || String(o.estado_pago || '').toUpperCase() === 'COBRADO_EFECTIVO_GESTOR');
+            const venta = r2(o.total_vecino || 0);
+            const base = r2(o.total_base_lamda || 0);
+            const retIva = esCortesia ? 0 : r2(o.retencion_iva_margen || 0);
+            const retIibb = esCortesia ? 0 : r2(o.retencion_iibb_margen || 0);
+            const retFiscal = esCortesia ? 0 : r2(o.retencion_fiscal_margen || (retIva + retIibb));
+            const empNeto = r2(o.costo_empaque_neto || 0);
+            const empIva = r2(o.iva_empaque || 0);
+            const empLamda = r2(o.costo_empaque_lamda || (empNeto + empIva));
+            const envioCob = r2(o.postal_costo_envio_cliente || 0);
+            const fleteLamda = r2(o.postal_costo_flete_lamda || o.costo_flete_lamda || 0);
+            const utilidad = esCortesia
+                ? 0
+                : r2(o.ganancia_total_gestor !== null && o.ganancia_total_gestor !== undefined
+                    ? o.ganancia_total_gestor
+                    : (venta + envioCob - base - retFiscal - empLamda - fleteLamda));
+
+            if (esCortesia) {
+                totalCortesias = r2(totalCortesias + venta);
+                cantCortesias++;
+            } else if (esEfectivo) {
+                totalEfvoGestor = r2(totalEfvoGestor + venta + envioCob);
+            } else {
+                totalTransfLamda = r2(totalTransfLamda + venta + envioCob);
+            }
+
+            totalVenta = r2(totalVenta + venta);
+            totalBase = r2(totalBase + base);
+            totalRetIva = r2(totalRetIva + retIva);
+            totalRetIibb = r2(totalRetIibb + retIibb);
+            totalRetFiscal = r2(totalRetFiscal + retFiscal);
+            totalEmpNeto = r2(totalEmpNeto + empNeto);
+            totalEmpIva = r2(totalEmpIva + empIva);
+            totalEmpLamda = r2(totalEmpLamda + empLamda);
+            totalEnvioCobrado = r2(totalEnvioCobrado + envioCob);
+            totalFleteLamda = r2(totalFleteLamda + fleteLamda);
+            totalUtilidad = r2(totalUtilidad + utilidad);
+
+            return {
+                pedido_id: Number(o.id),
+                codigo_pedido: o.codigo_pedido,
+                fecha: o.created_at,
+                lote_canasto_id: o.lote_canasto_id ? Number(o.lote_canasto_id) : null,
+                codigo_canasto: o.codigo_canasto || null,
+                comprador: o.vecino_nombre || 'Consumidor Final',
+                medio_pago: esCortesia ? 'CORTESIA' : (esEfectivo ? 'EFECTIVO' : 'TRANSFERENCIA'),
+                es_cortesia: esCortesia,
+                venta_vecino: venta,
+                envio_cobrado_cliente: envioCob,
+                costo_base_lamda: base,
+                retencion_iva_margen: retIva,
+                retencion_iibb_margen: retIibb,
+                retencion_fiscal_margen: retFiscal,
+                costo_empaque_lamda: empLamda,
+                costo_flete_lamda: fleteLamda,
+                utilidad_neta_gestor: utilidad,
+                items: itemsPorPedido.get(Number(o.id)) || []
+            };
+        });
+
+        // Compensación neta exacta: (Transferencias recibidas en LAMDA) - (Base + Ret. Fiscal + Empaque + Flete)
+        // Si > 0: LAMDA debe acreditar/pagar al titular. Si < 0: Gestor debe rendir a LAMDA.
+        const totalDebitosNoCortesia = r2(
+            detalleOrdenes
+                .filter(d => !d.es_cortesia)
+                .reduce((acc, d) => acc + d.costo_base_lamda + d.retencion_fiscal_margen + d.costo_empaque_lamda + d.costo_flete_lamda, 0)
+        );
+        const netoCompensacion = r2(totalTransfLamda - totalDebitosNoCortesia);
+        const direccionCompensacion = netoCompensacion > 0.005
+            ? 'LAMDA_TRANSFIERE_A_GESTOR'
+            : (netoCompensacion < -0.005 ? 'GESTOR_RINDE_A_LAMDA' : 'SALDO_CERO');
+        const montoCompensacionFinal = r2(Math.abs(netoCompensacion));
+
+        const canastosInvolucrados = [...new Set(ordenes.filter(o => o.lote_canasto_id).map(o => Number(o.lote_canasto_id)))];
+        const singleCanastoId = canastosInvolucrados.length === 1 ? canastosInvolucrados[0] : null;
+        const hoyTag = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).replace(/-/g, '');
+        const nodoTag = String(nodo.codigo_nodo || `N${nid}`).replace(/[^A-Z0-9]/gi, '').slice(-4).toUpperCase();
+        const codigoLiq = `${esSimulacion ? 'SIM-' : ''}LIQ-${nodoTag}-${hoyTag}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        const modalidadCierre = destinoPago === 'CUENTA_CORRIENTE_TITULAR'
+            ? 'COMPENSACION_CUENTA_MADRE'
+            : 'PAGO_DIRECTO_GESTOR';
+
+        // 1. Bloqueo determinista de cuentas corrientes (ORDER BY id ASC FOR UPDATE)
+        let ccNodo = null;
+        let ccMadre = null;
+        if (!esSimulacion) {
+            if (nodo.codigo_bunker_cliente) {
+                ccNodo = await obtenerOCrearCuentaPrincipalBunker(client, nodo.codigo_bunker_cliente, {
+                    forUpdate: false,
+                    crearSiNoExiste: true
+                });
+            }
+            if (destinoPago === 'CUENTA_CORRIENTE_TITULAR' && nodo.codigo_bunker_cliente_madre) {
+                ccMadre = await obtenerOCrearCuentaPrincipalBunker(client, nodo.codigo_bunker_cliente_madre, {
+                    forUpdate: false,
+                    crearSiNoExiste: true
+                });
+            }
+            const idsToLock = [ccNodo?.id, ccMadre?.id].filter(Boolean).map(Number).sort((a, b) => a - b);
+            if (idsToLock.length > 0) {
+                await client.query(
+                    `SELECT id, saldo, estado FROM public.factura_cuentas_corrientes WHERE id = ANY($1::int[]) ORDER BY id ASC FOR UPDATE`,
+                    [idsToLock]
+                );
+            }
+        }
+
+        const codigosPedidos = ordenes.map(o => o.codigo_pedido || `#${o.id}`);
+        const resumenPedidosStr = codigosPedidos.length <= 5
+            ? codigosPedidos.map(c => `#${String(c).replace(/^#/, '')}`).join(', ')
+            : `${codigosPedidos.slice(0, 4).map(c => `#${String(c).replace(/^#/, '')}`).join(', ')} y ${codigosPedidos.length - 4} más`;
+
+        // 2. Insertar Acta de Liquidación en nodos_liquidaciones_lote
+        const insLiq = await client.query(
+            `INSERT INTO public.nodos_liquidaciones_lote (
+                codigo_liquidacion, nodo_id, lote_canasto_id, tipo_liquidacion, cantidad_ordenes,
+                total_venta_vecinos, total_base_lamda,
+                total_retencion_iva_margen, total_retencion_iibb_margen, total_retencion_fiscal_margen,
+                total_envio_cobrado_clientes, total_costo_flete_lamda,
+                total_costo_empaque_neto, total_iva_empaque, total_costo_empaque_lamda,
+                ganancia_neta_gestor, total_transferencias_lamda, total_efectivo_mano_gestor,
+                total_cortesias, cantidad_ordenes_cortesia,
+                direccion_compensacion, monto_compensacion_final,
+                saldo_cta_cte_post_cierre, movimiento_cc_id,
+                movimiento_cc_madre_id, saldo_cta_cte_madre_post_cierre,
+                modalidad_cierre, destino_pago, referencia_pago,
+                lotes_canasto_ids_json, observaciones, detalle_ordenes_json, es_simulacion
+             ) VALUES (
+                $1,$2,$3,'LIQUIDACION_FLEXIBLE',$4,
+                $5,$6,
+                $7,$8,$9,
+                $10,$11,
+                $12,$13,$14,
+                $15,$16,$17,
+                $18,$19,
+                $20,$21,
+                0,NULL,
+                NULL,NULL,
+                $22,$23,$24,
+                $25::jsonb,$26,$27::jsonb,$28
+             )
+             RETURNING *`,
+            [
+                codigoLiq, nid, singleCanastoId, ordenes.length,
+                totalVenta, totalBase,
+                totalRetIva, totalRetIibb, totalRetFiscal,
+                totalEnvioCobrado, totalFleteLamda,
+                totalEmpNeto, totalEmpIva, totalEmpLamda,
+                totalUtilidad, totalTransfLamda, totalEfvoGestor,
+                totalCortesias, cantCortesias,
+                direccionCompensacion, montoCompensacionFinal,
+                modalidadCierre, destinoPago, referenciaPago,
+                JSON.stringify(canastosInvolucrados), observaciones, JSON.stringify(detalleOrdenes), esSimulacion
+            ]
+        );
+        const liqRow = insLiq.rows[0];
+
+        // 3. Registrar asientos atómicos en CB-NODO-xxx y (si aplica) en CB-XXXX titular
+        let movCcNodoId = null;
+        let movCcMadreId = null;
+        let saldoNodoPost = 0;
+        let saldoMadrePost = null;
+
+        if (!esSimulacion && montoCompensacionFinal > 0.005) {
+            const esCreditoAlTitular = direccionCompensacion === 'LAMDA_TRANSFIERE_A_GESTOR';
+            const tipoCompNodo = destinoPago === 'PAGO_DIRECTO_GESTOR' ? 'LIQUIDACION_NODO_PAGO' : 'LIQUIDACION_NODO';
+            const metaComun = {
+                liquidacion_id: Number(liqRow.id),
+                codigo_liquidacion: codigoLiq,
+                nodo_id: nid,
+                nodo_codigo: nodo.codigo_nodo,
+                nodo_marca: nodo.nombre_marca,
+                codigo_bunker_subcuenta_nodo: nodo.codigo_bunker_cliente,
+                codigo_bunker_cliente_madre: nodo.codigo_bunker_cliente_madre || null,
+                destino_pago: destinoPago,
+                referencia_pago: referenciaPago,
+                cantidad_ordenes: ordenes.length,
+                codigos_pedidos: codigosPedidos,
+                total_venta_vecinos: totalVenta,
+                total_base_lamda: totalBase,
+                total_retencion_fiscal_margen: totalRetFiscal,
+                ganancia_neta_gestor: totalUtilidad,
+                direccion_compensacion: direccionCompensacion,
+                actor
+            };
+
+            if (ccNodo?.id) {
+                const tipoMovNodo = esCreditoAlTitular ? 'DEBITO' : 'CREDITO';
+                const descNodo = destinoPago === 'CUENTA_CORRIENTE_TITULAR'
+                    ? `Liquidación ${codigoLiq} (${ordenes.length} venta(s): ${resumenPedidosStr}) → ${esCreditoAlTitular ? 'acreditada en' : 'compensada contra'} ${nodo.codigo_bunker_cliente_madre}`
+                    : `Liquidación Directa ${codigoLiq} (${ordenes.length} venta(s): ${resumenPedidosStr})${referenciaPago ? ` · Ref.: ${referenciaPago}` : ''}`;
+                const insMovN = await client.query(
+                    `INSERT INTO public.factura_cuenta_corriente_movimientos (
+                        cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante,
+                        tipo_comprobante, comprobante_id, descripcion, fecha_movimiento,
+                        creado_en, metadatos
+                     ) VALUES ($1,$2,$3,0,$4,$5,$6,NOW(),NOW(),$7::jsonb)
+                     RETURNING id`,
+                    [Number(ccNodo.id), tipoMovNodo, montoCompensacionFinal, tipoCompNodo, Number(liqRow.id), descNodo, JSON.stringify({ ...metaComun, lado: 'NODO_LEDGER' })]
+                );
+                movCcNodoId = Number(insMovN.rows[0].id);
+            }
+
+            if (destinoPago === 'CUENTA_CORRIENTE_TITULAR' && ccMadre?.id) {
+                const tipoMovMadre = esCreditoAlTitular ? 'CREDITO' : 'DEBITO';
+                const descMadre = esCreditoAlTitular
+                    ? `Comisión liquidada ${nodo.nombre_marca} (Acta ${codigoLiq} · ${ordenes.length} venta(s): ${resumenPedidosStr})`
+                    : `Rendición pendiente Tienda ${nodo.nombre_marca} (Acta ${codigoLiq} · ${ordenes.length} venta(s): ${resumenPedidosStr})`;
+                const insMovM = await client.query(
+                    `INSERT INTO public.factura_cuenta_corriente_movimientos (
+                        cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante,
+                        tipo_comprobante, comprobante_id, descripcion, fecha_movimiento,
+                        creado_en, metadatos
+                     ) VALUES ($1,$2,$3,0,'LIQUIDACION_NODO',$4,$5,NOW(),NOW(),$6::jsonb)
+                     RETURNING id`,
+                    [
+                        Number(ccMadre.id),
+                        tipoMovMadre,
+                        montoCompensacionFinal,
+                        Number(liqRow.id),
+                        descMadre,
+                        JSON.stringify({ ...metaComun, lado: 'TITULAR_COMERCIAL', movimiento_espejo_id: movCcNodoId })
+                    ]
+                );
+                movCcMadreId = Number(insMovM.rows[0].id);
+                if (movCcNodoId) {
+                    await client.query(
+                        `UPDATE public.factura_cuenta_corriente_movimientos
+                         SET metadatos = COALESCE(metadatos, '{}'::jsonb) || $1::jsonb
+                         WHERE id = $2::bigint`,
+                        [JSON.stringify({ movimiento_espejo_id: movCcMadreId }), movCcNodoId]
+                    );
+                }
+            }
+
+            if (ccNodo?.id) {
+                await client.query(
+                    `UPDATE public.factura_cuentas_corrientes SET estado = 'ACTIVA' WHERE id = $1::int`,
+                    [Number(ccNodo.id)]
+                );
+                saldoNodoPost = await recalcularSaldosCuentaMadreBunker(client, Number(ccNodo.id));
+            }
+            if (ccMadre?.id) {
+                saldoMadrePost = await recalcularSaldosCuentaMadreBunker(client, Number(ccMadre.id));
+            }
+        } else if (!esSimulacion && ccNodo?.id) {
+            saldoNodoPost = Number((await client.query('SELECT saldo FROM public.factura_cuentas_corrientes WHERE id = $1', [Number(ccNodo.id)])).rows[0]?.saldo || 0);
+        }
+
+        await client.query(
+            `UPDATE public.nodos_liquidaciones_lote
+             SET movimiento_cc_id = $1,
+                 movimiento_cc_madre_id = $2,
+                 saldo_cta_cte_post_cierre = $3,
+                 saldo_cta_cte_madre_post_cierre = $4
+             WHERE id = $5::int`,
+            [movCcNodoId, movCcMadreId, saldoNodoPost, saldoMadrePost, Number(liqRow.id)]
+        );
+
+        // 4. Registrar en nodos_movimientos_cta_cte
+        const signoMov = montoCompensacionFinal > 0 ? (direccionCompensacion === 'GESTOR_RINDE_A_LAMDA' ? -1 : 1) : 0;
+        await client.query(
+            `INSERT INTO public.nodos_movimientos_cta_cte (
+                nodo_id, lote_canasto_id, tipo_movimiento, signo, monto,
+                saldo_resultante, concepto, referencia_externa, es_simulacion
+             ) VALUES ($1,$2,'LIQUIDACION_FLEXIBLE',$3,$4,$5,$6,$7,$8)`,
+            [
+                nid,
+                singleCanastoId,
+                signoMov,
+                montoCompensacionFinal,
+                saldoNodoPost,
+                `Acta ${codigoLiq} (${ordenes.length} venta(s): ${resumenPedidosStr}) · Utilidad $${totalUtilidad.toLocaleString('es-AR')} · ${destinoPago === 'CUENTA_CORRIENTE_TITULAR' ? `Acreditado en ${nodo.codigo_bunker_cliente_madre}` : 'Pago Directo'}`,
+                codigoLiq,
+                esSimulacion
+            ]
+        );
+
+        // 5. Marcar pedidos como liquidados y cerrar canastos cuyo 100% de pedidos activos estén liquidados
+        await client.query(
+            `UPDATE public.nodos_pedidos_vecinos
+             SET liquidacion_id = $1::int,
+                 fecha_liquidacion = NOW(),
+                 updated_at = NOW()
+             WHERE id = ANY($2::int[])`,
+            [Number(liqRow.id), orderIds]
+        );
+
+        const canastosCerrados = [];
+        for (const cid of canastosInvolucrados) {
+            const pendCan = await client.query(
+                `SELECT COUNT(*)::int AS pendientes
+                 FROM public.nodos_pedidos_vecinos
+                 WHERE lote_canasto_id = $1::int
+                   AND COALESCE(estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+                   AND liquidacion_id IS NULL`,
+                [cid]
+            );
+            if (Number(pendCan.rows[0]?.pendientes || 0) === 0) {
+                await client.query(
+                    `UPDATE public.nodos_lotes_estacion
+                     SET liquidacion_cerrada = true,
+                         liquidacion_id = $1::int,
+                         fecha_liquidacion = NOW(),
+                         updated_at = NOW()
+                     WHERE id = $2::int`,
+                    [Number(liqRow.id), cid]
+                );
+                canastosCerrados.push(cid);
+            }
+        }
+
+        await client.query('COMMIT');
+        const actaCompleta = await obtenerDetalleActaLiquidacionNodo(Number(liqRow.id));
+        return {
+            ok: true,
+            liquidacion: actaCompleta,
+            canastos_cerrados: canastosCerrados,
+            saldo_ledger_tienda_post: saldoNodoPost,
+            saldo_titular_post: saldoMadrePost
+        };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
+/**
+ * Obtiene el detalle completo y auditable de un Acta de Liquidación para vista modal y PDF.
+ */
+async function obtenerDetalleActaLiquidacionNodo(liquidacionId) {
+    const idNum = Number(liquidacionId || 0);
+    if (!idNum) {
+        const err = new Error('ID de Acta de Liquidación inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+    const res = await db.query(
+        `SELECT nll.*,
+                nm.codigo_nodo,
+                nm.slug AS nodo_slug,
+                nm.nombre_marca,
+                nm.gestor_nombre,
+                nm.color_primario AS nodo_color_primario,
+                nm.codigo_bunker_cliente AS codigo_bunker_subcuenta,
+                nm.codigo_bunker_cliente_madre,
+                nle.codigo_canasto,
+                nle.fecha_entrega_label
+         FROM public.nodos_liquidaciones_lote nll
+         JOIN public.nodos_maestro nm ON nm.id = nll.nodo_id
+         LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = nll.lote_canasto_id
+         WHERE nll.id = $1::int
+         LIMIT 1`,
+        [idNum]
+    );
+    if (res.rows.length === 0) {
+        const err = new Error(`Acta de Liquidación #${idNum} no encontrada.`);
+        err.statusCode = 404;
+        throw err;
+    }
+    const row = res.rows[0];
+    let lotesIds = [];
+    if (Array.isArray(row.lotes_canasto_ids_json)) lotesIds = row.lotes_canasto_ids_json.map(Number).filter(Boolean);
+    else if (row.lote_canasto_id) lotesIds = [Number(row.lote_canasto_id)];
+
+    let lotesCodigos = [];
+    if (lotesIds.length > 0) {
+        const lRes = await db.query(
+            'SELECT codigo_canasto FROM public.nodos_lotes_estacion WHERE id = ANY($1::int[]) ORDER BY id ASC',
+            [lotesIds]
+        );
+        lotesCodigos = lRes.rows.map(r => r.codigo_canasto);
+    }
+
+    // Fallback de detalle para actas legadas que no tengan detalle_ordenes_json
+    let detalleOrdenes = Array.isArray(row.detalle_ordenes_json) ? row.detalle_ordenes_json : [];
+    if (detalleOrdenes.length === 0 && row.lote_canasto_id) {
+        const pRes = await db.query(
+            `SELECT id AS pedido_id, codigo_pedido, created_at AS fecha, vecino_nombre AS comprador,
+                    medio_pago, total_vecino AS venta_vecino, total_base_lamda AS costo_base_lamda,
+                    retencion_fiscal_margen, ganancia_total_gestor AS utilidad_neta_gestor
+             FROM public.nodos_pedidos_vecinos
+             WHERE lote_canasto_id = $1::int AND COALESCE(estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+             ORDER BY id ASC`,
+            [Number(row.lote_canasto_id)]
+        );
+        detalleOrdenes = pRes.rows;
+    }
+
+    return {
+        ...row,
+        cantidad_ordenes: Number(row.cantidad_ordenes || detalleOrdenes.length || 0),
+        lotes_canasto_ids: lotesIds,
+        lotes_canasto_codigos: lotesCodigos,
+        detalle_ordenes_json: detalleOrdenes
     };
 }
 
@@ -36828,5 +37510,7 @@ module.exports = {
     listarBandejaPostventaAdmin: (...args) => nodosPostventaService.listarBandejaPostventaAdmin(...args),
     actualizarEstadoPostventa: (...args) => nodosPostventaService.actualizarEstadoPostventa(...args),
     obtenerResumenPostventaPorNodo: (...args) => nodosPostventaService.obtenerResumenPostventaPorNodo(...args),
+    generarLiquidacionFlexibleNodo,
+    obtenerDetalleActaLiquidacionNodo,
     obtenerDirectorioPublicoNodosActivos
 };
