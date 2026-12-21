@@ -6767,8 +6767,8 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
             );
 
             const esListaNodos = listasNodosSet.has(Number(lista_id));
-            // Regla Variante 2: En listas con canal_comercial = 'NODOS', actualizar solo si el artículo ya existe con disponible = true;
-            // y si sincronizar_nodos === false, omitir expresamente para no pisar tiendas en silencio.
+            // Modelo 3 Escalones: en listas con canal_comercial = 'NODOS', jamás escribir una fórmula híbrida
+            // con COALESCE de MO vieja. Se delega post-commit al motor unificado Opción A.
             if (esListaNodos) {
                 if (resExist.rows.length === 0 || resExist.rows[0].disponible === false) {
                     continue;
@@ -6778,6 +6778,7 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
                     continue;
                 }
                 articulosNodosActualizados.add(String(articulo_numero));
+                continue;
             }
 
             let modoCalculoFinal = item.modo_calculo || 'AUTOMATIC';
@@ -6908,11 +6909,26 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
             console.warn('[PIZARRA->SUSPENSO] Aviso recalculando En Suspenso:', suspErr.message);
         }
 
-        // Sincronizar en cascada con nodos_articulos_catalogo y nodos_ofertas_gestor los artículos habilitados en Nodos
-        if (articulosNodosActualizados.size > 0) {
-            const nodosBarrialesService = require('../services/nodosBarrialesService');
-            for (const artId of articulosNodosActualizados) {
-                await nodosBarrialesService.sincronizarCatalogoNodoDesdeBunker(artId);
+        // Sincronizar en cascada (Modelo 3 Escalones Opción A) todos los artículos tocados que estén activos en Nodos
+        if (sincronizarNodos) {
+            const skusParaNodos = new Set(Array.from(articulosNodosActualizados));
+            if (skusToc.length > 0) {
+                const catActRes = await pool.query(
+                    `SELECT sku_nodo FROM public.nodos_articulos_catalogo
+                     WHERE activo = true AND UPPER(BTRIM(sku_nodo)) = ANY($1::text[])`,
+                    [skusToc.map(s => s.toUpperCase())]
+                );
+                for (const rc of catActRes.rows) {
+                    if (!articulosNodosOmitidos.has(String(rc.sku_nodo))) {
+                        skusParaNodos.add(String(rc.sku_nodo));
+                    }
+                }
+            }
+            if (skusParaNodos.size > 0) {
+                const nodosBarrialesService = require('../services/nodosBarrialesService');
+                for (const artId of skusParaNodos) {
+                    await nodosBarrialesService.sincronizarCatalogoNodoDesdeBunker(artId);
+                }
             }
         }
         try {

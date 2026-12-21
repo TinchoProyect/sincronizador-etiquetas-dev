@@ -1521,6 +1521,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             COALESCE(lote_stats.canastos_en_curso, 0)::int AS canastos_en_curso,
             COALESCE(lote_stats.canastos_totales, 0)::int AS canastos_totales,
             COALESCE(of_stats.ofertas_publicadas, 0)::int AS ofertas_publicadas,
+            COALESCE(of_stats.excepciones_margen_lamda, 0)::int AS excepciones_margen_lamda,
             COALESCE(vec_stats.vecinos_registrados, 0)::int AS vecinos_registrados,
             COALESCE(tel_stats.visitantes_reales_hoy, 0)::int AS visitantes_reales_hoy,
             COALESCE(tel_stats.visitantes_admin_hoy, 0)::int AS visitantes_admin_hoy,
@@ -1605,7 +1606,8 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
               AND COALESCE(es_simulacion, false) = false
         ) lote_stats ON true
         LEFT JOIN LATERAL (
-            SELECT COUNT(*) FILTER (WHERE publicado_tienda = true) AS ofertas_publicadas
+            SELECT COUNT(*) FILTER (WHERE publicado_tienda = true) AS ofertas_publicadas,
+                   COUNT(*) FILTER (WHERE margen_lamda_override_pct IS NOT NULL) AS excepciones_margen_lamda
             FROM public.nodos_ofertas_gestor
             WHERE nodo_id = nm.id
         ) of_stats ON true
@@ -1855,6 +1857,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             permitir_reparto_propio: Boolean(r.permitir_reparto_propio ?? r.permitir_envio_barrial),
             permitir_encomienda: Boolean(r.permitir_encomienda),
             cargo_envio_barrial: Number(r.cargo_envio_barrial || 0),
+            margen_lamda_default_pct: Number(r.margen_lamda_default_pct ?? 25),
             margen_gestor_default_pct: Number(r.margen_gestor_default_pct ?? 28),
             alicuota_iva_margen_pct: Number(r.alicuota_iva_margen_pct ?? 21),
             alicuota_iibb_margen_pct: Number(r.alicuota_iibb_margen_pct ?? 4),
@@ -1900,6 +1903,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
                 canastos_en_curso: Number(r.canastos_en_curso || 0),
                 canastos_totales: Number(r.canastos_totales || 0),
                 ofertas_publicadas: Number(r.ofertas_publicadas || 0),
+                excepciones_margen_lamda: Number(r.excepciones_margen_lamda || 0),
                 vecinos_registrados: Number(r.vecinos_registrados || 0),
                 visitantes_reales_hoy: Number(r.visitantes_reales_hoy || 0),
                 visitantes_admin_hoy: Number(r.visitantes_admin_hoy || 0),

@@ -95,6 +95,9 @@ const {
     normalizarEscalaMargenLamdaPeso,
     resolverMargenLamdaPorPeso,
     calcularRetencionFiscalPorItemsPedido,
+    calcularCostoUnicoProduccionArticulo,
+    calcularPrecioBaseTiendaOpA,
+    recalcularOfertaSimbioticaPorcentaje,
     recalcularOfertaSegunModoGestor
 } = require('./nodosCostosCanonicoService');
 const {
@@ -7457,71 +7460,28 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
             const presentacionEtiquetaOficial = String(anatomia.presentacion_etiqueta || row.presentacion_etiqueta || '').trim();
             const ingComercialFinal = anatomia.ingrediente_comercial_id || row.ingrediente_origen_id || null;
 
-            const costoEnvaseUnitarioReal = Number(row.env_costo_db || 45.96);
-            const cantFlowpacksNorm = Math.max(
-                1,
-                Number(anatomia.pack_unidades) > 1
-                    ? Number(anatomia.pack_unidades)
-                    : Math.round(Number(row.kilos_unidad || 0.30) / 0.05)
-            );
-            const esPackLdn5 = Boolean(anatomia.es_pack && Number(anatomia.pack_unidades) > 1) && (
-                Number(row.flujo_lamda) === 5
-                || Boolean(ingComercialFinal && (await client.query(
-                    `SELECT 1 FROM public.articulos_produccion_externa_relacion WHERE linea_negocio = 5 AND ingrediente_espejo_id = $1 LIMIT 1`,
-                    [ingComercialFinal]
-                )).rowCount > 0)
-            );
-            const costoEnvaseExtra = esPackLdn5
-                ? Number((cantFlowpacksNorm * costoFlowpack181).toFixed(2))
-                : 0;
-            const segundosFinales = Number(anatomia.segundos_nativos || row.segundos_fraccionamiento || 35);
-
-            const calc = calcularEstructuraCostosNodo({
-                costo_insumo_kg: Number(anatomia.ingrediente_comercial_costo_kg || row.ing_costo_db || row.costo_insumo_kg),
-                kilos_unidad: Number(row.kilos_unidad || 0.25),
-                costo_envase_unitario: costoEnvaseUnitarioReal,
-                cantidad_envases_unidad: Number(row.cantidad_envases_unidad || 1),
-                costo_envase_extra: costoEnvaseExtra,
-                segundos_fraccionamiento: segundosFinales,
-                valor_hora_aplicado: Number(row.tarifa_hora_db || row.valor_hora_aplicado || 7000),
-                margen_lamda_pct: Number(row.margen_lamda_pct || 22),
-                iva_pct: Number(row.iva_pct || 21),
-                iibb_pct: 4.0,
-                margen_sugerido_gestor_pct: Number(row.margen_sugerido_gestor_pct || 28)
-            });
-
+            // Blindaje 3 Escalones: la migración de esquema jamás recalcula precios ni congela precio_venta_vecino.
+            // Solo normaliza metadatos anatómicos/taxonómicos del SKU si fuera necesario.
             await client.query(
                 `UPDATE public.nodos_articulos_catalogo SET
                     sku_nodo = $1,
                     ingrediente_origen_id = $2,
                     articulo_bunker_origen_codigo = $3,
-                    segundos_fraccionamiento = $4,
-                    nombre_publico = $5,
-                    categoria_familiar = $6,
-                    presentacion_etiqueta = $7,
-                    nomenclatura_bunker = $8,
-                    familia_bunker_id = $9,
-                    familia_bunker_nombre = $10,
-                    articulo_principal_bunker = $11,
-                    compartido_mayorista = $12,
-                    listas_mayoristas_compartidas = $13,
-                    costo_insumo_kg = $14,
-                    costo_insumo_fraccion = $15,
-                    costo_envase_aplicado = $16,
-                    valor_hora_aplicado = $17,
-                    costo_mano_obra_aplicado = $18,
-                    iibb_pct = $19,
-                    costo_puro_total = $20,
-                    precio_base_nodo_neto = $21,
-                    precio_base_nodo_final = $22,
-                    precio_sugerido_vecino = $23,
+                    nombre_publico = $4,
+                    categoria_familiar = $5,
+                    presentacion_etiqueta = $6,
+                    nomenclatura_bunker = $7,
+                    familia_bunker_id = $8,
+                    familia_bunker_nombre = $9,
+                    articulo_principal_bunker = $10,
+                    compartido_mayorista = $11,
+                    listas_mayoristas_compartidas = $12,
                     updated_at = NOW()
-                 WHERE id = $24`,
+                 WHERE id = $13`,
                 [
                     skuNativo,
                     ingComercialFinal,
                     skuNativo,
-                    calc.segundos_fraccionamiento,
                     nomenclaturaOficial,
                     familiaNombreOficial,
                     presentacionEtiquetaOficial,
@@ -7531,30 +7491,8 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
                     artPrincipalOficial,
                     compartidoTarget,
                     JSON.stringify(listasMayoristasTarget),
-                    calc.costo_insumo_kg,
-                    calc.costo_insumo_fraccion,
-                    calc.costo_envase_aplicado,
-                    calc.valor_hora_aplicado,
-                    calc.costo_mano_obra_aplicado,
-                    calc.iibb_pct,
-                    calc.costo_puro_total,
-                    calc.precio_base_nodo_neto,
-                    calc.precio_base_nodo_final,
-                    calc.precio_sugerido_vecino,
                     row.id
                 ]
-            );
-
-            await client.query(
-                `UPDATE public.nodos_ofertas_gestor SET
-                    precio_base_nodo_snapshot = $1,
-                    precio_venta_vecino = CASE
-                        WHEN COALESCE(precio_venta_vecino, 0) > 0 THEN precio_venta_vecino
-                        ELSE ROUND($1 * (1 + margen_gestor_pct / 100.0))
-                    END,
-                    updated_at = NOW()
-                 WHERE articulo_catalogo_id = $2`,
-                [calc.precio_base_nodo_final, row.id]
             );
 
             // Actualizar SKU y nomenclatura técnica oficial en nodos_pedidos_items preservando el alias histórico de vidriera para el comprobante B2C del vecino
@@ -8216,44 +8154,8 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
                 ON public.nodos_postventa_feedback (tipo, estado, creado_en DESC);
         `);
 
-        // Backfill idempotente de ganancia limpia en nodos_ofertas_gestor (sin alterar precios ni filas ya calculadas)
-        const ofBackfillRes = await client.query(`
-            SELECT nog.id,
-                   nog.precio_venta_vecino,
-                   nog.margen_gestor_pct,
-                   nog.ganancia_unitaria_gestor,
-                   COALESCE(nac.precio_base_nodo_final, nog.precio_base_nodo_snapshot, 0) AS base_efectiva,
-                   COALESCE(nac.iva_pct, nm.alicuota_iva_margen_pct, 21.00) AS iva_pct,
-                   COALESCE(nm.alicuota_iibb_margen_pct, 4.00) AS iibb_pct
-            FROM public.nodos_ofertas_gestor nog
-            JOIN public.nodos_maestro nm ON nm.id = nog.nodo_id
-            LEFT JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id
-            WHERE COALESCE(nog.ganancia_unitaria_gestor, 0) = 0
-              AND COALESCE(nog.precio_venta_vecino, 0) > COALESCE(nac.precio_base_nodo_final, nog.precio_base_nodo_snapshot, 0)
-        `);
-        for (const ofRow of ofBackfillRes.rows) {
-            const base = Math.max(0, Math.round(Number(ofRow.base_efectiva || 0)));
-            const precioActual = Math.max(base, Math.round(Number(ofRow.precio_venta_vecino || 0)));
-            const calcOf = calcularPrecioYGananciaNetaOfertaNodo({
-                costoBaseLamda: base,
-                precioTienda: precioActual,
-                ivaPct: ofRow.iva_pct,
-                iibbPct: ofRow.iibb_pct,
-                modo: 'precio'
-            });
-            const ganActual = Number(ofRow.ganancia_unitaria_gestor || 0);
-            const margActual = Number(ofRow.margen_gestor_pct || 0);
-            if (Math.abs(ganActual - calcOf.ganancia_neta_nodo) >= 0.5 || Math.abs(margActual - calcOf.margen_pct) >= 0.02) {
-                await client.query(
-                    `UPDATE public.nodos_ofertas_gestor
-                     SET ganancia_unitaria_gestor = $2,
-                         margen_gestor_pct = $3,
-                         precio_base_nodo_snapshot = CASE WHEN $4 > 0 THEN $4 ELSE precio_base_nodo_snapshot END
-                     WHERE id = $1`,
-                    [ofRow.id, calcOf.ganancia_neta_nodo, calcOf.margen_pct, base]
-                );
-            }
-        }
+        // Blindaje 3 Escalones: se retiró el backfill legacy `ofBackfillRes` porque recalculaba
+        // `margen_gestor_pct` hacia atrás desde `precio_venta_vecino` congelado.
 
         // Backfill idempotente para pedidos abiertos aún no debitados ni liquidados
         const pedOpenRes = await client.query(`
@@ -9559,6 +9461,7 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     permitir_encomienda = $35,
                     cargo_envio_barrial = $19,
                     margen_gestor_default_pct = $20,
+                    margen_lamda_default_pct = COALESCE($58, margen_lamda_default_pct),
                     config_ventanas_corte = $21,
                     color_primario = $22,
                     logo_original_base64 = $23,
@@ -9660,12 +9563,15 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     JSON.stringify(configEnvioBarrialEfectivo || {}),
                     permiteProductosLocalesEfectivo,
                     JSON.stringify(configProductosLocalesEfectivo || {}),
-                    mostrarEnWebLamdaEfectivo
+                    mostrarEnWebLamdaEfectivo,
+                    (payload.margen_lamda_default_pct !== undefined && payload.margen_lamda_default_pct !== null && payload.margen_lamda_default_pct !== '' && Number.isFinite(Number(payload.margen_lamda_default_pct)))
+                        ? Math.max(0, Math.min(300, Number(Number(payload.margen_lamda_default_pct).toFixed(2))))
+                        : null
                 ]
             );
             nodoGuardado = upd.rows[0];
 
-            // Si cambiaron las alícuotas fiscales del Nodo, resincronizar ganancia_unitaria_gestor de sus ofertas manteniendo precio_venta_vecino
+            // Si cambiaron las alícuotas fiscales, el margen default del gestor o el margen general LAMDA de la tienda:
             const cambioFiscal = existenteRow && (
                 Math.abs(Number(existenteRow.alicuota_iva_margen_pct ?? 21) - alicuotaIvaMargenEfectiva) >= 0.01 ||
                 Math.abs(Number(existenteRow.alicuota_iibb_margen_pct ?? 4) - alicuotaIibbMargenEfectiva) >= 0.01
@@ -9673,48 +9579,53 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
             const margenDefaultAnterior = Number(existenteRow?.margen_gestor_default_pct ?? 28);
             const margenDefaultNuevo = Number(nodoGuardado?.margen_gestor_default_pct ?? 28);
             const cambioMargenDefault = existenteRow && Math.abs(margenDefaultAnterior - margenDefaultNuevo) >= 0.01;
+            const margenLamdaAnterior = Number(existenteRow?.margen_lamda_default_pct ?? 25);
+            const margenLamdaNuevo = Number(nodoGuardado?.margen_lamda_default_pct ?? 25);
+            const cambioMargenLamdaDefault = existenteRow && Math.abs(margenLamdaAnterior - margenLamdaNuevo) >= 0.01;
 
             if (cambioFiscal || cambioMargenDefault) {
                 const ofsNodo = await client.query(
                     `SELECT nog.id, nog.precio_venta_vecino, nog.margen_gestor_pct,
                             COALESCE(nog.margen_personalizado, false) AS margen_personalizado,
-                            COALESCE(nac.precio_base_nodo_final, nog.precio_base_nodo_snapshot, 0) AS base_efectiva
+                            COALESCE(NULLIF(nog.precio_base_nodo_snapshot, 0), nac.precio_base_nodo_final, 0) AS base_efectiva,
+                            COALESCE(ba.porcentaje_iva, nac.iva_pct, $2::numeric, 21.00) AS iva_art_pct
                      FROM public.nodos_ofertas_gestor nog
                      LEFT JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id
+                     LEFT JOIN public.bunker_articulos ba ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(nac.sku_nodo))
                      WHERE nog.nodo_id = $1 FOR UPDATE OF nog`,
-                    [nodoGuardado.id]
+                    [nodoGuardado.id, alicuotaIvaMargenEfectiva]
                 );
                 for (const ofItem of ofsNodo.rows) {
                     const esPersonalizado = ofItem.margen_personalizado === true;
-                    const calcNuevaGan = (cambioMargenDefault && !esPersonalizado)
-                        ? calcularPrecioYGananciaNetaOfertaNodo({
-                            costoBaseLamda: ofItem.base_efectiva,
-                            margenPct: margenDefaultNuevo,
-                            ivaPct: alicuotaIvaMargenEfectiva,
-                            iibbPct: alicuotaIibbMargenEfectiva,
-                            modo: 'margen'
-                        })
-                        : (cambioFiscal
-                            ? calcularPrecioYGananciaNetaOfertaNodo({
-                                costoBaseLamda: ofItem.base_efectiva,
-                                precioTienda: ofItem.precio_venta_vecino,
-                                ivaPct: alicuotaIvaMargenEfectiva,
-                                iibbPct: alicuotaIibbMargenEfectiva,
-                                modo: 'precio'
-                            })
-                            : null);
-                    if (calcNuevaGan) {
-                        await client.query(
-                            `UPDATE public.nodos_ofertas_gestor
-                             SET precio_venta_vecino = $2,
-                                 ganancia_unitaria_gestor = $3,
-                                 margen_gestor_pct = $4,
-                                 updated_at = NOW()
-                             WHERE id = $1`,
-                            [ofItem.id, calcNuevaGan.precio_tienda, calcNuevaGan.ganancia_neta_nodo, calcNuevaGan.margen_pct]
-                        );
-                    }
+                    const margenAplicado = (cambioMargenDefault && !esPersonalizado)
+                        ? margenDefaultNuevo
+                        : Number(ofItem.margen_gestor_pct ?? margenDefaultNuevo);
+                    const calcSimb = recalcularOfertaSimbioticaPorcentaje({
+                        baseFinal: ofItem.base_efectiva,
+                        ofertaPrev: { margen_gestor_pct: margenAplicado },
+                        margenDefaultNodo: margenDefaultNuevo,
+                        ivaArticuloPct: ofItem.iva_art_pct,
+                        iibbPct: alicuotaIibbMargenEfectiva
+                    });
+                    await client.query(
+                        `UPDATE public.nodos_ofertas_gestor
+                         SET precio_venta_vecino = $2,
+                             ganancia_unitaria_gestor = $3,
+                             margen_gestor_pct = $4,
+                             modo_fijacion_precio = 'PORCENTAJE',
+                             alerta_cambio_costo = false,
+                             updated_at = NOW()
+                         WHERE id = $1`,
+                        [ofItem.id, calcSimb.precio_tienda, calcSimb.ganancia_neta_nodo, calcSimb.margen_pct]
+                    );
                 }
+            }
+            if (cambioMargenLamdaDefault) {
+                await recalcularOfertasYCatalogoDesdeCostoUnico(client, {
+                    nodoIds: [Number(nodoGuardado.id)],
+                    soloHeredandoDefault: true,
+                    actualizarCatalogoReferencia: false
+                });
             }
         } else {
             const modoPruebaInicial = payload.modo_prueba !== undefined ? Boolean(payload.modo_prueba) : true;
@@ -9730,7 +9641,7 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     cuenta_bancaria_id, usa_cuenta_compartida,
                     alias_bancario_display, cbu_display, titular_display,
                     permitir_envio_barrial, permitir_retiro_nodo, permitir_reparto_propio, permitir_encomienda,
-                    cargo_envio_barrial, margen_gestor_default_pct,
+                    cargo_envio_barrial, margen_gestor_default_pct, margen_lamda_default_pct,
                     config_ventanas_corte, color_primario,
                     logo_original_base64, logo_mono_preview_base64, logo_zpl_gfa, logo_zpl_config,
                     latitud, longitud, mostrar_ingredientes_tienda, gestor_token,
@@ -9742,7 +9653,7 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     modo_prueba, modo_prueba_activado_at, modo_prueba_activado_por,
                     mostrar_en_web_lamda
                 ) VALUES (
-                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$38,$14,$15,$16,$17,$18,$19,$32,$33,$34,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$35,$36,$37::jsonb,$39,$40::jsonb,$41::jsonb,$42::jsonb,$43,$44,$45,$46,$47::jsonb,$48::jsonb,$49,$50,$51::jsonb,$52,$53::jsonb,$54,$55::jsonb,$56,$57,$58,$59
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$38,$14,$15,$16,$17,$18,$19,$32,$33,$34,$20,$21,$60,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$35,$36,$37::jsonb,$39,$40::jsonb,$41::jsonb,$42::jsonb,$43,$44,$45,$46,$47::jsonb,$48::jsonb,$49,$50,$51::jsonb,$52,$53::jsonb,$54,$55::jsonb,$56,$57,$58,$59
                 ) RETURNING *`,
                 [
                     codigoNodo,
@@ -9812,7 +9723,10 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     modoPruebaInicial,
                     modoPruebaInicial ? new Date() : null,
                     modoPruebaActivadoPor,
-                    mostrarEnWebLamdaEfectivo
+                    mostrarEnWebLamdaEfectivo,
+                    (payload.margen_lamda_default_pct !== undefined && payload.margen_lamda_default_pct !== null && payload.margen_lamda_default_pct !== '' && Number.isFinite(Number(payload.margen_lamda_default_pct)))
+                        ? Math.max(0, Math.min(300, Number(Number(payload.margen_lamda_default_pct).toFixed(2))))
+                        : 25.00
                 ]
             );
             nodoGuardado = ins.rows[0];
@@ -9824,13 +9738,6 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
             for (const c of catActivos.rows) {
                 const base = Number(c.precio_base_nodo_final || 0);
                 const habInicial = !Boolean(c.es_combo);
-                const calcNuevo = calcularPrecioYGananciaNetaOfertaNodo({
-                    costoBaseLamda: base,
-                    margenPct: margenDef,
-                    ivaPct: alicuotaIvaMargenEfectiva,
-                    iibbPct: alicuotaIibbMargenEfectiva,
-                    modo: 'margen'
-                });
                 const chkOf = await client.query(
                     `SELECT id FROM public.nodos_ofertas_gestor WHERE nodo_id = $1 AND articulo_catalogo_id = $2 LIMIT 1 FOR UPDATE`,
                     [nodoGuardado.id, c.id]
@@ -9840,12 +9747,18 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                         `INSERT INTO public.nodos_ofertas_gestor (
                             nodo_id, articulo_catalogo_id, precio_base_nodo_snapshot,
                             margen_gestor_pct, precio_venta_vecino, ganancia_unitaria_gestor,
+                            modo_fijacion_precio, alerta_cambio_costo,
                             habilitado_lamda, publicado_tienda
-                        ) VALUES ($1,$2,$3,$4,$5,$6,$7,false)`,
-                        [nodoGuardado.id, c.id, base, calcNuevo.margen_pct, calcNuevo.precio_tienda, calcNuevo.ganancia_neta_nodo, habInicial]
+                        ) VALUES ($1,$2,$3,$4,0,0,'PORCENTAJE',false,$5,false)`,
+                        [nodoGuardado.id, c.id, base, margenDef, habInicial]
                     );
                 }
             }
+            // Calcular el Precio Base propio de la nueva tienda con su margen_lamda_default_pct (Opción A) y vidriera simbiótica
+            await recalcularOfertasYCatalogoDesdeCostoUnico(client, {
+                nodoIds: [Number(nodoGuardado.id)],
+                actualizarCatalogoReferencia: false
+            });
         }
 
         // Sincronizar vínculo en bunker_cliente_listas_precios respetando lista_precio_bunker_id elegida
@@ -11213,10 +11126,15 @@ async function cotizarYAprobarArticuloNodo(payload = {}) {
         const publicadoInicialLegacy = Boolean(payload.publicar_inmediato_tienda === true);
         const nodosActivos = await client.query(
             `SELECT id, margen_gestor_default_pct,
+                    COALESCE(margen_lamda_default_pct, 25.00) AS margen_lamda_default_pct,
                     COALESCE(alicuota_iva_margen_pct, 21.00) AS alicuota_iva_margen_pct,
                     COALESCE(alicuota_iibb_margen_pct, 4.00) AS alicuota_iibb_margen_pct
              FROM public.nodos_maestro WHERE activo = true`
         );
+        const baRefCot = (await client.query(
+            'SELECT * FROM public.bunker_articulos WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1)) LIMIT 1',
+            [skuNodo]
+        )).rows[0] || {};
         for (const nodo of nodosActivos.rows) {
             const nid = Number(nodo.id);
             const habilitadoLamda = tieneFiltroHabilitados ? setHabilitados.has(nid) : true;
@@ -11224,39 +11142,39 @@ async function cotizarYAprobarArticuloNodo(payload = {}) {
                 tieneListaPublicados ? setPublicados.has(nid) : publicadoInicialLegacy
             );
             const margenDef = Number(nodo.margen_gestor_default_pct || calc.margen_sugerido_gestor_pct || 28);
-            const calcDef = calcularPrecioYGananciaNetaOfertaNodo({
-                costoBaseLamda: calc.precio_base_nodo_final,
-                margenPct: margenDef,
-                ivaPct: nodo.alicuota_iva_margen_pct,
-                iibbPct: nodo.alicuota_iibb_margen_pct,
-                modo: 'margen'
-            });
-            const precioVecino = calcDef.precio_tienda;
-            const ganancia = calcDef.ganancia_neta_nodo;
             const aliasVidrieraParaNodo = (nodoSolicitantePropId && nid === nodoSolicitantePropId && aliasVidrieraSolicitante)
                 ? aliasVidrieraSolicitante
                 : null;
 
             const exOferta = await client.query(
-                `SELECT id, precio_base_nodo_snapshot, margen_gestor_pct, habilitado_lamda, publicado_tienda
+                `SELECT id, precio_base_nodo_snapshot, margen_gestor_pct, margen_lamda_override_pct, habilitado_lamda, publicado_tienda
                  FROM public.nodos_ofertas_gestor
                  WHERE nodo_id = $1 AND articulo_catalogo_id = $2
                  LIMIT 1 FOR UPDATE`,
                 [nid, articuloRow.id]
             );
+            const margenLamdaEf = (exOferta.rows[0]?.margen_lamda_override_pct !== null && exOferta.rows[0]?.margen_lamda_override_pct !== undefined)
+                ? Number(exOferta.rows[0].margen_lamda_override_pct)
+                : Number(nodo.margen_lamda_default_pct ?? 25);
+            const baseTienda = Number(baRefCot.costo_base || 0) > 0
+                ? calcularPrecioBaseTiendaOpA({
+                    costoMercaderiaYEnvase: Number(baRefCot.costo_base),
+                    costoManoObra: Number(calc.costo_mano_obra_aplicado || 0),
+                    margenLamdaPct: margenLamdaEf,
+                    ivaPct: Number(baRefCot.porcentaje_iva ?? calc.iva_pct ?? 21),
+                    iibbPct: Number(calc.iibb_pct ?? 4)
+                }).precio_base_nodo_final
+                : Number(calc.precio_base_nodo_final || 0);
+
             if (exOferta.rows.length > 0) {
                 const ofPrev = exOferta.rows[0];
-                const margenOf = Number(ofPrev.margen_gestor_pct ?? margenDef);
-                const calcOf = calcularPrecioYGananciaNetaOfertaNodo({
-                    costoBaseLamda: calc.precio_base_nodo_final,
-                    margenPct: margenOf,
-                    ivaPct: nodo.alicuota_iva_margen_pct,
-                    iibbPct: nodo.alicuota_iibb_margen_pct,
-                    modo: 'margen'
+                const calcOf = recalcularOfertaSimbioticaPorcentaje({
+                    baseFinal: baseTienda,
+                    ofertaPrev: ofPrev,
+                    margenDefaultNodo: margenDef,
+                    ivaArticuloPct: baRefCot.porcentaje_iva ?? calc.iva_pct ?? nodo.alicuota_iva_margen_pct,
+                    iibbPct: nodo.alicuota_iibb_margen_pct
                 });
-                const nuevoPVecino = calcOf.precio_tienda;
-                const nuevaGan = calcOf.ganancia_neta_nodo;
-                const cambioCosto = Number(ofPrev.precio_base_nodo_snapshot || 0) !== Number(calc.precio_base_nodo_final || 0);
                 let habFinal = tieneFiltroHabilitados ? habilitadoLamda : (ofPrev.habilitado_lamda !== false);
                 if (!permitirRevocarNodos && ofPrev.habilitado_lamda === true) {
                     habFinal = true;
@@ -11266,25 +11184,35 @@ async function cotizarYAprobarArticuloNodo(payload = {}) {
                     : (tieneListaPublicados && setPublicados.has(nid) ? true : Boolean(ofPrev.publicado_tienda));
                 await client.query(
                     `UPDATE public.nodos_ofertas_gestor SET
-                        alerta_cambio_costo = $2,
-                        precio_base_nodo_snapshot = $3,
-                        precio_venta_vecino = $4,
+                        alerta_cambio_costo = false,
+                        modo_fijacion_precio = 'PORCENTAJE',
+                        precio_base_nodo_snapshot = $2,
+                        precio_venta_vecino = $3,
+                        margen_gestor_pct = $4,
                         ganancia_unitaria_gestor = $5,
                         nombre_vidriera_personalizado = COALESCE($6, nombre_vidriera_personalizado),
                         habilitado_lamda = $7,
                         publicado_tienda = $8,
                         updated_at = NOW()
                      WHERE id = $1`,
-                    [ofPrev.id, cambioCosto, calc.precio_base_nodo_final, nuevoPVecino, nuevaGan, aliasVidrieraParaNodo, habFinal, pubFinal]
+                    [ofPrev.id, baseTienda, calcOf.precio_tienda, calcOf.margen_pct, calcOf.ganancia_neta_nodo, aliasVidrieraParaNodo, habFinal, pubFinal]
                 );
             } else {
+                const calcDef = recalcularOfertaSimbioticaPorcentaje({
+                    baseFinal: baseTienda,
+                    ofertaPrev: { margen_gestor_pct: margenDef },
+                    margenDefaultNodo: margenDef,
+                    ivaArticuloPct: baRefCot.porcentaje_iva ?? calc.iva_pct ?? nodo.alicuota_iva_margen_pct,
+                    iibbPct: nodo.alicuota_iibb_margen_pct
+                });
                 await client.query(
                     `INSERT INTO public.nodos_ofertas_gestor (
                         nodo_id, articulo_catalogo_id, precio_base_nodo_snapshot,
                         margen_gestor_pct, precio_venta_vecino, ganancia_unitaria_gestor,
+                        modo_fijacion_precio, alerta_cambio_costo,
                         habilitado_lamda, publicado_tienda, nombre_vidriera_personalizado
-                    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-                    [nid, articuloRow.id, calc.precio_base_nodo_final, margenDef, precioVecino, ganancia, habilitadoLamda, publicadoInicial, aliasVidrieraParaNodo]
+                    ) VALUES ($1,$2,$3,$4,$5,$6,'PORCENTAJE',false,$7,$8,$9)`,
+                    [nid, articuloRow.id, baseTienda, calcDef.margen_pct, calcDef.precio_tienda, calcDef.ganancia_neta_nodo, habilitadoLamda, publicadoInicial, aliasVidrieraParaNodo]
                 );
             }
         }
@@ -11389,6 +11317,7 @@ async function habilitarFraccionExistenteParaPropuesta(propuestaId, opciones = {
 
         const nodoRes = await client.query(
             `SELECT id, nombre_marca, slug,
+                    COALESCE(margen_lamda_default_pct, 25.00) AS margen_lamda_default_pct,
                     COALESCE(margen_gestor_default_pct, 28.00) AS margen_gestor_default_pct,
                     COALESCE(alicuota_iva_margen_pct, 21.00) AS alicuota_iva_margen_pct,
                     COALESCE(alicuota_iibb_margen_pct, 4.00) AS alicuota_iibb_margen_pct
@@ -11404,7 +11333,6 @@ async function habilitarFraccionExistenteParaPropuesta(propuestaId, opciones = {
         }
         const nodo = nodoRes.rows[0];
 
-        const precioBase = Number(cat.precio_base_nodo_final || 0);
         const rawAlias = String(opciones.alias_vidriera || prop.alias_vidriera_sugerido || '').trim();
         const aliasSolicitado = (rawAlias && rawAlias !== String(cat.nombre_oficial_lamda || '').trim()) ? rawAlias : null;
 
@@ -11416,47 +11344,43 @@ async function habilitarFraccionExistenteParaPropuesta(propuestaId, opciones = {
         );
 
         let ofertaFinal;
+        let precioBase = Number(cat.precio_base_nodo_final || 0);
         if (exOfRes.rowCount > 0) {
             const ofPrev = exOfRes.rows[0];
-            const calcOf = calcularPrecioYGananciaNetaOfertaNodo({
-                costoBaseLamda: precioBase,
-                margenPct: Number(ofPrev.margen_gestor_pct ?? nodo.margen_gestor_default_pct ?? 28),
-                ivaPct: nodo.alicuota_iva_margen_pct,
-                iibbPct: nodo.alicuota_iibb_margen_pct,
-                modo: 'margen'
-            });
-            const updOf = await client.query(
+            await client.query(
                 `UPDATE public.nodos_ofertas_gestor
                  SET habilitado_lamda = true,
-                     precio_base_nodo_snapshot = $1,
-                     precio_venta_vecino = $2,
-                     ganancia_unitaria_gestor = $3,
-                     nombre_vidriera_personalizado = COALESCE(NULLIF(BTRIM(nombre_vidriera_personalizado), ''), $4),
+                     nombre_vidriera_personalizado = COALESCE(NULLIF(BTRIM(nombre_vidriera_personalizado), ''), $1),
                      updated_at = NOW()
-                 WHERE id = $5
-                 RETURNING *`,
-                [precioBase, calcOf.precio_tienda, calcOf.ganancia_neta_nodo, aliasSolicitado, ofPrev.id]
+                 WHERE id = $2`,
+                [aliasSolicitado, ofPrev.id]
             );
-            ofertaFinal = updOf.rows[0];
+            await recalcularOfertasYCatalogoDesdeCostoUnico(client, {
+                nodoIds: [Number(nodo.id)],
+                catalogoIds: [Number(cat.id)],
+                actualizarCatalogoReferencia: false
+            });
+            ofertaFinal = (await client.query('SELECT * FROM public.nodos_ofertas_gestor WHERE id = $1', [ofPrev.id])).rows[0];
+            precioBase = Number(ofertaFinal?.precio_base_nodo_snapshot || precioBase);
         } else {
             const margenDef = Number(nodo.margen_gestor_default_pct || cat.margen_sugerido_gestor_pct || 28);
-            const calcDef = calcularPrecioYGananciaNetaOfertaNodo({
-                costoBaseLamda: precioBase,
-                margenPct: margenDef,
-                ivaPct: nodo.alicuota_iva_margen_pct,
-                iibbPct: nodo.alicuota_iibb_margen_pct,
-                modo: 'margen'
-            });
             const insOf = await client.query(
                 `INSERT INTO public.nodos_ofertas_gestor (
                     nodo_id, articulo_catalogo_id, precio_base_nodo_snapshot,
                     margen_gestor_pct, precio_venta_vecino, ganancia_unitaria_gestor,
+                    modo_fijacion_precio, alerta_cambio_costo,
                     habilitado_lamda, publicado_tienda, nombre_vidriera_personalizado
-                 ) VALUES ($1,$2,$3,$4,$5,$6,true,false,$7)
-                 RETURNING *`,
-                [nodo.id, cat.id, precioBase, margenDef, calcDef.precio_tienda, calcDef.ganancia_neta_nodo, aliasSolicitado]
+                 ) VALUES ($1,$2,$3,$4,0,0,'PORCENTAJE',false,true,false,$5)
+                 RETURNING id`,
+                [nodo.id, cat.id, precioBase, margenDef, aliasSolicitado]
             );
-            ofertaFinal = insOf.rows[0];
+            await recalcularOfertasYCatalogoDesdeCostoUnico(client, {
+                nodoIds: [Number(nodo.id)],
+                catalogoIds: [Number(cat.id)],
+                actualizarCatalogoReferencia: false
+            });
+            ofertaFinal = (await client.query('SELECT * FROM public.nodos_ofertas_gestor WHERE id = $1', [insOf.rows[0].id])).rows[0];
+            precioBase = Number(ofertaFinal?.precio_base_nodo_snapshot || precioBase);
         }
 
         const respTexto = String(opciones.respuesta_lamda || '').trim()
@@ -11494,201 +11418,269 @@ async function habilitarFraccionExistenteParaPropuesta(propuestaId, opciones = {
  * Recalcula en cascada todo el catálogo de Nodos tomando los costos vivos de los 6 Flujos
  * de la base de datos (y opcionalmente costos simulados en memoria de la Pizarra).
  */
-async function recalcularCascadaCatalogoNodos(costosSimuladosIngredientes = {}) {
-    await asegurarEsquemaNodosBarriales();
+/**
+ * MODELO 3 ESCALONES — Motor central transaccional único.
+ * - Escalón 1: lee el único costo físico de producción desde `bunker_articulos` (simples) o suma de hijos + envase + MO armado (combos).
+ *   Opcionalmente actualiza `nodos_articulos_catalogo` + `Lista 8` (1:1 referencia del canal) con Opción A.
+ * - Escalón 2: calcula el Precio Base propio de cada tienda aplicando `COALESCE(margen_lamda_override_pct, margen_lamda_default_pct)`.
+ * - Escalón 3: ajusta simbióticamente `precio_venta_vecino` y `ganancia_unitaria_gestor` preservando `margen_gestor_pct` intacto
+ *   (`modo_fijacion_precio = 'PORCENTAJE'`, `alerta_cambio_costo = false`).
+ */
+async function recalcularOfertasYCatalogoDesdeCostoUnico(client, {
+    nodoIds = null,
+    catalogoIds = null,
+    soloHeredandoDefault = false,
+    actualizarCatalogoReferencia = true,
+    margenLamdaReferenciaOverride = null
+} = {}) {
+    const q = client || db;
+    const filtroNodoIds = Array.isArray(nodoIds) && nodoIds.length > 0
+        ? nodoIds.map(Number).filter(n => Number.isFinite(n) && n > 0)
+        : null;
+    const filtroCatIds = Array.isArray(catalogoIds) && catalogoIds.length > 0
+        ? catalogoIds.map(Number).filter(n => Number.isFinite(n) && n > 0)
+        : null;
 
-    const client = await db.connect();
-    try {
-        await client.query('BEGIN');
+    const [tarifasRes, listaNodosRes, comboCompsRes] = await Promise.all([
+        q.query(`SELECT id, usuario_id, COALESCE(valor_hora, 7000) AS valor_hora, COALESCE(activo, true) AS activo, fecha_desde FROM public.colaboradores_tarifas ORDER BY id ASC`),
+        q.query(`SELECT id FROM public.bunker_listas_precios WHERE COALESCE(canal_comercial, 'MAYORISTA') = 'NODOS' ORDER BY id ASC LIMIT 1`),
+        q.query(`SELECT UPPER(BTRIM(combo_articulo_id)) AS combo_key, UPPER(BTRIM(componente_articulo_id)) AS comp_key, COALESCE(cantidad, 1)::numeric(12,4) AS cantidad FROM public.bunker_combos_componentes ORDER BY combo_articulo_id ASC, orden ASC, id ASC`)
+    ]);
+    const lista8Id = listaNodosRes.rows[0]?.id ? Number(listaNodosRes.rows[0].id) : 8;
 
-        const [
-            env181Res,
-            reglasRes,
-            cfgCanalRes,
-            tarifasRes,
-            metricasRes,
-            listaNodosRes
-        ] = await Promise.all([
-            client.query(`SELECT COALESCE(costo_patron, 18.16) AS costo FROM public.ingredientes WHERE id = 181 LIMIT 1`),
-            client.query(`SELECT * FROM public.nodos_reglas_incidencias WHERE COALESCE(activo, true) = true ORDER BY familia_bunker_id NULLS LAST, es_mix_o_granola DESC, kilos_min ASC, id ASC`),
-            client.query(`
-                SELECT ncc.insumo_etiqueta_default_id, COALESCE(ing.costo_patron, 20.00) AS etiqueta_costo_db
-                FROM public.nodos_configuracion_canal ncc
-                LEFT JOIN public.ingredientes ing ON ing.id = ncc.insumo_etiqueta_default_id
-                WHERE ncc.id = 1
-                LIMIT 1
-            `),
-            client.query(`SELECT id, usuario_id, COALESCE(valor_hora, 7000) AS valor_hora, COALESCE(activo, true) AS activo, fecha_desde FROM public.colaboradores_tarifas ORDER BY id ASC`),
-            client.query(`
-                SELECT UPPER(BTRIM(articulo_numero)) AS articulo_key,
-                       ROUND(COALESCE(
-                           SUM(minutos_unitarios_total * COALESCE(NULLIF(unidades_producidas, 0), 1))
-                           / NULLIF(SUM(COALESCE(NULLIF(unidades_producidas, 0), 1)), 0),
-                           AVG(minutos_unitarios_total)
-                       )::numeric, 2) AS minutos_ponderados
-                FROM public.produccion_metricas_articulos
-                WHERE minutos_unitarios_total > 0
-                GROUP BY UPPER(BTRIM(articulo_numero))
-            `).catch(() => ({ rows: [] })),
-            client.query(`SELECT id FROM public.bunker_listas_precios WHERE COALESCE(canal_comercial, 'MAYORISTA') = 'NODOS' ORDER BY id ASC LIMIT 1`)
-        ]);
+    const tarifaMetaById = new Map();
+    const tarifaActivaPorUsuarioId = new Map();
+    let tarifaDefaultId = null;
+    for (const t of tarifasRes.rows) {
+        const tid = Number(t.id);
+        const uid = t.usuario_id ? Number(t.usuario_id) : null;
+        const meta = { id: tid, usuario_id: uid, valor_hora: Number(t.valor_hora || 7000), activo: Boolean(t.activo), fecha_desde: t.fecha_desde || null };
+        tarifaMetaById.set(tid, meta);
+        if (meta.activo && uid) {
+            const prev = tarifaActivaPorUsuarioId.get(uid);
+            if (!prev || tid > prev.id) tarifaActivaPorUsuarioId.set(uid, meta);
+        }
+        if (meta.activo && (tarifaDefaultId === null || tid > tarifaDefaultId)) tarifaDefaultId = tid;
+    }
+    const fuentesTarifas = { tarifaMetaById, tarifaActivaPorUsuarioId, tarifaDefaultId, tarifaDefaultHora: 7000 };
 
-        const costoFlowpack181 = (costosSimuladosIngredientes[181] !== undefined && Number(costosSimuladosIngredientes[181]) > 0)
-            ? Number(costosSimuladosIngredientes[181])
-            : Number(env181Res.rows[0]?.costo || 18.16);
-        const reglasIncidencias = reglasRes.rows || [];
-        const insumoEtiquetaId = cfgCanalRes.rows[0]?.insumo_etiqueta_default_id ? Number(cfgCanalRes.rows[0].insumo_etiqueta_default_id) : null;
-        const costoEtiquetaDefault = (insumoEtiquetaId && costosSimuladosIngredientes[insumoEtiquetaId] !== undefined && Number(costosSimuladosIngredientes[insumoEtiquetaId]) > 0)
-            ? Number(costosSimuladosIngredientes[insumoEtiquetaId])
-            : Number(cfgCanalRes.rows[0]?.etiqueta_costo_db ?? 20);
-        const lista8Id = listaNodosRes.rows[0]?.id ? Number(listaNodosRes.rows[0].id) : 8;
+    const comboCompsByKey = new Map();
+    for (const cc of comboCompsRes.rows) {
+        if (!comboCompsByKey.has(cc.combo_key)) comboCompsByKey.set(cc.combo_key, []);
+        comboCompsByKey.get(cc.combo_key).push({ comp_key: cc.comp_key, cantidad: Math.max(1, Number(cc.cantidad || 1)) });
+    }
 
-        const tarifaMetaById = new Map();
-        const tarifaActivaPorUsuarioId = new Map();
-        let tarifaDefaultId = null;
-        for (const t of tarifasRes.rows) {
-            const tid = Number(t.id);
-            const uid = t.usuario_id ? Number(t.usuario_id) : null;
-            const meta = { id: tid, usuario_id: uid, valor_hora: Number(t.valor_hora || 7000), activo: Boolean(t.activo), fecha_desde: t.fecha_desde || null };
-            tarifaMetaById.set(tid, meta);
-            if (meta.activo && uid) {
-                const prev = tarifaActivaPorUsuarioId.get(uid);
-                if (!prev || tid > prev.id) tarifaActivaPorUsuarioId.set(uid, meta);
+    // Cargar todos los artículos activos del catálogo para poder resolver hijos de combos incluso cuando filtroCatIds está acotado
+    const catAllRes = await q.query(`
+        SELECT nac.*,
+               ba.costo_base AS ba_costo_base,
+               ba.kilos_unidad AS ba_kilos_unidad,
+               ba.minutos_mano_obra AS ba_minutos_mano_obra,
+               ba.tarifa_colaborador_id AS ba_tarifa_colaborador_id,
+               ba.porcentaje_iva AS ba_porcentaje_iva,
+               COALESCE(ba.compra_tiene_credito_fiscal, true) AS ba_compra_tiene_credito_fiscal,
+               COALESCE(ba.cobertura_fiscal_informal_activa, false) AS ba_cobertura_fiscal_informal_activa,
+               COALESCE(ba.cobertura_fiscal_informal_modo, 'PARIDAD_GANANCIA') AS ba_cobertura_fiscal_informal_modo,
+               ba.cobertura_fiscal_informal_pct AS ba_cobertura_fiscal_informal_pct,
+               COALESCE(ba.modo_abastecimiento, 'AUTO') AS ba_modo_abastecimiento,
+               COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, nac.nombre_publico) AS ba_descripcion_generada,
+               COALESCE(ba.es_combo, nac.es_combo, false) AS ba_es_combo,
+               EXISTS (SELECT 1 FROM public.recetas r WHERE UPPER(BTRIM(r.articulo_numero)) = UPPER(BTRIM(nac.sku_nodo))) AS ba_tiene_receta,
+               env.costo_patron AS env_costo_db
+        FROM public.nodos_articulos_catalogo nac
+        LEFT JOIN public.bunker_articulos ba ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(nac.sku_nodo))
+        LEFT JOIN public.ingredientes env ON env.id = nac.insumo_envase_id
+        WHERE COALESCE(nac.activo, true) = true
+        ORDER BY COALESCE(nac.es_combo, false) ASC, nac.id ASC
+    `);
+
+    const costoUnicoBySku = new Map();
+    const catBySku = new Map();
+    const catById = new Map();
+    const catSetFiltro = filtroCatIds ? new Set(filtroCatIds) : null;
+
+    // 1) Simples primero (Escalón 1 único)
+    for (const row of catAllRes.rows) {
+        const skuKey = String(row.sku_nodo || '').trim().toUpperCase();
+        catBySku.set(skuKey, row);
+        catById.set(Number(row.id), row);
+        if (row.ba_es_combo || row.es_combo) continue;
+
+        const kilosUn = Math.max(0.001, Number(row.ba_kilos_unidad || row.kilos_unidad || 0.25));
+        const costoBaseVivo = Number(row.ba_costo_base || 0);
+        if (costoBaseVivo <= 0) continue;
+
+        const recetaDormida = Boolean(row.ba_tiene_receta && String(row.ba_modo_abastecimiento || 'AUTO').toUpperCase() === 'COMPRA_DIRECTA');
+        const costoUnico = calcularCostoUnicoProduccionArticulo({
+            art: {
+                costo_base: costoBaseVivo,
+                minutos_mano_obra: row.ba_minutos_mano_obra,
+                tarifa_colaborador_id: row.ba_tarifa_colaborador_id,
+                porcentaje_iva: row.ba_porcentaje_iva ?? row.iva_pct ?? 21,
+                compra_tiene_credito_fiscal: row.ba_compra_tiene_credito_fiscal,
+                cobertura_fiscal_informal_activa: row.ba_cobertura_fiscal_informal_activa,
+                cobertura_fiscal_informal_modo: row.ba_cobertura_fiscal_informal_modo,
+                cobertura_fiscal_informal_pct: row.ba_cobertura_fiscal_informal_pct,
+                receta_dormida: recetaDormida
+            },
+            costoBaseVivo,
+            fuentesTarifas,
+            modalidadOperativa: row.modalidad_operativa,
+            iibbPct: row.iibb_pct ?? 4
+        });
+        costoUnicoBySku.set(skuKey, { ...costoUnico, kilos_unidad: kilosUn, es_combo: false });
+    }
+
+    // 2) Combos después (suma de costos únicos de sus hijos + envase + MO armado)
+    for (const row of catAllRes.rows) {
+        if (!(row.ba_es_combo || row.es_combo)) continue;
+        const skuKey = String(row.sku_nodo || '').trim().toUpperCase();
+        const comps = comboCompsByKey.get(skuKey) || [];
+        let costoComps = 0;
+        let okComps = comps.length >= 2;
+        for (const cc of comps) {
+            const cuH = costoUnicoBySku.get(cc.comp_key);
+            if (!cuH || cuH.costo_puro_total <= 0) {
+                okComps = false;
+                break;
             }
-            if (meta.activo && (tarifaDefaultId === null || tid > tarifaDefaultId)) tarifaDefaultId = tid;
+            costoComps += cuH.costo_puro_total * cc.cantidad;
         }
-        const fuentesTarifas = { tarifaMetaById, tarifaActivaPorUsuarioId, tarifaDefaultId, tarifaDefaultHora: 7000 };
+        const costoEnvCombo = Math.max(0, Number(row.env_costo_db ?? row.costo_envase_aplicado ?? 0));
+        const costoMercYEnv = okComps
+            ? Number((costoComps + costoEnvCombo).toFixed(2))
+            : Math.max(0, Number(row.ba_costo_base || row.costo_puro_total || 0));
+        if (costoMercYEnv <= 0) continue;
 
-        const metricasBySku = new Map();
-        for (const m of metricasRes.rows) {
-            metricasBySku.set(String(m.articulo_key || '').trim().toUpperCase(), Number(m.minutos_ponderados || 0));
-        }
+        const kilosUn = Math.max(0.001, Number(row.ba_kilos_unidad || row.kilos_unidad || 0.5));
+        const segArmado = Number(row.ba_minutos_mano_obra || 0) > 0
+            ? Number(row.ba_minutos_mano_obra) * 60
+            : Number(row.segundos_fraccionamiento ?? 60);
+        const tarifaC = resolverTarifaActivaColaborador(fuentesTarifas, row.ba_tarifa_colaborador_id || row.tarifa_colaborador_id, null);
+        const costoMoC = Number(((segArmado / 3600) * Number(tarifaC.valor_hora || 7000)).toFixed(2));
+        costoUnicoBySku.set(skuKey, {
+            modalidad_operativa: normalizarModalidadOperativaNodo(row.modalidad_operativa),
+            costo_mercaderia_y_envase: costoMercYEnv,
+            costo_mano_obra: costoMoC,
+            costo_puro_total: Number((costoMercYEnv + costoMoC).toFixed(2)),
+            minutos_mano_obra: Number((segArmado / 60).toFixed(4)),
+            segundos_fraccionamiento: Number(segArmado.toFixed(2)),
+            tarifa_colaborador_id: tarifaC.tarifa_colaborador_id,
+            valor_hora_aplicado: Number(tarifaC.valor_hora || 7000),
+            iva_pct: Number(row.ba_porcentaje_iva ?? row.iva_pct ?? 21),
+            cobertura_fiscal_monto: 0,
+            kilos_unidad: kilosUn,
+            es_combo: true,
+            comps
+        });
+    }
 
-        const catRes = await client.query(`
-            SELECT nac.*,
-                   ing.costo_patron AS ing_costo_db,
-                   env.costo_patron AS env_costo_db,
-                   ba.familia_id AS ba_familia_id,
-                   COALESCE(ba.es_pack, false) AS ba_es_pack,
-                   COALESCE(ba.pack_unidades, 1) AS ba_pack_unidades
-            FROM public.nodos_articulos_catalogo nac
-            LEFT JOIN public.ingredientes ing ON ing.id = nac.ingrediente_origen_id
-            LEFT JOIN public.ingredientes env ON env.id = nac.insumo_envase_id
-            LEFT JOIN public.bunker_articulos ba ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(nac.sku_nodo))
-            WHERE COALESCE(nac.activo, true) = true
-              AND COALESCE(nac.es_combo, false) = false
-        `);
-
-        let actualizados = 0;
-        for (const row of catRes.rows) {
+    let catalogoActualizado = 0;
+    if (actualizarCatalogoReferencia) {
+        for (const row of catAllRes.rows) {
+            if (catSetFiltro && !catSetFiltro.has(Number(row.id))) continue;
             const skuKey = String(row.sku_nodo || '').trim().toUpperCase();
-            const ingId = row.ingrediente_origen_id ? Number(row.ingrediente_origen_id) : null;
-            const envId = row.insumo_envase_id ? Number(row.insumo_envase_id) : null;
-            const modalidad = normalizarModalidadOperativaNodo(row.modalidad_operativa);
+            const cu = costoUnicoBySku.get(skuKey);
+            if (!cu) continue;
 
-            const costoSimuladoIng = (ingId && costosSimuladosIngredientes[ingId] !== undefined)
-                ? Number(costosSimuladosIngredientes[ingId])
-                : null;
-            if (costoSimuladoIng !== null && costoSimuladoIng <= 0) {
-                console.warn(`⚠️ [NODOS-CASCADA] [${row.sku_nodo}] Costo simulado <= 0 (${costoSimuladoIng}) ignorado sin pisar precios.`);
-                continue;
+            const margenRef = (margenLamdaReferenciaOverride !== null && margenLamdaReferenciaOverride !== undefined)
+                ? Number(margenLamdaReferenciaOverride)
+                : Number(row.margen_lamda_pct ?? 25);
+
+            const modoCombo = cu.es_combo ? String(row.modo_precio_combo || 'COSTO_MAS_MARGEN').toUpperCase() : 'COSTO_MAS_MARGEN';
+            let calcRef;
+            if (cu.es_combo && row.precio_manual_override !== null && Number(row.precio_manual_override) > 0) {
+                const pfManual = Math.round(Number(row.precio_manual_override));
+                const pnManual = Number((pfManual / (1 + cu.iva_pct / 100)).toFixed(2));
+                calcRef = {
+                    precio_base_nodo_neto: pnManual,
+                    precio_base_nodo_final: pfManual,
+                    margen_lamda_pct: cu.costo_mercaderia_y_envase > 0
+                        ? Number((((pnManual - cu.costo_mano_obra - cu.costo_mercaderia_y_envase) / cu.costo_mercaderia_y_envase) * 100).toFixed(2))
+                        : margenRef
+                };
+            } else if (cu.es_combo && modoCombo === 'SUMA_BASES_HIJOS_AJUSTADA' && Array.isArray(cu.comps) && cu.comps.length >= 2) {
+                let sumaBases = 0;
+                for (const cc of cu.comps) {
+                    const cuH = costoUnicoBySku.get(cc.comp_key);
+                    const catH = catBySku.get(cc.comp_key);
+                    if (cuH) {
+                        const mH = (margenLamdaReferenciaOverride !== null && margenLamdaReferenciaOverride !== undefined)
+                            ? Number(margenLamdaReferenciaOverride)
+                            : Number(catH?.margen_lamda_pct ?? 25);
+                        const bh = calcularPrecioBaseTiendaOpA({
+                            costoMercaderiaYEnvase: cuH.costo_mercaderia_y_envase,
+                            costoManoObra: cuH.costo_mano_obra,
+                            margenLamdaPct: mH,
+                            ivaPct: cuH.iva_pct,
+                            coberturaFiscalMonto: cuH.cobertura_fiscal_monto,
+                            iibbPct: catH?.iibb_pct ?? 4
+                        }).precio_base_nodo_final;
+                        sumaBases += bh * cc.cantidad;
+                    }
+                }
+                const pfCombo = Math.max(1, Math.round((sumaBases + Number(row.cargo_pack_combo || 0)) * (1 + Number(row.ajuste_comercial_combo_pct || 0) / 100)));
+                const pnCombo = Number((pfCombo / (1 + cu.iva_pct / 100)).toFixed(2));
+                calcRef = {
+                    precio_base_nodo_neto: pnCombo,
+                    precio_base_nodo_final: pfCombo,
+                    margen_lamda_pct: cu.costo_mercaderia_y_envase > 0
+                        ? Number((((pnCombo - cu.costo_mano_obra - cu.costo_mercaderia_y_envase) / cu.costo_mercaderia_y_envase) * 100).toFixed(2))
+                        : margenRef
+                };
+            } else {
+                calcRef = calcularPrecioBaseTiendaOpA({
+                    costoMercaderiaYEnvase: cu.costo_mercaderia_y_envase,
+                    costoManoObra: cu.costo_mano_obra,
+                    margenLamdaPct: margenRef,
+                    ivaPct: cu.iva_pct,
+                    coberturaFiscalMonto: cu.cobertura_fiscal_monto,
+                    iibbPct: row.iibb_pct ?? 4
+                });
             }
-            const costoIngDb = row.ing_costo_db !== null && row.ing_costo_db !== undefined ? Number(row.ing_costo_db) : null;
-            const costoInsumoVivo = costoSimuladoIng !== null
-                ? costoSimuladoIng
-                : ((costoIngDb !== null && costoIngDb > 0) ? costoIngDb : Number(row.costo_insumo_kg || 0));
-            if (costoInsumoVivo <= 0) {
-                console.warn(`⚠️ [NODOS-CASCADA] [${row.sku_nodo}] Costo insumo <= 0 (${costoInsumoVivo}) omitido sin pisar precios.`);
-                continue;
-            }
 
-            const costoSimuladoEnv = (envId && costosSimuladosIngredientes[envId] !== undefined)
-                ? Number(costosSimuladosIngredientes[envId])
-                : null;
-            const costoEnvDb = row.env_costo_db !== null && row.env_costo_db !== undefined ? Number(row.env_costo_db) : null;
-            const costoEnvaseVivo = (costoSimuladoEnv !== null && costoSimuladoEnv > 0)
-                ? costoSimuladoEnv
-                : ((costoEnvDb !== null && costoEnvDb > 0) ? costoEnvDb : Number(row.costo_envase_aplicado || 0));
+            const costoKgRef = Number((cu.costo_mercaderia_y_envase / cu.kilos_unidad).toFixed(2));
+            const costoKgSobL8 = Number((cu.costo_mercaderia_y_envase / cu.kilos_unidad).toFixed(4));
+            const precioSugVec = Math.round(calcRef.precio_base_nodo_final * (1 + (Number(row.margen_sugerido_gestor_pct ?? 28) / 100)));
 
-            const esBarritaPack6 = skuKey === 'BF6X50' || ingId === 141;
-            const cantFlowpacksCasc = Math.max(1, Math.round(Number(row.kilos_unidad || 0.30) / 0.05));
-            const costoEnvaseExtra = esBarritaPack6 ? Number((cantFlowpacksCasc * costoFlowpack181).toFixed(2)) : 0;
-
-            const minMedidos = metricasBySku.get(skuKey);
-            const segMedidos = minMedidos && minMedidos > 0 ? minMedidos * 60 : null;
-
-            const incidencias = resolverIncidenciasParametricasNodo({
-                modalidadOperativa: modalidad,
-                familiaBunkerId: row.familia_bunker_id || row.ba_familia_id || null,
-                flujoLamda: row.flujo_lamda,
-                esPackUnidades: Boolean(row.ba_es_pack && Number(row.ba_pack_unidades || 1) > 1),
-                kilosUnidad: row.kilos_unidad,
-                segundosMedidosPlanta: segMedidos,
-                segundosGuardados: row.segundos_fraccionamiento,
-                segundosPersonalizados: Boolean(row.segundos_personalizados),
-                mermaGuardada: row.merma_fraccionamiento_pct,
-                mermaPersonalizada: Boolean(row.merma_personalizada),
-                reglasIncidencias
-            });
-            const tarifaRes = resolverTarifaActivaColaborador(fuentesTarifas, row.tarifa_colaborador_id, null);
-
-            const calc = calcularCostoYPrecioCanonicoNodo({
-                modalidad_operativa: incidencias.modalidad_operativa,
-                costo_insumo_kg: costoInsumoVivo,
-                kilos_unidad: row.kilos_unidad,
-                merma_fraccionamiento_pct: incidencias.merma_pct,
-                costo_envase_unitario: incidencias.aplica_envase ? costoEnvaseVivo : 0,
-                cantidad_envases_unidad: incidencias.aplica_envase ? row.cantidad_envases_unidad : 0,
-                costo_envase_extra: incidencias.aplica_envase ? costoEnvaseExtra : 0,
-                costo_etiqueta_unitario: incidencias.aplica_etiqueta ? costoEtiquetaDefault : 0,
-                cantidad_etiquetas_unidad: incidencias.aplica_etiqueta ? 1 : 0,
-                segundos_fraccionamiento: incidencias.segundos_fraccionamiento,
-                valor_hora_aplicado: tarifaRes.valor_hora,
-                margen_lamda_pct: row.margen_lamda_pct,
-                iva_pct: row.iva_pct,
-                iibb_pct: row.iibb_pct,
-                margen_sugerido_gestor_pct: row.margen_sugerido_gestor_pct
-            });
-
-            await client.query(
+            await q.query(
                 `UPDATE public.nodos_articulos_catalogo SET
-                    modalidad_operativa = $1,
-                    merma_fraccionamiento_pct = $2,
-                    costo_insumo_kg = $3,
-                    costo_insumo_fraccion = $4,
-                    costo_envase_aplicado = $5,
-                    costo_etiqueta_aplicado = $6,
-                    tarifa_colaborador_id = COALESCE($7, tarifa_colaborador_id),
-                    valor_hora_aplicado = $8,
-                    segundos_fraccionamiento = $9,
-                    costo_mano_obra_aplicado = $10,
-                    costo_puro_total = $11,
-                    precio_base_nodo_neto = $12,
-                    precio_base_nodo_final = $13,
-                    precio_sugerido_vecino = $14,
+                    merma_fraccionamiento_pct = 0,
+                    costo_insumo_kg = $1,
+                    costo_insumo_fraccion = $2,
+                    costo_envase_aplicado = 0,
+                    costo_etiqueta_aplicado = 0,
+                    tarifa_colaborador_id = COALESCE($3, tarifa_colaborador_id),
+                    valor_hora_aplicado = $4,
+                    segundos_fraccionamiento = $5,
+                    costo_mano_obra_aplicado = $6,
+                    costo_puro_total = $7,
+                    margen_lamda_pct = $8,
+                    iva_pct = $9,
+                    precio_base_nodo_neto = $10,
+                    precio_base_nodo_final = $11,
+                    precio_sugerido_vecino = $12,
                     updated_at = NOW()
-                WHERE id = $15`,
+                 WHERE id = $13`,
                 [
-                    calc.modalidad_operativa,
-                    calc.merma_fraccionamiento_pct,
-                    calc.costo_insumo_kg,
-                    calc.costo_insumo_fraccion,
-                    calc.costo_envase_aplicado,
-                    calc.costo_etiqueta_aplicado,
-                    tarifaRes.tarifa_colaborador_id,
-                    calc.valor_hora_aplicado,
-                    calc.segundos_fraccionamiento,
-                    calc.costo_mano_obra_aplicado,
-                    calc.costo_puro_total,
-                    calc.precio_base_nodo_neto,
-                    calc.precio_base_nodo_final,
-                    calc.precio_sugerido_vecino,
+                    costoKgRef,
+                    cu.costo_mercaderia_y_envase,
+                    cu.tarifa_colaborador_id,
+                    cu.valor_hora_aplicado,
+                    cu.segundos_fraccionamiento,
+                    cu.costo_mano_obra,
+                    cu.costo_puro_total,
+                    calcRef.margen_lamda_pct,
+                    cu.iva_pct,
+                    calcRef.precio_base_nodo_neto,
+                    calcRef.precio_base_nodo_final,
+                    precioSugVec,
                     row.id
                 ]
             );
 
-            // Sincronizar EXCLUSIVAMENTE Lista 8 (canal_comercial = 'NODOS'), jamás listas B2B
-            await client.query(
+            // Alinear 1:1 Lista 8 (referencia del canal Nodos) — jamás listas B2B
+            await q.query(
                 `UPDATE public.bunker_lista_articulos
                  SET costo_base_sobrescrito = $1,
                      margen_ganancia = $2,
@@ -11703,63 +11695,203 @@ async function recalcularCascadaCatalogoNodos(costosSimuladosIngredientes = {}) 
                    AND UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($10))
                    AND UPPER(COALESCE(modo_calculo, 'AUTOMATIC')) <> 'MANUAL'`,
                 [
-                    calc.costo_base_sobrescrito_lista8_kg,
-                    calc.margen_lamda_pct,
-                    calc.costo_mano_obra_aplicado,
-                    calc.costo_mano_obra_aplicado > 0,
-                    tarifaRes.tarifa_colaborador_id,
-                    Number((calc.segundos_fraccionamiento / 60).toFixed(4)),
-                    calc.iva_pct,
-                    calc.precio_base_nodo_final,
+                    costoKgSobL8,
+                    calcRef.margen_lamda_pct,
+                    cu.costo_mano_obra,
+                    cu.costo_mano_obra > 0,
+                    cu.tarifa_colaborador_id,
+                    cu.minutos_mano_obra,
+                    cu.iva_pct,
+                    calcRef.precio_base_nodo_final,
                     lista8Id,
                     row.sku_nodo
                 ]
             );
+            catalogoActualizado++;
+        }
+    }
 
-            const ofsCascadaRes = await client.query(
-                `SELECT nog.id, nog.margen_gestor_pct, nog.precio_base_nodo_snapshot,
-                        nog.precio_venta_vecino, nog.ganancia_unitaria_gestor,
-                        COALESCE(nog.modo_fijacion_precio, 'PORCENTAJE') AS modo_fijacion_precio,
-                        COALESCE(ba.porcentaje_iva, nac.iva_pct, nm.alicuota_iva_margen_pct, 21.00) AS iva_pct,
-                        COALESCE(nm.alicuota_iibb_margen_pct, 4.00) AS iibb_pct
-                 FROM public.nodos_ofertas_gestor nog
-                 JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id
-                 LEFT JOIN public.bunker_articulos ba ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(nac.sku_nodo))
-                 JOIN public.nodos_maestro nm ON nm.id = nog.nodo_id
-                 WHERE nog.articulo_catalogo_id = $1
-                 FOR UPDATE OF nog`,
-                [row.id]
-            );
-            for (const ofRow of ofsCascadaRes.rows) {
-                const calcCasc = recalcularOfertaSegunModoGestor({
-                    baseFinal: calc.precio_base_nodo_final,
-                    ofertaPrev: ofRow,
-                    ivaArticuloPct: calc.iva_pct ?? ofRow.iva_pct,
-                    iibbPct: ofRow.iibb_pct
-                });
-                const alertaCosto = Math.abs(Number(ofRow.precio_base_nodo_snapshot || 0) - Number(calc.precio_base_nodo_final || 0)) >= 0.01;
-                await client.query(
-                    `UPDATE public.nodos_ofertas_gestor SET
-                        alerta_cambio_costo = $2,
-                        precio_base_nodo_snapshot = $3,
-                        precio_venta_vecino = $4,
-                        margen_gestor_pct = $5,
-                        ganancia_unitaria_gestor = $6,
-                        updated_at = NOW()
-                     WHERE id = $1`,
-                    [ofRow.id, alertaCosto, calc.precio_base_nodo_final, calcCasc.precio_tienda, calcCasc.margen_pct, calcCasc.ganancia_neta_nodo]
-                );
+    // 3) Escalón 2 + Escalón 3 simbiótico por cada tienda y oferta
+    const whereClauses = ['COALESCE(nac.activo, true) = true'];
+    const params = [];
+    if (filtroNodoIds) {
+        params.push(filtroNodoIds);
+        whereClauses.push(`nog.nodo_id = ANY($${params.length}::int[])`);
+    }
+    if (filtroCatIds) {
+        params.push(filtroCatIds);
+        whereClauses.push(`nog.articulo_catalogo_id = ANY($${params.length}::int[])`);
+    }
+    if (soloHeredandoDefault) {
+        whereClauses.push(`nog.margen_lamda_override_pct IS NULL`);
+    }
+
+    const ofsRes = await q.query(
+        `SELECT nog.id, nog.nodo_id, nog.articulo_catalogo_id,
+                nog.margen_lamda_override_pct,
+                nog.margen_gestor_pct,
+                nog.precio_base_nodo_snapshot,
+                nog.precio_venta_vecino,
+                nog.ganancia_unitaria_gestor,
+                nog.alerta_cambio_costo,
+                nog.modo_fijacion_precio,
+                nac.sku_nodo,
+                COALESCE(nm.margen_lamda_default_pct, 25.00) AS margen_lamda_default_pct,
+                COALESCE(nm.margen_gestor_default_pct, 28.00) AS margen_gestor_default_pct,
+                COALESCE(nm.alicuota_iibb_margen_pct, 4.00) AS alicuota_iibb_margen_pct
+         FROM public.nodos_ofertas_gestor nog
+         JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id
+         JOIN public.nodos_maestro nm ON nm.id = nog.nodo_id
+         WHERE ${whereClauses.join(' AND ')}
+         ORDER BY nog.nodo_id ASC, nog.id ASC
+         FOR UPDATE OF nog`,
+        params
+    );
+
+    const muestras = [];
+    let ofertasActualizadas = 0;
+
+    // Si algún combo usa SUMA_BASES_HIJOS_AJUSTADA, precalcular override map por (nodo_id, sku_key)
+    const overrideByNodoSku = new Map();
+    if (ofsRes.rows.some(r => catBySku.get(String(r.sku_nodo || '').trim().toUpperCase())?.es_combo)) {
+        const ovAll = await q.query(
+            `SELECT nog.nodo_id, UPPER(BTRIM(nac.sku_nodo)) AS sku_key, nog.margen_lamda_override_pct
+             FROM public.nodos_ofertas_gestor nog
+             JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id
+             WHERE nog.margen_lamda_override_pct IS NOT NULL`
+        );
+        for (const rOv of ovAll.rows) {
+            overrideByNodoSku.set(`${Number(rOv.nodo_id)}::${rOv.sku_key}`, Number(rOv.margen_lamda_override_pct));
+        }
+    }
+
+    for (const ofRow of ofsRes.rows) {
+        const skuKey = String(ofRow.sku_nodo || '').trim().toUpperCase();
+        const cu = costoUnicoBySku.get(skuKey);
+        const cat = catBySku.get(skuKey);
+        if (!cu || !cat) continue;
+
+        const margenLamdaEf = (ofRow.margen_lamda_override_pct !== null && ofRow.margen_lamda_override_pct !== undefined)
+            ? Number(ofRow.margen_lamda_override_pct)
+            : Number(ofRow.margen_lamda_default_pct ?? 25);
+
+        let baseTienda = 0;
+        if (cu.es_combo && cat.precio_manual_override !== null && Number(cat.precio_manual_override) > 0) {
+            baseTienda = Math.round(Number(cat.precio_manual_override));
+        } else if (cu.es_combo && String(cat.modo_precio_combo || 'COSTO_MAS_MARGEN').toUpperCase() === 'SUMA_BASES_HIJOS_AJUSTADA' && Array.isArray(cu.comps) && cu.comps.length >= 2) {
+            let sumaBasesTienda = 0;
+            for (const cc of cu.comps) {
+                const cuH = costoUnicoBySku.get(cc.comp_key);
+                const catH = catBySku.get(cc.comp_key);
+                if (cuH) {
+                    const mH = overrideByNodoSku.has(`${Number(ofRow.nodo_id)}::${cc.comp_key}`)
+                        ? overrideByNodoSku.get(`${Number(ofRow.nodo_id)}::${cc.comp_key}`)
+                        : Number(ofRow.margen_lamda_default_pct ?? 25);
+                    const bh = calcularPrecioBaseTiendaOpA({
+                        costoMercaderiaYEnvase: cuH.costo_mercaderia_y_envase,
+                        costoManoObra: cuH.costo_mano_obra,
+                        margenLamdaPct: mH,
+                        ivaPct: cuH.iva_pct,
+                        coberturaFiscalMonto: cuH.cobertura_fiscal_monto,
+                        iibbPct: catH?.iibb_pct ?? 4
+                    }).precio_base_nodo_final;
+                    sumaBasesTienda += bh * cc.cantidad;
+                }
             }
-
-            actualizados++;
+            baseTienda = Math.max(1, Math.round((sumaBasesTienda + Number(cat.cargo_pack_combo || 0)) * (1 + Number(cat.ajuste_comercial_combo_pct || 0) / 100)));
+        } else {
+            baseTienda = calcularPrecioBaseTiendaOpA({
+                costoMercaderiaYEnvase: cu.costo_mercaderia_y_envase,
+                costoManoObra: cu.costo_mano_obra,
+                margenLamdaPct: margenLamdaEf,
+                ivaPct: cu.iva_pct,
+                coberturaFiscalMonto: cu.cobertura_fiscal_monto,
+                iibbPct: cat.iibb_pct ?? 4
+            }).precio_base_nodo_final;
         }
 
-        const cascadaCombos = await combosCompuestosService.recalcularCombosAfectadosPorCambio(client, {
-            todosLosCombos: true
+        const esc3 = recalcularOfertaSimbioticaPorcentaje({
+            baseFinal: baseTienda,
+            ofertaPrev: ofRow,
+            margenDefaultNodo: ofRow.margen_gestor_default_pct,
+            ivaArticuloPct: cu.iva_pct,
+            iibbPct: ofRow.alicuota_iibb_margen_pct
         });
-        actualizados += Number(cascadaCombos.combos_recalculados || 0);
+
+        await q.query(
+            `UPDATE public.nodos_ofertas_gestor
+             SET precio_venta_vecino_anterior = CASE
+                     WHEN ABS(COALESCE(precio_venta_vecino, 0) - $2) > 0.009 THEN precio_venta_vecino
+                     ELSE precio_venta_vecino_anterior
+                 END,
+                 precio_base_nodo_snapshot = $1,
+                 precio_venta_vecino = $2,
+                 margen_gestor_pct = $3,
+                 ganancia_unitaria_gestor = $4,
+                 modo_fijacion_precio = 'PORCENTAJE',
+                 alerta_cambio_costo = false,
+                 updated_at = NOW()
+             WHERE id = $5`,
+            [baseTienda, esc3.precio_tienda, esc3.margen_pct, esc3.ganancia_neta_nodo, ofRow.id]
+        );
+        ofertasActualizadas++;
+        if (muestras.length < 10) {
+            muestras.push({
+                oferta_id: Number(ofRow.id),
+                nodo_id: Number(ofRow.nodo_id),
+                sku_nodo: ofRow.sku_nodo,
+                margen_lamda_efectivo_pct: margenLamdaEf,
+                base_antes: Number(ofRow.precio_base_nodo_snapshot || 0),
+                base_despues: baseTienda,
+                margen_gestor_pct: esc3.margen_pct,
+                vidriera_antes: Number(ofRow.precio_venta_vecino || 0),
+                vidriera_despues: esc3.precio_tienda
+            });
+        }
+    }
+
+    return { catalogo_actualizado: catalogoActualizado, ofertas_actualizadas: ofertasActualizadas, muestras };
+}
+
+/**
+ * Recalcula en cascada todo el catálogo de Nodos usando el Modelo de 3 Escalones (Costo Único + Opción A + Simbiosis).
+ */
+async function recalcularCascadaCatalogoNodos(costosSimuladosIngredientes = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const keysSim = Object.keys(costosSimuladosIngredientes || {});
+    if (keysSim.length > 0) {
+        const costosGrafoService = require('./costosGrafoService');
+        let totalAct = 0;
+        for (const k of keysSim) {
+            const ingId = Number(k);
+            const nuevoCosto = Number(costosSimuladosIngredientes[k]);
+            if (!ingId || !Number.isFinite(nuevoCosto) || nuevoCosto <= 0) continue;
+            const res = await costosGrafoService.aplicarCascada(db, {
+                tipo: 'INGREDIENTE',
+                ingrediente_id: ingId,
+                nuevo_costo_patron: nuevoCosto
+            }, {
+                solo_canal_nodos: true,
+                persistir_costos_base_tecnicos: true,
+                ninguna_lista_b2b: true,
+                incluir_canal_nodos: true,
+                omitir_b2b_sync: true,
+                origen_cambio: 'RECALCULO_CASCADA_NODOS'
+            });
+            totalAct += Number(res?.resumen?.catalogo_nodos_modificados || 0);
+        }
+        return { actualizados: totalAct };
+    }
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        const res = await recalcularOfertasYCatalogoDesdeCostoUnico(client, {
+            actualizarCatalogoReferencia: true
+        });
         await client.query('COMMIT');
-        return { actualizados };
+        return { actualizados: res.catalogo_actualizado, ofertas_actualizadas: res.ofertas_actualizadas };
     } catch (err) {
         await client.query('ROLLBACK');
         throw err;
@@ -12174,70 +12306,34 @@ async function sincronizarCatalogoNodoDesdeBunker(articuloId, runnerOpt = null) 
             catalogoRowActual = updCat.rows[0];
         }
 
-        // Propagar a nodos_ofertas_gestor cuando el artículo ya tiene Precio Base Nodo > $0
-        if (precioBaseNodoFinal > 0) {
+        // Propagar usando Modelo 3 Escalones (Costo Único desde bunker_articulos + Opción A por tienda + Simbiosis)
+        if (precioBaseNodoFinal > 0 || Number(ba.costo_base || 0) > 0) {
+            // Asegurar existencia de filas en nodos_ofertas_gestor para todos los nodos activos
             const nodosActivos = await q.query(
                 `SELECT id, margen_gestor_default_pct,
+                        COALESCE(margen_lamda_default_pct, 25.00) AS margen_lamda_default_pct,
                         COALESCE(alicuota_iva_margen_pct, 21.00) AS alicuota_iva_margen_pct,
                         COALESCE(alicuota_iibb_margen_pct, 4.00) AS alicuota_iibb_margen_pct
                  FROM public.nodos_maestro WHERE activo = true`
             );
             for (const nodo of nodosActivos.rows) {
                 const margenDef = Number(nodo.margen_gestor_default_pct || margenSugGestor || 28);
-                const calcDefBunker = calcularPrecioYGananciaNetaOfertaNodo({
-                    costoBaseLamda: precioBaseNodoFinal,
-                    margenPct: margenDef,
-                    ivaPct: ivaPct,
-                    iibbPct: nodo.alicuota_iibb_margen_pct,
-                    modo: 'margen'
-                });
-                const precioVecino = calcDefBunker.precio_tienda;
-                const ganancia = calcDefBunker.ganancia_neta_nodo;
-
-                const exOfHab = await q.query(
-                    `SELECT id, precio_base_nodo_snapshot, margen_gestor_pct, precio_venta_vecino,
-                            ganancia_unitaria_gestor, COALESCE(modo_fijacion_precio, 'PORCENTAJE') AS modo_fijacion_precio
-                     FROM public.nodos_ofertas_gestor
-                     WHERE nodo_id = $1 AND articulo_catalogo_id = $2
-                     LIMIT 1`,
-                    [nodo.id, catalogoRowActual.id]
+                await q.query(
+                    `INSERT INTO public.nodos_ofertas_gestor (
+                        nodo_id, articulo_catalogo_id, precio_base_nodo_snapshot,
+                        margen_gestor_pct, precio_venta_vecino, ganancia_unitaria_gestor,
+                        modo_fijacion_precio, alerta_cambio_costo, publicado_tienda
+                     ) VALUES ($1,$2,$3,$4,0,0,'PORCENTAJE',false,false)
+                     ON CONFLICT (nodo_id, articulo_catalogo_id) DO NOTHING`,
+                    [nodo.id, catalogoRowActual.id, precioBaseNodoFinal || 0, margenDef]
                 );
-                if (exOfHab.rows.length > 0) {
-                    const prevOf = exOfHab.rows[0];
-                    const calcExBunker = recalcularOfertaSegunModoGestor({
-                        baseFinal: precioBaseNodoFinal,
-                        ofertaPrev: {
-                            ...prevOf,
-                            margen_gestor_pct: Number(prevOf.margen_gestor_pct ?? margenDef)
-                        },
-                        ivaArticuloPct: ivaPct,
-                        iibbPct: nodo.alicuota_iibb_margen_pct
-                    });
-                    const nPVec = calcExBunker.precio_tienda;
-                    const nGan = calcExBunker.ganancia_neta_nodo;
-                    const chgCosto = Number(prevOf.precio_base_nodo_snapshot || 0) !== Number(precioBaseNodoFinal || 0);
-                    const chgPrecioVecino = Math.abs(Number(prevOf.precio_venta_vecino || 0) - Number(nPVec || 0)) > 0.009;
-                    await q.query(
-                        `UPDATE public.nodos_ofertas_gestor SET
-                            alerta_cambio_costo = CASE WHEN $2 THEN true ELSE alerta_cambio_costo END,
-                            precio_venta_vecino_anterior = CASE WHEN $6 THEN precio_venta_vecino ELSE precio_venta_vecino_anterior END,
-                            precio_base_nodo_snapshot = $3,
-                            precio_venta_vecino = $4,
-                            ganancia_unitaria_gestor = $5,
-                            updated_at = NOW()
-                         WHERE id = $1`,
-                        [prevOf.id, chgCosto, precioBaseNodoFinal, nPVec, nGan, chgPrecioVecino]
-                    );
-                } else {
-                    await q.query(
-                        `INSERT INTO public.nodos_ofertas_gestor (
-                            nodo_id, articulo_catalogo_id, precio_base_nodo_snapshot,
-                            margen_gestor_pct, precio_venta_vecino, ganancia_unitaria_gestor, publicado_tienda
-                         ) VALUES ($1,$2,$3,$4,$5,$6,false)`,
-                        [nodo.id, catalogoRowActual.id, precioBaseNodoFinal, margenDef, precioVecino, ganancia]
-                    );
-                }
             }
+
+            // Recalcular 1:1 Catálogo + Lista 8 + Precio Base propio de cada tienda + vidriera simbiótica
+            await recalcularOfertasYCatalogoDesdeCostoUnico(q, {
+                catalogoIds: [Number(catalogoRowActual.id)],
+                actualizarCatalogoReferencia: true
+            });
 
             if (ingredienteOrigenId) {
                 await q.query(
@@ -12251,7 +12347,7 @@ async function sincronizarCatalogoNodoDesdeBunker(articuloId, runnerOpt = null) 
                        AND ABS(COALESCE(kilos_sugeridos, 0) - $4) < 0.003`,
                     [
                         catalogoRowActual.id,
-                        `Habilitado y cotizado desde Búnker con Precio Base Nodo $${precioBaseNodoFinal.toLocaleString('es-AR')} (${nomenclaturaBunker})`,
+                        `Habilitado y cotizado desde Búnker (${nomenclaturaBunker})`,
                         ingredienteOrigenId,
                         kilosUnidad
                     ]
@@ -12329,18 +12425,19 @@ async function actualizarOfertaGestor(ofertaId, payload = {}, opciones = {}) {
         throw err;
     }
 
-    const baseActual = Number(row.precio_base_nodo_final || row.precio_base_nodo_snapshot || 0);
+    const baseActual = Number(row.precio_base_nodo_snapshot || row.precio_base_nodo_final || 0);
     // Retención fiscal alineada 1:1 con la alícuota real del artículo en Factura B ARCA
     const ivaMargenPct = Number(row.iva_pct ?? row.alicuota_iva_margen_pct ?? 21);
     const iibbMargenPct = Number(row.alicuota_iibb_margen_pct ?? 4);
 
     let calcOferta;
     let editoMargenOPrecio = false;
-    let modoFijacionNuevo = String(row.modo_fijacion_precio || 'PORCENTAJE').toUpperCase();
+    // Escalón 3 — Ley Simbiótica Estricta: toda edición (%, ganancia en $ o precio en $)
+    // se traduce a `margen_gestor_pct` y permanece siempre en modo PORCENTAJE.
+    const modoFijacionNuevo = 'PORCENTAJE';
     const restaurarMargenDefault = payload.restaurar_margen_default === true;
 
     if (restaurarMargenDefault) {
-        modoFijacionNuevo = 'PORCENTAJE';
         const margenDefaultNodo = Number(row.margen_gestor_default_pct ?? 28);
         calcOferta = calcularPrecioYGananciaNetaOfertaNodo({
             costoBaseLamda: baseActual,
@@ -12351,7 +12448,6 @@ async function actualizarOfertaGestor(ofertaId, payload = {}, opciones = {}) {
         });
     } else if (payload.ganancia_neta_deseada !== undefined && payload.ganancia_neta_deseada !== null && payload.ganancia_neta_deseada !== '') {
         editoMargenOPrecio = true;
-        modoFijacionNuevo = 'GANANCIA_FIJA';
         calcOferta = calcularPrecioYGananciaNetaOfertaNodo({
             costoBaseLamda: baseActual,
             gananciaNetaDeseada: payload.ganancia_neta_deseada,
@@ -12361,7 +12457,6 @@ async function actualizarOfertaGestor(ofertaId, payload = {}, opciones = {}) {
         });
     } else if (payload.precio_venta_vecino !== undefined && payload.precio_venta_vecino !== null && payload.precio_venta_vecino !== '') {
         editoMargenOPrecio = true;
-        modoFijacionNuevo = 'PRECIO_FIJO';
         calcOferta = calcularPrecioYGananciaNetaOfertaNodo({
             costoBaseLamda: baseActual,
             precioTienda: payload.precio_venta_vecino,
@@ -12371,7 +12466,6 @@ async function actualizarOfertaGestor(ofertaId, payload = {}, opciones = {}) {
         });
     } else if (payload.margen_gestor_pct !== undefined && payload.margen_gestor_pct !== null && payload.margen_gestor_pct !== '') {
         editoMargenOPrecio = true;
-        modoFijacionNuevo = 'PORCENTAJE';
         calcOferta = calcularPrecioYGananciaNetaOfertaNodo({
             costoBaseLamda: baseActual,
             margenPct: payload.margen_gestor_pct,
@@ -12380,14 +12474,12 @@ async function actualizarOfertaGestor(ofertaId, payload = {}, opciones = {}) {
             modo: 'margen'
         });
     } else {
-        calcOferta = recalcularOfertaSegunModoGestor({
+        calcOferta = recalcularOfertaSimbioticaPorcentaje({
             baseFinal: baseActual,
             ofertaPrev: {
-                modo_fijacion_precio: modoFijacionNuevo,
-                margen_gestor_pct: Number(row.margen_gestor_pct ?? row.margen_gestor_default_pct ?? 28),
-                precio_venta_vecino: Number(row.precio_venta_vecino ?? baseActual),
-                ganancia_unitaria_gestor: Number(row.ganancia_unitaria_gestor ?? 0)
+                margen_gestor_pct: Number(row.margen_gestor_pct ?? row.margen_gestor_default_pct ?? 28)
             },
+            margenDefaultNodo: Number(row.margen_gestor_default_pct ?? 28),
             ivaArticuloPct: ivaMargenPct,
             iibbPct: iibbMargenPct
         });
@@ -12660,7 +12752,7 @@ async function actualizarConfigGrupoVidrieraGestor(nodoId, payload = {}) {
     if (payload.margen_gestor_pct_uniforme !== undefined && payload.margen_gestor_pct_uniforme !== null && payload.margen_gestor_pct_uniforme !== '') {
         for (const ofRow of ofertasGrupo) {
             const calcU = calcularPrecioYGananciaNetaOfertaNodo({
-                costoBaseLamda: Number(ofRow.precio_base_nodo_final || ofRow.precio_base_nodo_snapshot || 0),
+                costoBaseLamda: Number(ofRow.precio_base_nodo_snapshot || ofRow.precio_base_nodo_final || 0),
                 margenPct: payload.margen_gestor_pct_uniforme,
                 ivaPct: nodo.alicuota_iva_margen_pct,
                 iibbPct: nodo.alicuota_iibb_margen_pct,
@@ -12671,6 +12763,8 @@ async function actualizarConfigGrupoVidrieraGestor(nodoId, payload = {}) {
                  SET margen_gestor_pct = $1,
                      precio_venta_vecino = $2,
                      ganancia_unitaria_gestor = $3,
+                     modo_fijacion_precio = 'PORCENTAJE',
+                     alerta_cambio_costo = false,
                      updated_at = NOW()
                  WHERE id = $4`,
                 [calcU.margen_pct, calcU.precio_tienda, calcU.ganancia_neta_nodo, ofRow.id]
@@ -13074,19 +13168,23 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                     nac.flujo_lamda,
                     nac.ingrediente_origen_id,
                     nac.articulo_bunker_origen_codigo,
-                    nac.precio_base_nodo_final,
+                    COALESCE(NULLIF(nog.precio_base_nodo_snapshot, 0), nac.precio_base_nodo_final) AS precio_base_nodo_final,
+                    COALESCE(NULLIF(nog.precio_base_nodo_snapshot, 0), nac.precio_base_nodo_final) AS precio_base_tienda,
+                    nog.margen_lamda_override_pct,
+                    COALESCE(nog.margen_lamda_override_pct, nm_of.margen_lamda_default_pct, 25.00) AS margen_lamda_efectivo_pct,
                     COALESCE(nac.es_combo, ba.es_combo, false) AS es_combo,
                     nac.firma_combo,
                     COALESCE(nac.disponibilidad_stock_modo, 'AUTO') AS disponibilidad_stock_modo,
                     COALESCE(nac.fotos_catalogo_base, '[]'::jsonb) AS fotos_catalogo_base
              FROM public.nodos_ofertas_gestor nog
+             JOIN public.nodos_maestro nm_of ON nm_of.id = nog.nodo_id
              JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id
              LEFT JOIN public.bunker_articulos ba ON UPPER(ba.articulo_id) = UPPER(nac.sku_nodo)
              LEFT JOIN public.bunker_familias bf ON bf.id = COALESCE(ba.familia_id, nac.familia_bunker_id)
              WHERE nog.nodo_id = $1
                AND nac.activo = true
                AND COALESCE(nog.habilitado_lamda, true) = true
-               AND nac.precio_base_nodo_final > 0
+               AND COALESCE(NULLIF(nog.precio_base_nodo_snapshot, 0), nac.precio_base_nodo_final) > 0
              ORDER BY nog.destacado_tienda DESC,
                       COALESCE(bf.nombre, ba.rubro, nac.familia_bunker_nombre, nac.categoria_familiar) ASC,
                       COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, nac.nombre_publico) ASC`,
@@ -15741,7 +15839,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             }
 
             const pUnitVecino = Number(of.precio_venta_vecino);
-            const pUnitBaseLamda = Number(of.precio_base_nodo_final || of.precio_base_nodo_snapshot);
+            const pUnitBaseLamda = Number(of.precio_base_nodo_snapshot || of.precio_base_nodo_final);
             const subVecino = Number((pUnitVecino * cant).toFixed(2));
             const subBase = Number((pUnitBaseLamda * cant).toFixed(2));
             const alicIvaItem = Number(of.alicuota_iva_articulo ?? ivaMargenPedidoPct);
@@ -27421,8 +27519,8 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
                 ? Number(prevItem.precio_unitario_vecino)
                 : Number(of.precio_venta_vecino);
             const pUnitBaseLamda = conservaOReduce
-                ? Number(prevItem.precio_unitario_base_lamda || of.precio_base_nodo_final || of.precio_base_nodo_snapshot)
-                : Number(of.precio_base_nodo_final || of.precio_base_nodo_snapshot);
+                ? Number(prevItem.precio_unitario_base_lamda || of.precio_base_nodo_snapshot || of.precio_base_nodo_final)
+                : Number(of.precio_base_nodo_snapshot || of.precio_base_nodo_final);
             const subVecino = Number((pUnitVecino * cant).toFixed(2));
             const subBase = Number((pUnitBaseLamda * cant).toFixed(2));
             const alicIvaItemEd = Number(of.alicuota_iva_articulo ?? ivaPct);
@@ -37212,7 +37310,433 @@ async function obtenerDirectorioPublicoNodosActivos() {
     }).filter((n) => Boolean(n.slug && n.nombre_marca));
 }
 
+// ============================================================================
+// MODELO 3 ESCALONES — GOBERNANZA DE MÁRGENES LAMDA POR TIENDA Y POR ARTÍCULO
+// ============================================================================
+
+async function obtenerMargenesLamdaTienda(nodoIdOrSlug) {
+    await asegurarEsquemaNodosBarriales();
+    const rawId = String(nodoIdOrSlug || '').trim();
+    const nodoRes = await db.query(
+        `SELECT id, codigo_nodo, slug, nombre_marca,
+                COALESCE(margen_lamda_default_pct, 25.00)::numeric(6,2) AS margen_lamda_default_pct,
+                COALESCE(margen_gestor_default_pct, 28.00)::numeric(6,2) AS margen_gestor_default_pct,
+                COALESCE(alicuota_iva_margen_pct, 21.00)::numeric(5,2) AS alicuota_iva_margen_pct,
+                COALESCE(alicuota_iibb_margen_pct, 4.00)::numeric(5,2) AS alicuota_iibb_margen_pct,
+                COALESCE(activo, true) AS activo
+         FROM public.nodos_maestro
+         WHERE ($1 ~ '^\\d+$' AND id = $1::int) OR LOWER(slug) = LOWER($1)
+         LIMIT 1`,
+        [rawId]
+    );
+    if (nodoRes.rowCount === 0) {
+        const err = new Error('Tienda / Nodo no encontrado.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const nodo = nodoRes.rows[0];
+    const nodoId = Number(nodo.id);
+
+    const [tarifasRes, ofertasRes] = await Promise.all([
+        db.query(`SELECT id, usuario_id, COALESCE(valor_hora, 7000) AS valor_hora, COALESCE(activo, true) AS activo, fecha_desde FROM public.colaboradores_tarifas ORDER BY id ASC`),
+        db.query(
+            `SELECT nog.id AS oferta_id,
+                    nog.nodo_id,
+                    nog.articulo_catalogo_id,
+                    nog.margen_lamda_override_pct,
+                    COALESCE(nog.margen_gestor_pct, $2::numeric) AS margen_gestor_pct,
+                    COALESCE(nog.precio_base_nodo_snapshot, 0)::numeric(14,2) AS precio_base_nodo_snapshot,
+                    COALESCE(nog.precio_venta_vecino, 0)::numeric(14,2) AS precio_venta_vecino,
+                    COALESCE(nog.ganancia_unitaria_gestor, 0)::numeric(14,2) AS ganancia_unitaria_gestor,
+                    COALESCE(nog.habilitado_lamda, true) AS habilitado_lamda,
+                    COALESCE(nog.publicado_tienda, false) AS publicado_tienda,
+                    COALESCE(nog.alerta_cambio_costo, false) AS alerta_cambio_costo,
+                    nog.nombre_vidriera_personalizado,
+                    nac.sku_nodo,
+                    COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, nac.nombre_publico) AS nomenclatura_oficial_lamda,
+                    COALESCE(bf.nombre, ba.rubro, nac.familia_bunker_nombre, nac.categoria_familiar, 'Almacén') AS familia_nombre,
+                    COALESCE(nac.es_combo, ba.es_combo, false) AS es_combo,
+                    COALESCE(nac.modalidad_operativa, 'FRACCIONADO_PLANTA') AS modalidad_operativa,
+                    COALESCE(ba.costo_base, nac.costo_puro_total, 0)::numeric(14,2) AS ba_costo_base,
+                    ba.minutos_mano_obra AS ba_minutos_mano_obra,
+                    ba.tarifa_colaborador_id AS ba_tarifa_colaborador_id,
+                    COALESCE(ba.porcentaje_iva, nac.iva_pct, 21.00)::numeric(6,2) AS ba_porcentaje_iva,
+                    COALESCE(ba.compra_tiene_credito_fiscal, true) AS ba_compra_tiene_credito_fiscal,
+                    COALESCE(ba.cobertura_fiscal_informal_activa, false) AS ba_cobertura_fiscal_informal_activa,
+                    COALESCE(ba.cobertura_fiscal_informal_modo, 'PARIDAD_GANANCIA') AS ba_cobertura_fiscal_informal_modo,
+                    ba.cobertura_fiscal_informal_pct AS ba_cobertura_fiscal_informal_pct,
+                    COALESCE(ba.modo_abastecimiento, 'AUTO') AS ba_modo_abastecimiento,
+                    nac.segundos_fraccionamiento AS nac_segundos_fracc,
+                    nac.costo_mano_obra_aplicado AS nac_costo_mo,
+                    nac.costo_puro_total AS nac_costo_puro,
+                    nac.iibb_pct AS nac_iibb_pct,
+                    nac.modo_precio_combo,
+                    nac.precio_manual_override,
+                    EXISTS (SELECT 1 FROM public.recetas r WHERE UPPER(BTRIM(r.articulo_numero)) = UPPER(BTRIM(nac.sku_nodo))) AS ba_tiene_receta
+             FROM public.nodos_ofertas_gestor nog
+             JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id
+             LEFT JOIN public.bunker_articulos ba ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(nac.sku_nodo))
+             LEFT JOIN public.bunker_familias bf ON bf.id = COALESCE(ba.familia_id, nac.familia_bunker_id)
+             WHERE nog.nodo_id = $1
+               AND COALESCE(nac.activo, true) = true
+             ORDER BY COALESCE(nog.publicado_tienda, false) DESC,
+                      COALESCE(bf.nombre, ba.rubro, nac.familia_bunker_nombre, 'Almacén') ASC,
+                      COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, nac.nombre_publico) ASC`,
+            [nodoId, Number(nodo.margen_gestor_default_pct)]
+        )
+    ]);
+
+    const tarifaMetaById = new Map();
+    const tarifaActivaPorUsuarioId = new Map();
+    let tarifaDefaultId = null;
+    for (const t of tarifasRes.rows) {
+        const tid = Number(t.id);
+        const uid = t.usuario_id ? Number(t.usuario_id) : null;
+        const meta = { id: tid, usuario_id: uid, valor_hora: Number(t.valor_hora || 7000), activo: Boolean(t.activo), fecha_desde: t.fecha_desde || null };
+        tarifaMetaById.set(tid, meta);
+        if (meta.activo && uid) {
+            const prev = tarifaActivaPorUsuarioId.get(uid);
+            if (!prev || tid > prev.id) tarifaActivaPorUsuarioId.set(uid, meta);
+        }
+        if (meta.activo && (tarifaDefaultId === null || tid > tarifaDefaultId)) tarifaDefaultId = tid;
+    }
+    const fuentesTarifas = { tarifaMetaById, tarifaActivaPorUsuarioId, tarifaDefaultId, tarifaDefaultHora: 7000 };
+
+    const margenDefaultTienda = Number(nodo.margen_lamda_default_pct ?? 25);
+    const iibbTienda = Number(nodo.alicuota_iibb_margen_pct ?? 4);
+    let conExcepcion = 0;
+    let publicados = 0;
+
+    const articulos = ofertasRes.rows.map(r => {
+        const tieneOverride = r.margen_lamda_override_pct !== null && r.margen_lamda_override_pct !== undefined;
+        if (tieneOverride) conExcepcion++;
+        if (r.publicado_tienda === true) publicados++;
+        const margenLamdaEf = tieneOverride ? Number(r.margen_lamda_override_pct) : margenDefaultTienda;
+
+        const recetaDormida = Boolean(r.ba_tiene_receta && String(r.ba_modo_abastecimiento || 'AUTO').toUpperCase() === 'COMPRA_DIRECTA');
+        let costMercYEnv = Number(r.ba_costo_base || 0);
+        let costMo = 0;
+        let cobFiscal = 0;
+        const ivaPct = Number(r.ba_porcentaje_iva ?? 21);
+
+        if (r.es_combo) {
+            costMo = Number(r.nac_costo_mo || 0);
+            costMercYEnv = Math.max(0, Number(Number(r.nac_costo_puro || r.ba_costo_base || 0) - costMo));
+        } else {
+            const cu = calcularCostoUnicoProduccionArticulo({
+                art: {
+                    costo_base: Number(r.ba_costo_base || 0),
+                    minutos_mano_obra: r.ba_minutos_mano_obra,
+                    tarifa_colaborador_id: r.ba_tarifa_colaborador_id,
+                    porcentaje_iva: ivaPct,
+                    compra_tiene_credito_fiscal: r.ba_compra_tiene_credito_fiscal,
+                    cobertura_fiscal_informal_activa: r.ba_cobertura_fiscal_informal_activa,
+                    cobertura_fiscal_informal_modo: r.ba_cobertura_fiscal_informal_modo,
+                    cobertura_fiscal_informal_pct: r.ba_cobertura_fiscal_informal_pct,
+                    receta_dormida: recetaDormida
+                },
+                costoBaseVivo: Number(r.ba_costo_base || 0),
+                fuentesTarifas,
+                modalidadOperativa: r.modalidad_operativa,
+                iibbPct: Number(r.nac_iibb_pct ?? 4)
+            });
+            costMercYEnv = cu.costo_mercaderia_y_envase;
+            costMo = cu.costo_mano_obra;
+            cobFiscal = cu.cobertura_fiscal_monto;
+        }
+
+        const baseCalc = calcularPrecioBaseTiendaOpA({
+            costoMercaderiaYEnvase: costMercYEnv,
+            costoManoObra: costMo,
+            margenLamdaPct: margenLamdaEf,
+            ivaPct,
+            coberturaFiscalMonto: cobFiscal,
+            iibbPct: Number(r.nac_iibb_pct ?? 4)
+        });
+        const precioBaseTienda = Number(r.precio_base_nodo_snapshot || baseCalc.precio_base_nodo_final || 0);
+        const esc3 = recalcularOfertaSimbioticaPorcentaje({
+            baseFinal: precioBaseTienda,
+            ofertaPrev: { margen_gestor_pct: Number(r.margen_gestor_pct ?? nodo.margen_gestor_default_pct) },
+            margenDefaultNodo: Number(nodo.margen_gestor_default_pct),
+            ivaArticuloPct: ivaPct,
+            iibbPct: iibbTienda
+        });
+
+        return {
+            oferta_id: Number(r.oferta_id),
+            articulo_catalogo_id: Number(r.articulo_catalogo_id),
+            sku_nodo: r.sku_nodo,
+            nomenclatura_oficial_lamda: r.nomenclatura_oficial_lamda,
+            nombre_vidriera_personalizado: r.nombre_vidriera_personalizado || null,
+            familia_nombre: r.familia_nombre,
+            es_combo: Boolean(r.es_combo),
+            habilitado_lamda: r.habilitado_lamda !== false,
+            publicado_tienda: Boolean(r.publicado_tienda),
+            alerta_cambio_costo: Boolean(r.alerta_cambio_costo),
+            costo_mercaderia_y_envase: costMercYEnv,
+            costo_mano_obra: costMo,
+            cobertura_fiscal_monto: cobFiscal,
+            costo_puro_total: Number((costMercYEnv + costMo).toFixed(2)),
+            iva_pct: ivaPct,
+            iibb_tienda_pct: iibbTienda,
+            margen_lamda_override_pct: tieneOverride ? Number(r.margen_lamda_override_pct) : null,
+            margen_lamda_efectivo_pct: margenLamdaEf,
+            es_excepcion: tieneOverride,
+            precio_base_tienda: precioBaseTienda,
+            margen_gestor_pct: esc3.margen_pct,
+            precio_venta_vecino: esc3.precio_tienda,
+            ganancia_unitaria_gestor: esc3.ganancia_neta_nodo,
+            modo_precio_combo: r.modo_precio_combo || 'COSTO_MAS_MARGEN',
+            precio_manual_override: r.precio_manual_override !== null && r.precio_manual_override !== undefined ? Number(r.precio_manual_override) : null
+        };
+    });
+
+    return {
+        ok: true,
+        nodo: {
+            id: nodoId,
+            codigo_nodo: nodo.codigo_nodo,
+            slug: nodo.slug,
+            nombre_marca: nodo.nombre_marca,
+            margen_lamda_default_pct: margenDefaultTienda,
+            margen_gestor_default_pct: Number(nodo.margen_gestor_default_pct ?? 28),
+            alicuota_iva_margen_pct: Number(nodo.alicuota_iva_margen_pct ?? 21),
+            alicuota_iibb_margen_pct: iibbTienda
+        },
+        resumen: {
+            total: articulos.length,
+            heredando_general: articulos.length - conExcepcion,
+            con_excepcion: conExcepcion,
+            publicados
+        },
+        articulos
+    };
+}
+
+async function actualizarMargenLamdaGeneralTienda(nodoIdOrSlug, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const nuevoMargen = Number(payload.margen_lamda_default_pct);
+    if (!Number.isFinite(nuevoMargen) || nuevoMargen < 0 || nuevoMargen > 300) {
+        const err = new Error('El margen general LAMDA debe ser un número entre 0% y 300%.');
+        err.statusCode = 400;
+        throw err;
+    }
+    const margenNorm = Number(nuevoMargen.toFixed(2));
+    const resetearExcepciones = Boolean(payload.resetear_excepciones === true);
+    const preview = Boolean(payload.preview === true);
+
+    const dataActual = await obtenerMargenesLamdaTienda(nodoIdOrSlug);
+    const nodoId = dataActual.nodo.id;
+    const margenAnterior = dataActual.nodo.margen_lamda_default_pct;
+
+    const afectados = dataActual.articulos.filter(a => resetearExcepciones || !a.es_excepcion);
+    const excepcionesPreservadas = resetearExcepciones ? 0 : dataActual.resumen.con_excepcion;
+    const excepcionesReseteadas = resetearExcepciones ? dataActual.resumen.con_excepcion : 0;
+
+    const muestraOrdenada = [...afectados].sort((a, b) => Number(b.publicado_tienda) - Number(a.publicado_tienda));
+    const muestraImpacto = muestraOrdenada.slice(0, 5).map(a => {
+        const baseDespues = (a.es_combo && a.precio_manual_override !== null && a.precio_manual_override > 0)
+            ? Math.round(a.precio_manual_override)
+            : calcularPrecioBaseTiendaOpA({
+                costoMercaderiaYEnvase: a.costo_mercaderia_y_envase,
+                costoManoObra: a.costo_mano_obra,
+                margenLamdaPct: margenNorm,
+                ivaPct: a.iva_pct,
+                coberturaFiscalMonto: a.cobertura_fiscal_monto,
+                iibbPct: 4
+            }).precio_base_nodo_final;
+        const esc3Desp = recalcularOfertaSimbioticaPorcentaje({
+            baseFinal: baseDespues,
+            ofertaPrev: { margen_gestor_pct: a.margen_gestor_pct },
+            margenDefaultNodo: dataActual.nodo.margen_gestor_default_pct,
+            ivaArticuloPct: a.iva_pct,
+            iibbPct: dataActual.nodo.alicuota_iibb_margen_pct
+        });
+        return {
+            oferta_id: a.oferta_id,
+            sku_nodo: a.sku_nodo,
+            nombre_oficial: a.nomenclatura_oficial_lamda,
+            publicado_tienda: a.publicado_tienda,
+            precio_base_antes: a.precio_base_tienda,
+            precio_base_despues: baseDespues,
+            margen_gestor_pct: a.margen_gestor_pct,
+            precio_vidriera_antes: a.precio_venta_vecino,
+            precio_vidriera_despues: esc3Desp.precio_tienda
+        };
+    });
+
+    if (preview) {
+        return {
+            ok: true,
+            preview: true,
+            nodo: dataActual.nodo,
+            margen_anterior: margenAnterior,
+            margen_nuevo: margenNorm,
+            articulos_afectados: afectados.length,
+            excepciones_preservadas: excepcionesPreservadas,
+            excepciones_reseteadas: excepcionesReseteadas,
+            muestra_impacto: muestraImpacto
+        };
+    }
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        await client.query(
+            `UPDATE public.nodos_maestro
+             SET margen_lamda_default_pct = $2,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [nodoId, margenNorm]
+        );
+        if (resetearExcepciones) {
+            await client.query(
+                `UPDATE public.nodos_ofertas_gestor
+                 SET margen_lamda_override_pct = NULL,
+                     updated_at = NOW()
+                 WHERE nodo_id = $1`,
+                [nodoId]
+            );
+        }
+        const resRecalc = await recalcularOfertasYCatalogoDesdeCostoUnico(client, {
+            nodoIds: [nodoId],
+            soloHeredandoDefault: !resetearExcepciones,
+            actualizarCatalogoReferencia: false
+        });
+        await client.query('COMMIT');
+        return {
+            ok: true,
+            preview: false,
+            nodo_id: nodoId,
+            margen_anterior: margenAnterior,
+            margen_nuevo: margenNorm,
+            articulos_afectados: resRecalc.ofertas_actualizadas,
+            excepciones_preservadas: excepcionesPreservadas,
+            excepciones_reseteadas: excepcionesReseteadas,
+            muestra_impacto: muestraImpacto
+        };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
+async function actualizarMargenesLamdaArticulosTienda(nodoIdOrSlug, cambios = []) {
+    await asegurarEsquemaNodosBarriales();
+    const rawId = String(nodoIdOrSlug || '').trim();
+    const nodoRes = await db.query(
+        `SELECT id FROM public.nodos_maestro
+         WHERE ($1 ~ '^\\d+$' AND id = $1::int) OR LOWER(slug) = LOWER($1)
+         LIMIT 1`,
+        [rawId]
+    );
+    if (nodoRes.rowCount === 0) {
+        const err = new Error('Tienda / Nodo no encontrado.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const nodoId = Number(nodoRes.rows[0].id);
+    const lista = Array.isArray(cambios) ? cambios.filter(Boolean) : [];
+    if (lista.length === 0) {
+        const err = new Error('No se recibieron cambios de margen para guardar.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const normalizados = [];
+    for (const c of lista) {
+        const ofertaId = Number(c.oferta_id || 0);
+        if (!ofertaId) {
+            const err = new Error('Falta oferta_id válido en uno de los cambios.');
+            err.statusCode = 400;
+            throw err;
+        }
+        const rawOv = c.margen_lamda_override_pct;
+        let ovVal = null;
+        if (rawOv !== null && rawOv !== undefined && String(rawOv).trim() !== '') {
+            const num = Number(rawOv);
+            if (!Number.isFinite(num) || num < 0 || num > 300) {
+                const err = new Error(`El margen LAMDA puntual para la oferta #${ofertaId} debe estar entre 0% y 300%.`);
+                err.statusCode = 400;
+                throw err;
+            }
+            ovVal = Number(num.toFixed(2));
+        }
+        normalizados.push({ oferta_id: ofertaId, margen_lamda_override_pct: ovVal });
+    }
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        const catIdsAfectados = new Set();
+        const skusAfectados = new Set();
+
+        for (const item of normalizados) {
+            const upd = await client.query(
+                `UPDATE public.nodos_ofertas_gestor nog
+                 SET margen_lamda_override_pct = $1,
+                     updated_at = NOW()
+                 FROM public.nodos_articulos_catalogo nac
+                 WHERE nog.id = $2
+                   AND nog.nodo_id = $3
+                   AND nac.id = nog.articulo_catalogo_id
+                 RETURNING nog.id, nog.articulo_catalogo_id, nac.sku_nodo`,
+                [item.margen_lamda_override_pct, item.oferta_id, nodoId]
+            );
+            if (upd.rowCount === 0) {
+                const err = new Error(`La oferta #${item.oferta_id} no pertenece a esta tienda.`);
+                err.statusCode = 404;
+                throw err;
+            }
+            catIdsAfectados.add(Number(upd.rows[0].articulo_catalogo_id));
+            skusAfectados.add(String(upd.rows[0].sku_nodo || '').trim().toUpperCase());
+        }
+
+        // Incluir combos cuyos hijos cambiaron (para combos con SUMA_BASES_HIJOS_AJUSTADA)
+        if (skusAfectados.size > 0) {
+            const combosPadres = await client.query(
+                `SELECT DISTINCT nac.id
+                 FROM public.bunker_combos_componentes bcc
+                 JOIN public.nodos_articulos_catalogo nac ON UPPER(BTRIM(nac.sku_nodo)) = UPPER(BTRIM(bcc.combo_articulo_id))
+                 WHERE UPPER(BTRIM(bcc.componente_articulo_id)) = ANY($1::text[])
+                   AND COALESCE(nac.activo, true) = true`,
+                [Array.from(skusAfectados)]
+            );
+            for (const cp of combosPadres.rows) {
+                catIdsAfectados.add(Number(cp.id));
+            }
+        }
+
+        const resRecalc = await recalcularOfertasYCatalogoDesdeCostoUnico(client, {
+            nodoIds: [nodoId],
+            catalogoIds: Array.from(catIdsAfectados),
+            actualizarCatalogoReferencia: false
+        });
+        await client.query('COMMIT');
+
+        const actualizado = await obtenerMargenesLamdaTienda(nodoId);
+        return {
+            ok: true,
+            nodo_id: nodoId,
+            ofertas_actualizadas: resRecalc.ofertas_actualizadas,
+            resumen: actualizado.resumen,
+            articulos: actualizado.articulos
+        };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
 module.exports = {
+    recalcularOfertasYCatalogoDesdeCostoUnico,
+    obtenerMargenesLamdaTienda,
+    actualizarMargenLamdaGeneralTienda,
+    actualizarMargenesLamdaArticulosTienda,
     esModoLaboratorioNodos,
     registrarConsultaStockTiendaPublica,
     marcarEsquemaNodosListo,

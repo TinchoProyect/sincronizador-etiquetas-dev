@@ -1623,7 +1623,8 @@ async function ejecutarSaneamientoOlaA(pool, {
 
                 const ofs = await client.query(
                     `SELECT nog.id, nog.margen_gestor_pct, nog.precio_venta_vecino, nog.ganancia_unitaria_gestor,
-                            COALESCE(nog.modo_fijacion_precio, 'PORCENTAJE') AS modo_fijacion_precio,
+                            nog.margen_lamda_override_pct,
+                            COALESCE(nm.margen_lamda_default_pct, 25.00) AS margen_lamda_default_pct,
                             COALESCE(nm.alicuota_iibb_margen_pct, 4) AS iibb_pct
                      FROM public.nodos_ofertas_gestor nog
                      JOIN public.nodos_maestro nm ON nm.id = nog.nodo_id
@@ -1631,28 +1632,22 @@ async function ejecutarSaneamientoOlaA(pool, {
                     [nc.id]
                 );
                 for (const ofRow of ofs.rows) {
-                    const modoFij = String(ofRow.modo_fijacion_precio || 'PORCENTAJE').toUpperCase();
                     const iibb = normalizarAlicuotaFiscal(ofRow.iibb_pct, 4);
-                    const factorNuevo = obtenerFactorNetoMargen(ivaN, iibb);
-                    let pvv = Math.round(Number(ofRow.precio_venta_vecino || 0));
-                    let margen = Number(ofRow.margen_gestor_pct || 0);
-                    if (modoFij === 'PRECIO_FIJO') {
-                        pvv = Math.max(pbfN, pvv);
-                        margen = pbfN > 0 ? round2(((pvv - pbfN) / pbfN) * 100) : 0;
-                    } else if (modoFij === 'GANANCIA_FIJA') {
-                        pvv = Math.max(pbfN, Math.round(pbfN + (Number(ofRow.ganancia_unitaria_gestor || 0) / factorNuevo)));
-                        margen = pbfN > 0 ? round2(((pvv - pbfN) / pbfN) * 100) : 0;
-                    } else {
-                        pvv = Math.max(pbfN, Math.round(pbfN * (1 + (margen / 100))));
-                    }
+                    const margen = Number(ofRow.margen_gestor_pct || 0);
+                    const pvv = Math.max(pbfN, Math.round(pbfN * (1 + (margen / 100))));
                     const ret = desglosarRetencionFiscalExcedente(Math.max(0, pvv - pbfN), ivaN, iibb);
                     await client.query(
                         `UPDATE public.nodos_ofertas_gestor
-                         SET precio_base_nodo_snapshot = $2,
+                         SET precio_venta_vecino_anterior = CASE
+                                 WHEN ABS(COALESCE(precio_venta_vecino, 0) - $3) > 0.009 THEN precio_venta_vecino
+                                 ELSE precio_venta_vecino_anterior
+                             END,
+                             precio_base_nodo_snapshot = $2,
                              precio_venta_vecino = $3,
                              margen_gestor_pct = $4,
                              ganancia_unitaria_gestor = $5,
-                             alerta_cambio_costo = true,
+                             modo_fijacion_precio = 'PORCENTAJE',
+                             alerta_cambio_costo = false,
                              updated_at = NOW()
                          WHERE id = $1`,
                         [ofRow.id, pbfN, pvv, margen, ret.ganancia_neta]

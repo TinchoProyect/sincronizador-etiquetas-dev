@@ -672,7 +672,9 @@ function calcularEstructuraCostosCombo(params = {}) {
         const baseAntesAjuste = sumaBasesHijos + cargoPackCombo;
         precioBaseSugerido = Number((baseAntesAjuste * (1 + ajusteComercialPct / 100)).toFixed(2));
     } else {
-        const netoSinIva = costoPuroTotal * (1 + margenLamdaPct / 100);
+        // Opción A confirmada: margen LAMDA sobre Mercadería + Envase, MO al costo antes de IVA
+        const costoMercYEnv = costoComponentes + costoEnvaseCombo;
+        const netoSinIva = (costoMercYEnv * (1 + margenLamdaPct / 100)) + costoManoObraArmado;
         precioBaseSugerido = Number((netoSinIva * (1 + ivaPct / 100)).toFixed(2));
     }
 
@@ -1296,7 +1298,12 @@ async function cotizarYAprobarCombo(payload = {}) {
                 }
             } else if (preEst.costo_puro_total > 0) {
                 const netoDeseado = precioObjNum / (1 + ivaPctEff / 100);
-                margenLamdaEff = Number((((netoDeseado / preEst.costo_puro_total) - 1) * 100).toFixed(2));
+                const costoMercYEnv = Number(preEst.costo_componentes || 0) + Number(preEst.costo_envase_aplicado || 0);
+                const moArmado = Number(preEst.costo_mano_obra_aplicado || 0);
+                margenLamdaEff = costoMercYEnv > 0
+                    ? Number((((netoDeseado - moArmado) / costoMercYEnv) - 1) * 100)
+                    : Number((((netoDeseado / preEst.costo_puro_total) - 1) * 100));
+                margenLamdaEff = Number(margenLamdaEff.toFixed(2));
             }
             overrideParaCalc = null;
         }
@@ -1617,6 +1624,7 @@ async function cotizarYAprobarCombo(payload = {}) {
 
         const allNodosRes = await client.query(`
             SELECT id,
+                   COALESCE(margen_lamda_default_pct, 25.00)::numeric(6,2) AS margen_lamda_def,
                    COALESCE(margen_gestor_default_pct, 25.00)::numeric(6,2) AS margen_def,
                    COALESCE(alicuota_iva_margen_pct, 21.00)::numeric(5,2) AS iva_margen,
                    COALESCE(alicuota_iibb_margen_pct, 4.00)::numeric(5,2) AS iibb_margen
@@ -1642,15 +1650,23 @@ async function cotizarYAprobarCombo(payload = {}) {
                 LIMIT 1 FOR UPDATE
             `, [nid, catalogoRow.id]);
 
+            const margenLamdaNodo = (ofExRes.rowCount > 0 && ofExRes.rows[0].margen_lamda_override_pct !== null && ofExRes.rows[0].margen_lamda_override_pct !== undefined)
+                ? Number(ofExRes.rows[0].margen_lamda_override_pct)
+                : Number(nf.margen_lamda_def ?? 25);
+            const baseNodoEfectivo = (estructura.precio_manual_override !== null && Number(estructura.precio_manual_override) > 0)
+                ? Math.round(Number(estructura.precio_manual_override))
+                : (estructura.modo_precio_combo === 'SUMA_BASES_HIJOS_AJUSTADA'
+                    ? estructura.precio_base_nodo_final
+                    : Math.round((((estructura.costo_componentes + estructura.costo_envase_aplicado) * (1 + margenLamdaNodo / 100)) + estructura.costo_mano_obra_aplicado) * (1 + (estructura.iva_pct / 100))));
+
             if (ofExRes.rowCount > 0) {
                 const ofActual = ofExRes.rows[0];
                 const calcPrecio = calcularPrecioYGananciaNetaTienda(
-                    estructura.precio_base_nodo_final,
+                    baseNodoEfectivo,
                     ofActual.margen_gestor_pct,
-                    nf.iva_margen,
+                    estructura.iva_pct ?? nf.iva_margen,
                     nf.iibb_margen
                 );
-                const cambioCosto = Math.abs(Number(ofActual.precio_base_nodo_snapshot || 0) - Number(estructura.precio_base_nodo_final)) >= 1;
                 let habFinal = tieneFiltroHabilitados ? habilitadoLamda : (ofActual.habilitado_lamda !== false);
                 if (!permitirRevocarNodos && ofActual.habilitado_lamda === true) {
                     habFinal = true;
@@ -1660,23 +1676,27 @@ async function cotizarYAprobarCombo(payload = {}) {
                     : (tieneListaPublicados && setPublicados.has(nid) ? true : Boolean(ofActual.publicado_tienda));
                 await client.query(`
                     UPDATE public.nodos_ofertas_gestor
-                    SET precio_base_nodo_snapshot = $1,
+                    SET precio_venta_vecino_anterior = CASE
+                            WHEN ABS(COALESCE(precio_venta_vecino, 0) - $2) > 0.009 THEN precio_venta_vecino
+                            ELSE precio_venta_vecino_anterior
+                        END,
+                        precio_base_nodo_snapshot = $1,
                         precio_venta_vecino = $2,
                         ganancia_unitaria_gestor = $3,
                         nombre_vidriera_personalizado = COALESCE(public.nodos_ofertas_gestor.nombre_vidriera_personalizado, $4),
                         categoria_vidriera_personalizada = COALESCE(public.nodos_ofertas_gestor.categoria_vidriera_personalizada, $5),
-                        alerta_cambio_costo = CASE WHEN $6 THEN true ELSE public.nodos_ofertas_gestor.alerta_cambio_costo END,
-                        habilitado_lamda = $7,
-                        publicado_tienda = $8,
+                        modo_fijacion_precio = 'PORCENTAJE',
+                        alerta_cambio_costo = false,
+                        habilitado_lamda = $6,
+                        publicado_tienda = $7,
                         updated_at = NOW()
-                    WHERE id = $9
+                    WHERE id = $8
                 `, [
-                    estructura.precio_base_nodo_final,
+                    baseNodoEfectivo,
                     calcPrecio.precio_venta_vecino,
                     calcPrecio.ganancia_unitaria_gestor,
                     metaTienda.alias_vidriera,
                     metaTienda.categoria_vidriera,
-                    cambioCosto,
                     habFinal,
                     pubFinal,
                     ofActual.id
@@ -1684,19 +1704,19 @@ async function cotizarYAprobarCombo(payload = {}) {
             } else {
                 const margenInicialGestor = Number(nf.margen_def || 25);
                 const calcPrecio = calcularPrecioYGananciaNetaTienda(
-                    estructura.precio_base_nodo_final,
+                    baseNodoEfectivo,
                     margenInicialGestor,
-                    nf.iva_margen,
+                    estructura.iva_pct ?? nf.iva_margen,
                     nf.iibb_margen
                 );
                 await client.query(`
                     INSERT INTO public.nodos_ofertas_gestor (
                         nodo_id, articulo_catalogo_id, habilitado_lamda, publicado_tienda, destacado_tienda,
                         margen_gestor_pct, precio_venta_vecino, ganancia_unitaria_gestor,
-                        precio_base_nodo_snapshot, alerta_cambio_costo,
+                        precio_base_nodo_snapshot, modo_fijacion_precio, alerta_cambio_costo,
                         nombre_vidriera_personalizado, categoria_vidriera_personalizada,
                         mostrar_ingredientes, updated_at
-                    ) VALUES ($1, $2, $3, $4, false, $5, $6, $7, $8, false, $9, $10, true, NOW())
+                    ) VALUES ($1, $2, $3, $4, false, $5, $6, $7, $8, 'PORCENTAJE', false, $9, $10, true, NOW())
                 `, [
                     nid,
                     catalogoRow.id,
@@ -1705,7 +1725,7 @@ async function cotizarYAprobarCombo(payload = {}) {
                     margenInicialGestor,
                     calcPrecio.precio_venta_vecino,
                     calcPrecio.ganancia_unitaria_gestor,
-                    estructura.precio_base_nodo_final,
+                    baseNodoEfectivo,
                     metaTienda.alias_vidriera,
                     metaTienda.categoria_vidriera
                 ]);
@@ -2204,6 +2224,8 @@ async function recalcularCombosAfectadosPorCambio(runner = null, {
 
             const ofRes = await q.query(`
                 SELECT nog.id, nog.margen_gestor_pct, nog.precio_base_nodo_snapshot,
+                       nog.margen_lamda_override_pct,
+                       COALESCE(nm.margen_lamda_default_pct, 25.00)::numeric(6,2) AS margen_lamda_def,
                        COALESCE(nm.alicuota_iva_margen_pct, 21.00)::numeric(5,2) AS iva_margen,
                        COALESCE(nm.alicuota_iibb_margen_pct, 4.00)::numeric(5,2) AS iibb_margen
                 FROM public.nodos_ofertas_gestor nog
@@ -2213,26 +2235,37 @@ async function recalcularCombosAfectadosPorCambio(runner = null, {
             `, [m.catalogo_id]);
 
             for (const ofRow of ofRes.rows) {
+                const margenLamdaNodo = (ofRow.margen_lamda_override_pct !== null && ofRow.margen_lamda_override_pct !== undefined)
+                    ? Number(ofRow.margen_lamda_override_pct)
+                    : Number(ofRow.margen_lamda_def ?? 25);
+                const baseNodoEfectivo = (estructura.precio_manual_override !== null && Number(estructura.precio_manual_override) > 0)
+                    ? Math.round(Number(estructura.precio_manual_override))
+                    : (estructura.modo_precio_combo === 'SUMA_BASES_HIJOS_AJUSTADA'
+                        ? estructura.precio_base_nodo_final
+                        : Math.round((((estructura.costo_componentes + estructura.costo_envase_aplicado) * (1 + margenLamdaNodo / 100)) + estructura.costo_mano_obra_aplicado) * (1 + (estructura.iva_pct / 100))));
                 const calc = calcularPrecioYGananciaNetaTienda(
-                    estructura.precio_base_nodo_final,
+                    baseNodoEfectivo,
                     ofRow.margen_gestor_pct,
-                    ofRow.iva_margen,
+                    estructura.iva_pct ?? ofRow.iva_margen,
                     ofRow.iibb_margen
                 );
-                const cambioBase = Math.abs(Number(ofRow.precio_base_nodo_snapshot || 0) - Number(estructura.precio_base_nodo_final)) >= 1;
                 await q.query(`
                     UPDATE public.nodos_ofertas_gestor
-                    SET precio_base_nodo_snapshot = $1,
+                    SET precio_venta_vecino_anterior = CASE
+                            WHEN ABS(COALESCE(precio_venta_vecino, 0) - $2) > 0.009 THEN precio_venta_vecino
+                            ELSE precio_venta_vecino_anterior
+                        END,
+                        precio_base_nodo_snapshot = $1,
                         precio_venta_vecino = $2,
                         ganancia_unitaria_gestor = $3,
-                        alerta_cambio_costo = CASE WHEN $4 THEN true ELSE alerta_cambio_costo END,
+                        modo_fijacion_precio = 'PORCENTAJE',
+                        alerta_cambio_costo = false,
                         updated_at = NOW()
-                    WHERE id = $5
+                    WHERE id = $4
                 `, [
-                    estructura.precio_base_nodo_final,
+                    baseNodoEfectivo,
                     calc.precio_venta_vecino,
                     calc.ganancia_unitaria_gestor,
-                    cambioBase,
                     ofRow.id
                 ]);
             }

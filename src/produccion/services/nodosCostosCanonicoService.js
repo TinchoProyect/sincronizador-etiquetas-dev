@@ -492,8 +492,9 @@ function calcularCostoYPrecioCanonicoNodo(params = {}) {
 
 /**
  * Dispara en segundo plano (post-commit, 100% no bloqueante) la cascada de costos
- * EXCLUSIVAMENTE sobre el Canal Nodos (`nodos_articulos_catalogo`, `Lista 8` y `nodos_ofertas_gestor`).
- * Jamás toca listas mayoristas B2B, `bunker_articulos` ni `triggerB2BSync`.
+ * sobre la capa técnica única (`ingredientes.costo_patron`, `bunker_articulos.costo_base`)
+ * y el Canal Nodos (`nodos_articulos_catalogo`, `Lista 8` y `nodos_ofertas_gestor`).
+ * Jamás toca precios de listas mayoristas B2B ni dispara `triggerB2BSync`.
  */
 function dispararCascadaNodosPostCommitAsync(disparador = {}, contexto = {}) {
     try {
@@ -521,6 +522,7 @@ function dispararCascadaNodosPostCommitAsync(disparador = {}, contexto = {}) {
                 const costosGrafoService = require('./costosGrafoService');
                 const res = await costosGrafoService.aplicarCascada(db, disparador, {
                     solo_canal_nodos: true,
+                    persistir_costos_base_tecnicos: true,
                     ninguna_lista_b2b: true,
                     incluir_canal_nodos: true,
                     omitir_b2b_sync: true,
@@ -622,50 +624,162 @@ function calcularRetencionFiscalPorItemsPedido(items = [], {
 }
 
 /**
- * Recalcula una oferta de nodo respetando estrictamente `modo_fijacion_precio` elegido por el gestor:
- *   - `PORCENTAJE` (default): mantiene `margen_gestor_pct` exacto y traslada el cambio de base.
- *   - `PRECIO_FIJO`: mantiene `precio_venta_vecino` (con piso `baseFinal`).
- *   - `GANANCIA_FIJA`: mantiene `ganancia_unitaria_gestor` neta (con piso `baseFinal`).
+ * ESCALÓN 1 — Único costo físico de producción en todo LAMDA (paridad exacta con Listas 1–7 de Búnker).
+ * Sin mermas paralelas, sin etiquetas paralelas, sin tiempos separados de planta.
  */
-function recalcularOfertaSegunModoGestor({
+function calcularCostoUnicoProduccionArticulo({
+    art = {},
+    costoBaseVivo = null,
+    fuentesTarifas = null,
+    modalidadOperativa = null,
+    iibbPct = 4
+} = {}) {
+    const modalidad = normalizarModalidadOperativaNodo(modalidadOperativa || art.modalidad_operativa);
+    const costoMercaderiaYEnvase = round2(Math.max(0, Number(
+        costoBaseVivo !== null && costoBaseVivo !== undefined ? costoBaseVivo : (art.costo_base ?? 0)
+    ) || 0));
+    const ivaPct = normalizarAlicuotaFiscal(art.porcentaje_iva ?? art.iva_pct ?? 21, 21);
+
+    const minsRaw = Number(art.minutos_mano_obra);
+    const esSinMo = modalidad === 'ENVASADO_ORIGEN'
+        || art.receta_dormida === true
+        || !Number.isFinite(minsRaw)
+        || minsRaw <= 0;
+
+    let minutosManoObra = 0;
+    let segundosFraccionamiento = 0;
+    let valorHoraAplicado = 7000;
+    let tarifaColaboradorId = art.tarifa_colaborador_id ? Number(art.tarifa_colaborador_id) : null;
+    let costoManoObra = 0;
+
+    if (!esSinMo) {
+        minutosManoObra = round4(minsRaw);
+        segundosFraccionamiento = round2(minutosManoObra * 60);
+        const tarifa = resolverTarifaActivaColaborador(fuentesTarifas || {}, tarifaColaboradorId, null);
+        tarifaColaboradorId = tarifa.tarifa_colaborador_id;
+        valorHoraAplicado = round2(Number(tarifa.valor_hora || 7000));
+        costoManoObra = round2((minutosManoObra / 60) * valorHoraAplicado);
+    }
+
+    let coberturaFiscalMonto = 0;
+    if (art.compra_tiene_credito_fiscal === false && art.cobertura_fiscal_informal_activa === true && costoMercaderiaYEnvase > 0) {
+        const modoCob = String(art.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA').toUpperCase();
+        if (modoCob === 'TASA_FIJA') {
+            coberturaFiscalMonto = round2(costoMercaderiaYEnvase * (Math.max(0, Number(art.cobertura_fiscal_informal_pct || 0)) / 100));
+        } else {
+            const ivaDec = Math.max(0, ivaPct) / 100;
+            const iibbDec = Math.max(0, Number(iibbPct ?? 4)) / 100;
+            const denom = 1 - ivaDec - (iibbDec * (1 + ivaDec));
+            const factor = denom > 0.05 ? (ivaDec / denom) : ivaDec;
+            coberturaFiscalMonto = round2(costoMercaderiaYEnvase * factor);
+        }
+    }
+
+    return {
+        modalidad_operativa: modalidad,
+        costo_mercaderia_y_envase: costoMercaderiaYEnvase,
+        costo_mano_obra: costoManoObra,
+        costo_puro_total: round2(costoMercaderiaYEnvase + costoManoObra),
+        minutos_mano_obra: minutosManoObra,
+        segundos_fraccionamiento: segundosFraccionamiento,
+        tarifa_colaborador_id: tarifaColaboradorId,
+        valor_hora_aplicado: valorHoraAplicado,
+        iva_pct: ivaPct,
+        cobertura_fiscal_monto: coberturaFiscalMonto
+    };
+}
+
+/**
+ * ESCALÓN 2 — Precio Base de una Tienda (Opción A confirmada: paridad exacta con Listas 1–7 de Búnker).
+ *   Precio Base = (Mercadería y Envase × (1 + Margen LAMDA %) + Cobertura + Mano de Obra) × (1 + IVA %)
+ */
+function calcularPrecioBaseTiendaOpA({
+    costoMercaderiaYEnvase = 0,
+    costoManoObra = 0,
+    margenLamdaPct = 25,
+    ivaPct = 21,
+    coberturaFiscalMonto = 0,
+    iibbPct = 4
+} = {}) {
+    const cMerc = Math.max(0, round2(costoMercaderiaYEnvase));
+    const cMo = Math.max(0, round2(costoManoObra));
+    const cCob = Math.max(0, round2(coberturaFiscalMonto));
+    const margen = Math.max(-50, Math.min(500, round2(margenLamdaPct)));
+    const iva = normalizarAlicuotaFiscal(ivaPct, 21);
+    const iibb = normalizarAlicuotaFiscal(iibbPct, 4);
+    const gananciaLamdaBruta = round2(cMerc * (margen / 100));
+    const neto = round2(cMerc + gananciaLamdaBruta + cCob + cMo);
+    const precioBaseFinal = neto > 0 ? Math.round(neto * (1 + (iva / 100))) : 0;
+    const montoIva = round2(neto * (iva / 100));
+    const montoIibb = round2(neto * (iibb / 100));
+    return {
+        costo_mercaderia_y_envase: cMerc,
+        costo_mano_obra_aplicado: cMo,
+        costo_puro_total: round2(cMerc + cMo),
+        margen_lamda_pct: margen,
+        ganancia_lamda_bruta: gananciaLamdaBruta,
+        ganancia_lamda_neta: round2(gananciaLamdaBruta - montoIibb),
+        precio_base_nodo_neto: neto,
+        iva_pct: iva,
+        iibb_pct: iibb,
+        monto_impuestos: montoIva,
+        monto_iibb: montoIibb,
+        precio_base_nodo_final: precioBaseFinal
+    };
+}
+
+/**
+ * ESCALÓN 3 — Ley Simbiótica Estricta (`PORCENTAJE` siempre):
+ * Preserva `margen_gestor_pct` intacto, ajusta `precio_venta_vecino` y `ganancia_unitaria_gestor`,
+ * y no enciende falsas alertas `alerta_cambio_costo`.
+ */
+function recalcularOfertaSimbioticaPorcentaje({
     baseFinal = 0,
     ofertaPrev = {},
+    margenDefaultNodo = 28,
     ivaArticuloPct = 21,
     iibbPct = 4
 } = {}) {
     const base = Math.max(0, Math.round(Number(baseFinal || 0)));
     const iva = normalizarAlicuotaFiscal(ivaArticuloPct, 21);
     const iibb = normalizarAlicuotaFiscal(iibbPct, 4);
-    const factorNeto = obtenerFactorNetoMargen(iva, iibb);
-    const modo = String(ofertaPrev.modo_fijacion_precio || 'PORCENTAJE').trim().toUpperCase();
-
-    let precioTienda = base;
-    let margenPct = Math.max(0, round2(Number(ofertaPrev.margen_gestor_pct ?? 28)));
-
-    if (modo === 'PRECIO_FIJO') {
-        precioTienda = Math.max(base, Math.round(Number(ofertaPrev.precio_venta_vecino || base)));
-        margenPct = base > 0 ? round2(((precioTienda - base) / base) * 100) : 0;
-    } else if (modo === 'GANANCIA_FIJA') {
-        const ganDeseada = Math.max(0, Number(ofertaPrev.ganancia_unitaria_gestor || 0));
-        precioTienda = Math.max(base, Math.round(base + (ganDeseada / factorNeto)));
-        margenPct = base > 0 ? round2(((precioTienda - base) / base) * 100) : 0;
-    } else {
-        precioTienda = Math.max(base, Math.round(base * (1 + margenPct / 100)));
-    }
-
-    const excedente = Math.max(0, precioTienda - base);
-    const gananciaNeta = Math.round(excedente * factorNeto);
-    const retencionTotal = Math.max(0, excedente - gananciaNeta);
+    const rawMargen = (ofertaPrev && ofertaPrev.margen_gestor_pct !== undefined && ofertaPrev.margen_gestor_pct !== null && ofertaPrev.margen_gestor_pct !== '')
+        ? Number(ofertaPrev.margen_gestor_pct)
+        : Number(margenDefaultNodo ?? 28);
+    const margenPct = Math.max(0, round2(Number.isFinite(rawMargen) ? rawMargen : Number(margenDefaultNodo ?? 28)));
+    const precioTienda = base > 0 ? Math.max(base, Math.round(base * (1 + (margenPct / 100)))) : 0;
+    const desglose = desglosarRetencionFiscalExcedente(Math.max(0, precioTienda - base), iva, iibb);
 
     return {
-        modo_fijacion_precio: modo,
+        modo_fijacion_precio: 'PORCENTAJE',
+        alerta_cambio_costo: false,
         precio_tienda: precioTienda,
         margen_pct: margenPct,
-        ganancia_neta_nodo: gananciaNeta,
-        retencion_fiscal_unitaria: retencionTotal,
+        ganancia_neta_nodo: desglose.ganancia_neta,
+        retencion_fiscal_unitaria: desglose.retencion_fiscal_total,
         alicuota_iva_pct: iva,
         alicuota_iibb_pct: iibb
     };
+}
+
+/**
+ * Recalcula una oferta de nodo aplicando la Ley Simbiótica Estricta (`PORCENTAJE`).
+ * Se conserva el nombre exportado por compatibilidad con llamadores existentes.
+ */
+function recalcularOfertaSegunModoGestor({
+    baseFinal = 0,
+    ofertaPrev = {},
+    margenDefaultNodo = 28,
+    ivaArticuloPct = 21,
+    iibbPct = 4
+} = {}) {
+    return recalcularOfertaSimbioticaPorcentaje({
+        baseFinal,
+        ofertaPrev,
+        margenDefaultNodo,
+        ivaArticuloPct,
+        iibbPct
+    });
 }
 
 module.exports = {
@@ -680,6 +794,9 @@ module.exports = {
     desglosarRetencionFiscalExcedente,
     calcularEscaleraTiendaNodo,
     calcularRetencionFiscalPorItemsPedido,
+    calcularCostoUnicoProduccionArticulo,
+    calcularPrecioBaseTiendaOpA,
+    recalcularOfertaSimbioticaPorcentaje,
     recalcularOfertaSegunModoGestor,
     resolverTarifaActivaColaborador,
     resolverIncidenciasParametricasNodo,

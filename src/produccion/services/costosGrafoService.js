@@ -47,8 +47,9 @@ const {
 const {
     normalizarModalidadOperativaNodo,
     resolverTarifaActivaColaborador,
-    resolverIncidenciasParametricasNodo,
-    calcularCostoYPrecioCanonicoNodo
+    calcularCostoUnicoProduccionArticulo,
+    calcularPrecioBaseTiendaOpA,
+    recalcularOfertaSimbioticaPorcentaje
 } = require('./nodosCostosCanonicoService');
 
 const normSku = (s) => String(s || '').trim().toUpperCase();
@@ -466,6 +467,9 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
                    COALESCE(og.publicado_tienda, false) AS publicado_tienda,
                    COALESCE(og.alerta_cambio_costo, false) AS alerta_cambio_costo,
                    COALESCE(og.modo_fijacion_precio, 'PORCENTAJE') AS modo_fijacion_precio,
+                   og.margen_lamda_override_pct::numeric(6,2) AS margen_lamda_override_pct,
+                   COALESCE(nm.margen_lamda_default_pct, 25.00)::numeric(6,2) AS margen_lamda_default_pct,
+                   COALESCE(nm.margen_gestor_default_pct, 28.00)::numeric(6,2) AS margen_gestor_default_pct,
                    COALESCE(nm.alicuota_iva_margen_pct, 21)::numeric(6,2) AS alicuota_iva_margen_pct,
                    COALESCE(nm.alicuota_iibb_margen_pct, 4)::numeric(6,2) AS alicuota_iibb_margen_pct,
                    nm.lista_precio_bunker_id,
@@ -827,13 +831,26 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
     }
 
     const ofertasPorCatalogoId = new Map();
+    const nodoById = new Map();
     for (const o of ofeRes.rows) {
         const cid = Number(o.articulo_catalogo_id);
+        const nid = Number(o.nodo_id);
+        if (!nodoById.has(nid)) {
+            nodoById.set(nid, {
+                id: nid,
+                nombre_marca: o.nombre_marca,
+                slug: o.slug,
+                margen_lamda_default_pct: Number(o.margen_lamda_default_pct ?? 25),
+                margen_gestor_default_pct: Number(o.margen_gestor_default_pct ?? 28),
+                alicuota_iva_margen_pct: Number(o.alicuota_iva_margen_pct ?? 21),
+                alicuota_iibb_margen_pct: Number(o.alicuota_iibb_margen_pct ?? 4)
+            });
+        }
         if (!ofertasPorCatalogoId.has(cid)) ofertasPorCatalogoId.set(cid, []);
         ofertasPorCatalogoId.get(cid).push({
             ...o,
             id: Number(o.id),
-            nodo_id: Number(o.nodo_id),
+            nodo_id: nid,
             articulo_catalogo_id: cid,
             precio_base_nodo_snapshot: Number(o.precio_base_nodo_snapshot || 0),
             margen_gestor_pct: Number(o.margen_gestor_pct || 0),
@@ -842,6 +859,11 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
                 ? Number(o.precio_venta_vecino_anterior)
                 : null,
             ganancia_unitaria_gestor: Number(o.ganancia_unitaria_gestor || 0),
+            margen_lamda_override_pct: o.margen_lamda_override_pct !== null && o.margen_lamda_override_pct !== undefined
+                ? Number(o.margen_lamda_override_pct)
+                : null,
+            margen_lamda_default_pct: Number(o.margen_lamda_default_pct ?? 25),
+            margen_gestor_default_pct: Number(o.margen_gestor_default_pct ?? 28),
             alicuota_iva_margen_pct: Number(o.alicuota_iva_margen_pct ?? 21),
             alicuota_iibb_margen_pct: Number(o.alicuota_iibb_margen_pct ?? 4),
             lista_precio_bunker_id: o.lista_precio_bunker_id ? Number(o.lista_precio_bunker_id) : null
@@ -931,6 +953,7 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
         catalogoBySku,
         catalogoById,
         ofertasPorCatalogoId,
+        nodoById,
         comboCompsPorSku,
         indiceLdn,
         indiceBusquedaSku
@@ -1870,7 +1893,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         registrarCostoCero
     });
 
-    // 5b. Pre-evaluación canónica del Canal Nodos (para unificar 1:1 Lista 8 + nodos_articulos_catalogo)
+    // 5b. Pre-evaluación unificada del Canal Nodos (MODELO 3 ESCALONES: Costo Único de Producción + Opción A)
     const canonicoNodosPorSku = new Map();
     if (incluirCanalNodos) {
         const fuentesTarifasSim = {
@@ -1879,10 +1902,6 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             tarifaDefaultId: snapshot.tarifaDefaultId,
             tarifaDefaultHora: snapshot.tarifaDefaultHora
         };
-        const etqIngId = snapshot.insumoEtiquetaDefaultId ? Number(snapshot.insumoEtiquetaDefaultId) : null;
-        const costoEtiquetaVivo = (etqIngId && ingCost.has(etqIngId))
-            ? Math.max(0, Number(ingCost.get(etqIngId) || 0))
-            : 0;
 
         for (const cat of snapshot.catalogoBySku.values()) {
             const skuKey = cat.sku_key;
@@ -1890,15 +1909,11 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             const impactadoPorEnvase = cat.modalidad_operativa !== 'ENVASADO_ORIGEN'
                 && cat.insumo_envase_id
                 && subgrafo.ingImpactados.has(Number(cat.insumo_envase_id));
-            const impactadoPorEtiqueta = cat.modalidad_operativa !== 'ENVASADO_ORIGEN'
-                && etqIngId
-                && subgrafo.ingImpactados.has(etqIngId);
             if (
                 !subgrafo.full
                 && !subgrafo.artImpactados.has(skuKey)
                 && !(cat.ingrediente_origen_id && subgrafo.ingImpactados.has(Number(cat.ingrediente_origen_id)))
                 && !impactadoPorEnvase
-                && !impactadoPorEtiqueta
             ) {
                 continue;
             }
@@ -1910,103 +1925,93 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             const artCat = snapshot.artBySku.get(skuKey);
             const descOficialCat = obtenerNombreOficialArt(cat.sku_nodo, cat.nombre_publico);
             const ldnCat = clasificarLdnArticulo(snapshot, skuKey);
-            const famCatId = cat.familia_bunker_id || artCat?.familia_id || null;
             const modalidadOp = normalizarModalidadOperativaNodo(cat.modalidad_operativa);
+            const kilosUn = Math.max(0.001, Number(artCat?.kilos_unidad || cat.kilos_unidad || 0.25));
 
-            let nuevoCostoKg = cat.costo_insumo_kg;
-            if (cat.ingrediente_origen_id && ingCost.has(Number(cat.ingrediente_origen_id))) {
-                const ck = ingCost.get(Number(cat.ingrediente_origen_id));
-                if (ck > 0) nuevoCostoKg = round2(ck);
-                else if (ck <= 0) {
-                    registrarCostoCero(cat.sku_nodo, cat.ingrediente_origen_id, descOficialCat, 'NODOS_INGREDIENTE_CERO');
-                    continue;
-                }
-            } else if (artCost.has(skuKey)) {
-                const ab = Number(artCost.get(skuKey) || 0);
-                if (ab <= 0) {
-                    registrarCostoCero(cat.sku_nodo, 0, descOficialCat, 'NODOS_ARTICULO_CERO');
-                    continue;
-                }
-                nuevoCostoKg = modalidadOp === 'ENVASADO_ORIGEN'
-                    ? round2(ab / Math.max(0.001, cat.kilos_unidad))
-                    : round2(Math.max(0, ab - cat.costo_envase_aplicado) / Math.max(0.001, cat.kilos_unidad));
+            // Escalón 1: ÚNICO costo físico real desde el grafo de producción / bunker_articulos.
+            // Sin merma paralela, sin etiqueta paralela, sin tiempos separados de planta.
+            let costoUnicoBulto = 0;
+            if (artCost.has(skuKey) && Number(artCost.get(skuKey) || 0) > 0) {
+                costoUnicoBulto = round2(Number(artCost.get(skuKey)));
+            } else if (artCat && Number(artCat.costo_base || 0) > 0) {
+                costoUnicoBulto = round2(Number(artCat.costo_base));
+            } else if (cat.ingrediente_origen_id && ingCost.has(Number(cat.ingrediente_origen_id))) {
+                const ck = Number(ingCost.get(Number(cat.ingrediente_origen_id)) || 0);
+                const cEnvFallback = (cat.insumo_envase_id && ingCost.has(Number(cat.insumo_envase_id)))
+                    ? Number(ingCost.get(Number(cat.insumo_envase_id)) || 0) * Math.max(0, Number(cat.cantidad_envases_unidad || 1))
+                    : Number(cat.costo_envase_aplicado || 0);
+                costoUnicoBulto = round2((ck * kilosUn) + (modalidadOp === 'ENVASADO_ORIGEN' ? 0 : cEnvFallback));
             }
-            if (nuevoCostoKg <= 0) {
-                registrarCostoCero(cat.sku_nodo, cat.ingrediente_origen_id || 0, descOficialCat, 'NODOS_COSTO_KG_CERO');
+
+            if (costoUnicoBulto <= 0) {
+                registrarCostoCero(cat.sku_nodo, cat.ingrediente_origen_id || 0, descOficialCat, 'NODOS_COSTO_UNICO_CERO');
                 continue;
             }
 
-            let nuevoCostoEnvase = cat.costo_envase_aplicado;
-            if (modalidadOp === 'ENVASADO_ORIGEN') {
-                nuevoCostoEnvase = 0;
-            } else if (cat.insumo_envase_id && ingCost.has(Number(cat.insumo_envase_id))) {
-                const envId = Number(cat.insumo_envase_id);
-                const cEnv = ingCost.get(envId);
-                const origEnvCost = snapshot.ingById.get(envId)?.costo_patron ?? 0;
-                const cantEnv = Math.max(0, Number(cat.cantidad_envases_unidad || 1));
-                const envaseExtraPrevio = Math.max(0, round2(cat.costo_envase_aplicado - (origEnvCost * cantEnv)));
-                if (cEnv > 0) {
-                    nuevoCostoEnvase = round2((cEnv * cantEnv) + envaseExtraPrevio);
-                }
-            }
-
-            const metricaMo = snapshot.metricasMoBySku?.get(skuKey) || null;
-            const segMedidosPlanta = metricaMo && Number(metricaMo.minutos_ponderados || 0) > 0
-                ? Number(metricaMo.minutos_ponderados) * 60
-                : null;
-            const incidencias = resolverIncidenciasParametricasNodo({
+            const costoUnico = calcularCostoUnicoProduccionArticulo({
+                art: {
+                    ...(artCat || {}),
+                    porcentaje_iva: artCat?.porcentaje_iva ?? cat.iva_pct ?? 21
+                },
+                costoBaseVivo: costoUnicoBulto,
+                fuentesTarifas: fuentesTarifasSim,
                 modalidadOperativa: modalidadOp,
-                familiaBunkerId: famCatId,
-                flujoLamda: cat.flujo_lamda,
-                esPackUnidades: Boolean(artCat?.es_pack && Number(artCat?.pack_unidades || 1) > 1),
-                kilosUnidad: cat.kilos_unidad,
-                segundosMedidosPlanta: segMedidosPlanta,
-                segundosGuardados: cat.segundos_fraccionamiento,
-                segundosPersonalizados: Boolean(cat.segundos_personalizados),
-                mermaGuardada: cat.merma_fraccionamiento_pct,
-                mermaPersonalizada: Boolean(cat.merma_personalizada),
-                reglasIncidencias: snapshot.reglasIncidencias || []
+                iibbPct: cat.iibb_pct ?? 4
             });
 
-            const tarifaResuelta = resolverTarifaActivaColaborador(
-                fuentesTarifasSim,
-                cat.tarifa_colaborador_id,
-                null
-            );
-
-            const costoEtiquetaEfectivo = modalidadOp === 'ENVASADO_ORIGEN'
-                ? 0
-                : (costoEtiquetaVivo > 0 ? costoEtiquetaVivo : Number(cat.costo_etiqueta_aplicado || 0));
-
-            const calc = calcularCostoYPrecioCanonicoNodo({
-                modalidad_operativa: modalidadOp,
-                costo_insumo_kg: nuevoCostoKg,
-                kilos_unidad: cat.kilos_unidad,
-                merma_fraccionamiento_pct: incidencias.merma_pct,
-                costo_envase_total_override: nuevoCostoEnvase,
-                costo_etiqueta_total_override: costoEtiquetaEfectivo,
-                segundos_fraccionamiento: incidencias.segundos_fraccionamiento,
-                valor_hora_aplicado: tarifaResuelta.valor_hora,
-                margen_lamda_pct: cat.margen_lamda_pct,
-                iva_pct: cat.iva_pct,
-                iibb_pct: cat.iibb_pct,
-                margen_sugerido_gestor_pct: cat.margen_sugerido_gestor_pct
+            const margenRef = Number(cat.margen_lamda_pct ?? 25);
+            const precioRefOpA = calcularPrecioBaseTiendaOpA({
+                costoMercaderiaYEnvase: costoUnico.costo_mercaderia_y_envase,
+                costoManoObra: costoUnico.costo_mano_obra,
+                margenLamdaPct: margenRef,
+                ivaPct: costoUnico.iva_pct,
+                coberturaFiscalMonto: costoUnico.cobertura_fiscal_monto,
+                iibbPct: cat.iibb_pct ?? 4
             });
+
+            const precioSugeridoVecinoRef = precioRefOpA.precio_base_nodo_final > 0
+                ? Math.round(precioRefOpA.precio_base_nodo_final * (1 + (Number(cat.margen_sugerido_gestor_pct ?? 28) / 100)))
+                : 0;
+            const costoInsumoKgRef = round2(costoUnico.costo_mercaderia_y_envase / kilosUn);
+            const calc = {
+                modalidad_operativa: costoUnico.modalidad_operativa,
+                costo_insumo_kg: costoInsumoKgRef,
+                kilos_unidad: kilosUn,
+                merma_fraccionamiento_pct: 0,
+                costo_insumo_fraccion: costoUnico.costo_mercaderia_y_envase,
+                costo_envase_aplicado: 0,
+                costo_etiqueta_aplicado: 0,
+                segundos_fraccionamiento: costoUnico.segundos_fraccionamiento,
+                valor_hora_aplicado: costoUnico.valor_hora_aplicado,
+                costo_mano_obra_aplicado: costoUnico.costo_mano_obra,
+                costo_materia_y_empaque: costoUnico.costo_mercaderia_y_envase,
+                costo_puro_total: costoUnico.costo_puro_total,
+                costo_base_sobrescrito_lista8_kg: round4(costoUnico.costo_mercaderia_y_envase / kilosUn),
+                margen_lamda_pct: margenRef,
+                iva_pct: costoUnico.iva_pct,
+                precio_base_nodo_neto: precioRefOpA.precio_base_nodo_neto,
+                precio_base_nodo_final: precioRefOpA.precio_base_nodo_final,
+                precio_sugerido_vecino: precioSugeridoVecinoRef
+            };
 
             const cambioCat = Math.abs(calc.precio_base_nodo_final - cat.precio_base_nodo_final) > 0.009
                 || Math.abs(calc.costo_puro_total - cat.costo_puro_total) > 0.009
                 || Math.abs(calc.costo_mano_obra_aplicado - cat.costo_mano_obra_aplicado) > 0.009
-                || Math.abs(calc.merma_fraccionamiento_pct - cat.merma_fraccionamiento_pct) > 0.009
-                || Math.abs(calc.costo_etiqueta_aplicado - cat.costo_etiqueta_aplicado) > 0.009
-                || Number(tarifaResuelta.tarifa_colaborador_id || 0) !== Number(cat.tarifa_colaborador_id || 0);
+                || Math.abs(Number(cat.merma_fraccionamiento_pct || 0)) > 0.009
+                || Math.abs(Number(cat.costo_etiqueta_aplicado || 0)) > 0.009
+                || Number(costoUnico.tarifa_colaborador_id || 0) !== Number(cat.tarifa_colaborador_id || 0);
 
             canonicoNodosPorSku.set(skuKey, {
                 cat,
                 ldnCat,
                 descOficialCat,
                 calc,
-                tarifaResuelta,
-                incidencias,
+                costoUnico,
+                tarifaResuelta: {
+                    tarifa_colaborador_id: costoUnico.tarifa_colaborador_id,
+                    valor_hora: costoUnico.valor_hora_aplicado
+                },
+                incidencias: null,
                 cambioCat
             });
         }
@@ -2142,6 +2147,19 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                 ldnCat: 'LDN_8',
                 descOficialCat,
                 calc: calcCombo,
+                costoUnico: {
+                    modalidad_operativa: calcCombo.modalidad_operativa,
+                    costo_mercaderia_y_envase: costoMateriaYEnvase,
+                    costo_mano_obra: estructura.costo_mano_obra_aplicado,
+                    costo_puro_total: estructura.costo_puro_total,
+                    minutos_mano_obra: round4(estructura.segundos_fraccionamiento / 60),
+                    segundos_fraccionamiento: estructura.segundos_fraccionamiento,
+                    tarifa_colaborador_id: tarifaResuelta.tarifa_colaborador_id,
+                    valor_hora_aplicado: estructura.valor_hora_aplicado,
+                    iva_pct: estructura.iva_pct,
+                    cobertura_fiscal_monto: 0
+                },
+                comboCompsCalc: compsCalc,
                 tarifaResuelta,
                 incidencias: null,
                 cambioCat,
@@ -2543,60 +2561,80 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
 
             const ofertas = snapshot.ofertasPorCatalogoId.get(cat.id) || [];
             for (const ofe of ofertas) {
-                const listaEfectivaOfe = ofe.lista_precio_bunker_id ? Number(ofe.lista_precio_bunker_id) : Number(defaultNodosListId);
-                if (filasNodosSuspensoKeys.has(`${listaEfectivaOfe}::${skuKey}`)) {
-                    continue;
-                }
-                const usaListaDiferenciadaNodo = Boolean(
-                    ofe.lista_precio_bunker_id && Number(ofe.lista_precio_bunker_id) !== Number(defaultNodosListId)
-                );
-                const precioListaNodoEspecifica = usaListaDiferenciadaNodo
-                    ? precioNuevoPorListaYSku.get(`${ofe.lista_precio_bunker_id}::${skuKey}`)
-                    : undefined;
-                const baseEscalon1Nodo = (precioListaNodoEspecifica !== undefined && precioListaNodoEspecifica > 0)
-                    ? Math.round(precioListaNodoEspecifica)
-                    : nuevoBaseFinal;
+                const margenLamdaEfectivo = (ofe.margen_lamda_override_pct !== null && ofe.margen_lamda_override_pct !== undefined)
+                    ? Number(ofe.margen_lamda_override_pct)
+                    : Number(ofe.margen_lamda_default_pct ?? cat.margen_lamda_pct ?? 25);
 
-                const ivaArticuloEsc2 = (cat.iva_pct !== null && cat.iva_pct !== undefined && Number.isFinite(Number(cat.iva_pct)))
-                    ? Number(cat.iva_pct)
-                    : ofe.alicuota_iva_margen_pct;
-                const modoFijacionOfe = String(ofe.modo_fijacion_precio || 'PORCENTAJE').toUpperCase();
-                let esc2;
-                if (modoFijacionOfe === 'PRECIO_FIJO') {
-                    const pvvFijo = Math.max(baseEscalon1Nodo, Math.round(Number(ofe.precio_venta_vecino || 0)));
-                    const excFijo = Math.max(0, pvvFijo - baseEscalon1Nodo);
-                    const factorNetoF = Math.max(0.01, (1 / (1 + ivaArticuloEsc2 / 100)) - (Number(ofe.alicuota_iibb_margen_pct || 4) / 100));
-                    const ganFija = Math.round(excFijo * factorNetoF);
-                    esc2 = {
-                        margen_gestor_pct: baseEscalon1Nodo > 0 ? round2(((pvvFijo - baseEscalon1Nodo) / baseEscalon1Nodo) * 100) : 0,
-                        precio_venta_vecino: pvvFijo,
-                        ganancia_unitaria_gestor: ganFija,
-                        retencion_fiscal_unitaria: Math.max(0, excFijo - ganFija)
-                    };
-                } else if (modoFijacionOfe === 'GANANCIA_FIJA') {
-                    const factorNetoG = Math.max(0.01, (1 / (1 + ivaArticuloEsc2 / 100)) - (Number(ofe.alicuota_iibb_margen_pct || 4) / 100));
-                    const ganObj = Math.max(0, Number(ofe.ganancia_unitaria_gestor || 0));
-                    const pvvG = Math.max(baseEscalon1Nodo, Math.round(baseEscalon1Nodo + (ganObj / factorNetoG)));
-                    const excG = Math.max(0, pvvG - baseEscalon1Nodo);
-                    const ganRealG = Math.round(excG * factorNetoG);
-                    esc2 = {
-                        margen_gestor_pct: baseEscalon1Nodo > 0 ? round2(((pvvG - baseEscalon1Nodo) / baseEscalon1Nodo) * 100) : 0,
-                        precio_venta_vecino: pvvG,
-                        ganancia_unitaria_gestor: ganRealG,
-                        retencion_fiscal_unitaria: Math.max(0, excG - ganRealG)
-                    };
-                } else {
-                    esc2 = calcularEscalon2OfertaGestor(
-                        baseEscalon1Nodo,
-                        ofe.margen_gestor_pct,
-                        ivaArticuloEsc2,
-                        ofe.alicuota_iibb_margen_pct
-                    );
+                let baseEscalon1Nodo = nuevoBaseFinal;
+                if (itemCanon.esCombo) {
+                    const modoCombo = String(cat.modo_precio_combo || 'COSTO_MAS_MARGEN').toUpperCase();
+                    if (cat.precio_manual_override !== null && Number(cat.precio_manual_override) > 0) {
+                        baseEscalon1Nodo = Math.round(Number(cat.precio_manual_override));
+                    } else if (modoCombo === 'SUMA_BASES_HIJOS_AJUSTADA') {
+                        const compsCombo = snapshot.comboCompsPorSku.get(skuKey) || [];
+                        let sumaBasesTienda = 0;
+                        for (const cc of compsCombo) {
+                            const canonHijo = canonicoNodosPorSku.get(cc.componente_key);
+                            if (canonHijo?.costoUnico) {
+                                const bh = calcularPrecioBaseTiendaOpA({
+                                    costoMercaderiaYEnvase: canonHijo.costoUnico.costo_mercaderia_y_envase,
+                                    costoManoObra: canonHijo.costoUnico.costo_mano_obra,
+                                    margenLamdaPct: margenLamdaEfectivo,
+                                    ivaPct: canonHijo.costoUnico.iva_pct,
+                                    coberturaFiscalMonto: canonHijo.costoUnico.cobertura_fiscal_monto,
+                                    iibbPct: canonHijo.cat.iibb_pct ?? 4
+                                }).precio_base_nodo_final;
+                                sumaBasesTienda += bh * Math.max(1, Number(cc.cantidad || 1));
+                            } else {
+                                const catH = snapshot.catalogoBySku.get(cc.componente_key);
+                                const ofH = catH ? (snapshot.ofertasPorCatalogoId.get(catH.id) || []).find(x => Number(x.nodo_id) === Number(ofe.nodo_id)) : null;
+                                const bhFallback = Number(ofH?.precio_base_nodo_snapshot || catH?.precio_base_nodo_final || 0);
+                                sumaBasesTienda += bhFallback * Math.max(1, Number(cc.cantidad || 1));
+                            }
+                        }
+                        baseEscalon1Nodo = Math.max(1, Math.round((sumaBasesTienda + Number(cat.cargo_pack_combo || 0)) * (1 + Number(cat.ajuste_comercial_combo_pct || 0) / 100)));
+                    } else {
+                        baseEscalon1Nodo = calcularPrecioBaseTiendaOpA({
+                            costoMercaderiaYEnvase: itemCanon.costoUnico.costo_mercaderia_y_envase,
+                            costoManoObra: itemCanon.costoUnico.costo_mano_obra,
+                            margenLamdaPct: margenLamdaEfectivo,
+                            ivaPct: itemCanon.costoUnico.iva_pct,
+                            coberturaFiscalMonto: 0,
+                            iibbPct: cat.iibb_pct ?? 4
+                        }).precio_base_nodo_final;
+                    }
+                } else if (itemCanon.costoUnico) {
+                    baseEscalon1Nodo = calcularPrecioBaseTiendaOpA({
+                        costoMercaderiaYEnvase: itemCanon.costoUnico.costo_mercaderia_y_envase,
+                        costoManoObra: itemCanon.costoUnico.costo_mano_obra,
+                        margenLamdaPct: margenLamdaEfectivo,
+                        ivaPct: itemCanon.costoUnico.iva_pct,
+                        coberturaFiscalMonto: itemCanon.costoUnico.cobertura_fiscal_monto,
+                        iibbPct: cat.iibb_pct ?? 4
+                    }).precio_base_nodo_final;
                 }
+
+                const ivaArticuloEsc2 = (itemCanon.costoUnico?.iva_pct !== undefined && Number.isFinite(Number(itemCanon.costoUnico.iva_pct)))
+                    ? Number(itemCanon.costoUnico.iva_pct)
+                    : ((cat.iva_pct !== null && cat.iva_pct !== undefined && Number.isFinite(Number(cat.iva_pct)))
+                        ? Number(cat.iva_pct)
+                        : ofe.alicuota_iva_margen_pct);
+
+                // Escalón 3: Ley Simbiótica Estricta — siempre PORCENTAJE, jamás congela vidriera ni dispara alerta falsa
+                const esc3 = recalcularOfertaSimbioticaPorcentaje({
+                    baseFinal: baseEscalon1Nodo,
+                    ofertaPrev: ofe,
+                    margenDefaultNodo: ofe.margen_gestor_default_pct,
+                    ivaArticuloPct: ivaArticuloEsc2,
+                    iibbPct: ofe.alicuota_iibb_margen_pct
+                });
                 const cambioBaseOferta = Math.abs(baseEscalon1Nodo - ofe.precio_base_nodo_snapshot) > 0.009 || cambioCat;
-                const diffOferta = Math.abs(esc2.precio_venta_vecino - ofe.precio_venta_vecino) > 0.009
-                    || Math.abs(esc2.ganancia_unitaria_gestor - ofe.ganancia_unitaria_gestor) > 0.009
-                    || cambioBaseOferta;
+                const diffOferta = Math.abs(esc3.precio_tienda - ofe.precio_venta_vecino) > 0.009
+                    || Math.abs(esc3.ganancia_neta_nodo - ofe.ganancia_unitaria_gestor) > 0.009
+                    || Math.abs(esc3.margen_pct - ofe.margen_gestor_pct) > 0.009
+                    || cambioBaseOferta
+                    || Boolean(ofe.alerta_cambio_costo) === true
+                    || String(ofe.modo_fijacion_precio || 'PORCENTAJE').toUpperCase() !== 'PORCENTAJE';
                 if (subgrafo.full || cambioBaseOferta || diffOferta) {
                     const origenOf = obtenerOrigenIngSku(skuKey);
                     cambiosOfertasNodos.push({
@@ -2608,15 +2646,16 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                         sku_nodo: cat.sku_nodo,
                         descripcion_generada: descOficialCat,
                         ldn: ldnCat,
+                        margen_lamda_efectivo_pct: margenLamdaEfectivo,
                         precio_base_nodo_snapshot_actual: ofe.precio_base_nodo_snapshot,
                         precio_base_nodo_snapshot_nuevo: baseEscalon1Nodo,
-                        margen_gestor_pct_preservado: esc2.margen_gestor_pct,
+                        margen_gestor_pct_preservado: esc3.margen_pct,
                         precio_venta_vecino_actual: ofe.precio_venta_vecino,
-                        precio_venta_vecino_nuevo: esc2.precio_venta_vecino,
+                        precio_venta_vecino_nuevo: esc3.precio_tienda,
                         ganancia_unitaria_gestor_actual: ofe.ganancia_unitaria_gestor,
-                        ganancia_unitaria_gestor_nuevo: esc2.ganancia_unitaria_gestor,
-                        retencion_fiscal_unitaria_nueva: esc2.retencion_fiscal_unitaria,
-                        alerta_cambio_costo: cambioBaseOferta,
+                        ganancia_unitaria_gestor_nuevo: esc3.ganancia_neta_nodo,
+                        retencion_fiscal_unitaria_nueva: esc3.retencion_fiscal_unitaria,
+                        alerta_cambio_costo: false,
                         tiene_receta: Boolean(origenOf.tiene_receta),
                         origen_ingrediente_id: cat.ingrediente_origen_id || origenOf.ingrediente_id,
                         origen_ingrediente_nombre: origenOf.ingrediente_nombre
@@ -3054,7 +3093,11 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
             : null;
         const pasaWhitelistTx = (sku) => !whitelistTxSet || whitelistTxSet.has(normSku(sku));
 
-        const ingCambios = (soloCanalNodos || (whitelistTxSet && whitelistTxSet.size === 0))
+        // ESCALÓN 1 SIEMPRE PERSISTIDO: aunque `soloCanalNodos` esté activo (para no tocar precios de Listas Mayoristas 1–7),
+        // la capa técnica de costos (`ingredientes.costo_patron` + `bunker_articulos.costo_base`) se persiste siempre
+        // para que todo el sistema comparta un único costo real de producción.
+        const persistirCostosTecnicos = opts.persistir_costos_base_tecnicos !== false;
+        const ingCambios = ((!persistirCostosTecnicos && soloCanalNodos) || (whitelistTxSet && whitelistTxSet.size === 0))
             ? []
             : (sim.cambios.ingredientes || []);
         if (ingCambios.length > 0) {
@@ -3070,7 +3113,7 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
             );
         }
 
-        const artCambios = soloCanalNodos
+        const artCambios = (!persistirCostosTecnicos && soloCanalNodos)
             ? []
             : (sim.cambios.articulos || []).filter(x => pasaWhitelistTx(x.articulo_id));
         if (artCambios.length > 0) {
@@ -3298,19 +3341,21 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
                          ELSE og.precio_venta_vecino_anterior
                      END,
                      precio_base_nodo_snapshot = u.p_base_snap,
+                     margen_gestor_pct = u.margen_pct,
                      precio_venta_vecino = u.p_vecino,
                      ganancia_unitaria_gestor = u.gan_unit,
-                     alerta_cambio_costo = CASE WHEN u.alerta THEN true ELSE og.alerta_cambio_costo END,
+                     modo_fijacion_precio = 'PORCENTAJE',
+                     alerta_cambio_costo = false,
                      updated_at = NOW()
-                 FROM unnest($1::int[], $2::numeric[], $3::numeric[], $4::numeric[], $5::boolean[])
-                      AS u(id, p_base_snap, p_vecino, gan_unit, alerta)
+                 FROM unnest($1::int[], $2::numeric[], $3::numeric[], $4::numeric[], $5::numeric[])
+                      AS u(id, p_base_snap, margen_pct, p_vecino, gan_unit)
                  WHERE og.id = u.id`,
                 [
                     ofeCambios.map(x => Number(x.oferta_id)),
                     ofeCambios.map(x => Number(x.precio_base_nodo_snapshot_nuevo)),
+                    ofeCambios.map(x => Number(x.margen_gestor_pct_preservado)),
                     ofeCambios.map(x => Number(x.precio_venta_vecino_nuevo)),
-                    ofeCambios.map(x => Number(x.ganancia_unitaria_gestor_nuevo)),
-                    ofeCambios.map(x => Boolean(x.alerta_cambio_costo))
+                    ofeCambios.map(x => Number(x.ganancia_unitaria_gestor_nuevo))
                 ]
             );
         }

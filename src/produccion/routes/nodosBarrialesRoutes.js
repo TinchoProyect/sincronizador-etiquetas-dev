@@ -3077,6 +3077,52 @@ router.put('/admin/:nodoId/cobertura-barrial', bloquearEnDominioPublicoTienda, b
 });
 
 /**
+ * GET /api/produccion/nodos/admin/:nodoId/margenes-lamda
+ * Lista el Costo Único de producción, Margen LAMDA efectivo (general o excepción puntual),
+ * Precio Base propio de la tienda y preview simbiótico de vidriera.
+ */
+router.get('/admin/:nodoId/margenes-lamda', bloquearEnDominioPublicoTienda, bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.obtenerMargenesLamdaTienda(req.params.nodoId);
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /admin/:nodoId/margenes-lamda:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * PUT /api/produccion/nodos/admin/:nodoId/margen-lamda-general
+ * Previsualiza o aplica el margen general LAMDA de una tienda y recalcula simbióticamente sus precios base y vidriera.
+ */
+router.put('/admin/:nodoId/margen-lamda-general', bloquearEnDominioPublicoTienda, bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.actualizarMargenLamdaGeneralTienda(req.params.nodoId, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en PUT /admin/:nodoId/margen-lamda-general:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * PUT /api/produccion/nodos/admin/:nodoId/margenes-lamda/articulos
+ * Guarda o resetea excepciones puntuales de margen LAMDA por artículo para una tienda específica.
+ */
+router.put('/admin/:nodoId/margenes-lamda/articulos', bloquearEnDominioPublicoTienda, bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const cambios = Array.isArray(req.body?.cambios)
+            ? req.body.cambios
+            : (Array.isArray(req.body) ? req.body : [req.body]);
+        const resultado = await nodosService.actualizarMargenesLamdaArticulosTienda(req.params.nodoId, cambios);
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en PUT /admin/:nodoId/margenes-lamda/articulos:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * PUT /api/produccion/nodos/gestor/:nodoId/config-empaque
  * Permite al Gestor alternar su política de empaque en depósito en Marca Blanca
  * (Bolsa papel madera estándar con precio vivo vs Sin empaque, o Bolsas propias si tiene insumo vinculado).
