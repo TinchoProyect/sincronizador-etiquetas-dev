@@ -146,7 +146,7 @@ async function obtenerRecepcionesPendientesSupabase(pool, options = {}) {
 
         try {
             while (allItems.length < 500) {
-                const url = `${SUPABASE_BASE_URL}/recepciones_fisicas_items?select=id,created_at,cantidad_recibida,cantidad_esperada,costo_unitario,recepciones_fisicas_cabecera(id,fecha_recepcion,numero_remito,pedido_id,estado,envio_tipo,costo_logistico_estado,pedidos_b2b_cabecera(id,proveedor_id,proveedores(id,nombre))),pedidos_b2b_items(id,producto_codigo,producto_descripcion,unidad_ref,valor_unitario_ref,cant_bult,cant_valor,peso_unitario_ref)&order=created_at.desc&limit=${pageSize}&offset=${offset}`;
+                const url = `${SUPABASE_BASE_URL}/recepciones_fisicas_items?select=id,created_at,cantidad_recibida,cantidad_esperada,costo_unitario,estado_stock,recepciones_fisicas_cabecera(id,fecha_recepcion,numero_remito,pedido_id,estado,envio_tipo,costo_logistico_estado,pedidos_b2b_cabecera(id,proveedor_id,proveedores(id,nombre))),pedidos_b2b_items(id,producto_codigo,producto_descripcion,unidad_ref,valor_unitario_ref,cant_bult,cant_valor,peso_unitario_ref)&order=created_at.desc&limit=${pageSize}&offset=${offset}`;
                 const resp = await supabaseFetch(url, { headers }, 1, 300, 6000);
                 const rows = await resp.json();
                 if (!Array.isArray(rows) || rows.length === 0) break;
@@ -195,6 +195,8 @@ async function obtenerRecepcionesPendientesSupabase(pool, options = {}) {
             if (vinculadosSet.has(String(it.id).trim())) return false;
             const cantRec = parseFloat(it.cantidad_recibida) || 0;
             if (cantRec <= 0) return false;
+            const estadoStock = String(it.estado_stock || 'DISPONIBLE_VENTA').trim().toUpperCase();
+            if (estadoStock === 'RETIRADO_PROVEEDOR' || estadoStock === 'EN_CUARENTENA_DEVOLUCION') return false;
             const sku = String(it.pedidos_b2b_items?.producto_codigo || '').trim();
             if (sku === 'LMD-MAN-B0B5BF36-OLD') return false;
             const fechaRef = it.recepciones_fisicas_cabecera?.fecha_recepcion || it.created_at;
