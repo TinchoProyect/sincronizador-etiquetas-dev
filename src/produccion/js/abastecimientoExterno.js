@@ -465,11 +465,14 @@ function renderizarListaFiltrada({ autoSeleccionarPrimero = false } = {}) {
             : deducirKilosUnidadDesdeNombre(art.nombre);
         const unidadTxt = deducirUnidadMedidaDesdeNombre(art.nombre);
 
-        const esPack = Boolean(art.es_pack_comercial) || /\b\d+\s*x\s*\d+/i.test(String(art.nombre || ''));
-        const esBulto = Boolean(art.es_bulto_insumo) || (!esPack && kgU >= 2);
+        const esLoteIng = art.origen_abastecimiento === 'LOTE_INGREDIENTE' || Boolean(art.es_lote_ingrediente);
+        const esPack = !esLoteIng && (Boolean(art.es_pack_comercial) || /\b\d+\s*x\s*\d+/i.test(String(art.nombre || '')));
+        const esBulto = !esLoteIng && (Boolean(art.es_bulto_insumo) || (!esPack && kgU >= 2));
 
         let badgeTipoHtml = '';
-        if (esBulto) {
+        if (esLoteIng) {
+            badgeTipoHtml = '<span style="font-size: 10.5px; font-weight: 800; color: #3730a3; background: #e0e7ff; border: 1px solid #a5b4fc; padding: 1px 6px; border-radius: 4px;">📦 Lote Ingrediente</span>';
+        } else if (esBulto) {
             badgeTipoHtml = '<span style="font-size: 10.5px; font-weight: 800; color: #065f46; background: #d1fae5; border: 1px solid #6ee7b7; padding: 1px 6px; border-radius: 4px;">🏭 Bulto Insumo</span>';
         } else if (esPack) {
             badgeTipoHtml = '<span style="font-size: 10.5px; font-weight: 700; color: #475569; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 1px 6px; border-radius: 4px;">📦 Pack multi-unid.</span>';
@@ -674,7 +677,10 @@ async function confirmarAbastecimiento(forzarRepetido = false) {
         usuario_id: usuarioId,
         carro_id: parsedCarroId,
         request_id: currentAbastecimientoRequestId,
-        confirmar_repetido: Boolean(forzarRepetido)
+        confirmar_repetido: Boolean(forzarRepetido),
+        origen_abastecimiento: articuloSeleccionado.origen_abastecimiento || 'ARTICULO_BUNKER',
+        vinculo_id: articuloSeleccionado.vinculo_id || null,
+        lote_destino_id: articuloSeleccionado.lote_destino_id || null
     };
 
     try {

@@ -5836,14 +5836,82 @@ router.get('/ingredientes/:id/articulos-abastecimiento', async (req, res) => {
 
         const filtradosConMeta = filtrados.map(art => ({
             ...art,
+            origen_abastecimiento: 'ARTICULO_BUNKER',
             es_pack_comercial: esPackComercial(art),
-            es_bulto_insumo: esBultoInsumoIndustrial(art)
+            es_bulto_insumo: esBultoInsumoIndustrial(art),
+            es_lote_ingrediente: false
         }));
 
-        filtradosConMeta.sort((a, b) => {
+        // Lotes cerrados ingresados directamente como INGREDIENTE_PRODUCCION (ej. compras variables/auxilio sin SKU EMB-* descartable)
+        let lotesIngrediente = [];
+        try {
+            const { rows: lotesRows } = await pool.query(`
+                SELECT
+                    d.id AS lote_destino_id,
+                    d.vinculo_id,
+                    v.lote_id_supabase,
+                    v.lote_codigo_corto,
+                    v.proveedor_nombre,
+                    v.articulo_descripcion,
+                    v.numero_remito,
+                    v.fecha_vinculacion,
+                    d.cantidad_asignada,
+                    COALESCE(d.cantidad_abierta, 0) AS cantidad_abierta,
+                    ROUND((d.cantidad_asignada - COALESCE(d.cantidad_abierta, 0))::numeric, 4) AS envases_disponibles,
+                    ROUND((COALESCE(d.kilos_asignados, 0) / NULLIF(d.cantidad_asignada, 0))::numeric, 4) AS kilos_por_envase,
+                    d.costo_kilo_al_momento
+                FROM public.bunker_lotes_destinos d
+                JOIN public.bunker_lotes_vinculos v ON v.id = d.vinculo_id
+                WHERE d.tipo_destino = 'INGREDIENTE_PRODUCCION'
+                  AND BTRIM(d.destino_id) = $1::text
+                  AND (d.cantidad_asignada - COALESCE(d.cantidad_abierta, 0)) > 0.0001
+                ORDER BY v.fecha_vinculacion ASC
+            `, [String(ingredienteId)]);
+
+            lotesIngrediente = lotesRows.map(l => {
+                const codCorto = String(l.lote_codigo_corto || String(l.lote_id_supabase || '').slice(0, 8)).toUpperCase();
+                const descBase = (l.articulo_descripcion || ing.nombre || 'Lote').trim();
+                const provSuffix = l.proveedor_nombre ? ` (${l.proveedor_nombre.trim()})` : '';
+                return {
+                    numero: `LOTE-${codCorto}`,
+                    nombre: `${descBase} · Lote #${codCorto}${provSuffix}`,
+                    nombre_legacy: descBase,
+                    codigo_barras: codCorto,
+                    stock_consolidado: parseFloat(l.envases_disponibles) || 0,
+                    kilos_unidad: parseFloat(l.kilos_por_envase) || 1,
+                    es_pack: false,
+                    es_pack_comercial: false,
+                    es_bulto_insumo: true,
+                    es_lote_ingrediente: true,
+                    vinculo_explicito: true,
+                    origen_abastecimiento: 'LOTE_INGREDIENTE',
+                    vinculo_id: l.vinculo_id,
+                    lote_destino_id: l.lote_destino_id,
+                    lote_codigo_corto: codCorto,
+                    lote_id_supabase: l.lote_id_supabase,
+                    proveedor_nombre: l.proveedor_nombre || null,
+                    numero_remito: l.numero_remito || null,
+                    fecha_vinculacion: l.fecha_vinculacion || null
+                };
+            });
+        } catch (errLotesIng) {
+            console.warn('⚠️ [ABASTECIMIENTO EXTERNO] No se pudieron consultar lotes de ingrediente:', errLotesIng.message);
+        }
+
+        const listaCombinada = [...lotesIngrediente, ...filtradosConMeta];
+
+        listaCombinada.sort((a, b) => {
             const stkA = parseFloat(a.stock_consolidado) > 0 ? 1 : 0;
             const stkB = parseFloat(b.stock_consolidado) > 0 ? 1 : 0;
             if (stkA !== stkB) return stkB - stkA;
+
+            // Lotes cerrados directos de INGREDIENTE_PRODUCCION primero (FIFO por fecha)
+            if (Boolean(a.es_lote_ingrediente) !== Boolean(b.es_lote_ingrediente)) {
+                return a.es_lote_ingrediente ? -1 : 1;
+            }
+            if (a.es_lote_ingrediente && b.es_lote_ingrediente) {
+                return new Date(a.fecha_vinculacion || 0) - new Date(b.fecha_vinculacion || 0);
+            }
 
             // Priorizar bultos/envases industriales unitarios (ej. EMB-P2VF21 Bidón 5kg) sobre packs comerciales multi-frasco (6x1kg, 12x500g) o frascos chicos (400g)
             if (a.es_bulto_insumo !== b.es_bulto_insumo) return a.es_bulto_insumo ? -1 : 1;
@@ -5868,7 +5936,7 @@ router.get('/ingredientes/:id/articulos-abastecimiento', async (req, res) => {
                 unidad_medida: ing.unidad_medida,
                 saldo_personal_actual: saldoPersonalActual
             },
-            data: filtradosConMeta
+            data: listaCombinada
         });
     } catch (error) {
         console.error('❌ [ABASTECIMIENTO EXTERNO] Error consultando artículos del ingrediente:', error);
@@ -5895,16 +5963,29 @@ function limpiarCachesGuardiaAbastecimiento(now) {
 }
 
 router.post('/ingredientes/abastecer-stock-personal', async (req, res) => {
-    const { articulo_numero, cantidad, ingrediente_id, usuario_id, carro_id, request_id, confirmar_repetido } = req.body || {};
+    const {
+        articulo_numero,
+        cantidad,
+        ingrediente_id,
+        usuario_id,
+        carro_id,
+        request_id,
+        confirmar_repetido,
+        origen_abastecimiento,
+        vinculo_id,
+        lote_destino_id
+    } = req.body || {};
 
-    if (!articulo_numero || !cantidad || !ingrediente_id || !usuario_id) {
+    const esDesdeLote = String(origen_abastecimiento || '').toUpperCase() === 'LOTE_INGREDIENTE' || Boolean(vinculo_id);
+
+    if ((!esDesdeLote && !articulo_numero) || !cantidad || !ingrediente_id || !usuario_id) {
         return res.status(400).json({ error: 'Faltan parámetros obligatorios para el abastecimiento atómico' });
     }
 
     const cantNum = parseFloat(cantidad);
     const usuarioIdNum = parseInt(usuario_id, 10);
     const ingredienteIdNum = parseInt(ingrediente_id, 10);
-    const artNorm = String(articulo_numero).trim().toUpperCase();
+    const artNorm = String(articulo_numero || (vinculo_id ? `LOTE-${vinculo_id}` : '')).trim().toUpperCase();
 
     if (isNaN(cantNum) || cantNum <= 0 || isNaN(usuarioIdNum) || isNaN(ingredienteIdNum)) {
         return res.status(400).json({ error: 'Parámetros numéricos inválidos en el abastecimiento' });
@@ -5941,6 +6022,131 @@ router.post('/ingredientes/abastecer-stock-personal', async (req, res) => {
 
     abastecimientoInFlightSet.add(inFlightKey);
     try {
+        // MODO NUEVO: Retiro directo desde lote cerrado de INGREDIENTE_PRODUCCION (sin crear SKU EMB-* descartable)
+        if (esDesdeLote) {
+            if (!vinculo_id) {
+                return res.status(400).json({ error: 'Falta vinculo_id para abastecer desde lote de ingrediente.' });
+            }
+            let carroIdValidoLote = null;
+            if (carro_id && !isNaN(parseInt(carro_id, 10))) {
+                const chkCarro = await pool.query('SELECT id FROM public.carros_produccion WHERE id = $1 LIMIT 1', [parseInt(carro_id, 10)]);
+                if (chkCarro.rows.length > 0) carroIdValidoLote = chkCarro.rows[0].id;
+            }
+
+            const client = await pool.connect();
+            try {
+                await client.query('BEGIN');
+                const whereExtra = lote_destino_id ? 'AND d.id = $3' : '';
+                const paramsLot = lote_destino_id
+                    ? [vinculo_id, String(ingredienteIdNum), lote_destino_id]
+                    : [vinculo_id, String(ingredienteIdNum)];
+
+                const lotRes = await client.query(`
+                    SELECT d.id AS lote_destino_id, d.vinculo_id, d.cantidad_asignada, d.kilos_asignados,
+                           COALESCE(d.cantidad_abierta, 0) AS cantidad_abierta,
+                           v.lote_id_supabase, v.lote_codigo_corto, v.proveedor_nombre, v.articulo_descripcion
+                    FROM public.bunker_lotes_destinos d
+                    JOIN public.bunker_lotes_vinculos v ON v.id = d.vinculo_id
+                    WHERE d.vinculo_id = $1
+                      AND d.tipo_destino = 'INGREDIENTE_PRODUCCION'
+                      AND BTRIM(d.destino_id) = $2
+                      ${whereExtra}
+                    FOR UPDATE OF d
+                `, paramsLot);
+
+                if (lotRes.rows.length === 0) {
+                    await client.query('ROLLBACK');
+                    return res.status(404).json({ error: 'No se encontró el lote cerrado de ingrediente indicado.' });
+                }
+
+                const destRow = lotRes.rows[0];
+                const asignadas = parseFloat(destRow.cantidad_asignada || 0);
+                const abiertas = parseFloat(destRow.cantidad_abierta || 0);
+                const cerradas = Number((asignadas - abiertas).toFixed(4));
+                if (asignadas <= 0) {
+                    await client.query('ROLLBACK');
+                    return res.status(400).json({ error: 'El lote no tiene cantidad asignada válida.' });
+                }
+                if (cantNum > cerradas + 0.0001) {
+                    await client.query('ROLLBACK');
+                    return res.status(400).json({
+                        error: `Solo hay ${cerradas} envase(s)/bulto(s) cerrado(s) disponible(s) en el lote #${destRow.lote_codigo_corto || ''}.`
+                    });
+                }
+
+                const kilosUnidad = Number((parseFloat(destRow.kilos_asignados || 0) / asignadas).toFixed(4));
+                const kilosTotales = Number((cantNum * kilosUnidad).toFixed(4));
+                const codCorto = String(destRow.lote_codigo_corto || String(destRow.lote_id_supabase || '').slice(0, 8)).toUpperCase();
+                const refLote = `LOTE-${codCorto}`;
+                const descLote = (destRow.articulo_descripcion || `Lote #${codCorto}`).trim();
+                const obsLote = `Retiro abastecimiento domicilio desde lote: ${cantNum} u. de [${refLote}] ${descLote}${destRow.proveedor_nombre ? ` (${destRow.proveedor_nombre})` : ''} (${kilosTotales.toFixed(2)} kg)${carroIdValidoLote ? ` [ref carro #${carroIdValidoLote}]` : ''}`;
+
+                await client.query(
+                    `UPDATE public.bunker_lotes_destinos
+                     SET cantidad_abierta = COALESCE(cantidad_abierta, 0) + $1
+                     WHERE id = $2`,
+                    [cantNum, destRow.lote_destino_id]
+                );
+
+                // Descuenta bultos cerrados del ingrediente (kilos = 0 para no alterar stock_actual suelto de fábrica)
+                await client.query(
+                    `INSERT INTO public.ingredientes_movimientos (
+                        ingrediente_id, kilos, bultos, tipo, observaciones, fecha, stock_anterior
+                    ) VALUES ($1, 0, $2, 'egreso', $3, NOW(), COALESCE((SELECT stock_actual FROM public.ingredientes WHERE id = $1), 0))`,
+                    [ingredienteIdNum, -cantNum, obsLote]
+                );
+
+                const prevSaldoRes = await client.query(
+                    'SELECT COALESCE(ROUND(SUM(cantidad)::numeric, 4), 0) AS saldo_anterior FROM public.ingredientes_stock_usuarios WHERE usuario_id = $1::int AND ingrediente_id = $2::int',
+                    [usuarioIdNum, ingredienteIdNum]
+                );
+                const saldoAnterior = parseFloat(prevSaldoRes.rows[0]?.saldo_anterior || 0);
+
+                await client.query(
+                    `INSERT INTO public.ingredientes_stock_usuarios (
+                        usuario_id, ingrediente_id, cantidad, origen_carro_id, carro_referencia_id, fecha_registro, origen_mix_id, contexto_envase, tipo_movimiento, articulo_origen_numero, observaciones
+                    ) VALUES ($1, $2, $3, NULL, $4, NOW(), NULL, $5, 'abastecimiento_deposito', $6, $7)`,
+                    [usuarioIdNum, ingredienteIdNum, kilosTotales, carroIdValidoLote, kilosUnidad, refLote, obsLote]
+                );
+
+                const postSaldoRes = await client.query(
+                    'SELECT COALESCE(ROUND(SUM(cantidad)::numeric, 4), 0) AS saldo_actual FROM public.ingredientes_stock_usuarios WHERE usuario_id = $1::int AND ingrediente_id = $2::int',
+                    [usuarioIdNum, ingredienteIdNum]
+                );
+                const saldoActual = parseFloat(postSaldoRes.rows[0]?.saldo_actual || 0);
+
+                await client.query('COMMIT');
+                const commitTs = Date.now();
+                if (reqIdNorm) abastecimientoRequestIdMap.set(reqIdNorm, commitTs);
+                abastecimientoRecienteMap.set(dupSignature, commitTs);
+
+                try {
+                    const FotosLotesService = require('../../logistica/services/fotosLotesService');
+                    await FotosLotesService.evaluarCaducidadAutomaticaLotes(pool);
+                } catch (_) {}
+
+                return res.json({
+                    success: true,
+                    origen_abastecimiento: 'LOTE_INGREDIENTE',
+                    vinculo_id: destRow.vinculo_id,
+                    lote_destino_id: destRow.lote_destino_id,
+                    articulo_numero: refLote,
+                    articulo_descripcion: descLote,
+                    cantidad_envases: cantNum,
+                    kilos_unidad: kilosUnidad,
+                    kilos_acreditados: kilosTotales,
+                    envases_restantes: Number((cerradas - cantNum).toFixed(4)),
+                    saldo_anterior: saldoAnterior,
+                    saldo_actual: saldoActual
+                });
+            } catch (txErr) {
+                await client.query('ROLLBACK').catch(() => {});
+                throw txErr;
+            } finally {
+                client.release();
+            }
+        }
+
         console.log(`\n🚚 [ABASTECIMIENTO EXTERNO] Solicitud de Usuario ${usuario_id}`);
         console.log(` > Retirando ${cantidad} unidades del Articulo: ${articulo_numero}`);
         console.log(` > Destino: Ingrediente ${ingrediente_id}`);

@@ -417,7 +417,7 @@ exports.registrarMovimientoManual = async (req, res) => {
             return exports.facturarInteresPago(req, res);
         }
         const { id } = req.params; // cuenta_corriente_id
-        const { tipo_movimiento, monto, descripcion, tipo_comprobante, fecha_movimiento, metadatos } = req.body;
+        const { tipo_movimiento, monto, descripcion, tipo_comprobante, origen_tipo, fecha_movimiento, metadatos } = req.body;
 
         if (!id) {
             return res.status(400).json({ success: false, error: 'El ID de la cuenta corriente es obligatorio.' });
@@ -431,6 +431,7 @@ exports.registrarMovimientoManual = async (req, res) => {
             monto,
             descripcion,
             tipo_comprobante,
+            origen_tipo,
             fecha_movimiento,
             metadatos
         });
@@ -3262,9 +3263,12 @@ async function obtenerComprobantePdfBuffer(movimientoId, syncArqueoPayload = nul
         
         return new Promise((resolve, reject) => {
             const esPagoDoc = ['PAGO_A_CLIENTE', 'DEBITO_BANCARIO'].includes(mov.tipo_comprobante);
+            const esCompProvDoc = mov.tipo_comprobante === 'COMPENSACION_PROVEEDOR';
             const esAjusteDoc = ['AJUSTE_MANUAL', 'AJUSTE_AUTOMATICO'].includes(mov.tipo_comprobante);
-            const docTitlePrefix = esPagoDoc ? 'Comprobante de Pago' : (esAjusteDoc ? 'Comprobante de Ajuste' : 'Recibo de Pago');
-            const docNro = mov.numero_comprobante || (esPagoDoc ? `PAGO-TRANSF-${String(mov.id).padStart(8, '0')}` : mov.id);
+            const docTitlePrefix = esPagoDoc
+                ? 'Comprobante de Pago'
+                : (esCompProvDoc ? 'Compensación desde Proveedores' : (esAjusteDoc ? 'Comprobante de Ajuste' : 'Recibo de Pago'));
+            const docNro = mov.numero_comprobante || (esPagoDoc ? `PAGO-TRANSF-${String(mov.id).padStart(8, '0')}` : (esCompProvDoc ? `COMP-PROV-${String(mov.id).padStart(8, '0')}` : mov.id));
             const doc = new PDFDocument({
                 size: 'A4',
                 margins: { top: 40, bottom: 25, left: 40, right: 40 },
@@ -3333,11 +3337,14 @@ function dibujarReciboPDF(doc, mov) {
     doc.text('CUIT: 23-24892174-9', leftColumn, companyY + 27);
 
     const esAjuste = ['AJUSTE_MANUAL', 'AJUSTE_AUTOMATICO'].includes(mov.tipo_comprobante);
+    const esCompProv = mov.tipo_comprobante === 'COMPENSACION_PROVEEDOR';
     const esPagoEmitido = ['PAGO_A_CLIENTE', 'DEBITO_BANCARIO'].includes(mov.tipo_comprobante);
-    const themeColor = esPagoEmitido ? '#991b1b' : (esAjuste ? '#0369a1' : '#8e4785');
-    const boxLetter = esPagoEmitido ? 'P' : (esAjuste ? 'A' : 'R');
-    const boxLabel = esPagoEmitido ? 'PAGO EMITIDO' : (esAjuste ? 'AJUSTE' : 'COMPROBANTE');
-    const labelTitulo = esAjuste ? 'COMPROBANTE DE AJUSTE' : (esPagoEmitido ? 'COMPROBANTE DE PAGO' : 'RECIBO DE PAGO');
+    const themeColor = esPagoEmitido ? '#991b1b' : (esCompProv ? '#5b21b6' : (esAjuste ? '#0369a1' : '#8e4785'));
+    const boxLetter = esPagoEmitido ? 'P' : (esCompProv ? 'C' : (esAjuste ? 'A' : 'R'));
+    const boxLabel = esPagoEmitido ? 'PAGO EMITIDO' : (esCompProv ? 'COMPENSACIÓN' : (esAjuste ? 'AJUSTE' : 'COMPROBANTE'));
+    const labelTitulo = esCompProv
+        ? 'COMPENSACIÓN DESDE PROVEEDORES'
+        : (esAjuste ? 'COMPROBANTE DE AJUSTE' : (esPagoEmitido ? 'COMPROBANTE DE PAGO' : 'RECIBO DE PAGO'));
 
     // Letra distintiva en recuadro
     const boxWidth = 32;
@@ -3511,12 +3518,14 @@ function dibujarReciboPDF(doc, mov) {
     doc.fontSize(8.5).font('Helvetica-Bold').fillColor(themeColor).text('METADATOS DE TRANSACCIÓN', leftColumn, metaY);
     
     // Determinar forma de cobro por defecto segun el tipo de comprobante
-    let defaultTipo = esPagoEmitido ? 'Transferencia Bancaria Emitida (Banco Galicia)' : 'Efectivo';
+    let defaultTipo = esPagoEmitido
+        ? 'Transferencia Bancaria Emitida (Banco Galicia)'
+        : (esCompProv ? 'Compensación entre Cuentas Corrientes (Sin Caja/Banco)' : 'Efectivo');
     if (mov.tipo_comprobante === 'COBRO_BANCARIO') defaultTipo = 'Transferencia';
     else if (mov.tipo_comprobante === 'COBRO_CHEQUE') defaultTipo = 'Cheque';
     else if (mov.tipo_comprobante === 'AJUSTE_MANUAL' || mov.tipo_comprobante === 'AJUSTE_AUTOMATICO') defaultTipo = 'Ajuste de Saldo';
 
-    let metaText = esPagoEmitido ? `Tipo de operación: ${defaultTipo}` : `Forma de cobro: ${defaultTipo}`;
+    let metaText = (esPagoEmitido || esCompProv) ? `Tipo de operación: ${defaultTipo}` : `Forma de cobro: ${defaultTipo}`;
     let desgloseText = '';
     let diferenciaArqueoText = '';
     let extraMetaText = '';
@@ -3524,12 +3533,14 @@ function dibujarReciboPDF(doc, mov) {
     if (mov.metadatos) {
         const meta = typeof mov.metadatos === 'string' ? JSON.parse(mov.metadatos) : mov.metadatos;
         const tipoPago = meta.tipo_pago || defaultTipo;
-        metaText = `Forma de cobro: ${tipoPago}`;
+        metaText = esCompProv ? `Tipo de operación: ${tipoPago}` : `Forma de cobro: ${tipoPago}`;
         if (meta.codigo_sobre) metaText += ` | Sobre N\u00ba: ${meta.codigo_sobre}`;
         if (meta.banco_origen && String(meta.banco_origen).trim().toLowerCase() !== String(tipoPago).trim().toLowerCase()) {
             metaText += ` | Banco de origen: ${meta.banco_origen}`;
         }
         if (meta.nro_operacion) metaText += ` | Operaci\u00f3n Nro: ${meta.nro_operacion}`;
+        if (meta.proveedor_nombre) metaText += ` | Proveedor: ${meta.proveedor_nombre}`;
+        if (meta.referencia_cruzada) metaText += ` | Ref. Cruzada: ${meta.referencia_cruzada}`;
         if (meta.auditado_por) extraMetaText += `Recepci\u00f3n / Auditor\u00eda: ${meta.auditado_por}`;
 
         const desgloseReal = (meta.desglose_auditado && typeof meta.desglose_auditado === 'object' && Object.keys(meta.desglose_auditado).length > 0)

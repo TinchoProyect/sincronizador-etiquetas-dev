@@ -1537,6 +1537,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 badgeComprobante = `<a href="javascript:void(0)" onclick="mostrarModalJornadaCredito(${mov.id})" class="badge-comp has-link" style="background-color: #f3e8ff; color: #7e22ce; border-color: #d8b4fe; font-weight: bold;" title="Ver ticket de liquidación de horas">⏱️ Horas Depósito 🔍</a>`;
             } else if (mov.tipo_comprobante === 'CREDITO_RENDIMIENTO') {
                 badgeComprobante = `<a href="javascript:void(0)" onclick="mostrarModalRendimientoCredito(${mov.id})" class="badge-comp has-link" style="background-color: #ecfdf5; color: #047857; border-color: #a7f3d0; font-weight: bold;" title="Ver ticket de rendimiento de producción externa">📦 Rendimiento Carro 🔍</a>`;
+            } else if (mov.tipo_comprobante === 'COMPENSACION_PROVEEDOR') {
+                badgeComprobante = `<a href="javascript:void(0)" onclick="mostrarModalRecibo(${mov.id})" class="badge-comp has-link" style="background-color: #ede9fe; color: #5b21b6; border-color: #c4b5fd; font-weight: bold;" title="Ver comprobante de compensación desde Proveedores (sin caja efectivo ni banco)">🔄 Comp. Prov. 🔍</a>`;
             } else if (mov.tipo_comprobante === 'COMPENSACION_NODO') {
                 badgeComprobante = '<span class="badge-comp" style="background-color: #fef3c7; color: #92400e; border-color: #fcd34d; font-weight: bold;">🔁 Comp. Nodo</span>';
             } else if (mov.tipo_comprobante === 'REVERSION_COMPENSACION_NODO') {
@@ -2180,33 +2182,53 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!cuentaSeleccionada) return;
 
         Swal.fire({
-            title: '⚙️ Registrar Ajuste Manual',
+            title: '⚙️ Registrar Ajuste / Compensación',
             html: `
-                <div style="text-align: left; font-family: sans-serif; font-size: 0.95em;">
+                <div style="text-align: left; font-family: sans-serif; font-size: 0.93em;">
                     <div style="margin-bottom: 12px;">
-                        <label style="display:block; font-weight:600; margin-bottom:4px;">Tipo de Ajuste <span style="color:red">*</span></label>
-                        <select id="swal-tipo-ajuste" class="swal2-select" style="width: 90%; margin: 0; padding: 10px; font-size: 1em;">
+                        <label style="display:block; font-weight:600; margin-bottom:4px;">Categoría del Movimiento <span style="color:red">*</span></label>
+                        <select id="swal-cat-ajuste" class="swal2-select" style="width: 95%; margin: 0; padding: 9px; font-size: 0.95em;">
+                            <option value="AJUSTE_MANUAL">⚙️ Ajuste Manual de Saldo</option>
+                            <option value="COMPENSACION_PROVEEDOR">🔄 Compensación desde Proveedores (sin caja/banco)</option>
+                        </select>
+                    </div>
+                    <div id="swal-comp-prov-box" style="display:none; background:#f5f3ff; border:1px solid #c4b5fd; border-radius:8px; padding:10px; margin-bottom:12px;">
+                        <div style="font-size:0.82em; color:#5b21b6; font-weight:700; margin-bottom:8px;">
+                            Acredita una compra/gasto de auxilio registrado en Proveedores sin registrar billetes ni transferencias.
+                        </div>
+                        <div style="margin-bottom:8px;">
+                            <label style="display:block; font-weight:600; font-size:0.85em; margin-bottom:3px; color:#334155;">Proveedor / Origen (opcional)</label>
+                            <input type="text" id="swal-comp-proveedor" class="swal2-input" style="width: 90%; margin: 0; height: 34px; font-size: 0.9em;" placeholder="Ej: Matías / Compra de auxilio">
+                        </div>
+                        <div>
+                            <label style="display:block; font-weight:600; font-size:0.85em; margin-bottom:3px; color:#334155;">Referencia cruzada (Remito / Ref. Proveedores)</label>
+                            <input type="text" id="swal-comp-ref" class="swal2-input" style="width: 90%; margin: 0; height: 34px; font-size: 0.9em; font-family: monospace;" placeholder="Ej: COMP-CB0006-29590056">
+                        </div>
+                    </div>
+                    <div style="margin-bottom: 12px;">
+                        <label style="display:block; font-weight:600; margin-bottom:4px;">Tipo de Movimiento <span style="color:red">*</span></label>
+                        <select id="swal-tipo-ajuste" class="swal2-select" style="width: 95%; margin: 0; padding: 9px; font-size: 0.95em;">
                             <option value="DEBITO">Débito (+) — Aumenta la deuda</option>
-                            <option value="CREDITO">Crédito (-) — Reduce la deuda / Bonificación</option>
+                            <option value="CREDITO">Crédito (-) — A favor de la cuenta / Reduce deuda</option>
                         </select>
                     </div>
                     <div style="margin-bottom: 12px;">
-                        <label style="display:block; font-weight:600; margin-bottom:4px;">Monto del Ajuste (ARS) <span style="color:red">*</span></label>
-                        <input type="number" id="swal-monto" class="swal2-input" style="width: 85%; margin: 0; font-family: monospace; font-weight: 700;" placeholder="0.00" step="0.01" min="0.01">
+                        <label style="display:block; font-weight:600; margin-bottom:4px;">Monto (ARS) <span style="color:red">*</span></label>
+                        <input type="number" id="swal-monto" class="swal2-input" style="width: 90%; margin: 0; font-family: monospace; font-weight: 700;" placeholder="0.00" step="0.01" min="0.01">
                     </div>
                     <div style="margin-bottom: 12px;">
                         <label style="display:block; font-weight:600; margin-bottom:4px;">Concepto / Detalle <span style="color:red">*</span></label>
-                        <input type="text" id="swal-desc" class="swal2-input" style="width: 85%; margin: 0;" placeholder="Ej: Ajuste por redondeo centavos o bonificación">
+                        <input type="text" id="swal-desc" class="swal2-input" style="width: 90%; margin: 0;" placeholder="Ej: Ajuste por redondeo o compra de auxilio">
                     </div>
                     <div>
-                        <label style="display:block; font-weight:600; margin-bottom:4px;">Fecha del Ajuste</label>
-                        <input type="datetime-local" id="swal-fecha" class="swal2-input" style="width: 85%; margin: 0;">
+                        <label style="display:block; font-weight:600; margin-bottom:4px;">Fecha del Movimiento</label>
+                        <input type="datetime-local" id="swal-fecha" class="swal2-input" style="width: 90%; margin: 0;">
                     </div>
                 </div>
             `,
             focusConfirm: false,
             showCancelButton: true,
-            confirmButtonText: 'Registrar Ajuste',
+            confirmButtonText: 'Registrar Movimiento',
             cancelButtonText: 'Cancelar',
             confirmButtonColor: 'var(--purple-primary)',
             cancelButtonColor: '#64748b',
@@ -2214,33 +2236,57 @@ document.addEventListener('DOMContentLoaded', () => {
                 const tzoffset = (new Date()).getTimezoneOffset() * 60000; 
                 const localISOTime = (new Date(Date.now() - tzoffset)).toISOString().slice(0, 16);
                 document.getElementById('swal-fecha').value = localISOTime;
+                const selCat = document.getElementById('swal-cat-ajuste');
+                const boxComp = document.getElementById('swal-comp-prov-box');
+                const selTipo = document.getElementById('swal-tipo-ajuste');
+                const inpProv = document.getElementById('swal-comp-proveedor');
+                const syncCat = () => {
+                    const esComp = selCat.value === 'COMPENSACION_PROVEEDOR';
+                    boxComp.style.display = esComp ? 'block' : 'none';
+                    if (esComp) {
+                        selTipo.value = 'CREDITO';
+                        if (!inpProv.value && cliente?.cliente_nombre) inpProv.value = cliente.cliente_nombre;
+                    }
+                };
+                selCat.addEventListener('change', syncCat);
             },
             preConfirm: () => {
+                const categoria = document.getElementById('swal-cat-ajuste').value;
                 const tipo_movimiento = document.getElementById('swal-tipo-ajuste').value;
                 const monto = document.getElementById('swal-monto').value;
                 const descripcion = document.getElementById('swal-desc').value;
                 const fecha = document.getElementById('swal-fecha').value;
+                const proveedor_nombre = (document.getElementById('swal-comp-proveedor').value || '').trim();
+                const referencia_cruzada = (document.getElementById('swal-comp-ref').value || '').trim();
 
                 if (!monto || parseFloat(monto) <= 0) {
                     Swal.showValidationMessage('Por favor, ingrese un monto válido mayor que cero.');
                     return false;
                 }
                 if (!descripcion || !descripcion.trim()) {
-                    Swal.showValidationMessage('El concepto de ajuste es obligatorio.');
+                    Swal.showValidationMessage('El concepto o detalle es obligatorio.');
                     return false;
                 }
 
-                return { tipo_movimiento, monto, descripcion, fecha };
+                return { categoria, tipo_movimiento, monto, descripcion, fecha, proveedor_nombre, referencia_cruzada };
             }
         }).then(async (result) => {
             if (result.isConfirmed) {
                 try {
+                    const esCompProv = result.value.categoria === 'COMPENSACION_PROVEEDOR';
                     const payload = {
                         tipo_movimiento: result.value.tipo_movimiento,
                         monto: result.value.monto,
                         descripcion: result.value.descripcion.trim(),
-                        tipo_comprobante: 'AJUSTE_MANUAL',
-                        fecha_movimiento: result.value.fecha || new Date()
+                        tipo_comprobante: esCompProv ? 'COMPENSACION_PROVEEDOR' : 'AJUSTE_MANUAL',
+                        origen_tipo: esCompProv ? 'COMPENSACION_PROVEEDOR' : 'AJUSTE_MANUAL',
+                        fecha_movimiento: result.value.fecha || new Date(),
+                        metadatos: esCompProv ? {
+                            origen: 'COMPENSACION_PROVEEDOR',
+                            tipo_pago: 'Compensación Proveedores (Sin Caja/Banco)',
+                            proveedor_nombre: result.value.proveedor_nombre || null,
+                            referencia_cruzada: result.value.referencia_cruzada || null
+                        } : null
                     };
 
                     const response = await fetch(`/api/logistica/bunker/cuentas-corrientes/${cuentaSeleccionada.id}/movimientos`, {
@@ -4206,7 +4252,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Clasificadores de tipos de movimientos
         const esNC = (m) => ['NOTA_CREDITO', 'NOTA_CREDITO_A', 'NOTA_CREDITO_B'].includes(m.tipo_comprobante) || (m.descripcion && /nota de cr[eé]dito/i.test(m.descripcion));
         const esFactura = (m) => (['FACTURA', 'FACTURA_A', 'FACTURA_B', 'FACTURA_C', 'FACTURA_M', 'PENDIENTE_FACTURACION', 'PRESUPUESTO'].includes(m.tipo_comprobante) || (m.descripcion && /factura|fac /i.test(m.descripcion))) && !esNC(m);
-        const esPago = (m) => ['RECIBO_PAGO', 'COBRO_BANCARIO', 'COBRO_CHEQUE', 'AJUSTE_MANUAL', 'AJUSTE_AUTOMATICO'].includes(m.tipo_comprobante) && !m.comprobante_id;
+        const esPago = (m) => ['RECIBO_PAGO', 'COBRO_BANCARIO', 'COBRO_CHEQUE', 'AJUSTE_MANUAL', 'AJUSTE_AUTOMATICO', 'COMPENSACION_PROVEEDOR'].includes(m.tipo_comprobante) && !m.comprobante_id;
 
         // Clasificar y calcular subtotales
         let cantFacturas = 0;
@@ -4482,22 +4528,26 @@ document.addEventListener('DOMContentLoaded', () => {
         const isDebe = mov.tipo_movimiento === 'DEBITO';
         const montoDisplay = formatCurrency(parseFloat(mov.monto));
         
+        const isCompProv = mov.tipo_comprobante === 'COMPENSACION_PROVEEDOR';
         const isPagoEmitido = ['PAGO_A_CLIENTE', 'DEBITO_BANCARIO'].includes(mov.tipo_comprobante);
         const tipoLabel = mov.tipo_comprobante === 'RECIBO_PAGO' ? 'Recibo de Pago' :
                           mov.tipo_comprobante === 'COBRO_BANCARIO' ? 'Cobro Bancario' :
                           mov.tipo_comprobante === 'COBRO_CHEQUE' ? 'Cobro con Cheque' :
+                          isCompProv ? 'Compensación desde Proveedores' :
                           isPagoEmitido ? 'Pago Emitido / Transferencia Bancaria' :
                           mov.tipo_comprobante === 'AJUSTE_MANUAL' ? 'Ajuste de Saldo' : 'Comprobante de Pago';
         
         // Determinar forma de cobro/pago por defecto según el tipo de comprobante
         let defaultTipo = 'Efectivo';
-        if (mov.tipo_comprobante === 'COBRO_BANCARIO' || isPagoEmitido) defaultTipo = 'Transferencia Bancaria (Banco Galicia)';
+        if (isCompProv) defaultTipo = 'Compensación entre Cuentas Corrientes (Sin Caja/Banco)';
+        else if (mov.tipo_comprobante === 'COBRO_BANCARIO' || isPagoEmitido) defaultTipo = 'Transferencia Bancaria (Banco Galicia)';
         else if (mov.tipo_comprobante === 'COBRO_CHEQUE') defaultTipo = 'Cheque';
         else if (mov.tipo_comprobante === 'AJUSTE_MANUAL' || mov.tipo_comprobante === 'AJUSTE_AUTOMATICO') defaultTipo = 'Ajuste de Saldo';
 
         let tipoPago = defaultTipo;
         let banco = '';
         let operacion = '';
+        let extraCompHtml = '';
 
         if (mov.metadatos) {
             try {
@@ -4506,16 +4556,19 @@ document.addEventListener('DOMContentLoaded', () => {
                     tipoPago = meta.tipo_pago || defaultTipo;
                     if (meta.banco_origen) banco = `<div style="margin-top: 0.35rem;"><span style="color: #64748b; font-weight: 600;">Banco de Origen:</span> ${meta.banco_origen}</div>`;
                     if (meta.nro_operacion) operacion = `<div style="margin-top: 0.35rem;"><span style="color: #64748b; font-weight: 600;">Operación:</span> #${meta.nro_operacion}</div>`;
+                    if (meta.proveedor_nombre) extraCompHtml += `<div style="margin-top: 0.35rem;"><span style="color: #64748b; font-weight: 600;">Proveedor / Origen:</span> ${meta.proveedor_nombre}</div>`;
+                    if (meta.referencia_cruzada) extraCompHtml += `<div style="margin-top: 0.35rem;"><span style="color: #64748b; font-weight: 600;">Referencia Cruzada:</span> <code>${meta.referencia_cruzada}</code></div>`;
                 }
             } catch(e) {}
         }
 
         let metadataHtml = `
             <div style="background: #f8fafc; border-radius: 6px; padding: 0.65rem 0.85rem; font-size: 0.85rem; color: #475569; border: 1px solid #e2e8f0; margin-bottom: 1.25rem; text-align: left;">
-                <div style="font-weight: 700; color: #8e4785; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.4rem;">Información del Pago</div>
+                <div style="font-weight: 700; color: #8e4785; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.4rem;">${isCompProv ? 'Información de Compensación' : 'Información del Pago'}</div>
                 <div><span style="color: #64748b; font-weight: 600;">Método:</span> ${tipoPago}</div>
                 ${banco}
                 ${operacion}
+                ${extraCompHtml}
             </div>
         `;
 

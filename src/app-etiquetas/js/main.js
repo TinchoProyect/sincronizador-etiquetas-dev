@@ -634,14 +634,15 @@ window.resolverUrlModuloLamda = function(puerto, rutaRelativa) {
 window.toggleAcordeonIngresosMercaderia = function() {
   const actual = typeof window.pizarraIngresosMercaderiaExpandido === 'boolean'
     ? window.pizarraIngresosMercaderiaExpandido
-    : (localStorage.getItem('pizarra_ingresos_mercaderia_open') === 'true');
+    : false;
   const nuevo = !actual;
   window.pizarraIngresosMercaderiaExpandido = nuevo;
-  try { localStorage.setItem('pizarra_ingresos_mercaderia_open', String(nuevo)); } catch (_) {}
   const body = document.getElementById('pizarra-ingresos-acordeon-contenido');
   const chev = document.getElementById('ingresos-acordeon-chevron');
+  const hdr = document.querySelector('#seccion-ingresos-mercaderia-6h .pizarra-seccion-ingresos-header');
   if (body) body.classList.toggle('abierto', nuevo);
   if (chev) chev.classList.toggle('rotado', nuevo);
+  if (hdr) hdr.classList.toggle('esta-plegado', !nuevo);
 };
 
 window.actualizarPillIngresos24hPizarra = function(total6h, total24h) {
@@ -790,29 +791,34 @@ window.construirHtmlIngresosMercaderiaPizarra = function(data, count24h = 0) {
   if (!data || !data.resumen || Number(data.resumen.total_lotes || 0) === 0) return '';
   const r = data.resumen;
 
-  let isExpanded = false;
-  if (typeof window.pizarraIngresosMercaderiaExpandido === 'boolean') {
-    isExpanded = window.pizarraIngresosMercaderiaExpandido;
-  } else {
-    let savedPref = null;
-    try { savedPref = localStorage.getItem('pizarra_ingresos_mercaderia_open'); } catch (_) {}
-    if (savedPref === 'true' || savedPref === 'false') {
-      isExpanded = (savedPref === 'true');
-    } else {
-      isExpanded = Boolean(r.tiene_alertas);
-    }
-  }
+  // Plegado por defecto en cada carga de la Pizarra (solo persiste en memoria durante la sesión)
+  const isExpanded = (typeof window.pizarraIngresosMercaderiaExpandido === 'boolean')
+    ? window.pizarraIngresosMercaderiaExpandido
+    : false;
   window.pizarraIngresosMercaderiaExpandido = isExpanded;
 
-  const headerClass = r.tiene_alertas ? 'header-con-alertas' : 'header-sin-cambios';
+  const grupos = Array.isArray(data.grupos) ? data.grupos : [];
+  const escHdr = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  let resumenCortoTxt = '';
+  if (grupos.length === 1) {
+    const g0 = grupos[0];
+    const hhmm0 = g0.fecha_mas_reciente && !isNaN(new Date(g0.fecha_mas_reciente).getTime())
+      ? new Date(g0.fecha_mas_reciente).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false })
+      : '';
+    resumenCortoTxt = `${escHdr(g0.proveedor_nombre || 'Ingreso')}${hhmm0 ? ` · ${hhmm0}` : ''}`;
+  } else if (grupos.length > 1) {
+    resumenCortoTxt = `${grupos.length} tandas`;
+  }
+
+  const headerClass = `${r.tiene_alertas ? 'header-con-alertas' : 'header-sin-cambios'}${isExpanded ? '' : ' esta-plegado'}`;
   const badges = [];
   badges.push(`<span class="pizarra-globito globito-neutro">${r.total_lotes} ${r.total_lotes === 1 ? 'lote' : 'lotes'}</span>`);
   if (r.subas > 0) badges.push(`<span class="pizarra-globito globito-rojo">🔺 ${r.subas} ${r.subas === 1 ? 'suba' : 'subas'}</span>`);
   if (r.bajas > 0) badges.push(`<span class="pizarra-globito globito-verde">🔻 ${r.bajas} ${r.bajas === 1 ? 'baja' : 'bajas'}</span>`);
-  if (r.pendientes_vincular > 0) badges.push(`<span class="pizarra-globito globito-naranja">⏳ ${r.pendientes_vincular} sin vincular</span>`);
+  if (r.pendientes_vincular > 0) badges.push(`<span class="pizarra-globito globito-naranja">⏳ ${r.pendientes_vincular} s/vincular</span>`);
   if (r.sin_valorizar > 0) badges.push(`<span class="pizarra-globito globito-naranja">⏳ ${r.sin_valorizar} s/precio</span>`);
   if (!r.tiene_alertas && r.iguales > 0) {
-    badges.push(`<span class="pizarra-globito globito-verde">✓ Sin cambios de costo</span>`);
+    badges.push(`<span class="pizarra-globito globito-verde">✓ Sin cambios</span>`);
   }
   if (Number(count24h) > Number(r.total_lotes)) {
     badges.push(`<button type="button" class="pizarra-btn-historial-24h" onclick="event.stopPropagation(); window.abrirModalIngresos24hPizarra();" title="Ver todos los ingresos de las últimas 24 horas">🕒 Ver 24h (${count24h})</button>`);
@@ -823,16 +829,17 @@ window.construirHtmlIngresosMercaderiaPizarra = function(data, count24h = 0) {
       <div class="pizarra-seccion-ingresos-header ${headerClass}" onclick="window.toggleAcordeonIngresosMercaderia()" title="Click para ${isExpanded ? 'contraer' : 'desplegar'} ingresos de mercadería recientes">
         <div class="pizarra-seccion-entregas-titulo-wrap">
           <span class="pizarra-acordeon-chevron ${isExpanded ? 'rotado' : ''}" id="ingresos-acordeon-chevron">▶</span>
-          <span class="pizarra-alert-title-inline" style="color: #0f172a;">
+          <span class="pizarra-alert-title-inline" style="color: #334155; font-size: 0.9em;">
             📥 Ingresos de Mercadería (últ. 6 hs)
           </span>
+          ${resumenCortoTxt ? `<span class="pizarra-ingresos-resumen-discreto">${resumenCortoTxt}</span>` : ''}
         </div>
         <div class="pizarra-ingresos-badges">
           ${badges.join('')}
         </div>
       </div>
       <div id="pizarra-ingresos-acordeon-contenido" class="pizarra-ingresos-acordeon-contenido ${isExpanded ? 'abierto' : ''}">
-        ${window.construirHtmlGruposIngresosMercaderia(data.grupos || [])}
+        ${window.construirHtmlGruposIngresosMercaderia(grupos)}
       </div>
     </div>
   `;

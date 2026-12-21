@@ -13,26 +13,42 @@ const BunkerModalBatch = {
             const bult = parseFloat(item.cant_bult) || 1;
             const val = parseFloat(item.cant_valor) || 1;
             const cantRecibida = parseFloat(lote.cantidad_recibida) || 1;
-            const kilosPorBultoFisico = bult * val;
-            const totalKilos = cantRecibida * kilosPorBultoFisico;
-            
-            const uniqueLoteTempId = 'lote_' + Math.random().toString(36).substr(2, 9);
-            const defaultDestIdTemp = 'dest_' + Math.random().toString(36).substr(2, 9);
-
-            const estadoData = window.LotesTrazabilidadCache ? window.LotesTrazabilidadCache[lote.id] : null;
-            let bultosPendientes = cantRecibida;
-            let kilosPendientes = totalKilos;
-            if (estadoData && estadoData.estado === 'ASIGNADO_PARCIAL') {
-                const kilosYaAsignados = parseFloat(estadoData.suma_asignada || 0);
-                kilosPendientes = Math.max(0, totalKilos - kilosYaAsignados);
-                bultosPendientes = kilosPendientes / (kilosPorBultoFisico || 1);
-            }
-
             const vu = parseFloat(item.valor_unitario_ref) || 0;
-            const costRemanente = vu * kilosPorBultoFisico * bultosPendientes;
+            const pu = item.peso_unitario_ref !== undefined && item.peso_unitario_ref !== null && item.peso_unitario_ref !== ''
+                ? parseFloat(item.peso_unitario_ref)
+                : null;
             const sug = (window.LotesSugerenciasDestinoCache && lote.id)
                 ? window.LotesSugerenciasDestinoCache[lote.id]
                 : null;
+
+            const calcDim = (bultos, umDest) => window.LoteDimensionalHelper
+                ? window.LoteDimensionalHelper.calcularDimensionesLote({
+                    cantidadRecibida: bultos,
+                    cantBult: bult,
+                    cantValor: val,
+                    unidadRef: item.unidad_ref || 'Kilogramo',
+                    pesoUnitarioRef: pu,
+                    valorUnitarioRef: vu,
+                    descripcion: item.producto_descripcion || '',
+                    unidadDestino: umDest
+                })
+                : { contenidoBasePorBulto: bult * val, cantidadTotalBase: bultos * bult * val, costoBruto: bultos * bult * val * vu, unidadBase: 'kg' };
+
+            let bultosPendientes = cantRecibida;
+            let dim = calcDim(bultosPendientes, sug?.unidad_medida || null);
+            const estadoData = window.LotesTrazabilidadCache ? window.LotesTrazabilidadCache[lote.id] : null;
+            if (estadoData && estadoData.estado === 'ASIGNADO_PARCIAL') {
+                const kilosYaAsignados = parseFloat(estadoData.suma_asignada || 0);
+                const kilosRem = Math.max(0, dim.cantidadTotalBase - kilosYaAsignados);
+                bultosPendientes = dim.contenidoBasePorBulto > 0 ? Number((kilosRem / dim.contenidoBasePorBulto).toFixed(4)) : cantRecibida;
+                dim = calcDim(bultosPendientes, sug?.unidad_medida || null);
+            }
+
+            const uniqueLoteTempId = 'lote_' + Math.random().toString(36).substr(2, 9);
+            const defaultDestIdTemp = 'dest_' + Math.random().toString(36).substr(2, 9);
+            const ivaFinal = (item.iva_porcentaje !== null && item.iva_porcentaje !== undefined && item.iva_porcentaje !== '')
+                ? Number(item.iva_porcentaje)
+                : 21;
 
             return {
                 idTemp: uniqueLoteTempId,
@@ -41,20 +57,24 @@ const BunkerModalBatch = {
                 sku: item.producto_codigo || '',
                 producto_descripcion: item.producto_descripcion || 'Sin descripción',
                 cantidad_recibida: bultosPendientes,
-                kilosPorBulto: kilosPorBultoFisico || 1,
-                costo_bruto_ingresado: costRemanente,
-                cantidad_total_lote: kilosPendientes,
-                iva: item.iva_porcentaje || 21,
+                kilosPorBulto: dim.contenidoBasePorBulto || 1,
+                unidad_base: dim.unidadBase || 'kg',
+                costo_bruto_ingresado: dim.costoBruto,
+                cantidad_total_lote: dim.cantidadTotalBase,
+                costo_ref_kg: parseFloat(sug?.costo_ref_kg || 0) || 0,
+                iva: ivaFinal,
                 destinos: [
                     {
                         idTemp: defaultDestIdTemp,
                         tipo_destino: sug ? sug.tipo_destino : 'INGREDIENTE_PRODUCCION',
                         id: sug ? String(sug.id) : '',
                         descripcion: sug ? sug.descripcion : '',
+                        unidad_medida: sug?.unidad_medida || 'Kilo',
+                        costo_ref_kg: parseFloat(sug?.costo_ref_kg || 0) || 0,
                         esSugerido: Boolean(sug),
                         sugerenciaOrigen: sug ? sug.origen_texto : '',
                         cantidad_asignada: bultosPendientes,
-                        kilos_asignados: kilosPendientes
+                        kilos_asignados: dim.cantidadTotalBase
                     }
                 ]
             };
@@ -117,16 +137,20 @@ const BunkerModalBatch = {
                     <div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 12px; border-radius: 6px; display: flex; flex-direction: column; gap: 10px;">
                         <div style="display: flex; gap: 10px; justify-content: space-between; font-size: 12px; color: #475569;">
                             <span><b>Bultos:</b> ${lote.cantidad_recibida} cj</span>
-                            <span><b>Equiv:</b> ${lote.kilosPorBulto} kg/cj</span>
+                            <span><b>Equiv:</b> <span id="lbl-equiv-${lote.idTemp}">${lote.kilosPorBulto}</span> ${lote.unidad_base || 'kg'}/cj</span>
                         </div>
                         
-                        <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px;">
+                        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;">
                             <div style="display: flex; flex-direction: column; gap: 2px;">
                                 <label style="font-size: 10px; font-weight: bold; color: #64748b; text-transform: uppercase;">Costo Bruto ($)</label>
                                 <input type="number" id="costo-${lote.idTemp}" value="${lote.costo_bruto_ingresado.toFixed(2)}" step="0.01" style="padding: 6px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 12px;" oninput="BunkerModalBatch.recalcularCostosBatch('${lote.idTemp}')">
                             </div>
                             <div style="display: flex; flex-direction: column; gap: 2px;">
-                                <label style="font-size: 10px; font-weight: bold; color: #64748b; text-transform: uppercase;">Kilos Totales</label>
+                                <label style="font-size: 10px; font-weight: bold; color: #0284c7; text-transform: uppercase;">Cont./Bulto (${lote.unidad_base || 'kg'})</label>
+                                <input type="number" id="cont-bulto-${lote.idTemp}" value="${lote.kilosPorBulto}" step="any" min="0.0001" style="padding: 6px; border: 1.5px solid #38bdf8; background: #f0f9ff; border-radius: 4px; font-size: 12px; font-weight: bold;" oninput="BunkerModalBatch.onEditarContenidoBultoBatch('${lote.idTemp}')">
+                            </div>
+                            <div style="display: flex; flex-direction: column; gap: 2px;">
+                                <label style="font-size: 10px; font-weight: bold; color: #64748b; text-transform: uppercase;">Total (${lote.unidad_base || 'kg'})</label>
                                 <input type="number" id="kilos-totales-${lote.idTemp}" value="${lote.cantidad_total_lote.toFixed(2)}" style="padding: 6px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 12px; background: #e2e8f0;" readonly>
                             </div>
                         </div>
@@ -136,10 +160,11 @@ const BunkerModalBatch = {
                                 <input type="number" id="iva-${lote.idTemp}" value="${lote.iva}" step="0.1" style="padding: 6px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 12px;">
                             </div>
                             <div style="display: flex; flex-direction: column; gap: 2px; text-align: center; background: #e0f2fe; padding: 4px; border-radius: 4px; border: 1px solid #bae6fd; margin-top: 13px;">
-                                <span style="font-size: 9px; color: #0369a1; font-weight: bold;">COSTO X KG</span>
+                                <span style="font-size: 9px; color: #0369a1; font-weight: bold;">COSTO X ${(lote.unidad_base || 'kg').toUpperCase()}</span>
                                 <span id="lbl-costokg-${lote.idTemp}" style="font-size: 12px; font-weight: bold; color: #0284c7;">$ 0.00</span>
                             </div>
                         </div>
+                        <div id="warn-desvio-${lote.idTemp}" style="display:none; background:#fef2f2; border:1px solid #fca5a5; color:#991b1b; padding:5px 8px; border-radius:4px; font-size:11px; font-weight:600;"></div>
                     </div>
                     
                     <!-- Columna Derecha: Destinos (Split) -->
@@ -187,15 +212,59 @@ const BunkerModalBatch = {
         }
     },
 
+    onEditarContenidoBultoBatch(loteIdTemp) {
+        const lote = this.lotesDraft.find(l => l.idTemp === loteIdTemp);
+        if (!lote) return;
+        const cont = parseFloat(document.getElementById(`cont-bulto-${loteIdTemp}`)?.value);
+        if (!Number.isFinite(cont) || cont <= 0) return;
+        lote.kilosPorBulto = cont;
+        lote.cantidad_total_lote = Number((lote.cantidad_recibida * cont).toFixed(4));
+        const totEl = document.getElementById(`kilos-totales-${loteIdTemp}`);
+        if (totEl) totEl.value = lote.cantidad_total_lote.toFixed(2);
+        const eqEl = document.getElementById(`lbl-equiv-${loteIdTemp}`);
+        if (eqEl) eqEl.innerText = Number(cont.toFixed(3));
+        if (lote.destinos.length === 1) {
+            const d0 = lote.destinos[0];
+            d0.factor_pack = cont;
+            d0.cantidad_asignada = lote.cantidad_recibida;
+            d0.kilos_asignados = lote.cantidad_total_lote;
+            const fEl = document.getElementById(`factor-${d0.idTemp}`);
+            const kEl = document.getElementById(`kilos-${d0.idTemp}`);
+            if (fEl) fEl.value = cont;
+            if (kEl) kEl.value = lote.cantidad_total_lote;
+            this.recalcularCantidadesBatch(loteIdTemp);
+        }
+        this.recalcularCostosBatch(loteIdTemp);
+    },
+
     recalcularCostosBatch(loteIdTemp) {
         const lote = this.lotesDraft.find(l => l.idTemp === loteIdTemp);
         if (lote) {
             const costBruto = parseFloat(document.getElementById(`costo-${loteIdTemp}`).value) || 0;
-            const cant = parseFloat(document.getElementById(`kilos-totales-${loteIdTemp}`).value) || 1;
+            const cant = parseFloat(document.getElementById(`kilos-totales-${loteIdTemp}`).value) || 0;
             
             lote.costo_bruto_ingresado = costBruto;
-            const costKg = costBruto / cant;
-            document.getElementById(`lbl-costokg-${loteIdTemp}`).innerText = '$ ' + costKg.toFixed(2);
+            const costKg = cant > 0 ? (costBruto / cant) : 0;
+            document.getElementById(`lbl-costokg-${loteIdTemp}`).innerText = '$ ' + costKg.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+            const warnEl = document.getElementById(`warn-desvio-${loteIdTemp}`);
+            const refCost = lote.costo_ref_kg || lote.destinos[0]?.costo_ref_kg || 0;
+            if (warnEl && window.LoteDimensionalHelper && refCost > 0 && costKg > 0) {
+                const ev = window.LoteDimensionalHelper.evaluarDesvioCosto({
+                    costoBaseCalculado: costKg,
+                    costoPrevioDestino: refCost,
+                    unidadBase: lote.unidad_base || 'kg',
+                    umbralPct: 45
+                });
+                if (ev.alertaDesvio) {
+                    warnEl.style.display = 'block';
+                    warnEl.innerText = ev.mensaje;
+                } else {
+                    warnEl.style.display = 'none';
+                }
+            } else if (warnEl) {
+                warnEl.style.display = 'none';
+            }
         }
         this.verificarBotonGuardar();
     },
@@ -380,6 +449,8 @@ const BunkerModalBatch = {
                         }
                         
                         opt.dataset.desc = displayDesc;
+                        opt.dataset.unidad = item.unidad_medida || 'Kilo';
+                        opt.dataset.costoRef = String(parseFloat(item.costo_ref_kg || 0) || 0);
 
                         const locationName = item.tipo_destino === 'ARTICULO_BUNKER' ? 'Depósito Búnker' : 'Almacén Ingredientes';
                         const stockText = `Stock: ${parseFloat(item.stock_actual).toFixed(1)} kg | ${parseFloat(item.stock_bultos).toFixed(0)} cj`;
@@ -423,6 +494,12 @@ const BunkerModalBatch = {
                 dest.id = option.value;
                 dest.tipo_destino = option.dataset.tipo;
                 dest.descripcion = option.dataset.desc;
+                dest.unidad_medida = option.dataset.unidad || 'Kilo';
+                dest.costo_ref_kg = parseFloat(option.dataset.costoRef || 0) || 0;
+                if (lote.destinos[0]?.idTemp === dest.idTemp) {
+                    lote.costo_ref_kg = dest.costo_ref_kg;
+                    this.recalcularCostosBatch(loteIdTemp);
+                }
             } else if (dest) {
                 dest.id = '';
                 dest.descripcion = '';
@@ -576,7 +653,8 @@ const BunkerModalBatch = {
             lotes: this.lotesDraft.map(lote => {
                 const costoBruto = parseFloat(document.getElementById(`costo-${lote.idTemp}`).value) || 0;
                 const totalCant = parseFloat(document.getElementById(`kilos-totales-${lote.idTemp}`).value) || 1;
-                const ivaVal = parseFloat(document.getElementById(`iva-${lote.idTemp}`).value) || 0;
+                const ivaRawStr = document.getElementById(`iva-${lote.idTemp}`).value;
+                const ivaVal = (ivaRawStr !== '' && !isNaN(parseFloat(ivaRawStr))) ? parseFloat(ivaRawStr) : 21;
 
                 return {
                     lote_id_supabase: lote.lote_id_supabase,

@@ -219,8 +219,12 @@ window.cargarLotes = async function() {
                     // Matemáticas trilateral corregida: Valor Unitario * Bulto * Valor
                     const precioBulto = valorUnitario * bult * val;
                     
-                    const iva = item.iva_porcentaje ? `${item.iva_porcentaje}%` : 'S/D';
-                    const desglose = `${bult} x ${val}`;
+                    const ivaNum = (item.iva_porcentaje !== null && item.iva_porcentaje !== undefined && item.iva_porcentaje !== '') ? Number(item.iva_porcentaje) : null;
+                    const iva = (ivaNum === null || isNaN(ivaNum)) ? 'S/D' : (ivaNum === 0 ? '0% (S/D)' : `${ivaNum}%`);
+                    const puRaw = parseSafeNumber(item.peso_unitario_ref);
+                    const unitRefTxt = item.unidad_ref || '';
+                    const isNonKg = unitRefTxt && !/^kilo|^kg/i.test(unitRefTxt);
+                    const desglose = `${bult} x ${val}${isNonKg ? ` ${unitRefTxt}` : ''}${(isNonKg && !isNaN(puRaw) && puRaw > 0) ? ` · ${puRaw.toLocaleString('es-AR', { maximumFractionDigits: 3 })} kg/u` : ''}`;
                     
                     // Mostrar nota de débito si el precio original difiere (simplificado visualmente)
                     // Como no tenemos el precio_lista original contra el final explícito aquí, solo aplicamos un tag genérico si el proveedor es Quercus o tiene un precio específico. 

@@ -4381,13 +4381,30 @@ footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 7px 12px;
+  gap: 8px;
+  flex-wrap: nowrap;
+  padding: 6px 11px;
   border-radius: 8px;
   cursor: pointer;
   user-select: none;
   transition: all 0.2s ease;
+}
+.pizarra-seccion-ingresos-header.esta-plegado {
+  background-color: #f8fafc !important;
+  border-color: #e2e8f0 !important;
+}
+.pizarra-seccion-ingresos-header.esta-plegado:hover {
+  background-color: #f1f5f9 !important;
+  border-color: #cbd5e1 !important;
+}
+.pizarra-ingresos-resumen-discreto {
+  font-size: 0.78rem;
+  color: #64748b;
+  font-weight: 500;
+  margin-left: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .pizarra-seccion-ingresos-header.header-con-alertas {
   background-color: #f0f9ff;

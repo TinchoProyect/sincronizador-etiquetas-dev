@@ -574,7 +574,7 @@ app.get('/api/supabase/lotes', async (req, res) => {
             let offset = 0;
             const pageSize = 250;
             while (collected.length < 500) {
-                const url = `https://wofttcnpipozwupmpuul.supabase.co/rest/v1/recepciones_fisicas_items?select=id,created_at,cantidad_recibida,cantidad_esperada,costo_unitario,recepciones_fisicas_cabecera(id,fecha_recepcion,numero_remito,pedido_id,estado,envio_tipo,costo_logistico_estado,pedidos_b2b_cabecera(id,proveedor_id,proveedores(id,nombre))),pedidos_b2b_items(id,producto_codigo,producto_descripcion,unidad_ref,valor_unitario_ref,cant_bult,cant_valor)&order=created_at.desc&limit=${pageSize}&offset=${offset}`;
+                const url = `https://wofttcnpipozwupmpuul.supabase.co/rest/v1/recepciones_fisicas_items?select=id,created_at,cantidad_recibida,cantidad_esperada,costo_unitario,recepciones_fisicas_cabecera(id,fecha_recepcion,numero_remito,pedido_id,estado,envio_tipo,costo_logistico_estado,pedidos_b2b_cabecera(id,proveedor_id,proveedores(id,nombre))),pedidos_b2b_items(id,producto_codigo,producto_descripcion,unidad_ref,valor_unitario_ref,cant_bult,cant_valor,peso_unitario_ref)&order=created_at.desc&limit=${pageSize}&offset=${offset}`;
                 const response = await supabaseFetch(url, { headers }, 1, 300, 6000);
                 const rows = await response.json();
                 if (!Array.isArray(rows) || rows.length === 0) break;
@@ -689,7 +689,8 @@ app.get('/api/supabase/lotes', async (req, res) => {
                     masterMap[cod] = {
                         cantBult: row.datos_maestros.cant_bult,
                         cantValor: row.datos_maestros.cant_valor,
-                        iva: row.datos_maestros.iva || row.datos_maestros.IVA || null
+                        pesoUnitario: row.datos_maestros.peso_unitario ?? row.datos_maestros.PESO_UNITARIO ?? null,
+                        iva: row.datos_maestros.iva ?? row.datos_maestros.IVA ?? null
                     };
                 }
             });
@@ -769,7 +770,7 @@ app.get('/api/supabase/lotes', async (req, res) => {
             const item = lote.pedidos_b2b_items || {};
             const cabecera = lote.recepciones_fisicas_cabecera || {};
             const cod = String(item.producto_codigo || '').trim().toLowerCase();
-            const masterInfo = masterMap[cod] || { cantBult: null, cantValor: null, iva: null };
+            const masterInfo = masterMap[cod] || { cantBult: null, cantValor: null, pesoUnitario: null, iva: null };
             
             let ivaReal = masterInfo.iva;
             if (cabecera.pedido_id && facturasMap[cabecera.pedido_id] && facturasMap[cabecera.pedido_id][cod] !== undefined) {
@@ -786,6 +787,12 @@ app.get('/api/supabase/lotes', async (req, res) => {
                 ? item.valor_unitario_ref
                 : (lote.costo_unitario ?? item.valor_unitario_ref ?? 0);
 
+            const rawPuItem = item.peso_unitario_ref ?? masterInfo.pesoUnitario ?? null;
+            const parsedPu = rawPuItem !== null && rawPuItem !== undefined && String(rawPuItem).trim() !== ''
+                ? parseFloat(String(rawPuItem).replace(',', '.'))
+                : NaN;
+            const finalPesoUnitarioRef = (!isNaN(parsedPu) && parsedPu > 0) ? parsedPu : null;
+
             return {
                 ...lote,
                 pedidos_b2b_items: {
@@ -793,6 +800,7 @@ app.get('/api/supabase/lotes', async (req, res) => {
                     valor_unitario_ref: valUnitarioFinal,
                     cant_bult: finalCantBult,
                     cant_valor: finalCantValor,
+                    peso_unitario_ref: finalPesoUnitarioRef,
                     iva_porcentaje: ivaReal
                 }
             };
@@ -820,7 +828,7 @@ app.get('/api/supabase/lotes/:id_corto', async (req, res) => {
         const minUuid = id_corto + '-0000-0000-0000-000000000000';
         const maxUuid = id_corto + '-ffff-ffff-ffff-ffffffffffff';
         
-        const url = `https://wofttcnpipozwupmpuul.supabase.co/rest/v1/recepciones_fisicas_items?select=id,cantidad_recibida,cantidad_esperada,recepciones_fisicas_cabecera(id,fecha_recepcion,numero_remito,pedido_id,estado,pedidos_b2b_cabecera(id,proveedor_id,proveedores(id,nombre))),pedidos_b2b_items(id,producto_codigo,producto_descripcion,unidad_ref,cant_bult,cant_valor)&id=gte.${minUuid}&id=lte.${maxUuid}&limit=1`;
+        const url = `https://wofttcnpipozwupmpuul.supabase.co/rest/v1/recepciones_fisicas_items?select=id,cantidad_recibida,cantidad_esperada,recepciones_fisicas_cabecera(id,fecha_recepcion,numero_remito,pedido_id,estado,pedidos_b2b_cabecera(id,proveedor_id,proveedores(id,nombre))),pedidos_b2b_items(id,producto_codigo,producto_descripcion,unidad_ref,cant_bult,cant_valor,peso_unitario_ref)&id=gte.${minUuid}&id=lte.${maxUuid}&limit=1`;
         let data = [];
         try {
             const response = await supabaseFetch(url, { headers: { 'apikey': key, 'Authorization': `Bearer ${key}` } }, 1, 300, 6000);
@@ -888,7 +896,7 @@ app.get('/api/supabase/lotes/:id_corto', async (req, res) => {
             const provId = lote.recepciones_fisicas_cabecera?.pedidos_b2b_cabecera?.proveedor_id;
             const cod = String(item.producto_codigo || '').trim().toLowerCase();
             
-            let masterInfo = { cantBult: null, cantValor: null, iva: null };
+            let masterInfo = { cantBult: null, cantValor: null, pesoUnitario: null, iva: null };
             if (provId && cod) {
                 const masterUrl = `https://wofttcnpipozwupmpuul.supabase.co/rest/v1/tabla_maestra_operativa?select=datos_maestros&proveedor_id=eq.${provId}`;
                 const masterRes = await supabaseFetch(masterUrl, { headers: { 'apikey': key, 'Authorization': `Bearer ${key}` } }, 1, 300, 6000);
@@ -899,13 +907,14 @@ app.get('/api/supabase/lotes/:id_corto', async (req, res) => {
                         masterInfo = {
                             cantBult: matchingRow.datos_maestros.cant_bult,
                             cantValor: matchingRow.datos_maestros.cant_valor,
-                            iva: matchingRow.datos_maestros.iva || matchingRow.datos_maestros.IVA || null
+                            pesoUnitario: matchingRow.datos_maestros.peso_unitario ?? matchingRow.datos_maestros.PESO_UNITARIO ?? null,
+                            iva: matchingRow.datos_maestros.iva ?? matchingRow.datos_maestros.IVA ?? null
                         };
                     }
                 }
             }
             
-            let ivaReal = masterInfo.iva || 21;
+            let ivaReal = (masterInfo.iva !== null && masterInfo.iva !== undefined && masterInfo.iva !== '') ? Number(masterInfo.iva) : 21;
             
             // Buscar override local para el lote específico
             let override = null;
@@ -924,10 +933,17 @@ app.get('/api/supabase/lotes/:id_corto', async (req, res) => {
             const finalCantBult = override ? override.cantBult : (item.cant_bult !== undefined && item.cant_bult !== null ? item.cant_bult : masterInfo.cantBult);
             const finalCantValor = override ? override.cantValor : (item.cant_valor !== undefined && item.cant_valor !== null ? item.cant_valor : masterInfo.cantValor);
 
+            const rawPuSingle = item.peso_unitario_ref ?? masterInfo.pesoUnitario ?? null;
+            const parsedPuSingle = rawPuSingle !== null && rawPuSingle !== undefined && String(rawPuSingle).trim() !== ''
+                ? parseFloat(String(rawPuSingle).replace(',', '.'))
+                : NaN;
+            const finalPuSingle = (!isNaN(parsedPuSingle) && parsedPuSingle > 0) ? parsedPuSingle : null;
+
             lote.pedidos_b2b_items = {
                 ...item,
                 cant_bult: finalCantBult,
                 cant_valor: finalCantValor,
+                peso_unitario_ref: finalPuSingle,
                 iva_porcentaje: ivaReal
             };
             res.json(lote);

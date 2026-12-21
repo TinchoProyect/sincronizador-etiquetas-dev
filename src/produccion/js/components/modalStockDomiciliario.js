@@ -500,9 +500,12 @@ function renderizarBultosAbastecer(autoSelect = false) {
         li.style.cssText = `padding: 8px 11px; border-bottom: 1px solid #e2e8f0; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 8px; background: ${sel ? '#dcfce7' : '#ffffff'}; border-left: ${sel ? '4px solid #16a34a' : '4px solid transparent'};`;
         const stockBulto = parseFloat(art.stock_consolidado) || 0;
         const kgU = parseFloat(art.kilos_unidad) || 1;
-        const badgeInsumo = art.es_bulto_insumo
-            ? `<span style="font-size:10.5px;padding:1px 6px;border-radius:4px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-weight:800;">🏢 Bulto Insumo</span>`
-            : '';
+        const esLoteIng = art.origen_abastecimiento === 'LOTE_INGREDIENTE' || Boolean(art.es_lote_ingrediente);
+        const badgeInsumo = esLoteIng
+            ? `<span style="font-size:10.5px;padding:1px 6px;border-radius:4px;background:#e0e7ff;color:#3730a3;border:1px solid #a5b4fc;font-weight:800;">📦 Lote Ingrediente</span>`
+            : (art.es_bulto_insumo
+                ? `<span style="font-size:10.5px;padding:1px 6px;border-radius:4px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-weight:800;">🏢 Bulto Insumo</span>`
+                : '');
         li.innerHTML = `
             <div style="min-width: 0; flex: 1;">
                 <div style="font-size: 12.5px; font-weight: 700; color: #0f172a; display: flex; flex-wrap: wrap; align-items: center; gap: 5px;">
@@ -749,6 +752,9 @@ async function ejecutarAccionActiva() {
                     articulo_numero: stateDom.articuloSeleccionado.numero,
                     cantidad: cantEnvases,
                     carro_id: null,
+                    origen_abastecimiento: stateDom.articuloSeleccionado.origen_abastecimiento || 'ARTICULO_BUNKER',
+                    vinculo_id: stateDom.articuloSeleccionado.vinculo_id || null,
+                    lote_destino_id: stateDom.articuloSeleccionado.lote_destino_id || null,
                     request_id: `ab_gest_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
                 })
             });

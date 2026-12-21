@@ -158,7 +158,7 @@ class CuentaCorrienteService {
      * @returns {Promise<Object>} Movimiento registrado
      */
     static async registrarMovimientoManual(datos) {
-        const { cuenta_corriente_id, tipo_movimiento, monto, descripcion, tipo_comprobante, fecha_movimiento, metadatos } = datos;
+        const { cuenta_corriente_id, tipo_movimiento, monto, descripcion, tipo_comprobante, origen_tipo, fecha_movimiento, metadatos } = datos;
         
         console.log(`📝 [CC-SERVICE] Registrando movimiento manual para CC ID: ${cuenta_corriente_id}`);
         console.log(`   - Tipo: ${tipo_movimiento}, Monto: ${monto}, Desc: "${descripcion}"`);
@@ -219,7 +219,10 @@ class CuentaCorrienteService {
             const esCredito = tipo_movimiento === 'CREDITO';
             const nuevoSaldo = esCredito ? (saldoActual - montoNum) : (saldoActual + montoNum);
 
-            // 2. Insertar movimiento
+            const tipoCompFinal = tipo_comprobante || 'AJUSTE_MANUAL';
+            const metaJsonFinal = (metaFinal && typeof metaFinal === 'object') ? JSON.stringify(metaFinal) : metaFinal;
+
+            // 2. Insertar movimiento (origen_tipo es columna GENERATED derivada de tipo_comprobante)
             const queryInsertMov = `
                 INSERT INTO public.factura_cuenta_corriente_movimientos (
                     cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante, 
@@ -232,10 +235,10 @@ class CuentaCorrienteService {
                 tipo_movimiento,
                 montoNum,
                 nuevoSaldo,
-                tipo_comprobante || 'AJUSTE_MANUAL',
+                tipoCompFinal,
                 descFinal,
                 fecha_movimiento || new Date(),
-                metaFinal
+                metaJsonFinal
             ]);
 
             // 3. Recalcular saldos de toda la cuenta (garantiza orden cronológico en saldo_resultante)

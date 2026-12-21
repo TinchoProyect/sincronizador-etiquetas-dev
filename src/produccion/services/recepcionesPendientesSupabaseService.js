@@ -1,4 +1,5 @@
 const { supabaseFetch } = require('../utils/supabaseHelper');
+const LoteDimensionalHelper = require('../js/utils/loteDimensionalHelper');
 
 const SUPABASE_BASE_URL = 'https://wofttcnpipozwupmpuul.supabase.co/rest/v1';
 const CACHE_TTL_MS = 60 * 1000;
@@ -145,7 +146,7 @@ async function obtenerRecepcionesPendientesSupabase(pool, options = {}) {
 
         try {
             while (allItems.length < 500) {
-                const url = `${SUPABASE_BASE_URL}/recepciones_fisicas_items?select=id,created_at,cantidad_recibida,cantidad_esperada,costo_unitario,recepciones_fisicas_cabecera(id,fecha_recepcion,numero_remito,pedido_id,estado,envio_tipo,costo_logistico_estado,pedidos_b2b_cabecera(id,proveedor_id,proveedores(id,nombre))),pedidos_b2b_items(id,producto_codigo,producto_descripcion,unidad_ref,valor_unitario_ref,cant_bult,cant_valor)&order=created_at.desc&limit=${pageSize}&offset=${offset}`;
+                const url = `${SUPABASE_BASE_URL}/recepciones_fisicas_items?select=id,created_at,cantidad_recibida,cantidad_esperada,costo_unitario,recepciones_fisicas_cabecera(id,fecha_recepcion,numero_remito,pedido_id,estado,envio_tipo,costo_logistico_estado,pedidos_b2b_cabecera(id,proveedor_id,proveedores(id,nombre))),pedidos_b2b_items(id,producto_codigo,producto_descripcion,unidad_ref,valor_unitario_ref,cant_bult,cant_valor,peso_unitario_ref)&order=created_at.desc&limit=${pageSize}&offset=${offset}`;
                 const resp = await supabaseFetch(url, { headers }, 1, 300, 6000);
                 const rows = await resp.json();
                 if (!Array.isArray(rows) || rows.length === 0) break;
@@ -246,17 +247,30 @@ async function obtenerRecepcionesPendientesSupabase(pool, options = {}) {
 
             const cantBult = ov?.cantBult || parseFloat(pedItem.cant_bult) || 1;
             const cantValor = ov?.cantValor || parseFloat(pedItem.cant_valor) || 1;
-            const kilosPorBulto = cantBult * cantValor;
             const cantidadRecibida = parseFloat(it.cantidad_recibida) || 0;
-            const cantidadTotalLote = cantidadRecibida * kilosPorBulto;
-
-            const costoKilo = parseFloat(
+            const valorUnitRef = parseFloat(
                 vw?.costo_total_unitario ??
                 vw?.costo_compra_unitario ??
                 it.costo_unitario ??
                 pedItem.valor_unitario_ref ??
                 0
             ) || 0;
+            const rawPu = pedItem.peso_unitario_ref;
+            const pesoUnitarioRef = (rawPu !== undefined && rawPu !== null && rawPu !== '' && Number(rawPu) > 0)
+                ? Number(rawPu)
+                : null;
+            const dim = LoteDimensionalHelper.calcularDimensionesLote({
+                cantidadRecibida,
+                cantBult,
+                cantValor,
+                unidadRef: pedItem.unidad_ref || 'Kilogramo',
+                pesoUnitarioRef,
+                valorUnitarioRef: valorUnitRef,
+                descripcion: pedItem.producto_descripcion || vw?.descripcion || ''
+            });
+            const kilosPorBulto = dim.contenidoBasePorBulto;
+            const cantidadTotalLote = dim.cantidadTotalBase;
+            const costoKilo = dim.costoBaseUnitario;
             const ivaRaw = vw?.iva_aplicado ?? it.iva_porcentaje ?? 21;
             const iva = Number.isFinite(Number(ivaRaw)) ? Number(ivaRaw) : 21;
             const fechaRecepcion = cab.fecha_recepcion || it.created_at || null;
@@ -281,6 +295,7 @@ async function obtenerRecepcionesPendientesSupabase(pool, options = {}) {
                 unidad_ref: pedItem.unidad_ref || 'Kilogramo',
                 cant_bult: cantBult,
                 cant_valor: cantValor,
+                peso_unitario_ref: pesoUnitarioRef,
                 kilos_por_bulto: kilosPorBulto,
                 cantidad_recibida: cantidadRecibida,
                 cantidad_total_lote: cantidadTotalLote,
@@ -288,7 +303,7 @@ async function obtenerRecepcionesPendientesSupabase(pool, options = {}) {
                 kilos_asignados: cantidadTotalLote,
                 costo_kilo_al_momento: costoKilo,
                 costo_kilo_calculado: costoKilo,
-                costo_bruto_ingresado: Number((costoKilo * cantidadTotalLote).toFixed(2)),
+                costo_bruto_ingresado: dim.costoBruto,
                 impuesto_iva: iva,
                 pendiente_vincular: true,
                 estado_vinculacion: 'PENDIENTE_VINCULAR',
@@ -346,6 +361,15 @@ async function cargarHistorialMapeosProveedores(pool) {
             d.tipo_destino,
             BTRIM(d.destino_id) AS destino_id,
             COALESCE(ba.kilos_unidad, 0) AS kilos_unidad,
+            CASE
+                WHEN d.tipo_destino = 'INGREDIENTE_PRODUCCION' THEN COALESCE(NULLIF(BTRIM(i.unidad_medida), ''), 'Kilo')
+                ELSE 'Kilo'
+            END AS unidad_medida,
+            CASE
+                WHEN d.tipo_destino = 'INGREDIENTE_PRODUCCION' THEN COALESCE(i.costo_patron, 0)
+                WHEN COALESCE(ba.kilos_unidad, 0) > 0 THEN ROUND((COALESCE(ba.costo_base, 0) / ba.kilos_unidad)::numeric, 2)
+                ELSE 0
+            END AS costo_ref_kg,
             COALESCE(ba.descripcion_generada, ba.descripcion, i.nombre, d.destino_id) AS descripcion_destino,
             (ba.articulo_id IS NOT NULL OR i.id IS NOT NULL) AS existe_en_catalogo,
             COUNT(*)::int AS veces,
@@ -414,6 +438,9 @@ function sugerirDestinoParaRecepcion(itemPendiente, historialMapeos = []) {
                 tipo_destino: best.tipo_destino,
                 id: best.destino_id,
                 descripcion: best.descripcion_destino,
+                unidad_medida: best.unidad_medida || 'Kilo',
+                costo_ref_kg: parseFloat(best.costo_ref_kg || 0) || 0,
+                kilos_unidad: parseFloat(best.kilos_unidad || 0) || 0,
                 confianza: 'EXACTO_CODIGO',
                 origen_texto: `Código histórico ${best.producto_codigo} (${best.proveedor_nombre})`
             };
@@ -462,6 +489,9 @@ function sugerirDestinoParaRecepcion(itemPendiente, historialMapeos = []) {
             tipo_destino: best.tipo_destino,
             id: best.destino_id,
             descripcion: best.descripcion_destino,
+            unidad_medida: best.unidad_medida || 'Kilo',
+            costo_ref_kg: parseFloat(best.costo_ref_kg || 0) || 0,
+            kilos_unidad: parseFloat(best.kilos_unidad || 0) || 0,
             confianza: 'PROVEEDOR_DESCRIPCION',
             origen_texto: `Mismo proveedor (${best.proveedor_nombre}) + coincidencia [${best.tokens_hist.join(', ')}]`
         };

@@ -35,7 +35,11 @@ class LotesBunkerService {
                       ELSE
                         COALESCE(s.stock_consolidado, 0)
                     END
-                ) as stock_bultos
+                ) as stock_bultos,
+                COALESCE(b.kilos_unidad, 1) as kilos_unidad,
+                COALESCE(b.costo_base, 0) as costo_base,
+                CASE WHEN COALESCE(b.kilos_unidad, 0) > 0 THEN ROUND((COALESCE(b.costo_base, 0) / b.kilos_unidad)::numeric, 2) ELSE 0 END as costo_ref_kg,
+                'Kilo' as unidad_medida
             FROM public.bunker_articulos b
             LEFT JOIN public.stock_real_consolidado s ON s.articulo_numero = b.articulo_id
             LEFT JOIN public.stock_real_consolidado src_hijo ON src_hijo.articulo_numero = b.pack_hijo_codigo
@@ -48,7 +52,11 @@ class LotesBunkerService {
                 codigo::text as descripcion_generada,
                 'INGREDIENTE_PRODUCCION' as tipo_destino,
                 COALESCE(stock_actual, 0) as stock_actual,
-                COALESCE(stock_bultos, 0) as stock_bultos
+                COALESCE(stock_bultos, 0) as stock_bultos,
+                1 as kilos_unidad,
+                COALESCE(costo_patron, 0) as costo_base,
+                COALESCE(costo_patron, 0) as costo_ref_kg,
+                COALESCE(NULLIF(BTRIM(unidad_medida), ''), 'Kilo') as unidad_medida
             FROM public.ingredientes
         `;
 
