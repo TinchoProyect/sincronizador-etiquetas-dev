@@ -1146,7 +1146,12 @@ const obtenerPedidosArticulos = async (req, res) => {
                         THEN FLOOR(ROUND(COALESCE(hijo_sug_padre.stock_consolidado, 0), 4) / src_sug_padre.pack_unidades)
                         ELSE ROUND(COALESCE(src_sug_hijo.stock_consolidado, src_sug_padre.stock_consolidado, 0), 4)
                     END, 0
-                ))::numeric, 2) as articulo_sugerido_stock
+                ))::numeric, 2) as articulo_sugerido_stock,
+                COALESCE(sug_meta.kilos_unidad, 0)::numeric(12,4) as articulo_sugerido_kilos_unidad,
+                COALESCE(sug_meta.tiene_receta, false) as articulo_sugerido_tiene_receta,
+                COALESCE(sug_meta.es_bulto_primario, false) as articulo_sugerido_es_bulto_primario,
+                COALESCE(sug_meta.es_puente_o_mix, false) as articulo_sugerido_es_puente_o_mix,
+                COALESCE(sug_meta.es_bulto_directo, false) as articulo_sugerido_es_bulto_directo
             FROM valores_redondeados vr
             LEFT JOIN LATERAL (
                 SELECT numero FROM public.articulos
@@ -1198,6 +1203,98 @@ const obtenerPedidosArticulos = async (req, res) => {
                 ORDER BY (articulo_numero = src_sug_padre.pack_hijo_codigo) DESC
                 LIMIT 1
             ) hijo_sug_padre ON src_sug_padre.pack_hijo_codigo IS NOT NULL
+            LEFT JOIN LATERAL (
+                SELECT
+                    sug.sug_num,
+                    ba_sug.kilos_unidad,
+                    (rec_sug.id IS NOT NULL) AS tiene_receta,
+                    EXISTS (
+                        SELECT 1
+                        FROM public.ingrediente_bunker_articulos iba
+                        WHERE UPPER(TRIM(iba.bunker_articulo_id)) = UPPER(TRIM(sug.sug_num))
+                          AND COALESCE(iba.es_vinculo_costo_primario, false) = true
+                    ) AS es_bulto_primario,
+                    (
+                        COALESCE(ba_sug.familia_id, 0) = 42
+                        OR UPPER(TRIM(sug.sug_num)) LIKE 'PROD%'
+                        OR LOWER(COALESCE(asug_hijo.nombre, asug_padre.nombre, '')) LIKE '%articulo puente%'
+                        OR LOWER(COALESCE(asug_hijo.nombre, asug_padre.nombre, '')) LIKE '%artículo puente%'
+                        OR LOWER(COALESCE(asug_hijo.nombre, asug_padre.nombre, '')) LIKE '%unidad productiva%'
+                        OR EXISTS (
+                            SELECT 1
+                            FROM public.articulos_produccion_externa_relacion aper
+                            WHERE UPPER(TRIM(COALESCE(aper.articulo_produccion_codigo, ''))) = UPPER(TRIM(sug.sug_num))
+                               OR UPPER(TRIM(COALESCE(aper.articulo_kilo_codigo, ''))) = UPPER(TRIM(sug.sug_num))
+                               OR UPPER(TRIM(COALESCE(aper.articulo_premezcla_codigo, ''))) = UPPER(TRIM(sug.sug_num))
+                        )
+                        OR (
+                            rec_sug.id IS NOT NULL
+                            AND (
+                                (
+                                    SELECT COUNT(*)
+                                    FROM public.receta_ingredientes ri
+                                    LEFT JOIN public.ingredientes ing ON ing.id = ri.ingrediente_id
+                                    WHERE ri.receta_id = rec_sug.id
+                                      AND COALESCE(ing.es_insumo, false) = false
+                                      AND COALESCE(ing.rol_ingrediente, 'MATERIA_PRIMA') <> 'INSUMO_EMPAQUE'
+                                ) > 1
+                                OR EXISTS (
+                                    SELECT 1
+                                    FROM public.receta_ingredientes ri
+                                    INNER JOIN public.ingrediente_composicion ic ON ic.mix_id = ri.ingrediente_id
+                                    WHERE ri.receta_id = rec_sug.id
+                                )
+                            )
+                        )
+                    ) AS es_puente_o_mix,
+                    (
+                        sug.sug_num IS NOT NULL
+                        AND NOT (
+                            COALESCE(ba_sug.familia_id, 0) = 42
+                            OR UPPER(TRIM(sug.sug_num)) LIKE 'PROD%'
+                            OR LOWER(COALESCE(asug_hijo.nombre, asug_padre.nombre, '')) LIKE '%articulo puente%'
+                            OR LOWER(COALESCE(asug_hijo.nombre, asug_padre.nombre, '')) LIKE '%artículo puente%'
+                            OR LOWER(COALESCE(asug_hijo.nombre, asug_padre.nombre, '')) LIKE '%unidad productiva%'
+                            OR EXISTS (
+                                SELECT 1
+                                FROM public.articulos_produccion_externa_relacion aper
+                                WHERE UPPER(TRIM(COALESCE(aper.articulo_produccion_codigo, ''))) = UPPER(TRIM(sug.sug_num))
+                                   OR UPPER(TRIM(COALESCE(aper.articulo_kilo_codigo, ''))) = UPPER(TRIM(sug.sug_num))
+                                   OR UPPER(TRIM(COALESCE(aper.articulo_premezcla_codigo, ''))) = UPPER(TRIM(sug.sug_num))
+                            )
+                            OR (
+                                rec_sug.id IS NOT NULL
+                                AND (
+                                    (
+                                        SELECT COUNT(*)
+                                        FROM public.receta_ingredientes ri
+                                        LEFT JOIN public.ingredientes ing ON ing.id = ri.ingrediente_id
+                                        WHERE ri.receta_id = rec_sug.id
+                                          AND COALESCE(ing.es_insumo, false) = false
+                                          AND COALESCE(ing.rol_ingrediente, 'MATERIA_PRIMA') <> 'INSUMO_EMPAQUE'
+                                    ) > 1
+                                    OR EXISTS (
+                                        SELECT 1
+                                        FROM public.receta_ingredientes ri
+                                        INNER JOIN public.ingrediente_composicion ic ON ic.mix_id = ri.ingrediente_id
+                                        WHERE ri.receta_id = rec_sug.id
+                                    )
+                                )
+                            )
+                        )
+                    ) AS es_bulto_directo
+                FROM (SELECT COALESCE(r_hijo.articulo_sugerido_numero, r_padre.articulo_sugerido_numero) AS sug_num) sug
+                LEFT JOIN public.bunker_articulos ba_sug
+                    ON UPPER(TRIM(ba_sug.articulo_id)) = UPPER(TRIM(sug.sug_num))
+                LEFT JOIN LATERAL (
+                    SELECT id
+                    FROM public.recetas r_s
+                    WHERE UPPER(TRIM(r_s.articulo_numero)) = UPPER(TRIM(sug.sug_num))
+                    ORDER BY r_s.fecha_creacion DESC NULLS LAST, r_s.id DESC
+                    LIMIT 1
+                ) rec_sug ON sug.sug_num IS NOT NULL
+                WHERE sug.sug_num IS NOT NULL
+            ) sug_meta ON COALESCE(r_hijo.articulo_sugerido_numero, r_padre.articulo_sugerido_numero) IS NOT NULL
             WHERE ($3::boolean = true OR vr.faltante_redondeado > 0)
             ORDER BY (CASE WHEN vr.articulo_numero_alfanumerico LIKE 'NB-%' THEN 0 ELSE 1 END) ASC, vr.articulo_numero_alfanumerico;
         `;

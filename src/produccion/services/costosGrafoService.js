@@ -1929,6 +1929,14 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             const laRowsSku = snapshot.listaArticulosBySku.get(skuK) || [];
             const tieneListaActiva = laRowsSku.some(r => r.disponible === true);
             const origenIng = snapshot.artBySku.has(skuK) ? obtenerOrigenIngSku(skuK) : { tiene_receta: false };
+            const artMetaZero = snapshot.artBySku.get(skuK);
+            const esWipInterno = Boolean(
+                (artMetaZero && Number(artMetaZero.familia_id || artMetaZero.propiedades_dinamicas?.familia_id || 0) === 42)
+                || skuK.startsWith('PROD')
+                || snapshot.upByApSku.has(skuK)
+                || snapshot.upByPreSku.has(skuK)
+                || (Array.isArray(snapshot.upList) && snapshot.upList.some(u => u.up_key === skuK))
+            );
             alertasCostoCero.push({
                 sku: skuStr,
                 articulo_nombre: artNombre || skuStr,
@@ -1941,6 +1949,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                 tiene_receta: Boolean(origenIng.tiene_receta),
                 usa_costo_lista_individual: Boolean(extras.usa_costo_lista_individual),
                 lista_id: extras.lista_id ? Number(extras.lista_id) : null,
+                es_wip_interno: esWipInterno,
                 alerta_costo_cero: true
             });
         }
@@ -2315,6 +2324,103 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
     const filasNodosSuspensoKeys = new Set();
     const inconsistenciasEstructurales = [];
     const precioNuevoPorListaYSku = new Map();
+    const origenBaseMemo = new Map();
+
+    const construirOrigenCostoDetalle = (skuKey, artObj, kilosVal, cBaseKgAct, cBaseKgNvo) => {
+        if (!origenBaseMemo.has(skuKey)) {
+            const rec = snapshot.recetaBySku.get(skuKey) || null;
+            const comboComps = snapshot.comboCompsPorSku.get(skuKey) || null;
+            const kilosFicha = Number(artObj.kilos_unidad || kilosVal || 0);
+            const familiaIdArt = Number(artObj.familia_id || artObj.propiedades_dinamicas?.familia_id || 0);
+            let tipo = 'FICHA_BUNKER';
+            let recetaId = null;
+            let kilosRecetaMp = 0;
+            let descalceKilos = false;
+            let formulaResumen = `Ficha Búnker (${kilosFicha > 0 ? `${round2(kilosFicha)} kg` : 'sin kg'})`;
+
+            if (artObj.es_pack && artObj.pack_hijo_codigo) {
+                tipo = 'PACK';
+                const hijoNom = obtenerNombreOficialArt(artObj.pack_hijo_codigo, '');
+                const hijoLabel = hijoNom && hijoNom !== artObj.pack_hijo_codigo ? ` ${hijoNom}` : '';
+                formulaResumen = `Pack ${artObj.pack_unidades || 1} × [${artObj.pack_hijo_codigo}]${hijoLabel}`;
+            } else if (artObj.es_combo || (Array.isArray(comboComps) && comboComps.length > 0)) {
+                tipo = 'COMBO';
+                const compsTxt = (comboComps || []).slice(0, 4)
+                    .map(cc => `${cc.cantidad}×[${cc.componente_articulo_id}]`)
+                    .join(' + ');
+                const extraC = (comboComps || []).length > 4 ? ` + ${(comboComps || []).length - 4} más` : '';
+                formulaResumen = compsTxt ? `Combo: ${compsTxt}${extraC}` : 'Combo de artículos';
+            } else if (rec && artObj.receta_dormida !== true && Array.isArray(rec.items) && rec.items.length > 0) {
+                tipo = 'RECETA';
+                recetaId = rec.id;
+                const alimentos = [];
+                const insumos = [];
+                for (const it of rec.items) {
+                    const meta = snapshot.ingById.get(Number(it.ingrediente_id));
+                    const esIns = Boolean(meta && (meta.es_insumo === true || String(meta.rol_ingrediente || '').toUpperCase() === 'INSUMO_EMPAQUE'));
+                    const u = String(it.unidad_medida || '').trim().toLowerCase();
+                    const cant = Number(it.cantidad || 0);
+                    if (!esIns) {
+                        if (['kg', 'kilo', 'kilos', 'kilogramo', 'kilogramos'].includes(u)) kilosRecetaMp += cant;
+                        else if (['g', 'gr', 'grs', 'gramo', 'gramos'].includes(u)) kilosRecetaMp += cant / 1000;
+                        alimentos.push({ it, meta });
+                    } else {
+                        insumos.push({ it, meta });
+                    }
+                }
+                const ordenados = [...alimentos, ...insumos];
+                const fmtItem = ({ it, meta }) => {
+                    const nom = meta?.nombre || it.nombre_ingrediente || `#${it.ingrediente_id}`;
+                    const uShort = String(it.unidad_medida || '').trim() || 'u';
+                    const idTag = it.ingrediente_id ? `#${it.ingrediente_id} ` : '';
+                    return `${Number(it.cantidad || 0)} ${uShort} ${idTag}${nom}`;
+                };
+                const parts = ordenados.slice(0, 4).map(fmtItem);
+                const extraR = ordenados.length > 4 ? ` + ${ordenados.length - 4} más` : '';
+                formulaResumen = `Receta #${rec.id}: ${parts.join(' + ')}${extraR}`;
+                if (familiaIdArt !== 42 && kilosFicha > 0 && kilosRecetaMp > 0) {
+                    const diffAbs = Math.abs(kilosRecetaMp - kilosFicha);
+                    if (diffAbs > 0.05 && (diffAbs / kilosFicha) > 0.35) {
+                        descalceKilos = true;
+                    }
+                }
+            } else {
+                const candsMp = snapshot.bultoToMps.get(skuKey);
+                const arrMp = candsMp ? Array.from(candsMp.values()) : [];
+                const primMp = arrMp.find(c => c.es_vinculo_costo_primario) || arrMp[0];
+                const sufijoDormida = artObj.receta_dormida ? ' · Receta dormida' : '';
+                const sufijoMp = primMp ? ` · Vínculo #${primMp.ingrediente_id} ${primMp.nombre}` : '';
+                formulaResumen = `Ficha Búnker (${kilosFicha > 0 ? `${round2(kilosFicha)} kg` : 'sin kg'})${sufijoDormida}${sufijoMp}`;
+            }
+
+            origenBaseMemo.set(skuKey, {
+                tipo,
+                receta_id: recetaId,
+                kilos_ficha: round2(kilosFicha),
+                kilos_receta_mp: round2(kilosRecetaMp),
+                descalce_kilos: descalceKilos,
+                bunker_updated_at: artObj.updated_at || null,
+                formula_resumen: formulaResumen
+            });
+        }
+
+        const base = origenBaseMemo.get(skuKey);
+        const costoKgAct = round2(cBaseKgAct || 0);
+        const costoKgNvo = round2(cBaseKgNvo || 0);
+        const costoBultoAct = round2((cBaseKgAct || 0) * kilosVal);
+        const costoBultoNvo = round2((cBaseKgNvo || 0) * kilosVal);
+        const diffCostoPct = costoBultoAct > 0
+            ? round2(((costoBultoNvo - costoBultoAct) / costoBultoAct) * 100)
+            : null;
+        return {
+            ...base,
+            costo_kg_actual_lista: costoKgAct,
+            costo_kg_nuevo: costoKgNvo,
+            costo_bulto_actual_lista: costoBultoAct,
+            costo_bulto_nuevo: costoBultoNvo,
+            diff_costo_pct: diffCostoPct
+        };
+    };
 
     for (const skuKey of subgrafo.artImpactados) {
         const art = snapshot.artBySku.get(skuKey);
@@ -2615,6 +2721,10 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             );
 
             if (subgrafo.full || diffPrecio > 0.009 || (nuevoSob !== la.costo_base_sobrescrito) || cambioMoListaNodos) {
+                const cBaseKgGuardadoLista = (la.costo_base_sobrescrito !== null && la.costo_base_sobrescrito !== undefined && Number(la.costo_base_sobrescrito) > 0)
+                    ? Number(la.costo_base_sobrescrito)
+                    : cBaseKgActual;
+                const origenCostoDetalle = construirOrigenCostoDetalle(skuKey, art, kilos, cBaseKgGuardadoLista, cBaseKgNuevo);
                 cambiosListas.push({
                     lista_articulo_id: la.id,
                     lista_id: la.lista_id,
@@ -2650,7 +2760,8 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                     ),
                     tiene_receta: Boolean(origenIng.tiene_receta),
                     origen_ingrediente_id: origenIng.ingrediente_id,
-                    origen_ingrediente_nombre: origenIng.ingrediente_nombre
+                    origen_ingrediente_nombre: origenIng.ingrediente_nombre,
+                    origen_costo_detalle: origenCostoDetalle
                 });
             }
         }
@@ -3160,9 +3271,11 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         return String(a.articulo_numero || '').localeCompare(String(b.articulo_numero || ''));
     });
 
-    const alertasCostoCeroFinal = articulosIncluidosSet !== null
+    const alertasCostoCeroBase = articulosIncluidosSet !== null
         ? alertasCostoCero.filter(a => skuPermitidoPorWhitelist(a.sku))
         : alertasCostoCero;
+    const alertasCostoCeroWipInternos = alertasCostoCeroBase.filter(a => a.es_wip_interno && !a.tiene_lista_activa);
+    const alertasCostoCeroFinal = alertasCostoCeroBase.filter(a => !(a.es_wip_interno && !a.tiene_lista_activa));
 
     const alertasManoObra = [];
     for (const art of snapshot.artBySku.values()) {
@@ -3338,6 +3451,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         solo_lectura: true,
         recetas_huerfanas_omitidas: snapshot.recetasHuerfanas.length,
         alertas_costo_cero: alertasCostoCeroFinal,
+        alertas_costo_cero_wip_internos: alertasCostoCeroWipInternos,
         alertas_ganancia_baja: alertasGananciaBaja,
         alertas_en_suspenso: alertasEnSuspenso,
         alertas_nodos_en_suspenso: alertasNodosEnSuspenso,
@@ -3361,6 +3475,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             catalogo_nodos_modificados: catNodosFinal.length,
             ofertas_nodos_modificadas: ofeNodosFinal.length,
             alertas_costo_cero: alertasCostoCeroFinal.length,
+            alertas_costo_cero_wip_internos: alertasCostoCeroWipInternos.length,
             alertas_ganancia_baja: alertasGananciaBaja.length,
             alertas_en_suspenso: alertasEnSuspenso.length,
             alertas_nodos_en_suspenso: alertasNodosEnSuspenso.length,
@@ -3768,6 +3883,7 @@ async function auditarParidadPadron(runner = defaultPool, opciones = {}) {
         piso_ganancia_real: sim.piso_ganancia_real,
         recetas_huerfanas_omitidas: sim.recetas_huerfanas_omitidas,
         alertas_costo_cero: sim.alertas_costo_cero,
+        alertas_costo_cero_wip_internos: sim.alertas_costo_cero_wip_internos || [],
         alertas_ganancia_baja: sim.alertas_ganancia_baja || [],
         alertas_en_suspenso: sim.alertas_en_suspenso || [],
         alertas_nodos_en_suspenso: sim.alertas_nodos_en_suspenso || [],
@@ -3856,6 +3972,7 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
         + Number(auditoria.resumen?.ofertas_nodos_modificadas || 0);
 
     const alertasCero = auditoria.alertas_costo_cero || [];
+    const alertasCeroWipInternos = auditoria.alertas_costo_cero_wip_internos || [];
     const alertasGananciaBaja = auditoria.alertas_ganancia_baja || [];
     const alertasEnSuspenso = auditoria.alertas_en_suspenso || [];
     const alertasNodosEnSuspenso = auditoria.alertas_nodos_en_suspenso || [];
@@ -3880,6 +3997,7 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
         alertas_referencia_bulto_count: alertasReferenciaBulto.length,
         alertas_costo_cero_activas: alertasCero.filter(a => a.tiene_lista_activa).length,
         alertas_costo_cero_totales: alertasCero.length,
+        alertas_costo_cero_wip_internos: alertasCeroWipInternos.length,
         alertas_ganancia_baja_activas: alertasGananciaBaja.filter(a => a.disponible).length,
         alertas_ganancia_baja_apagadas: alertasGananciaBaja.filter(a => !a.disponible).length,
         en_suspenso_activas: alertasEnSuspenso.length,
@@ -3954,6 +4072,7 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
         resumen_ejecutivo: resumenEjecutivo,
         resumen_por_ldn: conteoPorLdn,
         alertas_costo_cero: alertasCero,
+        alertas_costo_cero_wip_internos: alertasCeroWipInternos,
         alertas_ganancia_baja: alertasGananciaBaja,
         alertas_en_suspenso: alertasEnSuspenso,
         alertas_nodos_en_suspenso: alertasNodosEnSuspenso,

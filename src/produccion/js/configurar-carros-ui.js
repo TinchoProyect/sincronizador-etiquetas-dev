@@ -17,7 +17,10 @@
         articulosSeleccionados: new Map(),
         articulosDisponibles: [],
         packMappings: new Map(),
-        cacheIngredientes: new Map() // Cache para ingredientes consultados
+        cacheIngredientes: new Map(), // Cache para ingredientes consultados
+        mostrarBultosDirectosEnSugerencias: false,
+        ultimasSugerenciasPuente: [],
+        ultimasSugerenciasBultoDirecto: []
     };
 
     let timerFallbackResumen = null;
@@ -490,6 +493,16 @@
             infoDiv.appendChild(descripcionSpan);
             infoDiv.appendChild(codigoSpan);
             infoDiv.appendChild(estadoSpan);
+
+            // Trazabilidad limpia cuando la fracción proviene de un bulto de compra directa (LDN 1)
+            if (articulo.articulo_sugerido_numero && articulo.articulo_sugerido_es_bulto_directo === true) {
+                const origenDirectoSpan = document.createElement('span');
+                origenDirectoSpan.style.cssText = 'display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; margin-top: 2px; padding: 2px 8px; border-radius: 999px; background: #f8fafc; border: 1px solid #cbd5e1; color: #475569; font-size: 11px; font-weight: 600;';
+                const stockSug = parseFloat(articulo.articulo_sugerido_stock || 0);
+                const nomSug = articulo.articulo_sugerido_nombre || articulo.articulo_sugerido_numero;
+                origenDirectoSpan.textContent = `📦 Bulto origen: [${articulo.articulo_sugerido_numero}] ${nomSug} · Stock: ${stockSug.toFixed(2)}`;
+                infoDiv.appendChild(origenDirectoSpan);
+            }
 
             // NUEVA FUNCIONALIDAD: Agregar botones de ingredientes, receta inline y sugerencias para SIMPLE
             const filaAccionesSimple = await construirFilaAccionesReceta(articulo, itemDiv);
@@ -1033,7 +1046,7 @@
      * Construye la fila horizontal de acciones de receta e ingredientes para un ítem de carro
      * (permite refrescar en caliente sin perder selección ni recargar toda la lista)
      */
-    async function construirFilaAccionesReceta(articulo, contenedorPadre) {
+    async function construirFilaAccionesReceta(articulo, contenedorPadre, opciones = {}) {
         const fila = document.createElement('div');
         fila.className = 'carros-acciones-receta-row';
         fila.setAttribute('data-articulo', articulo.articulo_numero);
@@ -1048,7 +1061,7 @@
         );
 
         const botonIngredientes = await agregarBotonIngredientes(articulo, contenedorPadre, infoIngredientes);
-        const botonSugerencia = await agregarBotonSugerencia(articulo, contenedorPadre, tieneRecetaConfirmada);
+        const botonSugerencia = await agregarBotonSugerencia(articulo, contenedorPadre, tieneRecetaConfirmada, opciones);
 
         fila.appendChild(botonIngredientes);
         fila.appendChild(botonSugerencia);
@@ -1062,7 +1075,7 @@
             btnEditarReceta.style.cssText = 'background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 1px 7px; border-radius: 10px; cursor: pointer; font-size: 10.5px; font-weight: 700; display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;';
             btnEditarReceta.addEventListener('click', (e) => {
                 e.stopPropagation();
-                abrirModalRecetaCarros(articulo, contenedorPadre);
+                abrirModalRecetaCarros(articulo, contenedorPadre, opciones);
             });
             fila.appendChild(btnEditarReceta);
         }
@@ -1294,7 +1307,7 @@
     /**
      * Crea el botón de sugerencia (o de alta rápida de receta si aún no posee receta)
      */
-    async function agregarBotonSugerencia(articuloOrCodigo, articuloNombreOrPadre, contenedorPadreArg) {
+    async function agregarBotonSugerencia(articuloOrCodigo, articuloNombreOrPadre, contenedorPadreArg, opciones = {}) {
         let articuloObj;
         let contenedorPadre;
         let tieneRecetaConfirmada = false;
@@ -1310,6 +1323,7 @@
             };
             contenedorPadre = contenedorPadreArg;
         }
+        const modoHibrido = Boolean(opciones && opciones.modoHibrido);
 
         const articuloCodigo = articuloObj.articulo_numero;
         const articuloNombre = articuloObj.descripcion || articuloCodigo;
@@ -1336,17 +1350,32 @@
                 abrirModalSugerencias(articuloCodigo, articuloNombre, infoSugerencia);
             });
         } else if (!tieneRecetaConfirmada && infoSugerencia && infoSugerencia.tiene_receta === false) {
-            // Estado 3: SIN RECETA -> Botón interactivo directo para crear/completar la receta desde Producción
-            botonSugerencia.innerHTML = '⚠️ Requiere crear receta primero';
-            botonSugerencia.title = 'Haga clic aquí para crear o completar la receta directamente en Producción';
-            botonSugerencia.style.cssText = 'background: #dc2626; color: #ffffff; border: 1px solid #b91c1c; padding: 2px 9px; border-radius: 12px; cursor: pointer; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; box-shadow: 0 1px 2px rgba(220,38,38,0.25);';
-            botonSugerencia.setAttribute('data-tiene-sugerencia', 'false');
-            botonSugerencia.setAttribute('data-tiene-receta', 'false');
+            if (modoHibrido) {
+                // Estado híbrido: botón sobrio y explícito (sin alarma roja) para habilitar receta si corresponde
+                botonSugerencia.innerHTML = '⚙️ Habilitar receta (formato híbrido)';
+                botonSugerencia.title = 'Habilitar manualmente una receta para operar este bulto bajo modalidad híbrida / producción';
+                botonSugerencia.style.cssText = 'background: #fffbeb; color: #92400e; border: 1px solid #f59e0b; padding: 2px 9px; border-radius: 12px; cursor: pointer; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;';
+                botonSugerencia.setAttribute('data-tiene-sugerencia', 'false');
+                botonSugerencia.setAttribute('data-tiene-receta', 'false');
+                botonSugerencia.setAttribute('data-modo-hibrido', 'true');
 
-            botonSugerencia.addEventListener('click', (e) => {
-                e.stopPropagation();
-                abrirModalRecetaCarros(articuloObj, contenedorPadre);
-            });
+                botonSugerencia.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    abrirModalRecetaCarros(articuloObj, contenedorPadre, { modoHibrido: true });
+                });
+            } else {
+                // Estado 3: SIN RECETA -> Botón interactivo directo para crear/completar la receta desde Producción
+                botonSugerencia.innerHTML = '⚠️ Requiere crear receta primero';
+                botonSugerencia.title = 'Haga clic aquí para crear o completar la receta directamente en Producción';
+                botonSugerencia.style.cssText = 'background: #dc2626; color: #ffffff; border: 1px solid #b91c1c; padding: 2px 9px; border-radius: 12px; cursor: pointer; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; box-shadow: 0 1px 2px rgba(220,38,38,0.25);';
+                botonSugerencia.setAttribute('data-tiene-sugerencia', 'false');
+                botonSugerencia.setAttribute('data-tiene-receta', 'false');
+
+                botonSugerencia.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    abrirModalRecetaCarros(articuloObj, contenedorPadre);
+                });
+            }
         } else {
             // Estado 1: CON RECETA Y SIN VÍNCULO (gris, ícono de link)
             botonSugerencia.innerHTML = '🔗';
@@ -1927,13 +1956,32 @@
         }
 
         try {
+            const chkHibrido = document.getElementById('carros-receta-chk-confirmar-hibrido');
+            const confirmarFormatoHibrido = Boolean(chkHibrido && chkHibrido.checked);
+            const requiereConfirmacionVisible = Boolean(
+                estadoModalRecetaCarros.requiereConfirmacionHibrida
+                || (document.getElementById('carros-receta-hibrido-box')?.style.display === 'block')
+            );
+            if (requiereConfirmacionVisible && !confirmarFormatoHibrido) {
+                if (msgBox) {
+                    msgBox.textContent = 'Marcá la casilla de confirmación de formato híbrido para guardar una receta sobre este bulto.';
+                    msgBox.style.display = 'block';
+                }
+                if (btnGuardar) {
+                    btnGuardar.disabled = false;
+                    btnGuardar.textContent = '💾 Guardar Receta';
+                }
+                return;
+            }
+
             const payload = {
                 articulo_numero: art.articulo_numero,
                 descripcion: `Receta de ${art.descripcion || art.articulo_numero}`,
                 ingredientes: ingredientesValidos,
                 articulos: [],
                 esProduccionExternaConArticuloPrincipal: false,
-                upsert: true
+                upsert: true,
+                confirmar_formato_hibrido: confirmarFormatoHibrido
             };
 
             const res = await fetch('/api/produccion/recetas', {
@@ -1944,6 +1992,17 @@
 
             if (!res.ok) {
                 const errData = await res.json().catch(() => ({}));
+                if (res.status === 409 && errData.codigo === 'BULTO_PRIMARIO_REQUIERE_CONFIRMACION_HIBRIDA') {
+                    estadoModalRecetaCarros.requiereConfirmacionHibrida = true;
+                    const hibBox = document.getElementById('carros-receta-hibrido-box');
+                    const hibTxt = document.getElementById('carros-receta-hibrido-texto');
+                    const kilosMostrar = Number(errData.kilos_ficha || art.kilos_unidad || 0);
+                    if (hibTxt) {
+                        const ingNom = errData.ingrediente_vinculado?.nombre ? ` (${errData.ingrediente_vinculado.nombre})` : '';
+                        hibTxt.textContent = `Este artículo está vinculado como bulto primario de compra directa${ingNom}. Si deseás operarlo como formato híbrido / producción propia, confirmá que la receta corresponde a ${kilosMostrar > 0 ? `${kilosMostrar.toFixed(2)} kg` : 'la presentación de la ficha'}.`;
+                    }
+                    if (hibBox) hibBox.style.display = 'block';
+                }
                 throw new Error(errData.error || `Error HTTP ${res.status}`);
             }
 
@@ -1963,19 +2022,27 @@
         }
     }
 
-    async function abrirModalRecetaCarros(articulo, contenedorPadre) {
+    async function abrirModalRecetaCarros(articulo, contenedorPadre, opciones = {}) {
         const codigo = articulo?.articulo_numero || '';
         const nombre = articulo?.descripcion || codigo;
+        const kilosFicha = parseFloat(articulo?.kilos_unidad || articulo?.articulo_sugerido_kilos_unidad || 0) || 0;
+        const requiereConfirmacionHibrida = Boolean(
+            (opciones && opciones.modoHibrido)
+            || articulo?.es_bulto_primario === true
+            || articulo?.articulo_sugerido_es_bulto_primario === true
+        );
 
         estadoModalRecetaCarros = {
             articulo: {
                 articulo_numero: codigo,
                 codigo_barras: articulo?.codigo_barras || null,
-                descripcion: nombre
+                descripcion: nombre,
+                kilos_unidad: kilosFicha
             },
             contenedorPadre: contenedorPadre || null,
             ingredientes: [],
-            ingredienteSeleccionado: null
+            ingredienteSeleccionado: null,
+            requiereConfirmacionHibrida
         };
 
         let overlay = document.getElementById('modal-receta-carros-overlay');
@@ -2000,6 +2067,17 @@
 
                 <div style="padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;">
                     <div id="carros-receta-modal-msg" style="display: none; padding: 9px 12px; border-radius: 6px; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; font-size: 12.5px; font-weight: 600;"></div>
+
+                    <div id="carros-receta-hibrido-box" style="display: ${requiereConfirmacionHibrida ? 'block' : 'none'}; padding: 10px 12px; border-radius: 8px; background: #fffbeb; border: 1px solid #f59e0b; color: #92400e; font-size: 12.5px;">
+                        <div style="font-weight: 700; margin-bottom: 4px;">📦 Bulto de compra directa / formato híbrido</div>
+                        <div id="carros-receta-hibrido-texto" style="line-height: 1.4; margin-bottom: 6px;">
+                            Este artículo suele manejarse como compra directa. Confirmá que deseás habilitar una receta de producción propia coherente con ${kilosFicha > 0 ? `${kilosFicha.toFixed(2)} kg` : 'la presentación de la ficha'}.
+                        </div>
+                        <label style="display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font-weight: 700; color: #78350f;">
+                            <input type="checkbox" id="carros-receta-chk-confirmar-hibrido" style="cursor: pointer;">
+                            Confirmo habilitar receta como formato híbrido${kilosFicha > 0 ? ` (${kilosFicha.toFixed(2)} kg)` : ''}
+                        </label>
+                    </div>
 
                     <div style="border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
                         <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
@@ -2277,8 +2355,20 @@
                     const existente = sugerenciasMap.get(sugeridoNumero);
                     existente.cantidad_total += cantidadCalculada;
                     existente.articulos_origen.push(faltante.articulo_numero);
+                    if (faltante.articulo_sugerido_es_puente_o_mix === true) {
+                        existente.es_puente_o_mix = true;
+                        existente.es_bulto_directo = false;
+                    }
+                    if (faltante.articulo_sugerido_es_bulto_primario === true) {
+                        existente.es_bulto_primario = true;
+                    }
+                    if (!existente.kilos_unidad && faltante.articulo_sugerido_kilos_unidad) {
+                        existente.kilos_unidad = parseFloat(faltante.articulo_sugerido_kilos_unidad) || 0;
+                    }
                     console.log(`[SUGERENCIAS-CALC] Consolidando ${sugeridoNumero}: +${cantidadCalculada} = ${existente.cantidad_total}`);
                 } else {
+                    const esPuenteOMix = faltante.articulo_sugerido_es_puente_o_mix === true;
+                    const esBultoDirecto = faltante.articulo_sugerido_es_bulto_directo === true && !esPuenteOMix;
                     // Crear nueva entrada
                     sugerenciasMap.set(sugeridoNumero, {
                         articulo_numero: sugeridoNumero,
@@ -2286,15 +2376,25 @@
                         codigo_barras: faltante.articulo_sugerido_codigo_barras,
                         cantidad_total: cantidadCalculada,
                         stock_disponible: parseFloat(faltante.articulo_sugerido_stock || 0),
+                        kilos_unidad: parseFloat(faltante.articulo_sugerido_kilos_unidad || 0),
+                        tiene_receta: faltante.articulo_sugerido_tiene_receta === true,
+                        es_bulto_primario: faltante.articulo_sugerido_es_bulto_primario === true,
+                        es_puente_o_mix: esPuenteOMix,
+                        es_bulto_directo: esBultoDirecto,
                         articulos_origen: [faltante.articulo_numero]
                     });
-                    console.log(`[SUGERENCIAS-CALC] Nueva sugerencia ${sugeridoNumero}: cantidad=${cantidadCalculada}`);
+                    console.log(`[SUGERENCIAS-CALC] Nueva sugerencia ${sugeridoNumero}: cantidad=${cantidadCalculada} puente=${esPuenteOMix} bultoDirecto=${esBultoDirecto}`);
                 }
             }
 
             const sugerencias = Array.from(sugerenciasMap.values());
+            const sugerenciasPuente = sugerencias.filter(s => !s.es_bulto_directo);
+            const sugerenciasBultoDirecto = sugerencias.filter(s => s.es_bulto_directo);
 
-            console.log(`[SUGERENCIAS-RENDER] ${sugerencias.length} sugerencias únicas consolidadas (v=${miSugVersion})`);
+            estadoCarros.ultimasSugerenciasPuente = sugerenciasPuente;
+            estadoCarros.ultimasSugerenciasBultoDirecto = sugerenciasBultoDirecto;
+
+            console.log(`[SUGERENCIAS-RENDER] ${sugerenciasPuente.length} puente/mix y ${sugerenciasBultoDirecto.length} bulto(s) directo(s)/híbrido(s) (v=${miSugVersion})`);
 
             if (sugerencias.length === 0) {
                 if (miSugVersion !== renderSugerenciasVersion) return;
@@ -2304,15 +2404,26 @@
                 return;
             }
 
-            // Construir tarjetas en memoria y realizar commit atómico único
-            const nodosSug = await Promise.all(
-                sugerencias.map(sugerencia => crearItemSugerencia(sugerencia))
-            );
+            await renderizarBloqueSugerenciasCarros(containerSugerencias, miSugVersion);
 
-            if (miSugVersion !== renderSugerenciasVersion) {
-                console.log(`[SUGERENCIAS-RENDER] Render DOM v=${miSugVersion} descartado (superado por v=${renderSugerenciasVersion})`);
-                return;
-            }
+        } catch (error) {
+            console.error('[SUGERENCIAS-RENDER] Error al procesar sugerencias:', error);
+            containerSugerencias.innerHTML = '<p class="mensaje-error">Error al cargar sugerencias</p>';
+        }
+    }
+
+    async function renderizarBloqueSugerenciasCarros(containerSugerencias, miSugVersion) {
+        const sugerenciasPuente = estadoCarros.ultimasSugerenciasPuente || [];
+        const sugerenciasBultoDirecto = estadoCarros.ultimasSugerenciasBultoDirecto || [];
+        const mostrarHibridos = Boolean(estadoCarros.mostrarBultosDirectosEnSugerencias);
+
+        const bloques = [];
+
+        if (sugerenciasPuente.length > 0) {
+            const nodosPuente = await Promise.all(
+                sugerenciasPuente.map(sugerencia => crearItemSugerencia(sugerencia, { modoHibrido: false }))
+            );
+            if (miSugVersion !== renderSugerenciasVersion) return;
 
             const headerSugDiv = document.createElement('div');
             headerSugDiv.style.cssText = 'background: linear-gradient(135deg, #15803d 0%, #166534 100%); padding: 12px 16px; border-radius: 8px 8px 0 0; margin-bottom: 0;';
@@ -2320,7 +2431,7 @@
                 <h3 style="margin: 0; color: white; font-size: 1.05em; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
                     <span style="display: flex; align-items: center; gap: 8px;">
                         🥣 1° Etapa — Sugerencias de Artículos Puente / Mixes x Kilo (Línea 3)
-                        <span style="background: rgba(255,255,255,0.25); padding: 2px 8px; border-radius: 12px; font-size: 0.85em;">${sugerencias.length}</span>
+                        <span style="background: rgba(255,255,255,0.25); padding: 2px 8px; border-radius: 12px; font-size: 0.85em;">${sugerenciasPuente.length}</span>
                     </span>
                     <span style="background: #dcfce7; color: #166534; font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 10px;">Línea de Negocio 3</span>
                 </h3>
@@ -2333,20 +2444,68 @@
             listaSugerenciasDiv.id = 'sugerencias-lista';
             listaSugerenciasDiv.style.cssText = 'background: #f0fdf4; padding: 12px; border-radius: 0 0 8px 8px; border: 2px solid #16a34a; border-top: none;';
             const fragSug = document.createDocumentFragment();
-            for (const sugDiv of nodosSug) {
+            for (const sugDiv of nodosPuente) {
                 if (sugDiv) fragSug.appendChild(sugDiv);
             }
             listaSugerenciasDiv.appendChild(fragSug);
 
-            containerSugerencias.style.display = 'block';
-            containerSugerencias.replaceChildren(headerSugDiv, listaSugerenciasDiv);
-
-            console.log(`[SUGERENCIAS-RENDER] ✅ ${sugerencias.length} sugerencias renderizadas atómicamente v=${miSugVersion}`);
-
-        } catch (error) {
-            console.error('[SUGERENCIAS-RENDER] Error al procesar sugerencias:', error);
-            containerSugerencias.innerHTML = '<p class="mensaje-error">Error al cargar sugerencias</p>';
+            bloques.push(headerSugDiv, listaSugerenciasDiv);
         }
+
+        if (sugerenciasBultoDirecto.length > 0) {
+            const barraToggle = document.createElement('div');
+            barraToggle.style.cssText = `margin-top: ${sugerenciasPuente.length > 0 ? '10px' : '0'}; padding: 8px 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;`;
+            barraToggle.innerHTML = `
+                <label for="chk-mostrar-bultos-hibridos" style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12.5px; color: #334155; font-weight: 600; margin: 0;">
+                    <input type="checkbox" id="chk-mostrar-bultos-hibridos" ${mostrarHibridos ? 'checked' : ''} style="cursor: pointer;">
+                    <span>Mostrar bultos de compra directa / formatos híbridos (${sugerenciasBultoDirecto.length})</span>
+                </label>
+                <span style="font-size: 11px; color: #64748b;">Apagado por defecto para evitar recetas accidentales sobre bultos madre</span>
+            `;
+            const chk = barraToggle.querySelector('#chk-mostrar-bultos-hibridos');
+            if (chk) {
+                chk.addEventListener('change', (e) => {
+                    estadoCarros.mostrarBultosDirectosEnSugerencias = Boolean(e.target.checked);
+                    renderizarBloqueSugerenciasCarros(containerSugerencias, renderSugerenciasVersion);
+                });
+            }
+            bloques.push(barraToggle);
+
+            if (mostrarHibridos) {
+                const nodosHibridos = await Promise.all(
+                    sugerenciasBultoDirecto.map(sugerencia => crearItemSugerencia(sugerencia, { modoHibrido: true }))
+                );
+                if (miSugVersion !== renderSugerenciasVersion) return;
+
+                const headerHibDiv = document.createElement('div');
+                headerHibDiv.style.cssText = 'margin-top: 8px; background: #fffbeb; border: 1px solid #f59e0b; border-bottom: none; padding: 10px 14px; border-radius: 8px 8px 0 0;';
+                headerHibDiv.innerHTML = `
+                    <div style="color: #92400e; font-size: 0.95em; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <span>📦 Bultos de Compra Directa / Formatos Híbridos — Modo Manual</span>
+                        <span style="background: #fde68a; color: #78350f; padding: 1px 8px; border-radius: 12px; font-size: 0.8em;">${sugerenciasBultoDirecto.length}</span>
+                    </div>
+                    <div style="color: #78350f; font-size: 11.5px; margin-top: 3px;">
+                        Usar únicamente cuando un formato dual pase explícitamente de compra directa a fraccionamiento/producción interna.
+                    </div>
+                `;
+
+                const listaHibDiv = document.createElement('div');
+                listaHibDiv.id = 'sugerencias-hibridos-lista';
+                listaHibDiv.style.cssText = 'background: #fffdf5; padding: 12px; border-radius: 0 0 8px 8px; border: 1px solid #f59e0b; border-top: none;';
+                const fragHib = document.createDocumentFragment();
+                for (const hDiv of nodosHibridos) {
+                    if (hDiv) fragHib.appendChild(hDiv);
+                }
+                listaHibDiv.appendChild(fragHib);
+
+                bloques.push(headerHibDiv, listaHibDiv);
+            }
+        }
+
+        if (miSugVersion !== renderSugerenciasVersion) return;
+        containerSugerencias.style.display = bloques.length > 0 ? 'block' : 'none';
+        containerSugerencias.replaceChildren(...bloques);
+        console.log(`[SUGERENCIAS-RENDER] ✅ Render atómico v=${miSugVersion} (puente=${sugerenciasPuente.length}, hibridos=${sugerenciasBultoDirecto.length}, visibles=${mostrarHibridos})`);
     }
 
     /**
@@ -2354,7 +2513,8 @@
      * @param {Object} sugerencia - Datos de la sugerencia
      * @returns {Promise<HTMLElement>} Elemento div de la sugerencia
      */
-    async function crearItemSugerencia(sugerencia) {
+    async function crearItemSugerencia(sugerencia, opciones = {}) {
+        const modoHibrido = Boolean(opciones && opciones.modoHibrido);
         const cantidadTotal = parseFloat(sugerencia.cantidad_total || 0);
         const stockDisponible = parseFloat(sugerencia.stock_disponible || 0);
         const faltante = Math.max(0, cantidadTotal - stockDisponible);
@@ -2373,7 +2533,7 @@
         const itemDiv = document.createElement('div');
         itemDiv.className = `carros-item carros-item-sugerencia ${estado}`;
         itemDiv.setAttribute('data-articulo', sugerencia.articulo_numero);
-        itemDiv.style.cssText = 'padding: 8px 12px; margin-bottom: 8px; background: white; border-left: 4px solid #16a34a;';
+        itemDiv.style.cssText = `padding: 8px 12px; margin-bottom: 8px; background: white; border-left: 4px solid ${modoHibrido ? '#d97706' : '#16a34a'};`;
 
         const checkbox = document.createElement('input');
         checkbox.type = 'checkbox';
@@ -2389,8 +2549,13 @@
 
         const descripcionSpan = document.createElement('span');
         descripcionSpan.className = 'carros-item-descripcion';
-        descripcionSpan.innerHTML = `🥣 ${sugerencia.descripcion || sugerencia.articulo_numero} <span style="background: #dcfce7; color: #166534; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 4px; border: 1px solid #86efac; margin-left: 6px; white-space: nowrap;">L3 Art. Puente x Kilo (1° Etapa)</span>`;
-        descripcionSpan.style.color = '#166534';
+        if (modoHibrido) {
+            descripcionSpan.innerHTML = `📦 ${sugerencia.descripcion || sugerencia.articulo_numero} <span style="background: #fef3c7; color: #92400e; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 4px; border: 1px solid #fcd34d; margin-left: 6px; white-space: nowrap;">📦 Bulto / Formato Híbrido (LDN 1)</span>`;
+            descripcionSpan.style.color = '#92400e';
+        } else {
+            descripcionSpan.innerHTML = `🥣 ${sugerencia.descripcion || sugerencia.articulo_numero} <span style="background: #dcfce7; color: #166534; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 4px; border: 1px solid #86efac; margin-left: 6px; white-space: nowrap;">L3 Art. Puente x Kilo (1° Etapa)</span>`;
+            descripcionSpan.style.color = '#166534';
+        }
         descripcionSpan.style.fontWeight = '600';
 
         const codigoSpan = document.createElement('span');
@@ -2400,7 +2565,7 @@
 
         const origenSpan = document.createElement('span');
         origenSpan.style.fontSize = '11px';
-        origenSpan.style.color = '#15803d';
+        origenSpan.style.color = modoHibrido ? '#92400e' : '#15803d';
         origenSpan.style.fontStyle = 'italic';
         origenSpan.textContent = `Abastece a la fracción: ${sugerencia.articulos_origen.join(', ')}`;
 
@@ -2414,7 +2579,7 @@
         infoDiv.appendChild(estadoSpan);
 
         // Agregar botones de ingredientes, receta inline y sugerencias
-        const filaAccionesSugerencia = await construirFilaAccionesReceta(sugerencia, itemDiv);
+        const filaAccionesSugerencia = await construirFilaAccionesReceta(sugerencia, itemDiv, { modoHibrido });
         infoDiv.appendChild(filaAccionesSugerencia);
 
         const cantidadDiv = document.createElement('div');

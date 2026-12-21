@@ -22,6 +22,168 @@ async function buscarIngredientePorNombre(nombre) {
 }
 
 /**
+ * Guardrail no rígido de coherencia física y protección de bultos primarios (formatos híbridos).
+ * - Regla A: bloquea (HTTP 409 DESCALCE_KILOS_RECETA_VS_FICHA) recetas cuya suma de materia prima
+ *   alimenticia difiere significativamente de bunker_articulos.kilos_unidad (>0.05 kg y >35%).
+ * - Regla B: al crear una receta nueva sobre un bulto primario de compra directa vinculado en
+ *   ingrediente_bunker_articulos (es_vinculo_costo_primario = true), exige confirmación explícita
+ *   confirmar_formato_hibrido: true (HTTP 409 BULTO_PRIMARIO_REQUIERE_CONFIRMACION_HIBRIDA).
+ */
+async function validarGuardrailRecetaCoherencia(client, {
+    articulo_numero,
+    ingredientes,
+    esProduccionExternaConArticuloPrincipal = false,
+    esRecetaNueva = false,
+    confirmar_formato_hibrido = false,
+    forzar_descalce_kilos = false,
+    origen_bunker = false
+}) {
+    const skuClean = String(articulo_numero || '').trim();
+    if (!skuClean) return { ok: true };
+
+    const baRes = await client.query(
+        `SELECT articulo_id,
+                COALESCE(kilos_unidad, 0)::numeric(12,4) AS kilos_unidad,
+                COALESCE(familia_id, 0)::int AS familia_id,
+                COALESCE(es_pack, false) AS es_pack,
+                COALESCE(es_combo, false) AS es_combo
+         FROM public.bunker_articulos
+         WHERE UPPER(TRIM(articulo_id)) = UPPER(TRIM($1))
+         LIMIT 1`,
+        [skuClean]
+    );
+    if (baRes.rows.length === 0) return { ok: true };
+
+    const ba = baRes.rows[0];
+    const kilosFicha = Number(ba.kilos_unidad || 0);
+    const familiaId = Number(ba.familia_id || 0);
+
+    // Regla B: Bulto primario de compra directa -> exige confirmación explícita de formato híbrido al crear receta nueva
+    if (esRecetaNueva && familiaId !== 42 && confirmar_formato_hibrido !== true && origen_bunker !== true) {
+        const ibaRes = await client.query(
+            `SELECT iba.ingrediente_id, i.nombre
+             FROM public.ingrediente_bunker_articulos iba
+             INNER JOIN public.ingredientes i ON i.id = iba.ingrediente_id
+             WHERE UPPER(TRIM(iba.bunker_articulo_id)) = UPPER(TRIM($1))
+               AND COALESCE(iba.es_vinculo_costo_primario, false) = true
+             LIMIT 1`,
+            [ba.articulo_id]
+        );
+        if (ibaRes.rows.length > 0) {
+            const vinc = ibaRes.rows[0];
+            return {
+                ok: false,
+                status: 409,
+                body: {
+                    error: `El artículo ${ba.articulo_id} es un bulto primario de compra directa vinculado al costo de "${vinc.nombre}" (#${vinc.ingrediente_id}). Confirmá explícitamente si deseás habilitarlo como formato híbrido.`,
+                    codigo: 'BULTO_PRIMARIO_REQUIERE_CONFIRMACION_HIBRIDA',
+                    articulo_numero: ba.articulo_id,
+                    kilos_ficha: kilosFicha,
+                    ingrediente_vinculado: {
+                        id: Number(vinc.ingrediente_id),
+                        nombre: vinc.nombre
+                    }
+                }
+            };
+        }
+    }
+
+    // Regla A: Coherencia física entre kilos de materia prima alimenticia y kilos_unidad de ficha
+    if (
+        Array.isArray(ingredientes)
+        && ingredientes.length > 0
+        && kilosFicha > 0
+        && familiaId !== 42
+        && !ba.es_pack
+        && !ba.es_combo
+        && !esProduccionExternaConArticuloPrincipal
+        && forzar_descalce_kilos !== true
+    ) {
+        const ids = ingredientes
+            .map(ing => Number(ing.ingrediente_id))
+            .filter(id => Number.isInteger(id) && id > 0);
+        const nombresNorm = ingredientes
+            .filter(ing => !(Number(ing.ingrediente_id) > 0) && ing.nombre_ingrediente)
+            .map(ing => String(ing.nombre_ingrediente).trim().toLowerCase());
+
+        const ingMetaById = new Map();
+        const ingMetaByNombre = new Map();
+
+        if (ids.length > 0) {
+            const rIds = await client.query(
+                `SELECT id, LOWER(TRIM(nombre)) AS nombre_norm,
+                        COALESCE(es_insumo, false) AS es_insumo,
+                        COALESCE(rol_ingrediente, 'MATERIA_PRIMA') AS rol_ingrediente
+                 FROM public.ingredientes
+                 WHERE id = ANY($1::int[])`,
+                [ids]
+            );
+            for (const row of rIds.rows) {
+                ingMetaById.set(Number(row.id), row);
+                if (row.nombre_norm) ingMetaByNombre.set(row.nombre_norm, row);
+            }
+        }
+        if (nombresNorm.length > 0) {
+            const rNom = await client.query(
+                `SELECT id, LOWER(TRIM(nombre)) AS nombre_norm,
+                        COALESCE(es_insumo, false) AS es_insumo,
+                        COALESCE(rol_ingrediente, 'MATERIA_PRIMA') AS rol_ingrediente
+                 FROM public.ingredientes
+                 WHERE LOWER(TRIM(nombre)) = ANY($1::text[])`,
+                [nombresNorm]
+            );
+            for (const row of rNom.rows) {
+                ingMetaById.set(Number(row.id), row);
+                if (row.nombre_norm) ingMetaByNombre.set(row.nombre_norm, row);
+            }
+        }
+
+        let totalFoodKg = 0;
+        for (const ing of ingredientes) {
+            const cant = Number(ing.cantidad);
+            if (!Number.isFinite(cant) || cant <= 0) continue;
+
+            const ingIdNum = Number(ing.ingrediente_id);
+            const nomKey = String(ing.nombre_ingrediente || '').trim().toLowerCase();
+            const meta = (Number.isInteger(ingIdNum) && ingIdNum > 0 ? ingMetaById.get(ingIdNum) : null)
+                || ingMetaByNombre.get(nomKey)
+                || null;
+
+            if (meta && (meta.es_insumo === true || String(meta.rol_ingrediente || '').toUpperCase() === 'INSUMO_EMPAQUE')) {
+                continue;
+            }
+
+            const u = String(ing.unidad_medida || '').trim().toLowerCase();
+            if (['kg', 'kilo', 'kilos', 'kilogramo', 'kilogramos'].includes(u)) {
+                totalFoodKg += cant;
+            } else if (['g', 'gr', 'grs', 'gramo', 'gramos'].includes(u)) {
+                totalFoodKg += cant / 1000;
+            }
+        }
+
+        if (totalFoodKg > 0) {
+            const diffAbs = Math.abs(totalFoodKg - kilosFicha);
+            const diffRel = diffAbs / kilosFicha;
+            if (diffAbs > 0.05 && diffRel > 0.35) {
+                return {
+                    ok: false,
+                    status: 409,
+                    body: {
+                        error: `Descalce de kilos detectado: la receta suma ${totalFoodKg.toFixed(2)} kg de materia prima alimenticia, pero la ficha de ${ba.articulo_id} declara ${kilosFicha.toFixed(2)} kg.`,
+                        codigo: 'DESCALCE_KILOS_RECETA_VS_FICHA',
+                        articulo_numero: ba.articulo_id,
+                        kilos_ficha: kilosFicha,
+                        kilos_receta_mp: Number(totalFoodKg.toFixed(4))
+                    }
+                };
+            }
+        }
+    }
+
+    return { ok: true };
+}
+
+/**
  * Obtiene el estado de las recetas para una lista de artículos
  * @param {Array<string>} articulos - Lista de números de artículos
  * @returns {Promise<Object>} Objeto con el estado de recetas por artículo
@@ -126,7 +288,10 @@ async function crearReceta(req, res) {
             enlazado_externo,
             upsert,
             reemplazar_ingredientes,
-            reemplazar_articulos
+            reemplazar_articulos,
+            confirmar_formato_hibrido,
+            forzar_descalce_kilos,
+            origen_bunker
         } = req.body;
 
         console.log('📋 esProduccionExternaConArticuloPrincipal:', esProduccionExternaConArticuloPrincipal);
@@ -217,6 +382,22 @@ async function crearReceta(req, res) {
                     return res.status(400).json({ error: 'La receta no puede quedar vacía sin ingredientes ni artículos vinculados' });
                 }
 
+                if (debeReemplazarIngredientes && tieneIngredientes) {
+                    const checkGuard = await validarGuardrailRecetaCoherencia(client, {
+                        articulo_numero,
+                        ingredientes,
+                        esProduccionExternaConArticuloPrincipal,
+                        esRecetaNueva: false,
+                        confirmar_formato_hibrido,
+                        forzar_descalce_kilos,
+                        origen_bunker
+                    });
+                    if (!checkGuard.ok) {
+                        await client.query('ROLLBACK');
+                        return res.status(checkGuard.status).json(checkGuard.body);
+                    }
+                }
+
                 if (debeReemplazarIngredientes) {
                     await client.query('DELETE FROM receta_ingredientes WHERE receta_id = $1', [recetaId]);
                 }
@@ -238,6 +419,21 @@ async function crearReceta(req, res) {
                 await client.query('ROLLBACK');
                 return res.status(400).json({ error: 'Debe incluir al menos un ingrediente o artículo para crear una receta nueva' });
             }
+
+            const checkGuard = await validarGuardrailRecetaCoherencia(client, {
+                articulo_numero,
+                ingredientes: tieneIngredientes ? ingredientes : [],
+                esProduccionExternaConArticuloPrincipal,
+                esRecetaNueva: true,
+                confirmar_formato_hibrido,
+                forzar_descalce_kilos,
+                origen_bunker
+            });
+            if (!checkGuard.ok) {
+                await client.query('ROLLBACK');
+                return res.status(checkGuard.status).json(checkGuard.body);
+            }
+
             // Insertar la receta
             const recetaQuery = `
                 INSERT INTO recetas (articulo_numero, descripcion, fecha_creacion, enlazado_externo)
@@ -427,7 +623,10 @@ async function actualizarReceta(req, res) {
             esProduccionExternaConArticuloPrincipal,
             enlazado_externo,
             reemplazar_ingredientes,
-            reemplazar_articulos
+            reemplazar_articulos,
+            confirmar_formato_hibrido,
+            forzar_descalce_kilos,
+            origen_bunker
         } = req.body;
 
         console.log('📋 esProduccionExternaConArticuloPrincipal:', esProduccionExternaConArticuloPrincipal);
@@ -511,6 +710,22 @@ async function actualizarReceta(req, res) {
         if (finalIngCnt === 0 && finalArtCnt === 0 && !esProduccionExternaConArticuloPrincipal) {
             await client.query('ROLLBACK');
             return res.status(400).json({ error: 'La receta no puede quedar vacía sin ingredientes ni artículos vinculados' });
+        }
+
+        if (debeReemplazarIngredientes && tieneIngredientes) {
+            const checkGuard = await validarGuardrailRecetaCoherencia(client, {
+                articulo_numero,
+                ingredientes,
+                esProduccionExternaConArticuloPrincipal,
+                esRecetaNueva: false,
+                confirmar_formato_hibrido,
+                forzar_descalce_kilos,
+                origen_bunker
+            });
+            if (!checkGuard.ok) {
+                await client.query('ROLLBACK');
+                return res.status(checkGuard.status).json(checkGuard.body);
+            }
         }
 
         if (debeReemplazarIngredientes) {

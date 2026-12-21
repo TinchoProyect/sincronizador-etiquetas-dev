@@ -310,6 +310,7 @@
                     tiene_receta: Boolean(r.tiene_receta),
                     origen_ingrediente_id: r.origen_ingrediente_id || null,
                     origen_ingrediente_nombre: r.origen_ingrediente_nombre || null,
+                    origen_costo_detalle: r.origen_costo_detalle || null,
                     items: []
                 });
             }
@@ -317,6 +318,9 @@
             if (!g.origen_ingrediente_id && r.origen_ingrediente_id) {
                 g.origen_ingrediente_id = r.origen_ingrediente_id;
                 g.origen_ingrediente_nombre = r.origen_ingrediente_nombre || null;
+            }
+            if (!g.origen_costo_detalle && r.origen_costo_detalle) {
+                g.origen_costo_detalle = r.origen_costo_detalle;
             }
             if (r.tiene_receta) g.tiene_receta = true;
             g.items.push(r);
@@ -502,6 +506,45 @@
         return filtrados.slice(0, 40);
     }
 
+    function renderBloqueOrigenCostoDetalle(g) {
+        const od = g?.origen_costo_detalle || g?.items?.find(it => it.origen_costo_detalle)?.origen_costo_detalle || null;
+        if (!od) return '';
+
+        const pct = od.diff_costo_pct;
+        const tienePct = pct !== null && pct !== undefined && Number.isFinite(Number(pct));
+        const pctNum = tienePct ? Number(pct) : 0;
+        const sube = pctNum >= 0;
+        const badgePct = tienePct
+            ? `<span style="padding:1px 6px;border-radius:4px;font-weight:700;font-size:0.71rem;background:${sube ? 'rgba(239,68,68,0.16)' : 'rgba(16,185,129,0.16)'};color:${sube ? '#fca5a5' : '#6ee7b7'};border:1px solid ${sube ? 'rgba(239,68,68,0.35)' : 'rgba(16,185,129,0.35)'};">${sube ? '+' : ''}${pctNum.toFixed(1)}%</span>`
+            : '';
+
+        const icono = od.tipo === 'PACK' ? '📦'
+            : od.tipo === 'COMBO' ? '🎁'
+                : od.tipo === 'RECETA' ? '🧪'
+                    : '📄';
+
+        const badgeDescalce = od.descalce_kilos
+            ? `<span style="padding:1px 7px;border-radius:4px;font-weight:700;font-size:0.71rem;background:rgba(239,68,68,0.20);color:#fecaca;border:1px solid rgba(239,68,68,0.50);white-space:nowrap;">⚠️ Receta suma ${Number(od.kilos_receta_mp || 0).toFixed(2)} kg vs ficha ${Number(od.kilos_ficha || 0).toFixed(2)} kg</span>`
+            : '';
+
+        return `
+          <div style="margin-bottom:8px;padding:8px 10px;border-radius:7px;background:#111c33;border:1px solid #263449;font-size:0.75rem;line-height:1.45;display:flex;flex-direction:column;gap:3px;">
+            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;color:#cbd5e1;">
+              <strong style="color:#94a3b8;">Costo base:</strong>
+              <span>${fmtMoney(od.costo_bulto_actual_lista)}</span>
+              <span style="color:#64748b;">→</span>
+              <strong style="color:#f8fafc;">${fmtMoney(od.costo_bulto_nuevo)}</strong>
+              <span style="color:#64748b;">(${fmtMoney(od.costo_kg_actual_lista)}/kg → ${fmtMoney(od.costo_kg_nuevo)}/kg)</span>
+              ${badgePct}
+            </div>
+            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;color:#93c5fd;">
+              <span>${icono} <strong style="color:#e2e8f0;">Origen:</strong> ${esc(od.formula_resumen || '-')}</span>
+              ${badgeDescalce}
+            </div>
+          </div>
+        `;
+    }
+
     function renderTablaB2BAgrupada(sim, soloDisponibles) {
         const { visibles, microOcultas } = calcularResumenMayorista(sim, soloDisponibles);
         let filasFiltradas = visibles;
@@ -563,6 +606,7 @@
                     <tr style="background:#0c1425;">
                       <td></td>
                       <td colspan="3" style="padding:8px 12px 12px 12px;">
+                        ${renderBloqueOrigenCostoDetalle(g)}
                         <table style="width:100%;border-collapse:collapse;font-size:0.76rem;border:1px solid #263449;border-radius:8px;overflow:hidden;margin-bottom:8px;">
                           <thead><tr style="background:#162238;color:#94a3b8;text-align:left;">
                             <th style="padding:6px 9px;">Lista</th>
