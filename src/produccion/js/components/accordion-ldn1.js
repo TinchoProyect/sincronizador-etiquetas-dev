@@ -204,7 +204,7 @@ window.obtenerTextoBusquedaArticulo = function(art) {
     const master = window.pizarraSimulacionMaster;
     const skuUpper = (art.articulo_id || '').trim().toUpperCase();
     const cacheSig = master
-        ? `${(master.ingredientes || []).length}_${(master.recetas || []).length}_${(master.composicionMix || []).length}`
+        ? `${(master.ingredientes || []).length}_${(master.articulosBunker || []).length}_${(master.recetas || []).length}_${(master.recetaIngredientes || []).length}_${(master.composicionMix || []).length}`
         : '0';
 
     if (typeof art._searchTextPizarra === 'string' && art._searchTextPizarraSig === cacheSig) {
@@ -212,23 +212,58 @@ window.obtenerTextoBusquedaArticulo = function(art) {
     }
 
     if (master) {
+        let idx = master._idxBusquedaPizarra;
+        if (!idx || idx.sig !== cacheSig) {
+            const ingById = new Map();
+            (master.ingredientes || []).forEach(i => { if (i && i.id !== undefined) ingById.set(i.id, i); });
+            const artBySkuUpper = new Map();
+            (master.articulosBunker || []).forEach(a => {
+                const k = (a && a.articulo_id ? String(a.articulo_id) : '').trim().toUpperCase();
+                if (k && !artBySkuUpper.has(k)) artBySkuUpper.set(k, a);
+            });
+            const recsBySkuUpper = new Map();
+            (master.recetas || []).forEach(r => {
+                const k = (r && r.articulo_numero ? String(r.articulo_numero) : '').trim().toUpperCase();
+                if (!k) return;
+                let arr = recsBySkuUpper.get(k);
+                if (!arr) { arr = []; recsBySkuUpper.set(k, arr); }
+                arr.push(r);
+            });
+            const riByRecetaId = new Map();
+            (master.recetaIngredientes || []).forEach(ri => {
+                if (!ri || ri.receta_id === undefined) return;
+                let arr = riByRecetaId.get(ri.receta_id);
+                if (!arr) { arr = []; riByRecetaId.set(ri.receta_id, arr); }
+                arr.push(ri);
+            });
+            const compByMixId = new Map();
+            (master.composicionMix || []).forEach(c => {
+                if (!c || c.mix_id === undefined) return;
+                let arr = compByMixId.get(c.mix_id);
+                if (!arr) { arr = []; compByMixId.set(c.mix_id, arr); }
+                arr.push(c);
+            });
+            idx = { sig: cacheSig, ingById, artBySkuUpper, recsBySkuUpper, riByRecetaId, compByMixId };
+            master._idxBusquedaPizarra = idx;
+        }
+
         const indexarIng = (ingId, nombreDefault) => {
             if (nombreDefault) extraTokens.push(nombreDefault);
-            const ing = (master.ingredientes || []).find(i => i.id === ingId);
+            const ing = idx.ingById.get(ingId);
             if (ing) {
                 if (ing.nombre) extraTokens.push(ing.nombre);
                 if (ing.articulo_vinculado_numero) extraTokens.push(ing.articulo_vinculado_numero);
                 (ing.bunker_articulos || []).forEach(b => {
                     if (b.codigo) extraTokens.push(b.codigo);
                     if (b.descripcion) extraTokens.push(b.descripcion);
-                    const bArt = (master.articulosBunker || []).find(a => (a.articulo_id || '').trim().toUpperCase() === String(b.codigo || '').trim().toUpperCase());
+                    const bArt = idx.artBySkuUpper.get(String(b.codigo || '').trim().toUpperCase());
                     if (bArt) {
                         if (bArt.descripcion_generada) extraTokens.push(bArt.descripcion_generada);
                         if (bArt.kilos_unidad) extraTokens.push(`${bArt.kilos_unidad}kg`, `${bArt.kilos_unidad} kg`, String(bArt.kilos_unidad));
                     }
                 });
                 if (ing.articulo_vinculado_numero) {
-                    const bArtVinc = (master.articulosBunker || []).find(a => (a.articulo_id || '').trim().toUpperCase() === String(ing.articulo_vinculado_numero || '').trim().toUpperCase());
+                    const bArtVinc = idx.artBySkuUpper.get(String(ing.articulo_vinculado_numero || '').trim().toUpperCase());
                     if (bArtVinc) {
                         if (bArtVinc.descripcion_generada) extraTokens.push(bArtVinc.descripcion_generada);
                         if (bArtVinc.kilos_unidad) extraTokens.push(`${bArtVinc.kilos_unidad}kg`, `${bArtVinc.kilos_unidad} kg`, String(bArtVinc.kilos_unidad));
@@ -237,25 +272,25 @@ window.obtenerTextoBusquedaArticulo = function(art) {
             }
         };
 
-        const recs = (master.recetas || []).filter(r => (r.articulo_numero || '').trim().toUpperCase() === skuUpper);
+        const recs = idx.recsBySkuUpper.get(skuUpper) || [];
         recs.forEach(r => {
-            const ingsRec = (master.recetaIngredientes || []).filter(ri => ri.receta_id === r.id);
+            const ingsRec = idx.riByRecetaId.get(r.id) || [];
             ingsRec.forEach(ri => indexarIng(ri.ingrediente_id, ri.nombre_ingrediente));
         });
 
         if (skuUpper === 'BF24X50' && master.composicionMix) {
             extraTokens.push('barrita', 'barritas', 'barra flor', 'bfxp', 'bfx50g');
-            master.composicionMix.filter(c => c.mix_id === 109).forEach(c => indexarIng(c.ingrediente_id));
+            (idx.compByMixId.get(109) || []).forEach(c => indexarIng(c.ingrediente_id));
         }
         if (skuUpper.startsWith('GDF') && master.composicionMix) {
             extraTokens.push('grana flor', 'granola flor');
-            master.composicionMix.filter(c => c.mix_id === 134).forEach(c => indexarIng(c.ingrediente_id));
+            (idx.compByMixId.get(134) || []).forEach(c => indexarIng(c.ingrediente_id));
         }
         const esGranolaSol = skuUpper.startsWith('GS') && !skuUpper.startsWith('GSC') &&
             (skuUpper.startsWith('GSGN') || skuUpper.startsWith('GSX') || /^GS\d/.test(skuUpper) || (art.descripcion_generada || art.descripcion || '').toLowerCase().includes('grana sol'));
         if (esGranolaSol && master.composicionMix) {
             extraTokens.push('grana sol', 'granola sol');
-            master.composicionMix.filter(c => c.mix_id === 132).forEach(c => indexarIng(c.ingrediente_id));
+            (idx.compByMixId.get(132) || []).forEach(c => indexarIng(c.ingrediente_id));
         }
     }
 
@@ -496,17 +531,73 @@ function renderizarArticulosBunkerLDN1() {
     // El buscador query (Motor Unificado LAMDA) impacta EXCLUSIVAMENTE sobre esta sección
     // -------------------------------------------------------------------------
     const directosSinRecetaVisibles = [];
+    const articulosListasRef = Array.isArray(master.articulosListas) ? master.articulosListas : [];
+    const listasByArtMap = new Map();
+    articulosListasRef.forEach(la => {
+        if (!la || !la.articulo_numero) return;
+        let arr = listasByArtMap.get(la.articulo_numero);
+        if (!arr) { arr = []; listasByArtMap.set(la.articulo_numero, arr); }
+        arr.push(la);
+    });
+    const ingByArtSkuMap = new Map();
+    ingredientesList.forEach(ing => {
+        if (ing.articulo_vinculado_numero && !ingByArtSkuMap.has(ing.articulo_vinculado_numero)) {
+            ingByArtSkuMap.set(ing.articulo_vinculado_numero, ing);
+        }
+        if (Array.isArray(ing.bunker_articulos)) {
+            ing.bunker_articulos.forEach(b => {
+                const cod = b && (b.codigo || b.articulo_id);
+                if (cod && !ingByArtSkuMap.has(cod)) ingByArtSkuMap.set(cod, ing);
+            });
+        }
+    });
+    const famByIdMap = new Map();
+    const listFamMaster = master.familiasBunker || master.familias || master.bunkerFamilias || [];
+    if (Array.isArray(listFamMaster)) {
+        listFamMaster.forEach(f => {
+            if (f && (f.nombre || f.familia_nombre)) {
+                famByIdMap.set(Number(f.id), String(f.nombre || f.familia_nombre).trim());
+            }
+        });
+    }
+    const descFacturaMap = window.pizarraDescalcesFacturaMap instanceof Map ? window.pizarraDescalcesFacturaMap : null;
+
+    // Helper de Resolución de Nombre de Familia Búnker (Single Source of Truth)
+    function obtenerPizarraFamiliaNombre(art) {
+        if (art && art.familia_nombre && String(art.familia_nombre).trim()) {
+            return String(art.familia_nombre).trim();
+        }
+        if (art && art.familia && String(art.familia).trim()) {
+            return String(art.familia).trim();
+        }
+        if (art && art.nombre_familia && String(art.nombre_familia).trim()) {
+            return String(art.nombre_familia).trim();
+        }
+        if (art && art.propiedades_dinamicas?.familia_nombre && String(art.propiedades_dinamicas.familia_nombre).trim()) {
+            return String(art.propiedades_dinamicas.familia_nombre).trim();
+        }
+        if (art && art.familia_id !== undefined && art.familia_id !== null) {
+            const famNom = famByIdMap.get(Number(art.familia_id));
+            if (famNom) return famNom;
+        }
+        if (art && art.rubro && String(art.rubro).trim()) {
+            return String(art.rubro).trim();
+        }
+        return 'Sin Familia';
+    }
 
     // Helper Unificado de Finanzas Búnker (Single Source of Truth)
     function obtenerFinanzasBunkerArticulo(art) {
         const kilosUnidad = parseFloat(art.kilos_unidad || 0);
-        const articulosListas = (window.pizarraSimulacionMaster && Array.isArray(window.pizarraSimulacionMaster.articulosListas))
-            ? window.pizarraSimulacionMaster.articulosListas
-            : [];
+        const curMaster = window.pizarraSimulacionMaster;
+        const curListas = (curMaster && Array.isArray(curMaster.articulosListas)) ? curMaster.articulosListas : [];
+        const articulosDelArt = (curMaster === master && curListas === articulosListasRef)
+            ? (listasByArtMap.get(art.articulo_id) || [])
+            : curListas.filter(la => la.articulo_numero === art.articulo_id);
 
-        const listaPatron = articulosListas.find(la => la.articulo_numero === art.articulo_id && la.es_patron === true) ||
-                            articulosListas.find(la => la.articulo_numero === art.articulo_id && la.lista_id === 1) ||
-                            articulosListas.find(la => la.articulo_numero === art.articulo_id);
+        const listaPatron = articulosDelArt.find(la => la.es_patron === true) ||
+                            articulosDelArt.find(la => la.lista_id === 1) ||
+                            articulosDelArt[0];
 
         let costoKilo = 0;
         let porcentajeIva = parseFloat(art.porcentaje_iva || 21);
@@ -525,10 +616,10 @@ function renderizarArticulosBunkerLDN1() {
         }
 
         const costoBulto = costoKilo * kilosUnidad;
-        const listasDelArt = articulosListas.filter(la => la.articulo_numero === art.articulo_id && la.disponible !== false);
         let listasDesfasadasCount = 0;
-        if (costoBulto > 0 && listasDelArt.length > 0) {
-            listasDelArt.forEach(la => {
+        if (costoBulto > 0 && articulosDelArt.length > 0) {
+            articulosDelArt.forEach(la => {
+                if (la.disponible === false) return;
                 const m = parseFloat(la.margen_ganancia || 0);
                 const mo = (art.receta_dormida !== true && la.mano_obra_activa !== false) ? parseFloat(la.costo_tiempo || 0) : 0;
                 const ivaLa = parseFloat(la.iva !== null && la.iva !== undefined ? la.iva : porcentajeIva);
@@ -547,45 +638,7 @@ function renderizarArticulosBunkerLDN1() {
     }
     window.obtenerFinanzasBunkerArticulo = obtenerFinanzasBunkerArticulo;
 
-    const familiasMap = new Map();
-
-    todos.forEach(art => {
-        const esPack = art.pack_hijo_codigo && art.pack_hijo_codigo.trim() !== '';
-        if (esPack) return;
-        if (art.tiene_receta === true) return; // Solo artículos directos sin receta
-
-        // Excluir artículos de producción interna (APs y UPs) de la Comercialización Directa de LDN 1
-        const famNombre = String(art.familia_nombre || art.familia || '').toLowerCase().trim();
-        const descLower = String(art.descripcion || '').toLowerCase().trim();
-        const esProduccionInterna = famNombre === 'produccion' ||
-                                    descLower === 'articulo puente' ||
-                                    descLower === 'unidad productiva' ||
-                                    String(art.articulo_id || '').startsWith('PROD');
-        if (esProduccionInterna) return;
-
-        let matchQuery = true;
-        if (searchTerms.length > 0) {
-            const searchableText = window.obtenerTextoBusquedaArticulo(art);
-            matchQuery = (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleTerminosLamda === 'function')
-                ? window.LamdaBusqueda.cumpleTerminosLamda(searchableText, searchTerms)
-                : searchTerms.every(term => searchableText.includes(term));
-        }
-
-        if (!matchQuery) return;
-
-        const descFacturaMap = window.pizarraDescalcesFacturaMap instanceof Map ? window.pizarraDescalcesFacturaMap : null;
-        const infoDescalceFact = descFacturaMap ? descFacturaMap.get(String(art.articulo_id || '').trim().toUpperCase()) : null;
-        if (window.filtroDescalcesFacturaActivo === true) {
-            if (!infoDescalceFact) return;
-            const subF = String(window.subfiltroDescalcesFactura || 'TODOS').toUpperCase();
-            if (subF === 'IVA' && !infoDescalceFact.descalce_iva) return;
-            if (subF === 'COSTO' && !infoDescalceFact.desvio_costo) return;
-            if (subF === 'INFORMAL' && !infoDescalceFact.compra_informal) return;
-        }
-
-        directosSinRecetaVisibles.push(art);
-        countSin++;
-
+    function construirCardDirectaLDN1(art, infoDescalceFact) {
         const stockBultos = parseFloat(art.stock_consolidado || 0);
         const kilosUnidad = parseFloat(art.kilos_unidad || 0);
         const totalKilos = stockBultos * kilosUnidad;
@@ -598,12 +651,7 @@ function renderizarArticulosBunkerLDN1() {
         // -------------------------------------------------------------------------
         // EVALUACIÓN DETERMINISTA DEL SEMÁFORO DE COSTOS ($/KG) VS INGREDIENTE FÁBRICA
         // -------------------------------------------------------------------------
-        const ingVinculado = ingredientesList.find(ing => {
-            const vinculacionesDirectas = ing.bunker_articulos || [];
-            const esDirecto = ing.articulo_vinculado_numero === art.articulo_id;
-            const esJunction = vinculacionesDirectas.some(b => (b.codigo || b.articulo_id) === art.articulo_id);
-            return esDirecto || esJunction;
-        });
+        const ingVinculado = ingByArtSkuMap.get(art.articulo_id) || null;
 
         let badgeSemaforo = `<span class="art-badge-tipo" style="background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3);" title="Artículo sin ingrediente de fábrica vinculado">⚪ Sin Vínculo</span>`;
         let bordeSemaforoStyle = '';
@@ -717,37 +765,50 @@ function renderizarArticulosBunkerLDN1() {
                 ${badgeSemaforo}
             </div>
         `;
-        // Helper de Resolución de Nombre de Familia Búnker (Single Source of Truth)
-        function obtenerPizarraFamiliaNombre(art) {
-            if (art && art.familia_nombre && String(art.familia_nombre).trim()) {
-                return String(art.familia_nombre).trim();
-            }
-            if (art && art.familia && String(art.familia).trim()) {
-                return String(art.familia).trim();
-            }
-            if (art && art.nombre_familia && String(art.nombre_familia).trim()) {
-                return String(art.nombre_familia).trim();
-            }
-            if (art && art.propiedades_dinamicas?.familia_nombre && String(art.propiedades_dinamicas.familia_nombre).trim()) {
-                return String(art.propiedades_dinamicas.familia_nombre).trim();
-            }
-            const master = window.pizarraSimulacionMaster;
-            if (master) {
-                const listFam = master.familiasBunker || master.familias || master.bunkerFamilias || [];
-                if (Array.isArray(listFam)) {
-                    const famObj = listFam.find(f => Number(f.id) === Number(art.familia_id));
-                    if (famObj && (famObj.nombre || famObj.familia_nombre)) {
-                        return String(famObj.nombre || famObj.familia_nombre).trim();
-                    }
-                }
-            }
-            if (art && art.rubro && String(art.rubro).trim()) {
-                return String(art.rubro).trim();
-            }
-            return 'Sin Familia';
+        return card;
+    }
+
+    const familiasMap = new Map();
+
+    todos.forEach(art => {
+        const esPack = art.pack_hijo_codigo && art.pack_hijo_codigo.trim() !== '';
+        if (esPack) return;
+        if (art.tiene_receta === true) return; // Solo artículos directos sin receta
+
+        // Excluir artículos de producción interna (APs y UPs) de la Comercialización Directa de LDN 1
+        const famNombre = String(art.familia_nombre || art.familia || '').toLowerCase().trim();
+        const descLower = String(art.descripcion || '').toLowerCase().trim();
+        const esProduccionInterna = famNombre === 'produccion' ||
+                                    descLower === 'articulo puente' ||
+                                    descLower === 'unidad productiva' ||
+                                    String(art.articulo_id || '').startsWith('PROD');
+        if (esProduccionInterna) return;
+
+        let matchQuery = true;
+        if (searchTerms.length > 0) {
+            const searchableText = window.obtenerTextoBusquedaArticulo(art);
+            matchQuery = (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleTerminosLamda === 'function')
+                ? window.LamdaBusqueda.cumpleTerminosLamda(searchableText, searchTerms)
+                : searchTerms.every(term => searchableText.includes(term));
         }
 
-        // Clasificar en mapa jerárquico Nivel 1 & Nivel 2
+        if (!matchQuery) return;
+
+        const infoDescalceFact = descFacturaMap ? descFacturaMap.get(String(art.articulo_id || '').trim().toUpperCase()) : null;
+        if (window.filtroDescalcesFacturaActivo === true) {
+            if (!infoDescalceFact) return;
+            const subF = String(window.subfiltroDescalcesFactura || 'TODOS').toUpperCase();
+            if (subF === 'IVA' && !infoDescalceFact.descalce_iva) return;
+            if (subF === 'COSTO' && !infoDescalceFact.desvio_costo) return;
+            if (subF === 'INFORMAL' && !infoDescalceFact.compra_informal) return;
+        }
+
+        directosSinRecetaVisibles.push(art);
+        countSin++;
+
+        const kilosUnidad = parseFloat(art.kilos_unidad || 0);
+
+        // Clasificar en mapa jerárquico Nivel 1 & Nivel 2 (construcción lazy del DOM solo al desplegar)
         const famName = obtenerPizarraFamiliaNombre(art);
         const famIdKey = art.familia_id ? String(art.familia_id) : famName.toLowerCase().replace(/\s+/g, '_');
         const apRaw = art.propiedades_dinamicas?.articulo_principal;
@@ -770,7 +831,7 @@ function renderizarArticulosBunkerLDN1() {
                 cards: []
             });
         }
-        famObj.subfamiliasMap.get(subfamKey).cards.push({ art, card, kilosUnidad });
+        famObj.subfamiliasMap.get(subfamKey).cards.push({ art, kilosUnidad, infoDescalceFact });
     });
 
     // RENDERIZADO JERÁRQUICO EN EL DOM DE gridSinReceta
@@ -779,7 +840,9 @@ function renderizarArticulosBunkerLDN1() {
     } else {
         const familiasArray = Array.from(familiasMap.values()).sort((a, b) => a.famName.localeCompare(b.famName));
 
-        console.log(`🌳 [VIGÍA-FAMILIAS] Se detectaron ${familiasArray.length} familias en [LDN 1]:`, familiasArray.map(f => `${f.famName} (${Array.from(f.subfamiliasMap.values()).reduce((acc, s) => acc + s.cards.length, 0)} arts)`).join(', '));
+        if (!searchTerms.length) {
+            console.log(`🌳 [VIGÍA-FAMILIAS] Se detectaron ${familiasArray.length} familias en [LDN 1]:`, familiasArray.map(f => `${f.famName} (${Array.from(f.subfamiliasMap.values()).reduce((acc, s) => acc + s.cards.length, 0)} arts)`).join(', '));
+        }
 
         familiasArray.forEach(famObj => {
             const isFamExpanded = (window.pizarraFamiliasDesplegadas && typeof window.pizarraFamiliasDesplegadas.has === 'function')
@@ -849,7 +912,7 @@ function renderizarArticulosBunkerLDN1() {
                         cardsGrid.className = 'articulos-grid';
                         cardsGrid.style.cssText = 'display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; padding: 10px; width: 100%;';
                         subObj.cards.forEach(cItem => {
-                            cardsGrid.appendChild(cItem.card);
+                            cardsGrid.appendChild(construirCardDirectaLDN1(cItem.art, cItem.infoDescalceFact));
                         });
                         subContainer.appendChild(cardsGrid);
                     }
@@ -1490,6 +1553,64 @@ function renderizarArticulosBunkerLDN1() {
     // -------------------------------------------------------------------------
     // PASO 5: Renderizar Acordeón 2 (Transformados con Receta) en función del ingrediente asociado
     // -------------------------------------------------------------------------
+    const idsAsocSet = new Set(idsIngredientesAsociados);
+    const recsBySkuLowerMap = new Map();
+    recetasList.forEach(r => {
+        const k = (r.articulo_numero || '').trim().toLowerCase();
+        if (!k) return;
+        let arr = recsBySkuLowerMap.get(k);
+        if (!arr) { arr = []; recsBySkuLowerMap.set(k, arr); }
+        arr.push(r);
+    });
+    const riByRecetaIdMap = new Map();
+    recetaIngredientesList.forEach(ri => {
+        if (ri.receta_id === undefined) return;
+        let arr = riByRecetaIdMap.get(ri.receta_id);
+        if (!arr) { arr = []; riByRecetaIdMap.set(ri.receta_id, arr); }
+        arr.push(ri);
+    });
+    const ingByIdMap = new Map();
+    ingredientesList.forEach(i => ingByIdMap.set(i.id, i));
+    const compByMixIdMap = new Map();
+    const mixIdsWithAsocIngSet = new Set();
+    composicionMixList.forEach(cm => {
+        let arr = compByMixIdMap.get(cm.mix_id);
+        if (!arr) { arr = []; compByMixIdMap.set(cm.mix_id, arr); }
+        arr.push(cm);
+        if (idsAsocSet.has(cm.ingrediente_id)) mixIdsWithAsocIngSet.add(cm.mix_id);
+    });
+    const relsUpAll = Array.isArray(master.articulosProduccionExternaRelacion)
+        ? master.articulosProduccionExternaRelacion
+        : [];
+    const upProdCodesSet = new Set();
+    const upApPreCodesSet = new Set();
+    relsUpAll.forEach(r => {
+        const cProd = String(r.articulo_produccion_codigo || '').trim().toUpperCase();
+        const cKilo = String(r.articulo_kilo_codigo || '').trim().toUpperCase();
+        const cPre = String(r.articulo_premezcla_codigo || '').trim().toUpperCase();
+        if (cProd) upProdCodesSet.add(cProd);
+        if (cKilo) upApPreCodesSet.add(cKilo);
+        if (cPre) upApPreCodesSet.add(cPre);
+    });
+    const listasBySkuLowerMap = new Map();
+    const skusConListasUpperSet = new Set();
+    articulosListasRef.forEach(l => {
+        const kRaw = String(l.articulo_numero || '').trim();
+        if (!kRaw) return;
+        skusConListasUpperSet.add(kRaw.toUpperCase());
+        const kl = kRaw.toLowerCase();
+        let arr = listasBySkuLowerMap.get(kl);
+        if (!arr) { arr = []; listasBySkuLowerMap.set(kl, arr); }
+        arr.push(l);
+    });
+    const packPadreByHijoLowerMap = new Map();
+    todos.forEach(p => {
+        if (p.pack_hijo_codigo) {
+            const hl = p.pack_hijo_codigo.trim().toLowerCase();
+            if (hl && !packPadreByHijoLowerMap.has(hl)) packPadreByHijoLowerMap.set(hl, p);
+        }
+    });
+
     todos.forEach(art => {
         // NOTA: Solo los artículos fraccionados con receta o Packs Padres reales (con pack_hijo_codigo) DEBEN mostrarse en Acordeón 2
         const esPackPadre = Boolean(art.pack_hijo_codigo && String(art.pack_hijo_codigo).trim() !== '') && !art.tiene_receta;
@@ -1497,16 +1618,19 @@ function renderizarArticulosBunkerLDN1() {
 
         const skuEvaluadoReceta = esPackPadre ? (art.pack_hijo_codigo || '').trim() : art.articulo_id;
 
-        const descStr = (art.descripcion_generada || art.descripcion || '').toLowerCase();
-        const codeStr = (art.articulo_id || '').toLowerCase();
-
-        const recetasDelArt = recetasList.filter(r => (r.articulo_numero || '').trim().toLowerCase() === skuEvaluadoReceta.toLowerCase());
-        const recetaIds = recetasDelArt.map(r => r.id);
-        const ingredientesDeReceta = recetaIngredientesList.filter(ri => recetaIds.includes(ri.receta_id));
+        const recetasDelArt = recsBySkuLowerMap.get(skuEvaluadoReceta.toLowerCase()) || [];
+        const ingredientesDeReceta = [];
+        recetasDelArt.forEach(r => {
+            const arr = riByRecetaIdMap.get(r.id);
+            if (arr) {
+                for (let k = 0; k < arr.length; k++) ingredientesDeReceta.push(arr[k]);
+            }
+        });
         
         // Verificar consumo del ingrediente del artículo seleccionado
-        const consumeIngredienteSeleccionado = ingredientesDeReceta.some(ri => idsIngredientesAsociados.includes(ri.ingrediente_id)) ||
-            composicionMixList.some(cm => idsIngredientesAsociados.includes(cm.ingrediente_id) && ingredientesDeReceta.some(ri => ri.ingrediente_id === cm.mix_id));
+        const consumeIngredienteSeleccionado = ingredientesDeReceta.some(
+            ri => idsAsocSet.has(ri.ingrediente_id) || mixIdsWithAsocIngSet.has(ri.ingrediente_id)
+        );
 
         if (!consumeIngredienteSeleccionado) return;
 
@@ -1541,14 +1665,14 @@ function renderizarArticulosBunkerLDN1() {
 
         // Filtrar solo ingredientes alimenticios descartando insumos de empaque
         const rIngsAlimentos = ingredientesDeReceta.filter(ri => {
-            const ingObj = ingredientesList.find(i => i.id === ri.ingrediente_id);
+            const ingObj = ingByIdMap.get(ri.ingrediente_id);
             return ingObj && !ingObj.es_insumo && ingObj.unidad_medida !== 'Unidades';
         });
 
         // Verificar si la receta consume un ingrediente que a su vez es un Mix
         const tieneIngredienteMix = rIngsAlimentos.some(ri => {
-            const ingObj = ingredientesList.find(i => i.id === ri.ingrediente_id);
-            return ingObj && (ingObj.es_mix || composicionMixList.some(cm => cm.mix_id === ingObj.id));
+            const ingObj = ingByIdMap.get(ri.ingrediente_id);
+            return ingObj && (ingObj.es_mix || compByMixIdMap.has(ingObj.id));
         });
 
         // Categorización 100% relacional en 3 Sub-Secciones: UP (Fábrica WIP_UP), AP/Pre-Mezcla (WIP_AP/WIP_PREMEZCLA/Fam42), y Fraccionados Comerciales/Packs
@@ -1556,19 +1680,11 @@ function renderizarArticulosBunkerLDN1() {
             ? window.resolverCircuitoApExternoUP(art.articulo_id)
             : null;
         const skuUpperArt = String(art.articulo_id || '').trim().toUpperCase();
+        const skuLowerArt = String(art.articulo_id || '').trim().toLowerCase();
         const tipoEstLdn = art.ldn_canonica?.tipoEstructura || '';
-        const relsUpAll = Array.isArray(window.pizarraSimulacionMaster?.articulosProduccionExternaRelacion)
-            ? window.pizarraSimulacionMaster.articulosProduccionExternaRelacion
-            : [];
-        const esUnidadProductiva = tipoEstLdn === 'WIP_UP' ||
-            relsUpAll.some(r => String(r.articulo_produccion_codigo || '').trim().toUpperCase() === skuUpperArt);
-        const esApOPreMezclaUp = relsUpAll.some(r =>
-            String(r.articulo_kilo_codigo || '').trim().toUpperCase() === skuUpperArt ||
-            String(r.articulo_premezcla_codigo || '').trim().toUpperCase() === skuUpperArt
-        );
-        const tieneListasB2B = (window.pizarraSimulacionMaster?.articulosListas || []).some(l =>
-            String(l.articulo_numero || '').trim().toUpperCase() === skuUpperArt
-        );
+        const esUnidadProductiva = tipoEstLdn === 'WIP_UP' || upProdCodesSet.has(skuUpperArt);
+        const esApOPreMezclaUp = upApPreCodesSet.has(skuUpperArt);
+        const tieneListasB2B = skusConListasUpperSet.has(skuUpperArt);
         const esMixOPuente = !esUnidadProductiva && (
             Number(art.familia_id) === 42 ||
             tipoEstLdn === 'WIP_AP' ||
@@ -1579,7 +1695,7 @@ function renderizarArticulosBunkerLDN1() {
         );
 
         if (esUnidadProductiva) {
-            const packPadreContenedor = todos.find(p => p.pack_hijo_codigo && p.pack_hijo_codigo.trim().toLowerCase() === art.articulo_id.trim().toLowerCase());
+            const packPadreContenedor = packPadreByHijoLowerMap.get(skuLowerArt) || null;
             const badgeTipo = packPadreContenedor
                 ? `<span class="art-badge-tipo pack-hijo" style="background: rgba(236, 72, 153, 0.2); color: #f472b6; border: 1px solid rgba(236, 72, 153, 0.4);" title="Forma parte del pack padre ${packPadreContenedor.articulo_id}">👶 Hijo de Pack (${packPadreContenedor.articulo_id})</span>`
                 : `<span class="art-badge-tipo" style="background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.3);">🏭 UP (Planta)</span>`;
@@ -1600,7 +1716,7 @@ function renderizarArticulosBunkerLDN1() {
             if (gridConRecetaUP) gridConRecetaUP.appendChild(card);
             countConUP++;
         } else if (esMixOPuente) {
-            const packPadreContenedor = todos.find(p => p.pack_hijo_codigo && p.pack_hijo_codigo.trim().toLowerCase() === art.articulo_id.trim().toLowerCase());
+            const packPadreContenedor = packPadreByHijoLowerMap.get(skuLowerArt) || null;
             const badgeTipo = packPadreContenedor
                 ? `<span class="art-badge-tipo pack-hijo" style="background: rgba(236, 72, 153, 0.2); color: #f472b6; border: 1px solid rgba(236, 72, 153, 0.4);" title="Forma parte del pack padre ${packPadreContenedor.articulo_id}">👶 Hijo de Pack (${packPadreContenedor.articulo_id})</span>`
                 : (ctxApUp && ctxApUp.esApExternoUP
@@ -1608,8 +1724,7 @@ function renderizarArticulosBunkerLDN1() {
                     : `<span class="art-badge-tipo warning">🧩 Mix / AP</span>`);
 
             // Desglose determinista de costos para Mix / AP (Unificado con calcularCostoBaseKiloArticulo y circuito UP si aplica)
-            const master = window.pizarraSimulacionMaster || {};
-            const laArts = (master.articulosListas || []).filter(l => (l.articulo_numero || '').trim().toLowerCase() === art.articulo_id.trim().toLowerCase());
+            const laArts = listasBySkuLowerMap.get(skuLowerArt) || [];
             const laArt = laArts.find(l => l.es_patron) || laArts.find(l => l.lista_id === 1) || laArts[0];
             let costoTiempoVal = (laArt && laArt.mano_obra_activa !== false) ? parseFloat(laArt?.costo_tiempo || 0) : 0;
 
@@ -1626,17 +1741,17 @@ function renderizarArticulosBunkerLDN1() {
             } else {
                 // Costo de ingredientes de la receta (Materia Prima + Bolsa de empaque de receta, SIN mano de obra)
                 ingredientesDeReceta.forEach(ri => {
-                    const ingObj = ingredientesList.find(i => i.id === ri.ingrediente_id);
+                    const ingObj = ingByIdMap.get(ri.ingrediente_id);
                     if (!ingObj) return;
                     const cant = parseFloat(ri.cantidad || 0);
 
                     // Si este ingrediente es un Mix, calcular costo a partir de su composición
-                    const compMix = composicionMixList.filter(cm => cm.mix_id === ingObj.id);
+                    const compMix = compByMixIdMap.get(ingObj.id) || [];
                     let costoKiloIng = 0;
                     if (compMix.length > 0) {
                         const totalKg = compMix.reduce((s, cm) => s + parseFloat(cm.cantidad || 0), 0);
                         const total$ = compMix.reduce((s, cm) => {
-                            const cIng = ingredientesList.find(i => i.id === cm.ingrediente_id);
+                            const cIng = ingByIdMap.get(cm.ingrediente_id);
                             const cKg = parseFloat(cIng?.costo_patron || 0);
                             return s + (parseFloat(cm.cantidad || 0) * cKg);
                         }, 0);

@@ -438,13 +438,19 @@
     }
 
     function asegurarModalDom() {
+        if (!document.getElementById('style-consola-cascada-swal-zindex')) {
+            const stSwal = document.createElement('style');
+            stSwal.id = 'style-consola-cascada-swal-zindex';
+            stSwal.textContent = '.swal2-container { z-index: 25000 !important; }';
+            document.head.appendChild(stSwal);
+        }
         let modal = document.getElementById('modal-consola-cascada');
         if (modal) return modal;
 
         modal = document.createElement('div');
         modal.id = 'modal-consola-cascada';
         modal.style.cssText = [
-            'display:none', 'position:fixed', 'inset:0', 'z-index:9999',
+            'display:none', 'position:fixed', 'inset:0', 'z-index:9000',
             'background:rgba(2,6,23,0.82)', 'backdrop-filter:blur(4px)',
             'padding:18px', 'overflow-y:auto', 'font-family:inherit'
         ].join(';');
@@ -1517,7 +1523,11 @@
                 confirmButtonColor: '#10b981',
                 cancelButtonColor: '#475569',
                 confirmButtonText: 'Sí, impactar ahora',
-                cancelButtonText: 'Cancelar'
+                cancelButtonText: 'Cancelar',
+                didOpen: (popup) => {
+                    const c = popup?.closest?.('.swal2-container');
+                    if (c) c.style.zIndex = '25000';
+                }
             });
             return Boolean(resSwal && resSwal.isConfirmed);
         }
@@ -1527,6 +1537,11 @@
     async function aplicarActual() {
         try {
             const payload = construirPayload(true);
+            STATE.cargando = true;
+            renderizarModal();
+            const stPrep = document.getElementById('consola-cascada-status');
+            if (stPrep) stPrep.textContent = '⏳ Preparando resumen de confirmación...';
+
             const simResp = await fetch('/api/produccion/costos-grafo/simular', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -1536,16 +1551,28 @@
             if (!simResp.ok && !simPrev.requiere_seleccion_calidad) {
                 throw new Error(simPrev.error || 'No se pudo previsualizar la selección actual.');
             }
+            STATE.cargando = false;
             if (simPrev.requiere_seleccion_calidad) {
                 STATE.simulacionActual = simPrev;
                 renderizarModal();
                 return;
             }
+            renderizarModal();
 
             const resumenHum = construirResumenConfirmacionHumana(simPrev);
             if (resumenHum.totalImpactos === 0) {
                 if (window.Swal) {
-                    await window.Swal.fire({ icon: 'info', title: 'Sin cambios para impactar', text: 'No hay cambios pendientes en los canales seleccionados.', background: '#0f172a', color: '#f8fafc' });
+                    await window.Swal.fire({
+                        icon: 'info',
+                        title: 'Sin cambios para impactar',
+                        text: 'No hay cambios pendientes en los canales seleccionados.',
+                        background: '#0f172a',
+                        color: '#f8fafc',
+                        didOpen: (popup) => {
+                            const c = popup?.closest?.('.swal2-container');
+                            if (c) c.style.zIndex = '25000';
+                        }
+                    });
                 }
                 return;
             }
@@ -1685,19 +1712,24 @@
         renderizarModal();
     };
 
+    let _timerRefrescarListaCascada = null;
     window._consolaCascadaRefrescarLista = function () {
-        const container = document.getElementById('cascada-search-results');
-        if (!container) return;
-        const term = document.getElementById('cascada-search-input')?.value || '';
-        const candidatos = filtrarItemsBusqueda(term);
-        container.innerHTML = candidatos.map(it => {
-            const idKey = STATE.tipoDisparador === 'INGREDIENTE' ? String(it.id) : String(it.articulo_id);
-            const sel = STATE.itemSeleccionado && String(STATE.itemSeleccionado.key) === idKey;
-            const label = STATE.tipoDisparador === 'INGREDIENTE'
-                ? `<strong>${esc(it.nombre)}</strong> <span style="color:#94a3b8;">[#${it.id}]</span> · ${fmtMoney(it.costo_patron)}/kg`
-                : `<strong>${esc(it.nombre)}</strong> <span style="color:#94a3b8;">[${esc(it.articulo_id)}]</span> · ${fmtMoney(it.costo_base)}`;
-            return `<div onclick="window._consolaCascadaElegir('${esc(idKey)}', ${Number(it.costo_patron ?? it.costo_base ?? 0)})" style="padding:6px 10px;cursor:pointer;font-size:0.79rem;border-bottom:1px solid #172033;background:${sel ? 'rgba(16,185,129,0.20)' : 'transparent'};">${label}</div>`;
-        }).join('');
+        if (_timerRefrescarListaCascada) clearTimeout(_timerRefrescarListaCascada);
+        _timerRefrescarListaCascada = setTimeout(() => {
+            _timerRefrescarListaCascada = null;
+            const container = document.getElementById('cascada-search-results');
+            if (!container) return;
+            const term = document.getElementById('cascada-search-input')?.value || '';
+            const candidatos = filtrarItemsBusqueda(term);
+            container.innerHTML = candidatos.map(it => {
+                const idKey = STATE.tipoDisparador === 'INGREDIENTE' ? String(it.id) : String(it.articulo_id);
+                const sel = STATE.itemSeleccionado && String(STATE.itemSeleccionado.key) === idKey;
+                const label = STATE.tipoDisparador === 'INGREDIENTE'
+                    ? `<strong>${esc(it.nombre)}</strong> <span style="color:#94a3b8;">[#${it.id}]</span> · ${fmtMoney(it.costo_patron)}/kg`
+                    : `<strong>${esc(it.nombre)}</strong> <span style="color:#94a3b8;">[${esc(it.articulo_id)}]</span> · ${fmtMoney(it.costo_base)}`;
+                return `<div onclick="window._consolaCascadaElegir('${esc(idKey)}', ${Number(it.costo_patron ?? it.costo_base ?? 0)})" style="padding:6px 10px;cursor:pointer;font-size:0.79rem;border-bottom:1px solid #172033;background:${sel ? 'rgba(16,185,129,0.20)' : 'transparent'};">${label}</div>`;
+            }).join('');
+        }, 140);
     };
 
     window._consolaCascadaElegir = function (key, costoActual) {
@@ -1833,9 +1865,14 @@
         renderizarSoloTablaActiva();
     };
 
+    let _timerBusquedaArtCascada = null;
     window._consolaCascadaSetBusquedaArt = function (val) {
         STATE.filtroBusquedaArticulo = val || '';
-        renderizarSoloTablaActiva();
+        if (_timerBusquedaArtCascada) clearTimeout(_timerBusquedaArtCascada);
+        _timerBusquedaArtCascada = setTimeout(() => {
+            _timerBusquedaArtCascada = null;
+            renderizarSoloTablaActiva();
+        }, 140);
     };
 
     window._consolaCascadaToggleMicroDiff = function (checked) {
@@ -1892,7 +1929,11 @@
                     confirmButtonColor: '#0284c7',
                     background: '#0f172a',
                     color: '#f8fafc',
-                    inputValidator: (v) => (!v || !String(v).trim()) ? 'Ingresá un motivo breve.' : null
+                    inputValidator: (v) => (!v || !String(v).trim()) ? 'Ingresá un motivo breve.' : null,
+                    didOpen: (popup) => {
+                        const c = popup?.closest?.('.swal2-container');
+                        if (c) c.style.zIndex = '25000';
+                    }
                 });
                 if (!isConfirmed) return;
                 motivo = String(value).trim();
@@ -1913,7 +1954,17 @@
             }
         } catch (err) {
             if (window.Swal) {
-                window.Swal.fire({ icon: 'error', title: 'No se pudo actualizar', text: err.message, background: '#0f172a', color: '#f8fafc' });
+                window.Swal.fire({
+                    icon: 'error',
+                    title: 'No se pudo actualizar',
+                    text: err.message,
+                    background: '#0f172a',
+                    color: '#f8fafc',
+                    didOpen: (popup) => {
+                        const c = popup?.closest?.('.swal2-container');
+                        if (c) c.style.zIndex = '25000';
+                    }
+                });
             } else {
                 alert('Error: ' + err.message);
             }
