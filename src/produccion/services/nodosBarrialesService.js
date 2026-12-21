@@ -21964,6 +21964,7 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
         movimientos_cta_cte: movsRes.rows,
         compensaciones_por_nodo: Object.fromEntries(compensacionesPorNodoMap.entries()),
         compensaciones_recientes: Array.from(compensacionesPorNodoMap.values()).flat().sort((a, b) => new Date(b.fecha_movimiento) - new Date(a.fecha_movimiento)).slice(0, 30),
+        modo_laboratorio: String(process.env.LAMDA_MODO_LABORATORIO || '').trim().toLowerCase() === 'true' && String(process.env.DB_NAME || '').trim() === 'etiquetas_pruebas',
         telefono_whatsapp_pruebas: '5492216615746',
         telefono_whatsapp_pruebas_display: '221 661 5746'
     };
