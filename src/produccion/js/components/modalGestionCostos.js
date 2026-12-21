@@ -24,6 +24,22 @@ function escHtmlFact(val) {
         .replace(/'/g, '&#39;');
 }
 
+function esModoSelectorRetornoConciliacion() {
+    return Boolean(
+        opcionesConciliacionActual
+        && opcionesConciliacionActual.modo_selector_retorno === true
+        && typeof opcionesConciliacionActual.on_seleccionar_costo === 'function'
+    );
+}
+
+function retornarSeleccionCostoModal(payload) {
+    const cb = opcionesConciliacionActual?.on_seleccionar_costo;
+    cerrarModuloConciliacionIA();
+    if (typeof cb === 'function') {
+        cb(payload);
+    }
+}
+
 function fmtArFact(num, dec = 2) {
     const n = Number(num);
     if (!Number.isFinite(n)) return '-';
@@ -1007,6 +1023,13 @@ function renderizarContenidoConciliacion(data) {
     const contentArea = document.getElementById('conciliacion-content-area');
     if (!contentArea) return;
 
+    const bannerSelectorHtml = esModoSelectorRetornoConciliacion()
+        ? `<div data-testid="banner-selector-retorno" style="background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.45); border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; font-size: 0.84rem; color: #e0f2fe; display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+            <span>🎯 <strong>Modo selector:</strong> elegí una referencia de lote, factura o proveedor para devolver su costo por kilo al criterio del ingrediente. <em>No modifica precios ni listas en BD.</em></span>
+            <button type="button" onclick="cerrarModuloConciliacionIA()" style="background: rgba(15, 23, 42, 0.6); color: #cbd5e1; border: 1px solid #475569; padding: 4px 10px; border-radius: 6px; font-size: 0.76rem; cursor: pointer; white-space: nowrap;">Cancelar</button>
+        </div>`
+        : '';
+
     let tabContentHtml = '';
 
     // =========================================================================
@@ -1494,6 +1517,7 @@ function renderizarContenidoConciliacion(data) {
     ` : '';
 
     contentArea.innerHTML = `
+        ${bannerSelectorHtml}
         ${alertaSupabaseHtml}
         <!-- RESUMEN DE FLUJOS Y CONTADORES METRICOS -->
         <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; background: #1e293b; padding: 10px 16px; border-radius: 8px; border: 1px solid #334155;">
@@ -1759,11 +1783,13 @@ function crearTarjetaProveedor(item, articuloId, kilosUnidadArt, tipoArray, inde
                 </div>
 
                 <button class="btn-confirm-costo" 
-                    style="width: 100%; justify-content: center; ${tipoPrecioActual === 'PROMO' ? 'background: linear-gradient(135deg, #7c3aed, #a855f7); border: 1px solid #c084fc;' : ''}"
+                    style="width: 100%; justify-content: center; ${esModoSelectorRetornoConciliacion() ? 'background: linear-gradient(135deg, #0284c7, #2563eb); border: 1px solid #38bdf8;' : (tipoPrecioActual === 'PROMO' ? 'background: linear-gradient(135deg, #7c3aed, #a855f7); border: 1px solid #c084fc;' : '')}"
                     onclick="seleccionarEImpactarCostoTarjeta('${tipoArray}', ${index})">
-                    ${opcionesConciliacionActual?.ldn4_ap_codigo
-                        ? `${tipoPrecioActual === 'PROMO' ? '🔥 Evaluar Promo en LDN 4' : '⚖️ Evaluar en LDN 4'} ($${costoKiloFinal.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg)`
-                        : `${tipoPrecioActual === 'PROMO' ? '🔥 Impactar Costo Promo' : '✅ Impactar Costo'} ($${costoBultoFinal.toLocaleString('es-AR', {minimumFractionDigits: 2})}/bulto)`}
+                    ${esModoSelectorRetornoConciliacion()
+                        ? `📥 Elegir este costo ($${costoKiloFinal.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg)`
+                        : (opcionesConciliacionActual?.ldn4_ap_codigo
+                            ? `${tipoPrecioActual === 'PROMO' ? '🔥 Evaluar Promo en LDN 4' : '⚖️ Evaluar en LDN 4'} ($${costoKiloFinal.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg)`
+                            : `${tipoPrecioActual === 'PROMO' ? '🔥 Impactar Costo Promo' : '✅ Impactar Costo'} ($${costoBultoFinal.toLocaleString('es-AR', {minimumFractionDigits: 2})}/bulto)`)}
                 </button>
             </div>
         </div>
@@ -1835,6 +1861,17 @@ async function confirmarCostoReposicionDesdeIA(
     costoKiloCalculado, fechaActualizacion, antiguedadDias,
     nivelCoincidencia, justificacion, porcentajeIvaExplicit
 ) {
+    if (esModoSelectorRetornoConciliacion()) {
+        retornarSeleccionCostoModal({
+            costo_kilo: Number(Number(costoKiloCalculado || 0).toFixed(2)),
+            proveedor_nombre: proveedorNombre || 'Proveedor',
+            codigo_proveedor: codigoProveedor || null,
+            descripcion_proveedor: descripcionProveedor || null,
+            origen_label: `Lista proveedor · ${proveedorNombre || 'N/D'}`,
+            fecha_referencia: fechaActualizacion || null
+        });
+        return;
+    }
     const artLamda = datosEstadoActualConciliacion?.articulo_lamda;
     const esIngrediente = Boolean(artLamda?.es_ingrediente) || String(articuloId).startsWith('ING-');
     const cleanIngId = esIngrediente 
@@ -2474,9 +2511,11 @@ function crearTarjetaLote(lote, articuloId, kilosUnidadArt, index) {
                     </button>
                     ` : ''}
                     <button onclick="seleccionarCostoLoteTarjeta(${index})" 
-                        style="background: ${esPendiente ? '#d97706' : '#a855f7'}; color: white; border: none; padding: 6px 14px; border-radius: 6px; font-size: 0.78rem; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 6px; transition: all 0.2s;"
-                        title="Actualizar explícitamente el costo de simulación con este lote">
-                        📥 Tomar Costo de Lote
+                        style="background: ${esModoSelectorRetornoConciliacion() ? 'linear-gradient(135deg, #0284c7, #2563eb)' : (esPendiente ? '#d97706' : '#a855f7')}; color: white; border: none; padding: 6px 14px; border-radius: 6px; font-size: 0.78rem; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 6px; transition: all 0.2s;"
+                        title="${esModoSelectorRetornoConciliacion() ? 'Devolver este costo por kilo al criterio del ingrediente' : 'Actualizar explícitamente el costo de simulación con este lote'}">
+                        ${esModoSelectorRetornoConciliacion()
+                            ? `📥 Elegir este costo ($${costoKilo.toLocaleString('es-AR', {minimumFractionDigits: 2, maximumFractionDigits: 2})}/kg)`
+                            : '📥 Tomar Costo de Lote'}
                     </button>
                 </div>
             </div>
@@ -2526,6 +2565,17 @@ async function seleccionarCostoLoteTarjeta(index) {
 }
 
 window.aplicarCostoLoteSimulacion = async function(articuloId, costoKilo, porcentajeIva, loteIdSupabase = '', provNombre = '', artDesc = '', esPendienteVincular = false) {
+    if (esModoSelectorRetornoConciliacion()) {
+        retornarSeleccionCostoModal({
+            costo_kilo: Number(Number(costoKilo || 0).toFixed(2)),
+            proveedor_nombre: provNombre || 'Lote depósito',
+            codigo_proveedor: loteIdSupabase ? String(loteIdSupabase).slice(0, 16) : null,
+            descripcion_proveedor: artDesc || null,
+            origen_label: `Lote depósito · ${provNombre || 'N/D'}`,
+            fecha_referencia: null
+        });
+        return;
+    }
     const isIng = String(articuloId).startsWith('ING-') || Boolean(datosEstadoActualConciliacion?.articulo_lamda?.es_ingrediente);
     const cleanIngId = isIng ? (datosEstadoActualConciliacion?.articulo_lamda?.ingrediente_id || parseInt(String(articuloId).replace(/^ING-?/i, ''), 10)) : null;
 
@@ -3619,8 +3669,10 @@ function construirHtmlTabFacturasReales(capaFacturas, art) {
                         🔗 Vincular SKU en LAMDA
                     </button>
                     ` : `
-                    <button type="button" data-testid="btn-impactar-factura-real" onclick="impactarDesdeFacturaRealModal('VINC', ${idx})" ${item.es_nota_credito ? 'disabled' : ''} style="flex: 1; background: ${item.es_nota_credito ? '#334155' : 'linear-gradient(135deg, #059669, #0284c7)'}; color: #fff; border: none; padding: 8px 12px; border-radius: 6px; font-size: 0.78rem; font-weight: 800; cursor: ${item.es_nota_credito ? 'not-allowed' : 'pointer'};">
-                        📥 Impactar Costo / IVA Real...
+                    <button type="button" data-testid="btn-impactar-factura-real" onclick="impactarDesdeFacturaRealModal('VINC', ${idx})" ${item.es_nota_credito ? 'disabled' : ''} style="flex: 1; background: ${item.es_nota_credito ? '#334155' : (esModoSelectorRetornoConciliacion() ? 'linear-gradient(135deg, #0284c7, #2563eb)' : 'linear-gradient(135deg, #059669, #0284c7)')}; color: #fff; border: none; padding: 8px 12px; border-radius: 6px; font-size: 0.78rem; font-weight: 800; cursor: ${item.es_nota_credito ? 'not-allowed' : 'pointer'};">
+                        ${esModoSelectorRetornoConciliacion()
+                            ? `📥 Elegir este costo ($${fmtArFact(item.costo_neto_landed_kg || item.costo_neto_kg || 0)}/kg)`
+                            : '📥 Impactar Costo / IVA Real...'}
                     </button>
                     ${!art.es_ingrediente && item.descalce_iva_vs_bunker && item.tiene_credito_fiscal && item.iva_real !== null && !item.es_nota_credito ? `
                     <button type="button" data-testid="btn-alinear-iva-factura" onclick="alinearSoloIvaDesdeFacturaModal(${idx})" style="background: rgba(245, 158, 11, 0.22); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.55); padding: 8px 11px; border-radius: 6px; font-size: 0.77rem; font-weight: 800; cursor: pointer;">
@@ -3709,6 +3761,17 @@ async function impactarDesdeFacturaRealModal(scope, index) {
 
     const kilosArt = parseFloat(art.kilos_unidad || 1);
     const costoKiloNeto = Number(item.costo_neto_landed_kg || item.costo_neto_kg || 0);
+    if (esModoSelectorRetornoConciliacion()) {
+        retornarSeleccionCostoModal({
+            costo_kilo: Number(costoKiloNeto.toFixed(2)),
+            proveedor_nombre: item.proveedor_nombre || 'Factura real',
+            codigo_proveedor: item.codigo_factura || item.numero_comprobante_fmt || null,
+            descripcion_proveedor: item.descripcion_factura || null,
+            origen_label: `Factura ${item.tipo_comprobante || ''} ${item.numero_comprobante_fmt || ''} · ${item.proveedor_nombre || ''}`.trim(),
+            fecha_referencia: item.fecha_emision || null
+        });
+        return;
+    }
     const nuevoCostoBase = Number((costoKiloNeto * kilosArt).toFixed(2));
     const ivaActualBunker = (art.porcentaje_iva !== null && art.porcentaje_iva !== undefined && !isNaN(Number(art.porcentaje_iva)))
         ? Number(art.porcentaje_iva)

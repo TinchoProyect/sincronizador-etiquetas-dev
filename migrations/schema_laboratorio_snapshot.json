@@ -12404,6 +12404,66 @@
         "numeric_scale": 2,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "costo_fuente_tipo": {
+        "ordinal_position": 28,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 32,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'BULTO_PRIMARIO'::character varying"
+      },
+      "costo_fuente_detalle": {
+        "ordinal_position": 29,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "costo_fuente_usuario": {
+        "ordinal_position": 30,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 80,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "costo_fuente_actualizado_en": {
+        "ordinal_position": 31,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "costo_fuente_revision_dias": {
+        "ordinal_position": 32,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "costo_fuente_snapshot_json": {
+        "ordinal_position": 33,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "ingredientes_ajustes": {

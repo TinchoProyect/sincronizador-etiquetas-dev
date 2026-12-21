@@ -258,12 +258,14 @@ async function obtenerIngredientes() {
                                 'descripcion', ba.descripcion,
                                 'descripcion_generada', COALESCE(ba.descripcion_generada, ba.descripcion),
                                 'costo_base', ${costoNetoKiloSQL},
-                                'es_vinculo_costo_primario', COALESCE(iba.es_vinculo_costo_primario, false)
+                                'es_vinculo_costo_primario', COALESCE(iba.es_vinculo_costo_primario, false),
+                                'stock_consolidado', COALESCE(src_b.stock_consolidado, 0)::numeric(14,2)
                             ) ORDER BY COALESCE(iba.es_vinculo_costo_primario, false) DESC, ba.descripcion ASC
                         )
                         FROM public.ingrediente_bunker_articulos iba
                         JOIN public.bunker_articulos ba ON iba.bunker_articulo_id = ba.articulo_id
                         LEFT JOIN public.precios_articulos pa ON iba.bunker_articulo_id = pa.articulo
+                        LEFT JOIN public.stock_real_consolidado src_b ON UPPER(BTRIM(src_b.articulo_numero)) = UPPER(BTRIM(iba.bunker_articulo_id))
                         WHERE iba.ingrediente_id = i.id
                     ),
                     '[]'::json
@@ -395,6 +397,24 @@ async function actualizarVinculo(vinculoId, activo) {
 async function obtenerIngrediente(id) {
     try {
         const costoNetoKiloSQL = buildSqlCostoNetoKiloBunker('ba', 'pa');
+        const colCheck = await pool.query(
+            `SELECT column_name FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'ingredientes'
+               AND column_name = ANY($1::text[])`,
+            [['costo_fuente_tipo', 'costo_fuente_detalle', 'costo_fuente_usuario', 'costo_fuente_actualizado_en', 'costo_fuente_revision_dias']]
+        );
+        const colSet = new Set(colCheck.rows.map(r => r.column_name));
+        const colsCriterioSql = colSet.size === 5
+            ? `COALESCE(i.costo_fuente_tipo, 'BULTO_PRIMARIO') AS costo_fuente_tipo,
+                i.costo_fuente_detalle,
+                i.costo_fuente_usuario,
+                i.costo_fuente_actualizado_en,
+                i.costo_fuente_revision_dias,`
+            : `'BULTO_PRIMARIO'::varchar(32) AS costo_fuente_tipo,
+                NULL::text AS costo_fuente_detalle,
+                NULL::varchar(80) AS costo_fuente_usuario,
+                NULL::timestamptz AS costo_fuente_actualizado_en,
+                NULL::integer AS costo_fuente_revision_dias,`;
         const query = `
             SELECT 
                 i.id,
@@ -411,6 +431,7 @@ async function obtenerIngrediente(id) {
                 s.descripcion as sector_descripcion,
                 i.es_insumo,
                 i.rol_ingrediente,
+                ${colsCriterioSql}
                 i.articulo_vinculado_numero,
                 (
                     SELECT ${costoNetoKiloSQL}
@@ -456,12 +477,14 @@ async function obtenerIngrediente(id) {
                                 'descripcion', ba.descripcion,
                                 'descripcion_generada', COALESCE(ba.descripcion_generada, ba.descripcion),
                                 'costo_base', ${costoNetoKiloSQL},
-                                'es_vinculo_costo_primario', COALESCE(iba.es_vinculo_costo_primario, false)
+                                'es_vinculo_costo_primario', COALESCE(iba.es_vinculo_costo_primario, false),
+                                'stock_consolidado', COALESCE(src_b.stock_consolidado, 0)::numeric(14,2)
                             ) ORDER BY COALESCE(iba.es_vinculo_costo_primario, false) DESC, ba.descripcion ASC
                         )
                         FROM public.ingrediente_bunker_articulos iba
                         JOIN public.bunker_articulos ba ON iba.bunker_articulo_id = ba.articulo_id
                         LEFT JOIN public.precios_articulos pa ON iba.bunker_articulo_id = pa.articulo
+                        LEFT JOIN public.stock_real_consolidado src_b ON UPPER(BTRIM(src_b.articulo_numero)) = UPPER(BTRIM(iba.bunker_articulo_id))
                         WHERE iba.ingrediente_id = i.id
                     ),
                     '[]'::json

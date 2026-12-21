@@ -101,4 +101,46 @@ router.post('/aplicar', async (req, res) => {
     }
 });
 
+/**
+ * GET /api/produccion/costos-grafo/criterios-activos
+ * Lista los ingredientes multi-calibre o con decisión comercial explícita y evalúa sus 4 despertadores.
+ */
+router.get('/criterios-activos', async (req, res) => {
+    try {
+        const data = await costosGrafoService.obtenerCriteriosActivosIngredientes(db);
+        return res.json(data);
+    } catch (err) {
+        console.error('❌ [CostosGrafoRoutes] Error en GET /criterios-activos:', err);
+        return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+    }
+});
+
+/**
+ * GET /api/produccion/costos-grafo/ingredientes/:id/contexto-criterio
+ * Contexto completo de un ingrediente para el modal de decisión de criterio de costo.
+ */
+router.get('/ingredientes/:id/contexto-criterio', async (req, res) => {
+    try {
+        const data = await costosGrafoService.obtenerContextoCriterioIngrediente(db, req.params.id);
+        return res.json(data);
+    } catch (err) {
+        console.error('❌ [CostosGrafoRoutes] Error en GET /ingredientes/:id/contexto-criterio:', err);
+        return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+    }
+});
+
+/**
+ * POST /api/produccion/costos-grafo/ingredientes/:id/decidir-costo
+ * Registra o simula una decisión consciente de criterio de costo (0 modificaciones a listas/nodos).
+ */
+router.post('/ingredientes/:id/decidir-costo', async (req, res) => {
+    try {
+        const data = await costosGrafoService.decidirCriterioCostoIngrediente(db, req.params.id, req.body || {});
+        return res.json(data);
+    } catch (err) {
+        console.error('❌ [CostosGrafoRoutes] Error en POST /ingredientes/:id/decidir-costo:', err);
+        return res.status(err.statusCode || 500).json({ ok: false, error: err.message, detalle: err.detalle || null });
+    }
+});
+
 module.exports = router;

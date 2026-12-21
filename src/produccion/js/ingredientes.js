@@ -2833,15 +2833,31 @@ window.abrirModalDesglose = async function(ingredienteId) {
             if (bloqueValorizacion) bloqueValorizacion.style.display = 'flex';
         }
 
+        // Mostrar criterio actual discreto + botón para decidir/cambiar
+        const wrapCrit = document.getElementById('desglose-criterio-costo-wrap');
+        if (wrapCrit) {
+            const ft = String(ingrediente.costo_fuente_tipo || 'BULTO_PRIMARIO').toUpperCase();
+            const ftLabel = ft === 'REPOSICION_PROVEEDOR'
+                ? 'Reposición'
+                : (ft === 'MANUAL_DIRECCION' ? 'Manual' : 'Bulto activo');
+            wrapCrit.innerHTML = `
+                <span style="font-size: 0.72rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd;">Criterio: ${ftLabel}</span>
+                <button type="button" class="btn-inventario" style="padding: 4px 10px; font-size: 0.74rem; background: #0284c7; color: #fff; margin: 0; height: auto;" onclick="window.abrirModalCriterioCostoIngrediente && window.abrirModalCriterioCostoIngrediente(${Number(ingredienteId)}, { onGuardado: () => window.abrirModalDesglose && window.abrirModalDesglose(${Number(ingredienteId)}) })">⚖️ Criterio de costo</button>
+            `;
+        }
+
         // Inyectar tarjetas dinámicas de artículos del Búnker (visibles siempre cuando existen vínculos)
         if (gridCostos) {
             bunkerArticulos.forEach(art => {
                 const costo = parseFloat(art.costo_base || 0);
+                const stockBulto = parseFloat(art.stock_consolidado ?? 0);
+                const stockPillHtml = `<span style="font-size: 0.68rem; font-weight: 700; padding: 1px 7px; border-radius: 999px; margin-top: 2px; ${stockBulto > 0 ? 'background:#dcfce7;color:#166534;border:1px solid #86efac;' : 'background:#f1f5f9;color:#64748b;border:1px solid #cbd5e1;'}">${stockBulto > 0 ? `${stockBulto} ${stockBulto === 1 ? 'bulto' : 'bultos'}` : 'Sin stock'}</span>`;
                 const nombreVisible = art.descripcion_generada || art.descripcion || '';
                 const etiquetaTarjeta = `[${art.codigo}] ${nombreVisible}`.trim();
                 const cardHtml = `
                     <div class="card-costo-bunker-dinamico" style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; padding: 10px; display: flex; flex-direction: column; justify-content: space-between; align-items: center; text-align: center; position: relative;">
                         <span style="font-size: 0.72rem; color: #166534; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; display: block;" title="${etiquetaTarjeta.replace(/"/g, '&quot;')}"><b style="font-family: monospace; color: #c2410c;">[${art.codigo}]</b> ${nombreVisible}</span>
+                        ${stockPillHtml}
                         ${mostrarPrecios ? `
                             <span class="costo-ref-bunker-clickeable" data-valor="${costo}" style="font-size: 1rem; font-weight: bold; color: #15803d; margin: 4px 0; border-bottom: 1px dashed #15803d; cursor: pointer;" title="Clic para copiar al costo manual">$ ${costo.toLocaleString('es-AR', {minimumFractionDigits: 2, maximumFractionDigits: 2})}/kg</span>
                         ` : ''}

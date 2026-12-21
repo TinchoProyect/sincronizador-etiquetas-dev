@@ -33,7 +33,10 @@
         simulacionActual: null,
         tabActiva: 'listas_activas', // 'listas_activas' | 'puerta_nodos' | 'atencion_alertas' | 'auditoria_tecnica'
         subTabSecundaria: 'apagadas_b2b', // 'apagadas_b2b' | 'bunker_sin_exp' | 'ingredientes' | 'manuales'
-        modo: 'RADAR', // 'RADAR' | 'DISPARADOR'
+        modo: 'RADAR', // 'RADAR' | 'DISPARADOR' | 'CRITERIOS'
+        criteriosFiltro: 'TODOS',
+        criteriosBusqueda: '',
+        criteriosExpandidos: new Set(),
         tipoDisparador: 'INGREDIENTE', // 'INGREDIENTE' | 'ARTICULO_BUNKER'
         itemSeleccionado: null,
         calidadSeleccionadaId: null,
@@ -182,6 +185,11 @@
             links.push(
                 `<a href="${esc(buildUrlIngrediente(ingNum, ingredienteNombre))}" target="_blank" rel="noopener" style="${baseCss}background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.38);color:#fde68a;">🌾 Ingrediente #${ingNum}</a>`
             );
+            if (typeof window.abrirModalCriterioCostoIngrediente === 'function') {
+                links.push(
+                    `<button type="button" onclick="window._consolaCascadaAbrirCriterioIng(${ingNum})" style="${baseCss}background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.38);color:#bae6fd;cursor:pointer;">⚖️ Criterio de costo</button>`
+                );
+            }
         }
         if (links.length === 0) return '';
         return `<div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">${links.join('')}</div>`;
@@ -263,6 +271,8 @@
             alertas_nodos_en_suspenso: radar.alertas_nodos_en_suspenso || [],
             alertas_mano_obra: radar.alertas_mano_obra || [],
             alertas_referencia_bulto_ingrediente: radar.alertas_referencia_bulto_ingrediente || [],
+            criterios_activos: radar.criterios_activos || [],
+            criterios_para_revisar: radar.criterios_para_revisar || [],
             inconsistencias_estructurales: radar.inconsistencias_estructurales || []
         };
     }
@@ -527,6 +537,10 @@
             ? `<span style="padding:1px 7px;border-radius:4px;font-weight:700;font-size:0.71rem;background:rgba(239,68,68,0.20);color:#fecaca;border:1px solid rgba(239,68,68,0.50);white-space:nowrap;">⚠️ Receta suma ${Number(od.kilos_receta_mp || 0).toFixed(2)} kg vs ficha ${Number(od.kilos_ficha || 0).toFixed(2)} kg</span>`
             : '';
 
+        const badgeStockCrit = od.ingrediente_alerta_stock_corta
+            ? `<span style="padding:1px 7px;border-radius:4px;font-weight:700;font-size:0.71rem;background:rgba(245,158,11,0.18);color:#fde68a;border:1px solid rgba(245,158,11,0.45);white-space:nowrap;">${esc(od.ingrediente_alerta_stock_corta)}</span>`
+            : '';
+
         return `
           <div style="margin-bottom:8px;padding:8px 10px;border-radius:7px;background:#111c33;border:1px solid #263449;font-size:0.75rem;line-height:1.45;display:flex;flex-direction:column;gap:3px;">
             <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;color:#cbd5e1;">
@@ -540,6 +554,7 @@
             <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;color:#93c5fd;">
               <span>${icono} <strong style="color:#e2e8f0;">Origen:</strong> ${esc(od.formula_resumen || '-')}</span>
               ${badgeDescalce}
+              ${badgeStockCrit}
             </div>
           </div>
         `;
@@ -828,6 +843,9 @@
     }
 
     function renderAtencionYAlertas(sim) {
+        const critsRev = (sim?.criterios_para_revisar || []).filter(c =>
+            pasaFiltroTextoGrupo(`${c.nombre} ${c.origen_label || ''}`, c.bulto_primario_sku || '', '', (c.motivos_revision || []).map(m => m.mensaje).join(' '))
+        );
         const refs = (sim?.alertas_referencia_bulto_ingrediente || []).filter(r =>
             pasaFiltroTextoGrupo(`${r.nombre} ${r.bulto_nombre}`, r.bulto_sku, '', (r.mixes_afectados || []).join(' '))
         );
@@ -846,6 +864,43 @@
         );
 
         const bloques = [];
+        if (critsRev.length > 0) {
+            bloques.push({
+                open: true,
+                border: 'rgba(245,158,11,0.42)',
+                bg: 'rgba(245,158,11,0.10)',
+                color: '#fde68a',
+                titulo: `🧭 Criterios de costo para revisar (${critsRev.length})`,
+                html: `
+                  <div style="padding:8px 12px;font-size:0.77rem;color:#cbd5e1;border-bottom:1px solid #1e293b;">
+                    Cambió el stock, el costo de entrada o se cumplió el plazo de revisión en estos ingredientes.
+                  </div>
+                  <table style="width:100%;border-collapse:collapse;font-size:0.79rem;">
+                    <thead><tr style="background:#162238;color:#94a3b8;text-align:left;">
+                      <th style="padding:7px 10px;">Ingrediente</th>
+                      <th style="padding:7px 10px;">Criterio actual</th>
+                      <th style="padding:7px 10px;">Motivo</th>
+                      <th style="padding:7px 10px;text-align:right;">Acción</th>
+                    </tr></thead>
+                    <tbody>
+                      ${critsRev.map(c => `
+                        <tr style="border-top:1px solid #1e293b;">
+                          <td style="padding:8px 10px;"><strong style="color:#f8fafc;">${esc(c.nombre)}</strong> <span style="color:#94a3b8;font-size:0.70rem;">#${c.ingrediente_id}</span></td>
+                          <td style="padding:8px 10px;color:#cbd5e1;">${esc(c.origen_label || '—')} <div style="font-size:0.70rem;color:#94a3b8;">${fmtMoney(c.costo_patron_actual)}/kg</div></td>
+                          <td style="padding:8px 10px;color:#fde68a;font-size:0.75rem;">${esc((c.motivos_revision || []).map(m => m.mensaje).join(' · '))}</td>
+                          <td style="padding:8px 10px;text-align:right;">
+                            <button type="button" onclick="window._consolaCascadaAbrirCriterioIng(${Number(c.ingrediente_id)})"
+                              style="padding:5px 10px;border-radius:6px;border:1px solid #f59e0b;background:rgba(245,158,11,0.18);color:#fde68a;font-size:0.73rem;font-weight:700;cursor:pointer;white-space:nowrap;">
+                              ⚖️ Decidir
+                            </button>
+                          </td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                `
+            });
+        }
         if (refs.length > 0) {
             bloques.push({
                 open: true,
@@ -884,7 +939,11 @@
                             ${r.skus_activos_count} art. activo(s)
                             ${r.mixes_afectados && r.mixes_afectados.length > 0 ? `<div style="font-size:0.69rem;color:#94a3b8;">${esc(r.mixes_afectados.slice(0, 3).join(', '))}${r.mixes_afectados.length > 3 ? ` y ${r.mixes_afectados.length - 3} más` : ''}</div>` : ''}
                           </td>
-                          <td style="padding:8px 10px;text-align:right;">
+                          <td style="padding:8px 10px;text-align:right;white-space:nowrap;">
+                            <button type="button" onclick="window._consolaCascadaAbrirCriterioIng(${Number(r.ingrediente_id)})"
+                              style="padding:5px 9px;border-radius:6px;border:1px solid #475569;background:#162238;color:#e2e8f0;font-size:0.72rem;font-weight:700;cursor:pointer;margin-right:4px;white-space:nowrap;">
+                              ⚖️ Decidir
+                            </button>
                             <button type="button" onclick="window._consolaCascadaSimularAdopcionReferencia(${Number(r.ingrediente_id)}, ${Number(r.bulto_costo_kg)})"
                               style="padding:5px 10px;border-radius:6px;border:1px solid #38bdf8;background:#0284c7;color:#fff;font-size:0.73rem;font-weight:700;cursor:pointer;white-space:nowrap;">
                               ⚡ Simular adopción
@@ -1161,6 +1220,9 @@
         const c = sim.cambios || {};
         const alertasZero = (sim.alertas_costo_cero || []).filter(a => pasaFiltroFocoSku(a.sku));
         const calibresOmitidos = sim.calibres_secundarios_omitidos || [];
+        const critsRev = (sim.criterios_para_revisar || []).filter(c =>
+            pasaFiltroTextoGrupo(`${c.nombre} ${c.origen_label || ''}`, c.bulto_primario_sku || '', '', '')
+        );
         const refsBulto = (sim.alertas_referencia_bulto_ingrediente || []).filter(r =>
             pasaFiltroTextoGrupo(`${r.nombre} ${r.bulto_nombre}`, r.bulto_sku, '', '')
         );
@@ -1178,8 +1240,8 @@
         const ingsVis = obtenerIngredientesVisiblesFoco(sim);
         const pn = obtenerPuertaNodos(sim);
 
-        const atencionTotal = refsBulto.length + alertasSusp.length + (ganActivasCount > 0 ? 1 : 0) + (moCount > 0 ? 1 : 0) + (incActivasCount > 0 ? 1 : 0);
-        const atencionItemsCount = refsBulto.length + alertasSusp.length;
+        const atencionTotal = critsRev.length + refsBulto.length + alertasSusp.length + (ganActivasCount > 0 ? 1 : 0) + (moCount > 0 ? 1 : 0) + (incActivasCount > 0 ? 1 : 0);
+        const atencionItemsCount = critsRev.length + refsBulto.length + alertasSusp.length;
 
         let avisosHtml = '';
         if (calibresOmitidos.length > 0) {
@@ -1219,7 +1281,7 @@
             <button type="button" onclick="window._consolaCascadaSetTab('atencion_alertas')" style="text-align:left;padding:12px 14px;border-radius:11px;cursor:pointer;background:${STATE.tabActiva === 'atencion_alertas' ? 'rgba(245,158,11,0.12)' : '#132038'};border:1px solid ${STATE.tabActiva === 'atencion_alertas' ? 'rgba(245,158,11,0.55)' : '#1e293b'};color:#f8fafc;">
               <div style="font-size:0.72rem;color:#94a3b8;font-weight:700;text-transform:uppercase;letter-spacing:0.03em;">Atención</div>
               <div style="font-size:1.10rem;font-weight:800;margin-top:5px;color:${atencionItemsCount > 0 ? '#fde68a' : '#94a3b8'};">
-                ${atencionItemsCount > 0 ? `${refsBulto.length} ref. · ${alertasSusp.length} suspenso` : (atencionTotal > 0 ? 'Solo avisos internos' : '✓ Sin alertas')}
+                ${atencionItemsCount > 0 ? `${critsRev.length > 0 ? `${critsRev.length} crit. · ` : ''}${refsBulto.length} ref. · ${alertasSusp.length} suspenso` : (atencionTotal > 0 ? 'Solo avisos internos' : '✓ Sin alertas')}
               </div>
             </button>
           </div>
@@ -1228,7 +1290,7 @@
         const tabs = [
             { id: 'listas_activas', label: `📦 Listas Mayoristas (${gruposActivos.length})` },
             { id: 'puerta_nodos', label: `🏘️ Puerta de Nodos (${pn.nodos_con_pendientes} pend.)` },
-            { id: 'atencion_alertas', label: `⚠️ Atención (${refsBulto.length + alertasSusp.length})` },
+            { id: 'atencion_alertas', label: `⚠️ Atención (${critsRev.length + refsBulto.length + alertasSusp.length})` },
             { id: 'auditoria_tecnica', label: `🔍 Auditoría técnica` }
         ];
 
@@ -1361,10 +1423,17 @@
           </div>
         `;
 
+        const critsListaHeader = STATE.radarData?.criterios_activos || [];
+        const critsRevHeader = STATE.radarData?.criterios_para_revisar || [];
+        const critsPillLabel = critsRevHeader.length > 0
+            ? `🧭 Criterios activos (${critsListaHeader.length}) · <span style="color:#fde68a;">${critsRevHeader.length} rev.</span>`
+            : `🧭 Criterios activos (${critsListaHeader.length})`;
+
         body.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
               <button type="button" onclick="window._consolaCascadaSetModo('RADAR')" style="padding:7px 14px;border-radius:8px;border:1px solid ${STATE.modo === 'RADAR' ? '#f59e0b' : '#263449'};background:${STATE.modo === 'RADAR' ? 'rgba(245,158,11,0.16)' : '#132038'};color:#f8fafc;font-weight:700;font-size:0.82rem;cursor:pointer;">${enFoco ? `🎯 Foco (${STATE.skusFiltroExplicito.size} SKU)` : '📡 Pendientes'}</button>
+              <button type="button" onclick="window._consolaCascadaSetModo('CRITERIOS')" style="padding:7px 14px;border-radius:8px;border:1px solid ${STATE.modo === 'CRITERIOS' ? '#38bdf8' : '#263449'};background:${STATE.modo === 'CRITERIOS' ? 'rgba(56,189,248,0.16)' : '#132038'};color:#f8fafc;font-weight:700;font-size:0.82rem;cursor:pointer;">${critsPillLabel}</button>
               ${(!enFoco || STATE.skusFiltroExplicito.size === 1) ? `<button type="button" onclick="window._consolaCascadaSetModo('DISPARADOR')" style="padding:7px 14px;border-radius:8px;border:1px solid ${STATE.modo === 'DISPARADOR' ? '#10b981' : '#263449'};background:${STATE.modo === 'DISPARADOR' ? 'rgba(16,185,129,0.16)' : '#132038'};color:#f8fafc;font-weight:700;font-size:0.82rem;cursor:pointer;">⚡ Simular cambio de costo</button>` : ''}
               ${enFoco ? `<button type="button" onclick="window._consolaCascadaLimpiarFiltroSkus()" style="padding:6px 11px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-weight:700;font-size:0.77rem;cursor:pointer;">✕ Ver todo</button>` : ''}
             </div>
@@ -1412,6 +1481,18 @@
             </div>
           ` : ''}
 
+          ${STATE.modo === 'CRITERIOS' ? `
+            <div id="consola-criterios-container" style="padding:12px 14px;background:#0b1220;border:1px solid #1e293b;border-radius:11px;min-height:220px;">
+              ${typeof window.renderVistaCriteriosActivosHtml === 'function'
+                  ? window.renderVistaCriteriosActivosHtml(critsListaHeader, {
+                      filtro: STATE.criteriosFiltro,
+                      busqueda: STATE.criteriosBusqueda,
+                      expandidos: STATE.criteriosExpandidos,
+                      prefix: 'rcrit'
+                  })
+                  : '<div style="padding:20px;color:#94a3b8;text-align:center;">Módulo de criterios no disponible.</div>'}
+            </div>
+          ` : `
           ${panelCanalesHtml}
 
           <div id="consola-cascada-preview">${renderizarTablaSimulacion()}</div>
@@ -1423,8 +1504,68 @@
               <button type="button" onclick="window._consolaCascadaAplicar()" ${STATE.cargando ? 'disabled' : ''} style="padding:9px 18px;border-radius:8px;border:none;background:#10b981;color:#052e20;font-weight:800;font-size:0.83rem;cursor:pointer;">${esc(obtenerEtiquetaBotonImpactar())}</button>
             </div>
           </div>
+          `}
         `;
-        renderizarSoloTablaActiva();
+        if (STATE.modo === 'CRITERIOS') {
+            const box = document.getElementById('consola-criterios-container');
+            if (box) {
+                box.querySelectorAll('[data-rcrit-filtro]').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        STATE.criteriosFiltro = btn.getAttribute('data-rcrit-filtro');
+                        renderizarModal();
+                    });
+                });
+                const inp = box.querySelector('[data-rcrit-search]');
+                if (inp) {
+                    inp.addEventListener('input', () => {
+                        STATE.criteriosBusqueda = inp.value;
+                        renderizarModal();
+                        const inp2 = document.querySelector('#consola-criterios-container [data-rcrit-search]');
+                        if (inp2) {
+                            inp2.focus();
+                            inp2.setSelectionRange(inp2.value.length, inp2.value.length);
+                        }
+                    });
+                }
+                box.querySelectorAll('[data-rcrit-toggle]').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        const id = Number(btn.getAttribute('data-rcrit-toggle'));
+                        if (STATE.criteriosExpandidos.has(id)) STATE.criteriosExpandidos.delete(id);
+                        else STATE.criteriosExpandidos.add(id);
+                        renderizarModal();
+                    });
+                });
+                box.querySelectorAll('[data-rcrit-decidir]').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        window._consolaCascadaAbrirCriterioIng(Number(btn.getAttribute('data-rcrit-decidir')));
+                    });
+                });
+                box.querySelectorAll('[data-rcrit-renovar]').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        if (typeof window.ejecutarAccionRapidaCriterioIngrediente === 'function') {
+                            window.ejecutarAccionRapidaCriterioIngrediente(Number(btn.getAttribute('data-rcrit-renovar')), 'RENOVAR_VIGENCIA', async () => {
+                                const radar = await cargarRadarEnSegundoPlano();
+                                if (radar) STATE.simulacionActual = sincronizarSimulacionDesdeRadar(radar);
+                                renderizarModal();
+                            });
+                        }
+                    });
+                });
+                box.querySelectorAll('[data-rcrit-auto]').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        if (typeof window.ejecutarAccionRapidaCriterioIngrediente === 'function') {
+                            window.ejecutarAccionRapidaCriterioIngrediente(Number(btn.getAttribute('data-rcrit-auto')), 'VOLVER_AUTOMATICO', async () => {
+                                const radar = await cargarRadarEnSegundoPlano();
+                                if (radar) STATE.simulacionActual = sincronizarSimulacionDesdeRadar(radar);
+                                renderizarModal();
+                            });
+                        }
+                    });
+                });
+            }
+        } else {
+            renderizarSoloTablaActiva();
+        }
     }
 
     function construirPayload(incluirExclusiones = true) {
@@ -1723,10 +1864,31 @@
         STATE.modo = m;
         STATE.skusExcluidos.clear();
         STATE.adoptarCalibreSecundario = false;
-        STATE.simulacionActual = (m === 'RADAR' && STATE.radarData)
-            ? sincronizarSimulacionDesdeRadar(STATE.radarData)
-            : null;
+        if (m === 'RADAR' || m === 'CRITERIOS') {
+            STATE.simulacionActual = STATE.radarData ? sincronizarSimulacionDesdeRadar(STATE.radarData) : null;
+        } else {
+            STATE.simulacionActual = null;
+        }
         renderizarModal();
+    };
+
+    window._consolaCascadaAbrirCriterioIng = function (ingredienteId) {
+        if (typeof window.abrirModalCriterioCostoIngrediente !== 'function') return;
+        const ingNum = Number(ingredienteId || 0);
+        if (!ingNum) return;
+        window.abrirModalCriterioCostoIngrediente(ingNum, {
+            onGuardado: async () => {
+                STATE.cargando = true;
+                renderizarModal();
+                const radar = await cargarRadarEnSegundoPlano();
+                STATE.cargando = false;
+                if (radar) STATE.simulacionActual = sincronizarSimulacionDesdeRadar(radar);
+                renderizarModal();
+            },
+            onGuardadoSimular: async (d) => {
+                await window._consolaCascadaSimularAdopcionReferencia(ingNum, Number(d?.costo_patron_nuevo || 0));
+            }
+        });
     };
 
     window._consolaCascadaSetPisoGanancia = async function (val) {
