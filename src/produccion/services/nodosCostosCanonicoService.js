@@ -492,28 +492,36 @@ function calcularCostoYPrecioCanonicoNodo(params = {}) {
 
 /**
  * Dispara en segundo plano (post-commit, 100% no bloqueante) la cascada de costos
- * sobre la capa técnica única (`ingredientes.costo_patron`, `bunker_articulos.costo_base`)
- * y el Canal Nodos (`nodos_articulos_catalogo`, `Lista 8` y `nodos_ofertas_gestor`).
- * Jamás toca precios de listas mayoristas B2B ni dispara `triggerB2BSync`.
+ * Gobernanza humana (Etapa 1):
+ * Por defecto NO muta precios comerciales de Nodos (`nodos_articulos_catalogo`, `Lista 8`,
+ * `nodos_ofertas_gestor`) ni pisa `bunker_articulos.costo_base` en segundo plano.
+ * Solo registra un aviso informativo y difiere cualquier actualización al Radar de Impacto,
+ * donde el operador decide explícitamente qué listas mayoristas y qué Nodos abrir.
+ * Únicamente ejecuta si se pasa `contexto.forzar_ejecucion_explicita === true`.
  */
 function dispararCascadaNodosPostCommitAsync(disparador = {}, contexto = {}) {
     try {
         const tipo = String(disparador?.tipo || '').trim().toUpperCase();
-        if (!tipo) return false;
+        if (!tipo) return { ejecutado: false, diferido_al_radar: false };
 
         if (tipo === 'INGREDIENTE') {
             const ingId = Number(disparador.ingrediente_id || 0);
             const nuevoCosto = Number(disparador.nuevo_costo_patron);
             if (!ingId || !Number.isFinite(nuevoCosto) || nuevoCosto <= 0) {
-                console.warn(`⚠️ [CASCADA-NODOS-AUTO] Disparador INGREDIENTE (#${ingId}) con costo <= 0 ignorado sin pisar precios de Nodos.`);
-                return false;
+                console.warn(`⚠️ [GOBERNANZA-NODOS] Disparador INGREDIENTE (#${ingId}) con costo <= 0 ignorado sin tocar precios.`);
+                return { ejecutado: false, diferido_al_radar: false };
             }
         } else if (tipo === 'TARIFA_MANO_OBRA') {
             const nuevoVh = Number(disparador.nuevo_valor_hora);
             if (!Number.isFinite(nuevoVh) || nuevoVh <= 0) {
-                console.warn('⚠️ [CASCADA-NODOS-AUTO] Disparador TARIFA_MANO_OBRA con valor_hora <= 0 ignorado sin pisar precios de Nodos.');
-                return false;
+                console.warn('⚠️ [GOBERNANZA-NODOS] Disparador TARIFA_MANO_OBRA con valor_hora <= 0 ignorado sin tocar precios.');
+                return { ejecutado: false, diferido_al_radar: false };
             }
+        }
+
+        if (contexto?.forzar_ejecucion_explicita !== true) {
+            console.log(`ℹ️ [GOBERNANZA-NODOS] Cambio de costo detectado (${tipo} / ${contexto.origen || 'HOOK'}). Sin actualización automática de precios comerciales; disponible en Radar de Impacto.`);
+            return { ejecutado: false, diferido_al_radar: true };
         }
 
         setImmediate(async () => {
@@ -526,22 +534,22 @@ function dispararCascadaNodosPostCommitAsync(disparador = {}, contexto = {}) {
                     ninguna_lista_b2b: true,
                     incluir_canal_nodos: true,
                     omitir_b2b_sync: true,
-                    origen_cambio: String(contexto.origen || 'AUTO_CASCADA_NODOS').slice(0, 60),
-                    usuario: String(contexto.usuario || 'SISTEMA_NODOS').slice(0, 80)
+                    origen_cambio: String(contexto.origen || 'EJECUCION_EXPLICITA_NODOS').slice(0, 60),
+                    usuario: String(contexto.usuario || 'OPERADOR').slice(0, 80)
                 });
                 const catMod = Number(res?.resumen?.catalogo_nodos_modificados || 0);
                 const ofMod = Number(res?.resumen?.ofertas_nodos_modificadas || 0);
                 if (catMod > 0 || ofMod > 0) {
-                    console.log(`✅ [CASCADA-NODOS-AUTO] (${tipo} / ${contexto.origen || 'HOOK'}) actualizó ${catMod} artículo(s) catálogo y ${ofMod} oferta(s) de Nodos.`);
+                    console.log(`✅ [GOBERNANZA-NODOS] (${tipo} / ${contexto.origen || 'EXPLICITO'}) actualizó ${catMod} artículo(s) catálogo y ${ofMod} oferta(s) de Nodos.`);
                 }
             } catch (asyncErr) {
-                console.warn(`⚠️ [CASCADA-NODOS-AUTO] Error no bloqueante en cascada Nodos (${tipo}):`, asyncErr.message);
+                console.warn(`⚠️ [GOBERNANZA-NODOS] Error no bloqueante en cascada explícita (${tipo}):`, asyncErr.message);
             }
         });
-        return true;
+        return { ejecutado: true, diferido_al_radar: false };
     } catch (syncErr) {
-        console.warn('⚠️ [CASCADA-NODOS-AUTO] Error programando hook post-commit:', syncErr.message);
-        return false;
+        console.warn('⚠️ [GOBERNANZA-NODOS] Error programando hook:', syncErr.message);
+        return { ejecutado: false, diferido_al_radar: true };
     }
 }
 

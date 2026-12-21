@@ -2845,6 +2845,9 @@ async function sincronizarIngredienteDesdeArticulo(articuloId, ingredienteId) {
         } else if (typeof window.renderizarArticulosBunkerLDN1 === 'function') {
             window.renderizarArticulosBunkerLDN1();
         }
+        if (typeof window.refrescarRadarCostos === 'function') {
+            window.refrescarRadarCostos();
+        }
     } catch (err) {
         console.error('❌ Error al sincronizar ingrediente:', err);
         Swal.fire('Error', err.message || 'No se pudo actualizar el ingrediente.', 'error');
@@ -2881,9 +2884,23 @@ window.abrirEdicionManualCostoIva = async function(articuloId) {
         costoBaseBulto = costoKiloActual * kilosUnidad;
     }
 
+    const artSkuUpperEd = String(art.articulo_id || '').trim().toUpperCase();
+    const otroPrimarioEd = ingVinculado
+        ? ((master.ingredienteBunkerLinks || []).find(
+            lk => Number(lk.ingrediente_id) === Number(ingVinculado.id)
+               && Boolean(lk.es_vinculo_costo_primario)
+               && String(lk.bunker_articulo_id || '').trim().toUpperCase() !== artSkuUpperEd
+        ) || (Array.isArray(ingVinculado.bunker_articulos)
+            ? ingVinculado.bunker_articulos.find(b => Boolean(b.es_vinculo_costo_primario) && String(b.codigo || b.articulo_id || '').trim().toUpperCase() !== artSkuUpperEd)
+            : null))
+        : null;
+    const esCalibreSecundarioEd = Boolean(otroPrimarioEd);
+    const skuPrimarioRefEd = otroPrimarioEd ? (otroPrimarioEd.bunker_articulo_id || otroPrimarioEd.codigo || otroPrimarioEd.articulo_id) : null;
+
     const ingInfoHTML = ingVinculado 
         ? `<div style="margin-top: 10px; padding: 8px; background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.2); border-radius: 6px; font-size: 0.78rem; color: #93c5fd;">
              🔗 <strong>Ingrediente Vinculado en Fábrica:</strong> #${ingVinculado.id} ${ingVinculado.nombre} (Costo Patrón actual: $${parseFloat(ingVinculado.costo_patron || 0).toFixed(2)}/kg)
+             ${esCalibreSecundarioEd ? `<div style="margin-top:4px; color:#cbd5e1;">ℹ️ <em>Calibre alternativo: la referencia actual es <code>${skuPrimarioRefEd}</code>. Por defecto no modifica recetas.</em></div>` : ''}
            </div>`
         : `<div style="margin-top: 10px; padding: 8px; background: rgba(148, 163, 184, 0.1); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 6px; font-size: 0.78rem; color: #94a3b8;">
              ⚪ <em>No se detectó ingrediente en fábrica directamente vinculado a este artículo.</em>
@@ -2979,6 +2996,9 @@ window.abrirEdicionManualCostoIva = async function(articuloId) {
             await window.inicializarPizarra(true);
         } else if (typeof window.renderizarArticulosBunkerLDN1 === 'function') {
             window.renderizarArticulosBunkerLDN1();
+        }
+        if (typeof window.refrescarRadarCostos === 'function') {
+            window.refrescarRadarCostos();
         }
 
         Swal.fire({
@@ -3687,6 +3707,9 @@ window.impactarFraccionQuirurgica = async function(sku, ingredienteId) {
         } else if (typeof window.renderizarArticulosBunkerLDN1 === 'function') {
             window.renderizarArticulosBunkerLDN1();
         }
+        if (typeof window.refrescarRadarCostos === 'function') {
+            window.refrescarRadarCostos();
+        }
 
         const omitidosHtml = Array.isArray(resData.omitidos) && resData.omitidos.length > 0
             ? `<div style="margin-top:8px; padding:6px 8px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.4); border-radius:5px; font-size:0.75rem; color:#fcd34d; text-align:left;"><strong>⚠️ Omitidos (${resData.omitidos.length}):</strong><br>${resData.omitidos.map(o => `• [${o.sku}] ${o.motivo}`).join('<br>')}</div>`
@@ -3913,6 +3936,9 @@ window.impactarArticuloCompuestoQuirurgico = async function(sku, nuevoCostoKiloP
             await window.inicializarPizarra(true);
         } else if (typeof window.renderizarArticulosBunkerLDN1 === 'function') {
             window.renderizarArticulosBunkerLDN1();
+        }
+        if (typeof window.refrescarRadarCostos === 'function') {
+            window.refrescarRadarCostos();
         }
 
         Swal.fire({

@@ -2108,10 +2108,19 @@ async function confirmarCostoReposicionDesdeIA(
             const esPrimario = linksPrimariosMap.has(Number(ing.id))
                 ? Boolean(linksPrimariosMap.get(Number(ing.id)))
                 : Boolean(ibaEntry && ibaEntry.es_vinculo_costo_primario);
+            const otroPrimarioLink = (masterModal.ingredienteBunkerLinks || []).find(
+                lk => Number(lk.ingrediente_id) === Number(ing.id)
+                   && Boolean(lk.es_vinculo_costo_primario)
+                   && String(lk.bunker_articulo_id || '').trim().toUpperCase() !== artSkuUpper
+            ) || (Array.isArray(ing.bunker_articulos)
+                ? ing.bunker_articulos.find(b => Boolean(b.es_vinculo_costo_primario) && String(b.codigo || b.articulo_id || '').trim().toUpperCase() !== artSkuUpper)
+                : null);
+            const esCalibreSecundario = !esPrimario && Boolean(otroPrimarioLink);
+            const skuPrimarioRef = otroPrimarioLink ? (otroPrimarioLink.bunker_articulo_id || otroPrimarioLink.codigo || otroPrimarioLink.articulo_id) : null;
             const participaciones = (typeof window.contarParticipacionesActivasIngredientePizarra === 'function')
                 ? window.contarParticipacionesActivasIngredientePizarra(ing.id)
                 : ((masterModal.recetaIngredientes || []).some(ri => ri.ingrediente_id === ing.id) || (masterModal.composicionMix || []).some(cm => cm.ingrediente_id === ing.id) ? 1 : 0);
-            return { ing, esPrimario, participaciones };
+            return { ing, esPrimario, esCalibreSecundario, skuPrimarioRef, participaciones };
         })
         : [];
     const hayMultiIngModal = vinculadosArt.length >= 2;
@@ -2130,12 +2139,14 @@ async function confirmarCostoReposicionDesdeIA(
                  <div style="color: #fde047; font-size: 0.82rem; font-weight: 700; margin-bottom: 6px;">🌱 Este bulto nutre ${vinculadosArt.length} ingredientes (solo el primario se tilda por defecto):</div>
                  <div style="display:flex; flex-direction:column; gap:5px;">
                    ${vinculadosArt.map(v => {
-                       const checkedDef = !esFraccionConRecetaPropia && (hayAlgunPrimarioModal ? v.esPrimario : (v.participaciones > 0 || v === vinculadosArt[0]));
+                       const checkedDef = !esFraccionConRecetaPropia && !v.esCalibreSecundario && (hayAlgunPrimarioModal ? v.esPrimario : (v.participaciones > 0 || v === vinculadosArt[0]));
                        const badgeEstado = v.esPrimario
-                           ? '<span style="padding:1px 6px;border-radius:4px;font-size:0.68rem;background:rgba(16,185,129,0.2);color:#6ee7b7;border:1px solid rgba(16,185,129,0.4);">⭐ Primario</span>'
-                           : (v.participaciones === 0
-                               ? '<span style="padding:1px 6px;border-radius:4px;font-size:0.68rem;background:rgba(148,163,184,0.16);color:#cbd5e1;border:1px solid rgba(148,163,184,0.3);">⏸️ En reserva (0 recetas)</span>'
-                               : '<span style="padding:1px 6px;border-radius:4px;font-size:0.68rem;background:rgba(56,189,248,0.15);color:#7dd3fc;border:1px solid rgba(56,189,248,0.35);">Secundario</span>');
+                           ? '<span style="padding:1px 6px;border-radius:4px;font-size:0.68rem;background:rgba(16,185,129,0.2);color:#6ee7b7;border:1px solid rgba(16,185,129,0.4);">⭐ Referencia</span>'
+                           : (v.esCalibreSecundario
+                               ? `<span style="padding:1px 6px;border-radius:4px;font-size:0.68rem;background:rgba(148,163,184,0.16);color:#cbd5e1;border:1px solid rgba(148,163,184,0.3);">Calibre alt. (ref: ${v.skuPrimarioRef})</span>`
+                               : (v.participaciones === 0
+                                   ? '<span style="padding:1px 6px;border-radius:4px;font-size:0.68rem;background:rgba(148,163,184,0.16);color:#cbd5e1;border:1px solid rgba(148,163,184,0.3);">⏸️ En reserva (0 recetas)</span>'
+                                   : '<span style="padding:1px 6px;border-radius:4px;font-size:0.68rem;background:rgba(56,189,248,0.15);color:#7dd3fc;border:1px solid rgba(56,189,248,0.35);">Secundario</span>'));
                        return `
                          <label style="display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:pointer; font-size:0.80rem; color:#e2e8f0; background:rgba(15,23,42,0.55); padding:5px 8px; border-radius:5px;">
                            <span style="display:flex; align-items:center; gap:7px;">
@@ -2148,12 +2159,20 @@ async function confirmarCostoReposicionDesdeIA(
                    }).join('')}
                  </div>
                </div>`
-            : `<div style="margin-top: 14px; padding: 10px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 6px;">
-                 <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; color: #fde047; font-size: 0.82rem; font-weight: 600; margin: 0;">
-                     <input type="checkbox" id="chk-sincronizar-ingrediente-modal" ${esFraccionConRecetaPropia ? '' : 'checked'} style="width: 16px; height: 16px; accent-color: #f59e0b; cursor: pointer;">
-                     <span>🌱 Sincronizar automáticamente en el ingrediente vinculado de fábrica (costo_patron: $${costoKiloCalculado.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg)</span>
-                 </label>
-               </div>`)
+            : (() => {
+                const vUnico = vinculadosArt.length === 1 ? vinculadosArt[0] : null;
+                const esSecUnico = Boolean(vUnico && vUnico.esCalibreSecundario);
+                const checkedUnico = !esFraccionConRecetaPropia && !esSecUnico;
+                const textoUnico = esSecUnico
+                    ? `<span>ℹ️ Calibre alternativo de <strong>${vUnico.ing.nombre}</strong> (referencia actual: <code>${vUnico.skuPrimarioRef}</code>). Por defecto no modifica recetas; tildá solo si decidís adoptar este costo como referencia.</span>`
+                    : `<span>🌱 Sincronizar en el ingrediente vinculado de fábrica (costo_patron: $${costoKiloCalculado.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg)</span>`;
+                return `<div style="margin-top: 14px; padding: 10px; background: ${esSecUnico ? 'rgba(14, 165, 233, 0.10)' : 'rgba(245, 158, 11, 0.12)'}; border: 1px solid ${esSecUnico ? 'rgba(56, 189, 248, 0.35)' : 'rgba(245, 158, 11, 0.3)'}; border-radius: 6px;">
+                     <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; color: ${esSecUnico ? '#bae6fd' : '#fde047'}; font-size: 0.82rem; font-weight: 600; margin: 0;">
+                         <input type="checkbox" id="chk-sincronizar-ingrediente-modal" ${checkedUnico ? 'checked' : ''} style="width: 16px; height: 16px; accent-color: ${esSecUnico ? '#0ea5e9' : '#f59e0b'}; cursor: pointer;">
+                         ${textoUnico}
+                     </label>
+                   </div>`;
+            })())
         : '';
 
     const itemRefSug = Array.isArray(datosEstadoActualConciliacion?.nivel_1_exacto)
@@ -2227,7 +2246,11 @@ async function confirmarCostoReposicionDesdeIA(
                 return { sincronizarIngrediente: ids.length > 0, ingredientesTargetIds: ids, condicionFiscalSel };
             }
             const chkSync = document.getElementById('chk-sincronizar-ingrediente-modal');
-            return { sincronizarIngrediente: chkSync ? chkSync.checked : true, ingredientesTargetIds: null, condicionFiscalSel };
+            const syncOn = chkSync ? chkSync.checked : true;
+            const targetUnicoIds = (syncOn && vinculadosArt.length === 1 && vinculadosArt[0].esCalibreSecundario)
+                ? [Number(vinculadosArt[0].ing.id)]
+                : null;
+            return { sincronizarIngrediente: syncOn, ingredientesTargetIds: targetUnicoIds, condicionFiscalSel };
         }
     });
 
@@ -2316,8 +2339,28 @@ async function confirmarCostoReposicionDesdeIA(
             });
         }
 
-        Swal.fire('¡Costo Actualizado!', resData.message, 'success');
+        if (typeof window.refrescarRadarCostos === 'function') {
+            window.refrescarRadarCostos();
+        }
+        const avisoRadar = resData.cascada_pendiente_radar
+            ? ' Ningún precio de Nodos se modificó solo; podés revisar el impacto completo en el Radar.'
+            : '';
+        const resSwalOk = await Swal.fire({
+            icon: 'success',
+            title: '¡Costo Actualizado!',
+            text: `${resData.message}${avisoRadar}`,
+            showCancelButton: Boolean(resData.cascada_pendiente_radar && typeof window.abrirConsolaImpactoCascada === 'function'),
+            confirmButtonText: resData.cascada_pendiente_radar && typeof window.abrirConsolaImpactoCascada === 'function'
+                ? '📡 Revisar impacto en Radar'
+                : 'Listo',
+            cancelButtonText: 'Cerrar',
+            confirmButtonColor: '#0284c7',
+            cancelButtonColor: '#475569'
+        });
         cerrarModuloConciliacionIA();
+        if (resSwalOk.isConfirmed && resData.cascada_pendiente_radar && typeof window.abrirConsolaImpactoCascada === 'function') {
+            window.abrirConsolaImpactoCascada();
+        }
 
         // Refrescar en vivo la Pizarra Inteligente de Costos
         if (typeof window.inicializarPizarra === 'function') {

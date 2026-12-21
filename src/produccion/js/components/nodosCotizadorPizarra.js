@@ -905,7 +905,12 @@
                                         <code style="color:#38bdf8;">[${escaparHtml(c.sku_nodo || '')}]</code> <strong>${escaparHtml(c.nombre_oficial_lamda || c.nombre_publico || '')}</strong>
                                         ${of.nombre_vidriera_personalizado ? `<div style="font-size:0.69rem; color:#94a3b8;">Vidriera: "${escaparHtml(of.nombre_vidriera_personalizado)}"</div>` : ''}
                                     </td>
-                                    <td style="padding:8px;">${fmtMoneda(c.precio_base_nodo_final || of.precio_base_nodo_snapshot)}</td>
+                                    <td style="padding:8px;">${(() => {
+                                        const baseNodoVigente = Number(of.precio_base_nodo_snapshot || c.precio_base_nodo_final || 0);
+                                        const baseCatRef = Number(c.precio_base_nodo_final || 0);
+                                        const esPrecioRetenido = baseNodoVigente > 0 && baseCatRef > 0 && Math.abs(baseCatRef - baseNodoVigente) > 1;
+                                        return `${fmtMoneda(baseNodoVigente)}${esPrecioRetenido ? `<div style="font-size:0.68rem; color:#fde68a; margin-top:2px;">⏳ Retenido (cat: ${fmtMoneda(baseCatRef)})</div>` : ''}`;
+                                    })()}</td>
                                     <td style="padding:8px;">
                                         <span style="font-size:0.7rem; font-weight:800; color:${activoGlobal ? '#6ee7b7' : '#f87171'};">${activoGlobal ? '✓ Activo' : '✕ Apagado'}</span>
                                     </td>

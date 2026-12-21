@@ -9172,7 +9172,7 @@
                 <tbody>${filasResumenHtml}</tbody>
               </table>
             </div>
-            ${renderBloqueOptInNodosPizarra(nodosInfoBatch, 'chk-nodos-mix-lote', { checkedByDefault: modoSoloNodos })}
+            ${renderBloqueOptInNodosPizarra(nodosInfoBatch, 'chk-nodos-mix-lote', { checkedByDefault: Boolean(modoSoloNodos) })}
           </div>
         `,
         width: '740px',
@@ -14187,7 +14187,7 @@
                 </div>
                 ${renderTablaAuditoriaFraccionesLDN3(auditActual.fraccsDetalle, { compacto: false })}
               </div>
-              ${renderBloqueOptInNodosPizarra(nodosInfoMix, 'chk-nodos-mix-individual', { checkedByDefault: premarcarNodos || auditActual.soloNodosPendiente })}
+              ${renderBloqueOptInNodosPizarra(nodosInfoMix, 'chk-nodos-mix-individual', { checkedByDefault: Boolean(premarcarNodos) })}
             ` : ''}
           </div>
         `;
@@ -14222,162 +14222,93 @@
           });
         }
 
-        // PASO 1: Guardar Fórmula del Mix en BD (NUMERIC(10,2))
-        const resMix = await fetch(`/api/produccion/ingredientes/${mixId}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ costo_patron: costoMixCalculado })
-        });
-        if (!resMix.ok) {
-          const errMix = await resMix.json().catch(() => ({}));
-          throw new Error(errMix.detalle || errMix.error || `Error al actualizar Fórmula Mix #${mixId}`);
-        }
-        mixObj.costo_patron = costoMixCalculado;
-        if (ingredientesSim[mixId]) ingredientesSim[mixId].costo_sim = esPreMezcla && Number(mixId) !== 109 ? costoMixRaw : costoMixCalculado;
-
-        // PASO 2: Actualizar Artículos Puente / Bulto Pre-Mezcla en BD
-        for (const ap of aps) {
-          const apLower = ap.articulo_numero.trim().toLowerCase();
-          const updatesAP = [];
-          (data.listasPrecios || []).forEach(l => {
-            const laActual = (data.articulosListas || []).find(c => c.lista_id === l.id && (c.articulo_numero || '').trim().toLowerCase() === apLower);
-            if (String(l?.canal_comercial || '').toUpperCase() === 'NODOS' && (!laActual || laActual.disponible === false)) return;
-            const margenAP = laActual ? parseFloat(laActual.margen_ganancia || 0) : 0;
-            const ivaAP = (laActual && laActual.iva !== null && laActual.iva !== undefined && !isNaN(parseFloat(laActual.iva)))
-              ? parseFloat(laActual.iva)
-              : 21;
-            const modoIvaAp = String(laActual?.modo_iva || '').toUpperCase();
-            const factorIvaAp = (modoIvaAp === 'SIN' || modoIvaAp === 'EXENTO')
-              ? 1
-              : (modoIvaAp === 'MEDIO' ? (1 + (ivaAP / 200)) : (1 + (ivaAP / 100)));
-            const moListaAp = (laActual && laActual.mano_obra_activa === false) ? 0 : ap.moAp;
-            const pFinalAP = parseFloat(((ap.costoApBultoRed2 * (1 + margenAP / 100) + moListaAp) * factorIvaAp).toFixed(2));
-            if (laActual) {
-              laActual.costo_base_sobrescrito = parseFloat(ap.costoApKiloBaseSim.toFixed(4));
-              laActual.costo_tiempo = parseFloat(moListaAp.toFixed(4));
-              laActual.precio_final = pFinalAP;
-            }
-            updatesAP.push({
-              lista_id: l.id,
-              articulo_numero: ap.articulo_numero,
-              margen_ganancia: margenAP,
-              costo_base_sobrescrito: parseFloat(ap.costoApKiloBaseSim.toFixed(4)),
-              costo_tiempo: parseFloat(moListaAp.toFixed(4)),
-              iva: ivaAP,
-              precio_final: pFinalAP,
-              disponible: laActual ? laActual.disponible !== false : false
-            });
-          });
-          if (updatesAP.length > 0) {
-            const resAp = await fetch('/api/produccion/simulacion/aplicar-precios', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ actualizaciones: updatesAP })
-            });
-            if (!resAp.ok) {
-              const errAp = await resAp.json().catch(() => ({}));
-              throw new Error(errAp.detalle || errAp.error || `Error al actualizar Artículo Puente [${ap.articulo_numero}]`);
-            }
-          }
-          const artB = (data.articulosBunker || []).find(a => (a.articulo_id || '').trim().toLowerCase() === apLower);
-          if (artB) artB.costo_base = ap.costoApBultoRed2;
-        }
-
-        // PASO 3: Guardar Ingredientes Simples en BD (NUMERIC(10,2))
-        for (const sim of simples) {
-          const resSim = await fetch(`/api/produccion/ingredientes/${sim.ing.id}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ costo_patron: sim.costoObjetivo })
-          });
-          if (!resSim.ok) {
-            const errSim = await resSim.json().catch(() => ({}));
-            throw new Error(errSim.detalle || errSim.error || `Error al actualizar Ingrediente Simple #${sim.ing.id}`);
-          }
-          sim.ing.costo_patron = sim.costoObjetivo;
-          if (ingredientesSim[sim.ing.id]) {
-            ingredientesSim[sim.ing.id]._manualOverride = false;
-            ingredientesSim[sim.ing.id].costo_sim = sim.costoObjetivo;
-          }
-        }
-
-        // Recalcular cascada en memoria antes de calcular precios finales de las Fracciones Comerciales
-        recalcularCascada();
-
-        // PASO 4: Recalcular y actualizar todas las Fracciones Comerciales y Packs Padre (sin duplicar bolsa exterior ni alterar IVA base)
-        const listas = data.listasPrecios || [];
-        const updatesFraccs = [];
-        fraccs.sort((a, b) => (a.pack_hijo_codigo ? 1 : 0) - (b.pack_hijo_codigo ? 1 : 0));
-
-        fraccs.forEach(f => {
-          const cascada1 = calcularCascadaArticuloLista(f.articulo_id, (listas[0] ? listas[0].id : 1));
-          if (cascada1) f.costo_base = Number(cascada1.costoBaseSinInsumosLista.toFixed(2));
-
-          listas.forEach(l => {
-            const key = `${l.id}_${f.articulo_id}`;
-            const laSim = listasArticulosSim[key];
-            const laActual = (data.articulosListas || []).find(c => c.lista_id === l.id && String(c.articulo_numero || '').trim().toLowerCase() === String(f.articulo_id || '').trim().toLowerCase());
-            const esListaNodosF = String(l?.canal_comercial || '').toUpperCase() === 'NODOS';
-            if (esListaNodosF && (!laActual || laActual.disponible === false)) return;
-            if (esListaNodosF && !sincronizarNodos) return;
-
-            const cascada = calcularCascadaArticuloLista(f.articulo_id, l.id);
-            if (!cascada) return;
-
-            const margen = (laSim && laSim.margen_simulado !== undefined)
-              ? parseFloat(laSim.margen_simulado.toFixed(4))
-              : (laActual && laActual.margen_ganancia !== undefined ? parseFloat(parseFloat(laActual.margen_ganancia).toFixed(4)) : (cascada ? parseFloat(cascada.margen.toFixed(4)) : 0));
-
-            const precioCalc = (String(l?.canal_comercial || '').toUpperCase() === 'NODOS' || Number(l?.id) === 8)
-              ? Math.round(cascada.precioFinalCalculado)
-              : parseFloat(cascada.precioFinalCalculado.toFixed(2));
-            const costoKilo = parseFloat((cascada.costoBaseSinInsumosLista / (parseFloat(f.kilos_unidad) || 1)).toFixed(4));
-            const mo = parseFloat(cascada.moFracc.toFixed(4));
-            const ivaBase = (cascada.ivaBaseLista !== undefined && !isNaN(cascada.ivaBaseLista))
-              ? cascada.ivaBaseLista
-              : ((laActual && laActual.iva !== null && laActual.iva !== undefined && !isNaN(parseFloat(laActual.iva))) ? parseFloat(laActual.iva) : 21);
-            const iva = parseFloat(ivaBase.toFixed(2));
-            const dispActual = laActual && laActual.disponible !== undefined ? laActual.disponible : (laSim ? laSim.disponible : true);
-
-            updatesFraccs.push({
-              lista_id: l.id,
-              articulo_numero: f.articulo_id,
-              margen_ganancia: margen,
-              costo_base_sobrescrito: costoKilo,
-              costo_tiempo: mo,
-              iva: iva,
-              precio_final: precioCalc,
-              disponible: dispActual,
-              modo_calculo: null,
-              modo_iva: null
-            });
-
-            if (laSim) {
-              laSim.costo_base_simulado = cascada.costoNetoBulto;
-              laSim.costo_base_sin_insumos_simulado = cascada.costoBaseSinInsumosLista;
-              laSim.precio_simulado = precioCalc;
-              laSim.precio_inicial_simulado = precioCalc;
-              laSim.margen_simulado = margen;
-              laSim.margen_inicial_simulado = margen;
-            }
-            if (laActual) {
-              laActual.precio_final = precioCalc;
-              laActual.margen_ganancia = margen;
-              laActual.costo_base_sobrescrito = costoKilo;
-              laActual.costo_tiempo = mo;
-            }
-          });
-        });
-
-        if (updatesFraccs.length > 0) {
-          const resFracc = await fetch('/api/produccion/simulacion/aplicar-precios', {
+        let updatesFraccs = [];
+        if (!esPreMezcla) {
+          // Motor único atómico (Etapa 1): evita 4 fetch separados y garantiza coherencia total con Radar y Combos LDN 8
+          const resAtom = await fetch('/api/produccion/costos-grafo/aplicar', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ actualizaciones: updatesFraccs, sincronizar_nodos: sincronizarNodos })
+            body: JSON.stringify({
+              disparador: {
+                tipo: 'INGREDIENTE',
+                ingrediente_id: Number(mixId),
+                nuevo_costo_patron: costoMixCalculado
+              },
+              filtros: {
+                incluir_canal_nodos: Boolean(sincronizarNodos),
+                solo_listas_activas: false,
+                min_diff_precio: 0
+              },
+              origen_cambio: 'PIZARRA_LDN3_ATOMICO'
+            })
           });
-          if (!resFracc.ok) {
-            const err = await resFracc.json().catch(() => ({}));
-            throw new Error(err.detalle || 'Error al aplicar precios de fracciones');
+          const dataAtom = await resAtom.json().catch(() => ({}));
+          if (!resAtom.ok || !dataAtom.ok) {
+            throw new Error(dataAtom.error || dataAtom.detalle || `Error aplicando cascada atómica para Mix #${mixId}`);
+          }
+          mixObj.costo_patron = costoMixCalculado;
+          if (ingredientesSim[mixId]) ingredientesSim[mixId].costo_sim = costoMixCalculado;
+          const cantListasMod = Number(dataAtom.resumen?.listas_modificadas || 0);
+          updatesFraccs = new Array(cantListasMod);
+        } else {
+          // Pre-Mezclas UP (#109, #132, #134): mantienen el guardado directo de fórmula + bulto depósito sin romper LDN 5/6
+          const resMix = await fetch(`/api/produccion/ingredientes/${mixId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ costo_patron: costoMixCalculado })
+          });
+          if (!resMix.ok) {
+            const errMix = await resMix.json().catch(() => ({}));
+            throw new Error(errMix.detalle || errMix.error || `Error al actualizar Fórmula Mix #${mixId}`);
+          }
+          mixObj.costo_patron = costoMixCalculado;
+          if (ingredientesSim[mixId]) ingredientesSim[mixId].costo_sim = Number(mixId) !== 109 ? costoMixRaw : costoMixCalculado;
+
+          for (const ap of aps) {
+            const apLower = ap.articulo_numero.trim().toLowerCase();
+            const updatesAP = [];
+            (data.listasPrecios || []).forEach(l => {
+              const laActual = (data.articulosListas || []).find(c => c.lista_id === l.id && (c.articulo_numero || '').trim().toLowerCase() === apLower);
+              if (String(l?.canal_comercial || '').toUpperCase() === 'NODOS' && (!laActual || laActual.disponible === false)) return;
+              const margenAP = laActual ? parseFloat(laActual.margen_ganancia || 0) : 0;
+              const ivaAP = (laActual && laActual.iva !== null && laActual.iva !== undefined && !isNaN(parseFloat(laActual.iva)))
+                ? parseFloat(laActual.iva)
+                : 21;
+              const modoIvaAp = String(laActual?.modo_iva || '').toUpperCase();
+              const factorIvaAp = (modoIvaAp === 'SIN' || modoIvaAp === 'EXENTO')
+                ? 1
+                : (modoIvaAp === 'MEDIO' ? (1 + (ivaAP / 200)) : (1 + (ivaAP / 100)));
+              const moListaAp = (laActual && laActual.mano_obra_activa === false) ? 0 : ap.moAp;
+              const pFinalAP = parseFloat(((ap.costoApBultoRed2 * (1 + margenAP / 100) + moListaAp) * factorIvaAp).toFixed(2));
+              if (laActual) {
+                laActual.costo_base_sobrescrito = parseFloat(ap.costoApKiloBaseSim.toFixed(4));
+                laActual.costo_tiempo = parseFloat(moListaAp.toFixed(4));
+                laActual.precio_final = pFinalAP;
+              }
+              updatesAP.push({
+                lista_id: l.id,
+                articulo_numero: ap.articulo_numero,
+                margen_ganancia: margenAP,
+                costo_base_sobrescrito: parseFloat(ap.costoApKiloBaseSim.toFixed(4)),
+                costo_tiempo: parseFloat(moListaAp.toFixed(4)),
+                iva: ivaAP,
+                precio_final: pFinalAP,
+                disponible: laActual ? laActual.disponible !== false : false
+              });
+            });
+            if (updatesAP.length > 0) {
+              const resAp = await fetch('/api/produccion/simulacion/aplicar-precios', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ actualizaciones: updatesAP })
+              });
+              if (!resAp.ok) {
+                const errAp = await resAp.json().catch(() => ({}));
+                throw new Error(errAp.detalle || errAp.error || `Error al actualizar Artículo Puente [${ap.articulo_numero}]`);
+              }
+            }
+            const artB = (data.articulosBunker || []).find(a => (a.articulo_id || '').trim().toLowerCase() === apLower);
+            if (artB) artB.costo_base = ap.costoApBultoRed2;
           }
         }
 

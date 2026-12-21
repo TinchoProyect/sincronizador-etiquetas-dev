@@ -321,7 +321,9 @@ exports.sincronizarCostoLote = async (req, res) => {
                 success: true,
                 message: 'Costo de lote y costo patrón de ingredientes actualizados con éxito.',
                 nuevoCostoKilo,
-                nuevoCostoBruto
+                nuevoCostoBruto,
+                cascada_pendiente_radar: ingredientesActualizados.length > 0,
+                ingredientes_actualizados_ids: ingredientesActualizados
             });
         } catch(e) {
             await client.query('ROLLBACK');

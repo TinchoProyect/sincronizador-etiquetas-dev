@@ -17,6 +17,7 @@ function normalizarPayloadCascada(body = {}) {
             nuevo_costo_base: src.nuevo_costo_base,
             ingrediente_calidad_id: src.ingrediente_calidad_id,
             usar_vinculo_primario: src.usar_vinculo_primario,
+            adoptar_calibre_secundario: Boolean(src.disparador?.adoptar_calibre_secundario ?? src.adoptar_calibre_secundario),
             relacion_id: src.relacion_id,
             ingrediente_espejo_id: src.ingrediente_espejo_id,
             merma_default_pct: src.merma_default_pct,
@@ -35,6 +36,9 @@ function normalizarPayloadCascada(body = {}) {
             ? Number(filtrosSrc.min_diff_precio)
             : undefined,
         incluir_canal_nodos: filtrosSrc.incluir_canal_nodos !== undefined ? Boolean(filtrosSrc.incluir_canal_nodos) : true,
+        nodos_seleccionados: Array.isArray(filtrosSrc.nodos_seleccionados)
+            ? filtrosSrc.nodos_seleccionados.map(Number).filter(n => Number.isFinite(n) && n > 0)
+            : undefined,
         incluir_manuales_ids: Array.isArray(filtrosSrc.incluir_manuales_ids) ? filtrosSrc.incluir_manuales_ids : undefined,
         sobrescribir_manuales: Boolean(filtrosSrc.sobrescribir_manuales),
         solo_listas_activas: Boolean(filtrosSrc.solo_listas_activas),

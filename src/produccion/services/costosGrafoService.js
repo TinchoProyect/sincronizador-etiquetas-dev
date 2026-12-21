@@ -290,12 +290,14 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
         metricasMoRes,
         colabTarifasRes,
         reglasIncRes,
-        cfgCanalRes
+        cfgCanalRes,
+        nodosMaestroRes
     ] = await Promise.all([
         q.query(`
             SELECT id, codigo, nombre, articulo_vinculado_numero,
                    COALESCE(costo_patron, 0)::numeric(14,2) AS costo_patron,
                    COALESCE(es_insumo, false) AS es_insumo,
+                   COALESCE(activo, true) AS activo,
                    COALESCE(rol_ingrediente, 'MATERIA_PRIMA') AS rol_ingrediente,
                    COALESCE(habilitado_solicitud_nodos, true) AS habilitado_solicitud_nodos,
                    COALESCE(NULLIF(receta_base_kg, 0), 1)::numeric(12,4) AS receta_base_kg,
@@ -465,7 +467,9 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
                    og.precio_venta_vecino_anterior::numeric(14,2) AS precio_venta_vecino_anterior,
                    COALESCE(og.ganancia_unitaria_gestor, 0)::numeric(14,2) AS ganancia_unitaria_gestor,
                    COALESCE(og.publicado_tienda, false) AS publicado_tienda,
+                   COALESCE(og.habilitado_lamda, true) AS habilitado_lamda,
                    COALESCE(og.alerta_cambio_costo, false) AS alerta_cambio_costo,
+                   og.updated_at,
                    COALESCE(og.modo_fijacion_precio, 'PORCENTAJE') AS modo_fijacion_precio,
                    og.margen_lamda_override_pct::numeric(6,2) AS margen_lamda_override_pct,
                    COALESCE(nm.margen_lamda_default_pct, 25.00)::numeric(6,2) AS margen_lamda_default_pct,
@@ -477,6 +481,7 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
                    nm.slug
             FROM public.nodos_ofertas_gestor og
             JOIN public.nodos_maestro nm ON nm.id = og.nodo_id
+            WHERE COALESCE(nm.activo, true) = true
             ORDER BY og.id ASC
         `),
         q.query(`
@@ -531,6 +536,18 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
             FROM public.nodos_configuracion_canal
             WHERE id = 1
             LIMIT 1
+        `).catch(() => ({ rows: [] })),
+        q.query(`
+            SELECT id, codigo_nodo, slug, nombre_marca,
+                   COALESCE(margen_lamda_default_pct, 25.00)::numeric(6,2) AS margen_lamda_default_pct,
+                   COALESCE(margen_gestor_default_pct, 28.00)::numeric(6,2) AS margen_gestor_default_pct,
+                   COALESCE(alicuota_iva_margen_pct, 21)::numeric(6,2) AS alicuota_iva_margen_pct,
+                   COALESCE(alicuota_iibb_margen_pct, 4)::numeric(6,2) AS alicuota_iibb_margen_pct,
+                   lista_precio_bunker_id,
+                   COALESCE(activo, true) AS activo
+            FROM public.nodos_maestro
+            WHERE COALESCE(activo, true) = true
+            ORDER BY id ASC
         `).catch(() => ({ rows: [] }))
     ]);
 
@@ -539,6 +556,7 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
         ingById.set(Number(r.id), {
             ...r,
             id: Number(r.id),
+            activo: r.activo !== false,
             costo_patron: Number(r.costo_patron || 0),
             receta_base_kg: Number(r.receta_base_kg || 1)
         });
@@ -671,6 +689,8 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
     const bultoToMps = new Map();
     const bultoToMpsStandby = new Map();
     const mpToBultos = new Map();
+    const mpPrimarioByIngId = new Map();
+    const mpBultosDetalleByIngId = new Map();
     const registrarVinculoBulto = (bultoSkuRaw, ingIdNum, esPrimario) => {
         const skuK = normSku(bultoSkuRaw);
         const ing = ingById.get(ingIdNum);
@@ -702,15 +722,27 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
         if (!bultoToMps.has(skuK)) bultoToMps.set(skuK, new Map());
         const m = bultoToMps.get(skuK);
         const prev = m.get(ingIdNum);
+        const esPrimFinal = Boolean(esPrimario || (prev && prev.es_vinculo_costo_primario));
         m.set(ingIdNum, {
             ingrediente_id: ingIdNum,
             codigo: ing.codigo,
             nombre: ing.nombre,
             costo_patron: ing.costo_patron,
-            es_vinculo_costo_primario: Boolean(esPrimario || (prev && prev.es_vinculo_costo_primario))
+            es_vinculo_costo_primario: esPrimFinal
         });
         if (!mpToBultos.has(ingIdNum)) mpToBultos.set(ingIdNum, new Set());
         mpToBultos.get(ingIdNum).add(skuK);
+        if (esPrimFinal && !mpPrimarioByIngId.has(ingIdNum)) {
+            mpPrimarioByIngId.set(ingIdNum, skuK);
+        }
+        if (!mpBultosDetalleByIngId.has(ingIdNum)) mpBultosDetalleByIngId.set(ingIdNum, new Map());
+        const detMap = mpBultosDetalleByIngId.get(ingIdNum);
+        const prevDet = detMap.get(skuK);
+        detMap.set(skuK, {
+            sku_key: skuK,
+            sku: artLinked?.articulo_id || bultoSkuRaw,
+            es_primario: Boolean(esPrimFinal || (prevDet && prevDet.es_primario))
+        });
     };
 
     for (const rel of ibaRes.rows) {
@@ -759,6 +791,7 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
 
     const listaArticulosBySku = new Map();
     const listaArticulosById = new Map();
+    const insumosListaToSkus = new Map();
     for (const la of laRes.rows) {
         const skuK = normSku(la.articulo_numero);
         const row = {
@@ -832,19 +865,41 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
 
     const ofertasPorCatalogoId = new Map();
     const nodoById = new Map();
+    const nodosActivos = (nodosMaestroRes?.rows || []).map(nm => {
+        const nid = Number(nm.id);
+        const obj = {
+            id: nid,
+            codigo_nodo: nm.codigo_nodo || `NODO-${String(nid).padStart(3, '0')}`,
+            slug: nm.slug,
+            nombre_marca: nm.nombre_marca,
+            margen_lamda_default_pct: Number(nm.margen_lamda_default_pct ?? 25),
+            margen_gestor_default_pct: Number(nm.margen_gestor_default_pct ?? 28),
+            alicuota_iva_margen_pct: Number(nm.alicuota_iva_margen_pct ?? 21),
+            alicuota_iibb_margen_pct: Number(nm.alicuota_iibb_margen_pct ?? 4),
+            lista_precio_bunker_id: nm.lista_precio_bunker_id ? Number(nm.lista_precio_bunker_id) : null,
+            activo: nm.activo !== false
+        };
+        nodoById.set(nid, obj);
+        return obj;
+    });
     for (const o of ofeRes.rows) {
         const cid = Number(o.articulo_catalogo_id);
         const nid = Number(o.nodo_id);
         if (!nodoById.has(nid)) {
-            nodoById.set(nid, {
+            const obj = {
                 id: nid,
+                codigo_nodo: `NODO-${String(nid).padStart(3, '0')}`,
                 nombre_marca: o.nombre_marca,
                 slug: o.slug,
                 margen_lamda_default_pct: Number(o.margen_lamda_default_pct ?? 25),
                 margen_gestor_default_pct: Number(o.margen_gestor_default_pct ?? 28),
                 alicuota_iva_margen_pct: Number(o.alicuota_iva_margen_pct ?? 21),
-                alicuota_iibb_margen_pct: Number(o.alicuota_iibb_margen_pct ?? 4)
-            });
+                alicuota_iibb_margen_pct: Number(o.alicuota_iibb_margen_pct ?? 4),
+                lista_precio_bunker_id: o.lista_precio_bunker_id ? Number(o.lista_precio_bunker_id) : null,
+                activo: true
+            };
+            nodoById.set(nid, obj);
+            nodosActivos.push(obj);
         }
         if (!ofertasPorCatalogoId.has(cid)) ofertasPorCatalogoId.set(cid, []);
         ofertasPorCatalogoId.get(cid).push({
@@ -859,6 +914,9 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
                 ? Number(o.precio_venta_vecino_anterior)
                 : null,
             ganancia_unitaria_gestor: Number(o.ganancia_unitaria_gestor || 0),
+            publicado_tienda: Boolean(o.publicado_tienda),
+            habilitado_lamda: o.habilitado_lamda !== false,
+            updated_at: o.updated_at || null,
             margen_lamda_override_pct: o.margen_lamda_override_pct !== null && o.margen_lamda_override_pct !== undefined
                 ? Number(o.margen_lamda_override_pct)
                 : null,
@@ -868,6 +926,24 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
             alicuota_iibb_margen_pct: Number(o.alicuota_iibb_margen_pct ?? 4),
             lista_precio_bunker_id: o.lista_precio_bunker_id ? Number(o.lista_precio_bunker_id) : null
         });
+    }
+
+    // Construir mapa inverso de envases/insumos incluidos en bunker_lista_insumos -> SKUs dependientes (packs 10x300, etc.)
+    for (const [lid, insRows] of insumosPorListaArtId.entries()) {
+        const laRow = listaArticulosById.get(lid);
+        if (!laRow) continue;
+        for (const ins of insRows) {
+            if (!ins.incluido) continue;
+            const keyStr = String(ins.insumo_articulo_numero || '').trim();
+            if (!keyStr) continue;
+            if (!insumosListaToSkus.has(keyStr)) insumosListaToSkus.set(keyStr, new Set());
+            insumosListaToSkus.get(keyStr).add(laRow.sku_key);
+        }
+    }
+
+    const mpBultosDetalleFinal = new Map();
+    for (const [ingId, detMap] of mpBultosDetalleByIngId.entries()) {
+        mpBultosDetalleFinal.set(ingId, Array.from(detMap.values()));
     }
 
     const comboCompsPorSku = new Map();
@@ -925,6 +1001,9 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
         bultoToMps,
         bultoToMpsStandby,
         mpToBultos,
+        mpPrimarioByIngId,
+        mpBultosDetalleByIngId: mpBultosDetalleFinal,
+        insumosListaToSkus,
         mixesById,
         mixToPuente,
         upList,
@@ -954,6 +1033,7 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
         catalogoById,
         ofertasPorCatalogoId,
         nodoById,
+        nodosActivos,
         comboCompsPorSku,
         indiceLdn,
         indiceBusquedaSku
@@ -1034,6 +1114,7 @@ function resolverSubgrafoImpactado(snapshot, disparador = {}) {
     const artImpactados = new Set();
     const mixImpactados = new Set();
     const upImpactadas = new Set();
+    const calibresSecundariosOmitidos = [];
 
     if (tipo === 'INGREDIENTE') {
         const ingId = Number(disparador.ingrediente_id || 0);
@@ -1048,42 +1129,74 @@ function resolverSubgrafoImpactado(snapshot, disparador = {}) {
             if (candidatasMap && candidatasMap.size > 0) {
                 const candidatas = Array.from(candidatasMap.values());
                 const calId = Number(disparador.ingrediente_calidad_id || 0);
-                if (candidatas.length === 1) {
-                    ingImpactados.add(candidatas[0].ingrediente_id);
-                } else if (calId > 0) {
+                const adoptarSecundario = disparador.adoptar_calibre_secundario === true;
+                if (calId > 0) {
                     if (!candidatasMap.has(calId)) {
                         const err = new Error(`El ingrediente #${calId} no está vinculado como calidad de "${disparador.articulo_id}".`);
                         err.statusCode = 400;
                         throw err;
                     }
                     ingImpactados.add(calId);
-                } else if (disparador.usar_vinculo_primario === true) {
-                    const prims = candidatas.filter(c => c.es_vinculo_costo_primario);
-                    if (prims.length === 1) {
-                        ingImpactados.add(prims[0].ingrediente_id);
-                    } else {
-                        return {
-                            full: false,
-                            requiere_seleccion_calidad: true,
-                            articulo_id: snapshot.artBySku.get(skuK).articulo_id,
-                            calidades_candidatas: candidatas,
-                            ingImpactados,
-                            artImpactados,
-                            mixImpactados,
-                            upImpactadas
-                        };
+                } else if (adoptarSecundario) {
+                    for (const c of candidatas) {
+                        ingImpactados.add(c.ingrediente_id);
                     }
                 } else {
-                    return {
-                        full: false,
-                        requiere_seleccion_calidad: true,
-                        articulo_id: snapshot.artBySku.get(skuK).articulo_id,
-                        calidades_candidatas: candidatas,
-                        ingImpactados,
-                        artImpactados,
-                        mixImpactados,
-                        upImpactadas
-                    };
+                    const candidatasPrimariasOUnicas = [];
+                    for (const c of candidatas) {
+                        const primSku = snapshot.mpPrimarioByIngId ? snapshot.mpPrimarioByIngId.get(c.ingrediente_id) : null;
+                        const esCalibreSecundario = Boolean(!c.es_vinculo_costo_primario && primSku && primSku !== skuK);
+                        if (esCalibreSecundario) {
+                            const artPrim = snapshot.artBySku.get(primSku);
+                            const artDisp = snapshot.artBySku.get(skuK);
+                            calibresSecundariosOmitidos.push({
+                                ingrediente_id: c.ingrediente_id,
+                                nombre: c.nombre,
+                                costo_patron_actual: c.costo_patron,
+                                bulto_disparador_sku: artDisp?.articulo_id || skuK,
+                                bulto_primario_sku: artPrim?.articulo_id || primSku,
+                                bulto_primario_costo_kg: artPrim
+                                    ? round2(artPrim.costo_base / Math.max(0.001, artPrim.kilos_unidad || 1))
+                                    : 0
+                            });
+                        } else {
+                            candidatasPrimariasOUnicas.push(c);
+                        }
+                    }
+                    if (candidatasPrimariasOUnicas.length === 1) {
+                        ingImpactados.add(candidatasPrimariasOUnicas[0].ingrediente_id);
+                    } else if (candidatasPrimariasOUnicas.length > 1) {
+                        if (disparador.usar_vinculo_primario === true) {
+                            const prims = candidatasPrimariasOUnicas.filter(c => c.es_vinculo_costo_primario);
+                            if (prims.length === 1) {
+                                ingImpactados.add(prims[0].ingrediente_id);
+                            } else {
+                                return {
+                                    full: false,
+                                    requiere_seleccion_calidad: true,
+                                    articulo_id: snapshot.artBySku.get(skuK).articulo_id,
+                                    calidades_candidatas: candidatasPrimariasOUnicas,
+                                    calibres_secundarios_omitidos: calibresSecundariosOmitidos,
+                                    ingImpactados,
+                                    artImpactados,
+                                    mixImpactados,
+                                    upImpactadas
+                                };
+                            }
+                        } else {
+                            return {
+                                full: false,
+                                requiere_seleccion_calidad: true,
+                                articulo_id: snapshot.artBySku.get(skuK).articulo_id,
+                                calidades_candidatas: candidatasPrimariasOUnicas,
+                                calibres_secundarios_omitidos: calibresSecundariosOmitidos,
+                                ingImpactados,
+                                artImpactados,
+                                mixImpactados,
+                                upImpactadas
+                            };
+                        }
+                    }
                 }
             }
         }
@@ -1216,6 +1329,21 @@ function resolverSubgrafoImpactado(snapshot, disparador = {}) {
             }
         }
 
+        // 4b. Envases e insumos de empaque en bunker_lista_insumos (ej. bolsón #177 en packs 10x300)
+        if (snapshot.insumosListaToSkus) {
+            for (const [insKeyStr, skusDep] of snapshot.insumosListaToSkus.entries()) {
+                const hitIng = /^\d+$/.test(insKeyStr) && ingImpactados.has(Number(insKeyStr));
+                const hitArt = artImpactados.has(normSku(insKeyStr));
+                if (!hitIng && !hitArt) continue;
+                for (const skuDep of skusDep) {
+                    if (!artImpactados.has(skuDep)) {
+                        artImpactados.add(skuDep);
+                        cambio = true;
+                    }
+                }
+            }
+        }
+
         // 5. Packs y Combos
         for (const [skuKey, art] of snapshot.artBySku.entries()) {
             if (!artImpactados.has(skuKey) && art.es_pack && art.pack_hijo_codigo) {
@@ -1259,6 +1387,7 @@ function resolverSubgrafoImpactado(snapshot, disparador = {}) {
         full: false,
         requiere_seleccion_calidad: false,
         calidades_candidatas: [],
+        calibres_secundarios_omitidos: calibresSecundariosOmitidos,
         ingImpactados,
         artImpactados,
         mixImpactados,
@@ -1707,6 +1836,13 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         : (opts.incluir_canal_nodos !== undefined
             ? Boolean(opts.incluir_canal_nodos)
             : (disparador.incluir_canal_nodos !== undefined ? Boolean(disparador.incluir_canal_nodos) : true));
+    const nodosSelRaw = Array.isArray(opts.nodos_seleccionados)
+        ? opts.nodos_seleccionados
+        : (Array.isArray(disparador.nodos_seleccionados) ? disparador.nodos_seleccionados : null);
+    const nodosSeleccionadosSet = nodosSelRaw !== null
+        ? new Set(nodosSelRaw.map(Number).filter(n => Number.isFinite(n) && n > 0))
+        : null;
+    const aplicarCanalNodos = incluirCanalNodos && (nodosSeleccionadosSet === null || nodosSeleccionadosSet.size > 0);
     const sobrescribirManuales = Boolean(opts.sobrescribir_manuales || disparador.sobrescribir_manuales);
     const soloListasActivas = Boolean(opts.solo_listas_activas || disparador.solo_listas_activas);
     const pisoRaw = opts.piso_ganancia_real !== undefined && opts.piso_ganancia_real !== null && opts.piso_ganancia_real !== ''
@@ -1894,8 +2030,10 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
     });
 
     // 5b. Pre-evaluación unificada del Canal Nodos (MODELO 3 ESCALONES: Costo Único de Producción + Opción A)
+    // Se calcula SIEMPRE en modo solo lectura para alimentar `puerta_nodos_estado`,
+    // independientemente de si `aplicarCanalNodos` está encendido o retenido por el operador.
     const canonicoNodosPorSku = new Map();
-    if (incluirCanalNodos) {
+    if (true) {
         const fuentesTarifasSim = {
             tarifaMetaById: tarifaMetaEfectivaById,
             tarifaActivaPorUsuarioId: tarifaActivaEfectivaPorUsuarioId,
@@ -2230,8 +2368,21 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                 || snapshot.upByApSku.has(skuKey)
                 || snapshot.upByPreSku.has(skuKey)
             );
+            const sobDifiereDeVivo = la.costo_base_sobrescrito !== null
+                && Math.abs(baseKiloSobNew - Number(la.costo_base_sobrescrito)) > 0.009;
             let overrideBaseKg = null;
-            if ((!subgrafo.full || esDerivadoRecetaOPack) && cambioBaseArt && la.costo_base_sobrescrito !== null) {
+            if (esDerivadoRecetaOPack && (cambioBaseArt || sobDifiereDeVivo) && la.costo_base_sobrescrito !== null) {
+                overrideBaseKg = baseKiloSobNew;
+            } else if (!subgrafo.full && cambioBaseArt && la.costo_base_sobrescrito !== null) {
+                overrideBaseKg = baseKiloSobNew;
+            } else if (
+                subgrafo.full
+                && !esDerivadoRecetaOPack
+                && art.costo_base > 0
+                && sobDifiereDeVivo
+                && art.updated_at && la.updated_at
+                && new Date(art.updated_at).getTime() > new Date(la.updated_at).getTime()
+            ) {
                 overrideBaseKg = baseKiloSobNew;
             }
 
@@ -2292,7 +2443,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             if (articulosExcluidosSet.has(skuKey)) continue;
             if (!skuPermitidoPorWhitelist(skuKey)) continue;
             if (esListaCanalNodos) {
-                if (!incluirCanalNodos) continue;
+                if (!aplicarCanalNodos) continue;
             } else {
                 if (ningunaListaB2B) continue;
                 if (filtroListas && !filtroListas.has(la.lista_id)) continue;
@@ -2511,159 +2662,263 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         .sort((a, b) => a - b);
     const defaultNodosListId = listasNodosIds[0] || 8;
 
-    // 7. Canal Nodos Escalón 1 (nodos_articulos_catalogo) y Escalón 2 (nodos_ofertas_gestor — multi-lista NODOS)
+    // 7. Canal Nodos Escalón 1 (nodos_articulos_catalogo), Escalón 2 (nodos_ofertas_gestor — multi-lista NODOS)
+    // y Estado Consultivo de la Puerta de Nodos (100% solo lectura, visible incluso cuando la compuerta está cerrada).
     const cambiosCatalogoNodos = [];
     const cambiosOfertasNodos = [];
-    if (incluirCanalNodos) {
-        for (const itemCanon of canonicoNodosPorSku.values()) {
-            const { cat, ldnCat, descOficialCat, calc, tarifaResuelta, cambioCat } = itemCanon;
-            const skuKey = cat.sku_key;
-            const nuevoBaseFinal = calc.precio_base_nodo_final;
+    const puertaPorNodoMap = new Map();
+    const ultimaActPorNodoMap = new Map();
+    for (const nm of (snapshot.nodosActivos || [])) {
+        puertaPorNodoMap.set(Number(nm.id), {
+            nodo_id: Number(nm.id),
+            codigo_nodo: nm.codigo_nodo,
+            slug: nm.slug,
+            nombre_marca: nm.nombre_marca,
+            margen_lamda_default_pct: Number(nm.margen_lamda_default_pct ?? 25),
+            margen_gestor_default_pct: Number(nm.margen_gestor_default_pct ?? 28),
+            lista_precio_bunker_id: nm.lista_precio_bunker_id || null,
+            incluido_en_seleccion: aplicarCanalNodos && (!nodosSeleccionadosSet || nodosSeleccionadosSet.has(Number(nm.id))),
+            ofertas_pendientes: 0,
+            ofertas_suben: 0,
+            ofertas_bajan: 0,
+            variacion_pct_promedio: 0,
+            variacion_pct_max: 0,
+            ultima_actualizacion_at: null,
+            dias_sin_actualizar: null,
+            al_dia: true,
+            ofertas: []
+        });
+    }
+    const puertaSkusPendientesSet = new Set();
 
-            const usaCatalogoPrincipalSuspenso = filasNodosSuspensoKeys.has(`${defaultNodosListId}::${skuKey}`);
-            if (usaCatalogoPrincipalSuspenso) {
-                continue;
-            }
+    for (const itemCanon of canonicoNodosPorSku.values()) {
+        const { cat, ldnCat, descOficialCat, calc, tarifaResuelta, cambioCat } = itemCanon;
+        const skuKey = cat.sku_key;
+        const nuevoBaseFinal = calc.precio_base_nodo_final;
 
-            if (subgrafo.full || cambioCat) {
-                const origenCat = obtenerOrigenIngSku(skuKey);
-                cambiosCatalogoNodos.push({
-                    catalogo_id: cat.id,
-                    sku_nodo: cat.sku_nodo,
-                    descripcion_generada: descOficialCat,
-                    ldn: ldnCat,
-                    modalidad_operativa: calc.modalidad_operativa,
-                    costo_insumo_kg_actual: cat.costo_insumo_kg,
-                    costo_insumo_kg_nuevo: calc.costo_insumo_kg,
-                    costo_insumo_fraccion_nuevo: calc.costo_insumo_fraccion,
-                    merma_fraccionamiento_pct_actual: cat.merma_fraccionamiento_pct,
-                    merma_fraccionamiento_pct_nuevo: calc.merma_fraccionamiento_pct,
-                    costo_envase_aplicado_nuevo: calc.costo_envase_aplicado,
-                    costo_etiqueta_aplicado_actual: cat.costo_etiqueta_aplicado,
-                    costo_etiqueta_aplicado_nuevo: calc.costo_etiqueta_aplicado,
-                    tarifa_colaborador_id_nuevo: tarifaResuelta.tarifa_colaborador_id,
-                    valor_hora_aplicado_nuevo: calc.valor_hora_aplicado,
-                    segundos_fraccionamiento_nuevo: calc.segundos_fraccionamiento,
-                    costo_mano_obra_aplicado_actual: cat.costo_mano_obra_aplicado,
-                    costo_mano_obra_aplicado_nuevo: calc.costo_mano_obra_aplicado,
-                    costo_puro_total_actual: cat.costo_puro_total,
-                    costo_puro_total_nuevo: calc.costo_puro_total,
-                    precio_base_nodo_neto_actual: cat.costo_base_nodo_neto,
-                    precio_base_nodo_neto_nuevo: calc.precio_base_nodo_neto,
-                    precio_base_nodo_final_actual: cat.precio_base_nodo_final,
-                    precio_base_nodo_final_nuevo: nuevoBaseFinal,
-                    precio_sugerido_vecino_nuevo: calc.precio_sugerido_vecino,
-                    tiene_receta: Boolean(origenCat.tiene_receta),
-                    origen_ingrediente_id: cat.ingrediente_origen_id || origenCat.ingrediente_id,
-                    origen_ingrediente_nombre: origenCat.ingrediente_nombre
-                });
-            }
+        const usaCatalogoPrincipalSuspenso = filasNodosSuspensoKeys.has(`${defaultNodosListId}::${skuKey}`);
+        if (usaCatalogoPrincipalSuspenso) {
+            continue;
+        }
 
-            const ofertas = snapshot.ofertasPorCatalogoId.get(cat.id) || [];
-            for (const ofe of ofertas) {
-                const margenLamdaEfectivo = (ofe.margen_lamda_override_pct !== null && ofe.margen_lamda_override_pct !== undefined)
-                    ? Number(ofe.margen_lamda_override_pct)
-                    : Number(ofe.margen_lamda_default_pct ?? cat.margen_lamda_pct ?? 25);
+        if (aplicarCanalNodos && (subgrafo.full || cambioCat)) {
+            const origenCat = obtenerOrigenIngSku(skuKey);
+            cambiosCatalogoNodos.push({
+                catalogo_id: cat.id,
+                sku_nodo: cat.sku_nodo,
+                descripcion_generada: descOficialCat,
+                ldn: ldnCat,
+                modalidad_operativa: calc.modalidad_operativa,
+                costo_insumo_kg_actual: cat.costo_insumo_kg,
+                costo_insumo_kg_nuevo: calc.costo_insumo_kg,
+                costo_insumo_fraccion_nuevo: calc.costo_insumo_fraccion,
+                merma_fraccionamiento_pct_actual: cat.merma_fraccionamiento_pct,
+                merma_fraccionamiento_pct_nuevo: calc.merma_fraccionamiento_pct,
+                costo_envase_aplicado_nuevo: calc.costo_envase_aplicado,
+                costo_etiqueta_aplicado_actual: cat.costo_etiqueta_aplicado,
+                costo_etiqueta_aplicado_nuevo: calc.costo_etiqueta_aplicado,
+                tarifa_colaborador_id_nuevo: tarifaResuelta.tarifa_colaborador_id,
+                valor_hora_aplicado_nuevo: calc.valor_hora_aplicado,
+                segundos_fraccionamiento_nuevo: calc.segundos_fraccionamiento,
+                costo_mano_obra_aplicado_actual: cat.costo_mano_obra_aplicado,
+                costo_mano_obra_aplicado_nuevo: calc.costo_mano_obra_aplicado,
+                costo_puro_total_actual: cat.costo_puro_total,
+                costo_puro_total_nuevo: calc.costo_puro_total,
+                precio_base_nodo_neto_actual: cat.costo_base_nodo_neto,
+                precio_base_nodo_neto_nuevo: calc.precio_base_nodo_neto,
+                precio_base_nodo_final_actual: cat.precio_base_nodo_final,
+                precio_base_nodo_final_nuevo: nuevoBaseFinal,
+                precio_sugerido_vecino_nuevo: calc.precio_sugerido_vecino,
+                tiene_receta: Boolean(origenCat.tiene_receta),
+                origen_ingrediente_id: cat.ingrediente_origen_id || origenCat.ingrediente_id,
+                origen_ingrediente_nombre: origenCat.ingrediente_nombre
+            });
+        }
 
-                let baseEscalon1Nodo = nuevoBaseFinal;
-                if (itemCanon.esCombo) {
-                    const modoCombo = String(cat.modo_precio_combo || 'COSTO_MAS_MARGEN').toUpperCase();
-                    if (cat.precio_manual_override !== null && Number(cat.precio_manual_override) > 0) {
-                        baseEscalon1Nodo = Math.round(Number(cat.precio_manual_override));
-                    } else if (modoCombo === 'SUMA_BASES_HIJOS_AJUSTADA') {
-                        const compsCombo = snapshot.comboCompsPorSku.get(skuKey) || [];
-                        let sumaBasesTienda = 0;
-                        for (const cc of compsCombo) {
-                            const canonHijo = canonicoNodosPorSku.get(cc.componente_key);
-                            if (canonHijo?.costoUnico) {
-                                const bh = calcularPrecioBaseTiendaOpA({
-                                    costoMercaderiaYEnvase: canonHijo.costoUnico.costo_mercaderia_y_envase,
-                                    costoManoObra: canonHijo.costoUnico.costo_mano_obra,
-                                    margenLamdaPct: margenLamdaEfectivo,
-                                    ivaPct: canonHijo.costoUnico.iva_pct,
-                                    coberturaFiscalMonto: canonHijo.costoUnico.cobertura_fiscal_monto,
-                                    iibbPct: canonHijo.cat.iibb_pct ?? 4
-                                }).precio_base_nodo_final;
-                                sumaBasesTienda += bh * Math.max(1, Number(cc.cantidad || 1));
-                            } else {
-                                const catH = snapshot.catalogoBySku.get(cc.componente_key);
-                                const ofH = catH ? (snapshot.ofertasPorCatalogoId.get(catH.id) || []).find(x => Number(x.nodo_id) === Number(ofe.nodo_id)) : null;
-                                const bhFallback = Number(ofH?.precio_base_nodo_snapshot || catH?.precio_base_nodo_final || 0);
-                                sumaBasesTienda += bhFallback * Math.max(1, Number(cc.cantidad || 1));
-                            }
+        const ofertas = snapshot.ofertasPorCatalogoId.get(cat.id) || [];
+        for (const ofe of ofertas) {
+            const margenLamdaEfectivo = (ofe.margen_lamda_override_pct !== null && ofe.margen_lamda_override_pct !== undefined)
+                ? Number(ofe.margen_lamda_override_pct)
+                : Number(ofe.margen_lamda_default_pct ?? cat.margen_lamda_pct ?? 25);
+
+            let baseEscalon1Nodo = nuevoBaseFinal;
+            if (itemCanon.esCombo) {
+                const modoCombo = String(cat.modo_precio_combo || 'COSTO_MAS_MARGEN').toUpperCase();
+                if (cat.precio_manual_override !== null && Number(cat.precio_manual_override) > 0) {
+                    baseEscalon1Nodo = Math.round(Number(cat.precio_manual_override));
+                } else if (modoCombo === 'SUMA_BASES_HIJOS_AJUSTADA') {
+                    const compsCombo = snapshot.comboCompsPorSku.get(skuKey) || [];
+                    let sumaBasesTienda = 0;
+                    for (const cc of compsCombo) {
+                        const canonHijo = canonicoNodosPorSku.get(cc.componente_key);
+                        if (canonHijo?.costoUnico) {
+                            const bh = calcularPrecioBaseTiendaOpA({
+                                costoMercaderiaYEnvase: canonHijo.costoUnico.costo_mercaderia_y_envase,
+                                costoManoObra: canonHijo.costoUnico.costo_mano_obra,
+                                margenLamdaPct: margenLamdaEfectivo,
+                                ivaPct: canonHijo.costoUnico.iva_pct,
+                                coberturaFiscalMonto: canonHijo.costoUnico.cobertura_fiscal_monto,
+                                iibbPct: canonHijo.cat.iibb_pct ?? 4
+                            }).precio_base_nodo_final;
+                            sumaBasesTienda += bh * Math.max(1, Number(cc.cantidad || 1));
+                        } else {
+                            const catH = snapshot.catalogoBySku.get(cc.componente_key);
+                            const ofH = catH ? (snapshot.ofertasPorCatalogoId.get(catH.id) || []).find(x => Number(x.nodo_id) === Number(ofe.nodo_id)) : null;
+                            const bhFallback = Number(ofH?.precio_base_nodo_snapshot || catH?.precio_base_nodo_final || 0);
+                            sumaBasesTienda += bhFallback * Math.max(1, Number(cc.cantidad || 1));
                         }
-                        baseEscalon1Nodo = Math.max(1, Math.round((sumaBasesTienda + Number(cat.cargo_pack_combo || 0)) * (1 + Number(cat.ajuste_comercial_combo_pct || 0) / 100)));
-                    } else {
-                        baseEscalon1Nodo = calcularPrecioBaseTiendaOpA({
-                            costoMercaderiaYEnvase: itemCanon.costoUnico.costo_mercaderia_y_envase,
-                            costoManoObra: itemCanon.costoUnico.costo_mano_obra,
-                            margenLamdaPct: margenLamdaEfectivo,
-                            ivaPct: itemCanon.costoUnico.iva_pct,
-                            coberturaFiscalMonto: 0,
-                            iibbPct: cat.iibb_pct ?? 4
-                        }).precio_base_nodo_final;
                     }
-                } else if (itemCanon.costoUnico) {
+                    baseEscalon1Nodo = Math.max(1, Math.round((sumaBasesTienda + Number(cat.cargo_pack_combo || 0)) * (1 + Number(cat.ajuste_comercial_combo_pct || 0) / 100)));
+                } else {
                     baseEscalon1Nodo = calcularPrecioBaseTiendaOpA({
                         costoMercaderiaYEnvase: itemCanon.costoUnico.costo_mercaderia_y_envase,
                         costoManoObra: itemCanon.costoUnico.costo_mano_obra,
                         margenLamdaPct: margenLamdaEfectivo,
                         ivaPct: itemCanon.costoUnico.iva_pct,
-                        coberturaFiscalMonto: itemCanon.costoUnico.cobertura_fiscal_monto,
+                        coberturaFiscalMonto: 0,
                         iibbPct: cat.iibb_pct ?? 4
                     }).precio_base_nodo_final;
                 }
+            } else if (itemCanon.costoUnico) {
+                baseEscalon1Nodo = calcularPrecioBaseTiendaOpA({
+                    costoMercaderiaYEnvase: itemCanon.costoUnico.costo_mercaderia_y_envase,
+                    costoManoObra: itemCanon.costoUnico.costo_mano_obra,
+                    margenLamdaPct: margenLamdaEfectivo,
+                    ivaPct: itemCanon.costoUnico.iva_pct,
+                    coberturaFiscalMonto: itemCanon.costoUnico.cobertura_fiscal_monto,
+                    iibbPct: cat.iibb_pct ?? 4
+                }).precio_base_nodo_final;
+            }
 
-                const ivaArticuloEsc2 = (itemCanon.costoUnico?.iva_pct !== undefined && Number.isFinite(Number(itemCanon.costoUnico.iva_pct)))
-                    ? Number(itemCanon.costoUnico.iva_pct)
-                    : ((cat.iva_pct !== null && cat.iva_pct !== undefined && Number.isFinite(Number(cat.iva_pct)))
-                        ? Number(cat.iva_pct)
-                        : ofe.alicuota_iva_margen_pct);
+            const ivaArticuloEsc2 = (itemCanon.costoUnico?.iva_pct !== undefined && Number.isFinite(Number(itemCanon.costoUnico.iva_pct)))
+                ? Number(itemCanon.costoUnico.iva_pct)
+                : ((cat.iva_pct !== null && cat.iva_pct !== undefined && Number.isFinite(Number(cat.iva_pct)))
+                    ? Number(cat.iva_pct)
+                    : ofe.alicuota_iva_margen_pct);
 
-                // Escalón 3: Ley Simbiótica Estricta — siempre PORCENTAJE, jamás congela vidriera ni dispara alerta falsa
-                const esc3 = recalcularOfertaSimbioticaPorcentaje({
-                    baseFinal: baseEscalon1Nodo,
-                    ofertaPrev: ofe,
-                    margenDefaultNodo: ofe.margen_gestor_default_pct,
-                    ivaArticuloPct: ivaArticuloEsc2,
-                    iibbPct: ofe.alicuota_iibb_margen_pct
-                });
-                const cambioBaseOferta = Math.abs(baseEscalon1Nodo - ofe.precio_base_nodo_snapshot) > 0.009 || cambioCat;
-                const diffOferta = Math.abs(esc3.precio_tienda - ofe.precio_venta_vecino) > 0.009
-                    || Math.abs(esc3.ganancia_neta_nodo - ofe.ganancia_unitaria_gestor) > 0.009
-                    || Math.abs(esc3.margen_pct - ofe.margen_gestor_pct) > 0.009
-                    || cambioBaseOferta
-                    || Boolean(ofe.alerta_cambio_costo) === true
-                    || String(ofe.modo_fijacion_precio || 'PORCENTAJE').toUpperCase() !== 'PORCENTAJE';
-                if (subgrafo.full || cambioBaseOferta || diffOferta) {
-                    const origenOf = obtenerOrigenIngSku(skuKey);
-                    cambiosOfertasNodos.push({
-                        oferta_id: ofe.id,
-                        nodo_id: ofe.nodo_id,
-                        nodo_nombre: ofe.nombre_marca,
-                        lista_precio_bunker_id: ofe.lista_precio_bunker_id,
-                        catalogo_id: cat.id,
-                        sku_nodo: cat.sku_nodo,
-                        descripcion_generada: descOficialCat,
-                        ldn: ldnCat,
-                        margen_lamda_efectivo_pct: margenLamdaEfectivo,
-                        precio_base_nodo_snapshot_actual: ofe.precio_base_nodo_snapshot,
-                        precio_base_nodo_snapshot_nuevo: baseEscalon1Nodo,
-                        margen_gestor_pct_preservado: esc3.margen_pct,
-                        precio_venta_vecino_actual: ofe.precio_venta_vecino,
-                        precio_venta_vecino_nuevo: esc3.precio_tienda,
-                        ganancia_unitaria_gestor_actual: ofe.ganancia_unitaria_gestor,
-                        ganancia_unitaria_gestor_nuevo: esc3.ganancia_neta_nodo,
-                        retencion_fiscal_unitaria_nueva: esc3.retencion_fiscal_unitaria,
-                        alerta_cambio_costo: false,
-                        tiene_receta: Boolean(origenOf.tiene_receta),
-                        origen_ingrediente_id: cat.ingrediente_origen_id || origenOf.ingrediente_id,
-                        origen_ingrediente_nombre: origenOf.ingrediente_nombre
-                    });
+            // Escalón 3: Ley Simbiótica Estricta — siempre PORCENTAJE, jamás congela vidriera ni dispara alerta falsa
+            const esc3 = recalcularOfertaSimbioticaPorcentaje({
+                baseFinal: baseEscalon1Nodo,
+                ofertaPrev: ofe,
+                margenDefaultNodo: ofe.margen_gestor_default_pct,
+                ivaArticuloPct: ivaArticuloEsc2,
+                iibbPct: ofe.alicuota_iibb_margen_pct
+            });
+            const diffVecino = round2(esc3.precio_tienda - ofe.precio_venta_vecino);
+            const diffVecinoPct = ofe.precio_venta_vecino > 0
+                ? round2((diffVecino / ofe.precio_venta_vecino) * 100)
+                : 0;
+            const diffBaseSnap = round2(baseEscalon1Nodo - ofe.precio_base_nodo_snapshot);
+            const ofertaPublicadaActiva = ofe.publicado_tienda === true && ofe.habilitado_lamda !== false;
+
+            const nid = Number(ofe.nodo_id);
+            if (ofertaPublicadaActiva && ofe.updated_at) {
+                const tsOf = new Date(ofe.updated_at).getTime();
+                if (Number.isFinite(tsOf) && (!ultimaActPorNodoMap.has(nid) || tsOf > ultimaActPorNodoMap.get(nid))) {
+                    ultimaActPorNodoMap.set(nid, tsOf);
                 }
+            }
+
+            const origenOf = obtenerOrigenIngSku(skuKey);
+            const ofertaObj = {
+                oferta_id: ofe.id,
+                nodo_id: nid,
+                nodo_nombre: ofe.nombre_marca,
+                lista_precio_bunker_id: ofe.lista_precio_bunker_id,
+                catalogo_id: cat.id,
+                sku_nodo: cat.sku_nodo,
+                descripcion_generada: descOficialCat,
+                ldn: ldnCat,
+                publicado_tienda: Boolean(ofe.publicado_tienda),
+                habilitado_lamda: ofe.habilitado_lamda !== false,
+                updated_at: ofe.updated_at || null,
+                margen_lamda_efectivo_pct: margenLamdaEfectivo,
+                precio_base_nodo_snapshot_actual: ofe.precio_base_nodo_snapshot,
+                precio_base_nodo_snapshot_nuevo: baseEscalon1Nodo,
+                margen_gestor_pct_preservado: esc3.margen_pct,
+                precio_venta_vecino_actual: ofe.precio_venta_vecino,
+                precio_venta_vecino_nuevo: esc3.precio_tienda,
+                diff_vecino: diffVecino,
+                diff_vecino_pct: diffVecinoPct,
+                ganancia_unitaria_gestor_actual: ofe.ganancia_unitaria_gestor,
+                ganancia_unitaria_gestor_nuevo: esc3.ganancia_neta_nodo,
+                retencion_fiscal_unitaria_nueva: esc3.retencion_fiscal_unitaria,
+                alerta_cambio_costo: false,
+                tiene_receta: Boolean(origenOf.tiene_receta),
+                origen_ingrediente_id: cat.ingrediente_origen_id || origenOf.ingrediente_id,
+                origen_ingrediente_nombre: origenOf.ingrediente_nombre
+            };
+
+            // Registrar en estado consultivo de Puerta de Nodos (solo ofertas activas con variación > $1)
+            if (ofertaPublicadaActiva && (Math.abs(diffVecino) > 1.0 || Math.abs(diffBaseSnap) > 1.0)) {
+                const entryNodo = puertaPorNodoMap.get(nid);
+                if (entryNodo) {
+                    entryNodo.ofertas.push(ofertaObj);
+                    entryNodo.ofertas_pendientes += 1;
+                    if (diffVecino > 1.0 || (Math.abs(diffVecino) <= 1.0 && diffBaseSnap > 1.0)) entryNodo.ofertas_suben += 1;
+                    else if (diffVecino < -1.0 || (Math.abs(diffVecino) <= 1.0 && diffBaseSnap < -1.0)) entryNodo.ofertas_bajan += 1;
+                    entryNodo.al_dia = false;
+                    puertaSkusPendientesSet.add(skuKey);
+                }
+            }
+
+            if (!aplicarCanalNodos) continue;
+            if (nodosSeleccionadosSet && !nodosSeleccionadosSet.has(nid)) continue;
+
+            const cambioBaseOferta = Math.abs(baseEscalon1Nodo - ofe.precio_base_nodo_snapshot) > 0.009 || cambioCat;
+            const diffOferta = Math.abs(esc3.precio_tienda - ofe.precio_venta_vecino) > 0.009
+                || Math.abs(esc3.ganancia_neta_nodo - ofe.ganancia_unitaria_gestor) > 0.009
+                || Math.abs(esc3.margen_pct - ofe.margen_gestor_pct) > 0.009
+                || cambioBaseOferta
+                || Boolean(ofe.alerta_cambio_costo) === true
+                || String(ofe.modo_fijacion_precio || 'PORCENTAJE').toUpperCase() !== 'PORCENTAJE';
+            if (subgrafo.full || cambioBaseOferta || diffOferta) {
+                cambiosOfertasNodos.push(ofertaObj);
             }
         }
     }
+
+    const ahoraMs = Date.now();
+    const porNodoArr = [];
+    let totalOfertasPuerta = 0;
+    let sumaPctGlobal = 0;
+    let nodosConPendientes = 0;
+    for (const entry of puertaPorNodoMap.values()) {
+        const tsUlt = ultimaActPorNodoMap.get(entry.nodo_id);
+        if (tsUlt) {
+            entry.ultima_actualizacion_at = new Date(tsUlt).toISOString();
+            entry.dias_sin_actualizar = Math.max(0, Math.floor((ahoraMs - tsUlt) / 86400000));
+        }
+        if (entry.ofertas.length > 0) {
+            nodosConPendientes += 1;
+            totalOfertasPuerta += entry.ofertas.length;
+            let sumPct = 0;
+            let maxAbsPct = 0;
+            for (const ofItem of entry.ofertas) {
+                sumPct += Number(ofItem.diff_vecino_pct || 0);
+                sumaPctGlobal += Number(ofItem.diff_vecino_pct || 0);
+                if (Math.abs(ofItem.diff_vecino_pct || 0) > Math.abs(maxAbsPct)) {
+                    maxAbsPct = Number(ofItem.diff_vecino_pct || 0);
+                }
+            }
+            entry.variacion_pct_promedio = Number((sumPct / entry.ofertas.length).toFixed(1));
+            entry.variacion_pct_max = Number(maxAbsPct.toFixed(1));
+            entry.ofertas.sort((a, b) => Math.abs(b.diff_vecino_pct || 0) - Math.abs(a.diff_vecino_pct || 0));
+        }
+        porNodoArr.push(entry);
+    }
+    porNodoArr.sort((a, b) => {
+        if (b.ofertas_pendientes !== a.ofertas_pendientes) return b.ofertas_pendientes - a.ofertas_pendientes;
+        return a.nodo_id - b.nodo_id;
+    });
+    const puertaNodosEstado = {
+        total_nodos_activos: porNodoArr.length,
+        nodos_con_pendientes: nodosConPendientes,
+        total_ofertas_pendientes: totalOfertasPuerta,
+        total_skus_pendientes: puertaSkusPendientesSet.size,
+        variacion_pct_promedio: totalOfertasPuerta > 0 ? Number((sumaPctGlobal / totalOfertasPuerta).toFixed(1)) : 0,
+        por_nodo: porNodoArr
+    };
 
     const umbralDiffListas = minDiffPrecio > 0 ? minDiffPrecio : 0.009;
     const listasB2BFinal = subgrafo.full
@@ -2673,7 +2928,10 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         ? cambiosCatalogoNodos.filter(c => Math.abs(c.precio_base_nodo_final_nuevo - c.precio_base_nodo_final_actual) > 0.009)
         : cambiosCatalogoNodos;
     const ofeNodosFinal = subgrafo.full
-        ? cambiosOfertasNodos.filter(o => Math.abs(o.precio_venta_vecino_nuevo - o.precio_venta_vecino_actual) > 0.009)
+        ? cambiosOfertasNodos.filter(o =>
+            Math.abs(o.precio_venta_vecino_nuevo - o.precio_venta_vecino_actual) > 0.009
+            || Math.abs(o.precio_base_nodo_snapshot_nuevo - o.precio_base_nodo_snapshot_actual) > 0.009
+        )
         : cambiosOfertasNodos;
 
     const skusConCambioListaActiva = new Set(
@@ -2993,16 +3251,85 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         return String(a.articulo_numero || '').localeCompare(String(b.articulo_numero || ''));
     });
 
+    // Alerta de Eslabón 0: bulto primario de referencia en bunker_articulos vs ingredientes.costo_patron
+    // Regla de flexibilidad y silencio comercial:
+    //  - Insumos puros sin artículo comercial vinculado -> 0 alertas.
+    //  - Calibres secundarios -> 0 alertas (solo el bulto de referencia único).
+    //  - Ingredientes usados únicamente en productos/mixes sin exposición activa -> 0 alertas.
+    const alertasReferenciaBulto = [];
+    if (subgrafo.full && snapshot.mpBultosDetalleByIngId) {
+        const skusComercialmenteActivosSet = new Set();
+        for (const [skuK, rows] of snapshot.listaArticulosBySku.entries()) {
+            if (rows.some(r => r.disponible === true && String(snapshot.listaById.get(r.lista_id)?.canal_comercial || 'MAYORISTA').toUpperCase() !== 'NODOS')) {
+                skusComercialmenteActivosSet.add(skuK);
+            }
+        }
+        for (const cat of snapshot.catalogoBySku.values()) {
+            const ofs = snapshot.ofertasPorCatalogoId.get(cat.id) || [];
+            if (ofs.some(o => o.publicado_tienda === true && o.habilitado_lamda !== false)) {
+                skusComercialmenteActivosSet.add(cat.sku_key);
+            }
+        }
+
+        for (const ing of snapshot.ingById.values()) {
+            if (ing.activo === false || ing.es_insumo === true || ing.rol_ingrediente !== 'MATERIA_PRIMA') continue;
+            const bultos = snapshot.mpBultosDetalleByIngId.get(ing.id) || [];
+            if (bultos.length === 0) continue; // Insumo puro sin artículo comercial (ej. aceite de coco) -> normal
+
+            const prims = bultos.filter(b => b.es_primario);
+            const ref = prims.length === 1 ? prims[0] : (bultos.length === 1 ? bultos[0] : null);
+            if (!ref) continue;
+
+            const artRef = snapshot.artBySku.get(ref.sku_key);
+            if (!artRef || artRef.costo_base <= 0) continue;
+
+            const bultoCostoKg = round2(artRef.costo_base / Math.max(0.001, artRef.kilos_unidad || 1));
+            const diffKg = round2(bultoCostoKg - ing.costo_patron);
+            if (Math.abs(diffKg) <= 0.50) continue;
+
+            const subIng = resolverSubgrafoImpactado(snapshot, { tipo: 'INGREDIENTE', ingrediente_id: ing.id });
+            let skusActivosAfectados = 0;
+            for (const sKey of subIng.artImpactados) {
+                if (sKey === ref.sku_key) continue;
+                if (skusComercialmenteActivosSet.has(sKey)) skusActivosAfectados += 1;
+            }
+            if (skusActivosAfectados === 0) continue; // Silencio comercial: solo en productos/mixes inactivos
+
+            const mixesAfectados = [];
+            for (const mId of subIng.mixImpactados) {
+                const mIng = snapshot.ingById.get(mId);
+                if (mIng) mixesAfectados.push(mIng.nombre);
+            }
+
+            alertasReferenciaBulto.push({
+                ingrediente_id: ing.id,
+                codigo: ing.codigo || null,
+                nombre: ing.nombre,
+                costo_patron_actual: round2(ing.costo_patron),
+                bulto_sku: artRef.articulo_id,
+                bulto_nombre: obtenerNombreOficialArt(artRef.articulo_id),
+                bulto_costo_kg: bultoCostoKg,
+                diff_kg: diffKg,
+                diff_pct: ing.costo_patron > 0 ? Number(((diffKg / ing.costo_patron) * 100).toFixed(1)) : 0,
+                mixes_afectados: mixesAfectados,
+                skus_activos_count: skusActivosAfectados
+            });
+        }
+        alertasReferenciaBulto.sort((a, b) => Math.abs(b.diff_kg) - Math.abs(a.diff_kg));
+    }
+
     const resultadoSim = {
         ok: true,
         requiere_seleccion_calidad: false,
         calidades_candidatas: [],
+        calibres_secundarios_omitidos: subgrafo.calibres_secundarios_omitidos || [],
         disparador,
         filtros_aplicados: {
             ldns_seleccionadas: filtroLdns ? Array.from(filtroLdns) : null,
             listas_seleccionadas: filtroListas ? Array.from(filtroListas) : null,
             articulos_incluidos: articulosIncluidosSet ? Array.from(articulosIncluidosSet) : null,
             incluir_canal_nodos: incluirCanalNodos,
+            nodos_seleccionados: nodosSeleccionadosSet ? Array.from(nodosSeleccionadosSet) : null,
             sobrescribir_manuales: sobrescribirManuales,
             solo_listas_activas: soloListasActivas,
             piso_ganancia_real: pisoGananciaReal
@@ -3015,7 +3342,9 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         alertas_en_suspenso: alertasEnSuspenso,
         alertas_nodos_en_suspenso: alertasNodosEnSuspenso,
         alertas_mano_obra: alertasManoObra,
+        alertas_referencia_bulto_ingrediente: alertasReferenciaBulto,
         inconsistencias_estructurales: inconsistenciasEstructurales,
+        puerta_nodos_estado: puertaNodosEstado,
         cambios: {
             ingredientes: cambiosIngredientes,
             articulos: cambiosArticulos,
@@ -3036,6 +3365,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             alertas_en_suspenso: alertasEnSuspenso.length,
             alertas_nodos_en_suspenso: alertasNodosEnSuspenso.length,
             alertas_mano_obra: alertasManoObra.length,
+            alertas_referencia_bulto_ingrediente: alertasReferenciaBulto.length,
             inconsistencias_estructurales: inconsistenciasEstructurales.length
         }
     };
@@ -3332,7 +3662,15 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
             }
         }
 
-        const ofeCambios = (sim.cambios.ofertas_nodos || []).filter(x => pasaWhitelistTx(x.sku_nodo));
+        const nodosSelTxRaw = Array.isArray(opts.nodos_seleccionados)
+            ? opts.nodos_seleccionados
+            : (Array.isArray(sim.filtros_aplicados?.nodos_seleccionados) ? sim.filtros_aplicados.nodos_seleccionados : null);
+        const nodosSelTxSet = nodosSelTxRaw !== null
+            ? new Set(nodosSelTxRaw.map(Number).filter(n => Number.isFinite(n) && n > 0))
+            : null;
+        const ofeCambios = (sim.cambios.ofertas_nodos || []).filter(
+            x => pasaWhitelistTx(x.sku_nodo) && (!nodosSelTxSet || nodosSelTxSet.has(Number(x.nodo_id)))
+        );
         if (ofeCambios.length > 0) {
             await client.query(
                 `UPDATE public.nodos_ofertas_gestor AS og
@@ -3387,6 +3725,15 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
         } catch (_) {}
     }
 
+    const nodosActualizadosIds = Array.from(new Set(
+        (sim.cambios?.ofertas_nodos || [])
+            .filter(o => !Array.isArray(opts.nodos_seleccionados) || opts.nodos_seleccionados.map(Number).includes(Number(o.nodo_id)))
+            .map(o => Number(o.nodo_id))
+            .filter(n => Number.isFinite(n) && n > 0)
+    ));
+    const totalNodosActivosTx = Number(sim.puerta_nodos_estado?.total_nodos_activos || 0);
+    const nodosRetenidosCount = Math.max(0, totalNodosActivosTx - nodosActualizadosIds.length);
+
     return {
         ok: true,
         aplicado: true,
@@ -3394,6 +3741,8 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
             ...sim.resumen,
             cambios_mayoristas_historial: cambiosMayoristasRegistrados,
             notificaciones_clientes_pendientes: notificacionesClientesCreadas,
+            nodos_actualizados_ids: nodosActualizadosIds,
+            nodos_retenidos_count: nodosRetenidosCount,
             b2b_sync_disparado: b2bSyncDisparado
         },
         alertas_costo_cero: sim.alertas_costo_cero,
@@ -3423,7 +3772,9 @@ async function auditarParidadPadron(runner = defaultPool, opciones = {}) {
         alertas_en_suspenso: sim.alertas_en_suspenso || [],
         alertas_nodos_en_suspenso: sim.alertas_nodos_en_suspenso || [],
         alertas_mano_obra: sim.alertas_mano_obra || [],
+        alertas_referencia_bulto_ingrediente: sim.alertas_referencia_bulto_ingrediente || [],
         inconsistencias_estructurales: sim.inconsistencias_estructurales || [],
+        puerta_nodos_estado: sim.puerta_nodos_estado || null,
         divergencias: sim.cambios,
         resumen: sim.resumen,
         ...(sim._metaSnapshot ? { _metaSnapshot: sim._metaSnapshot } : {})
@@ -3458,12 +3809,24 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
         r => r.disponible !== true && Math.abs(Number(r.diff_precio || 0)) <= 1.0
     );
 
+    const puertaNodosEstado = auditoria.puerta_nodos_estado || {
+        total_nodos_activos: 0,
+        nodos_con_pendientes: 0,
+        total_ofertas_pendientes: 0,
+        total_skus_pendientes: 0,
+        variacion_pct_promedio: 0,
+        por_nodo: []
+    };
+    const alertasReferenciaBulto = auditoria.alertas_referencia_bulto_ingrediente || [];
     const skusActivosB2B = new Set(filasActivasReales.map(r => normSku(r.articulo_numero)));
     const skusApagadosB2B = new Set(filasApagadasReales.map(r => normSku(r.articulo_numero)));
-    const skusCanalNodos = new Set([
-        ...(div.catalogo_nodos || []).map(r => normSku(r.sku_nodo)),
-        ...(div.ofertas_nodos || []).map(r => normSku(r.sku_nodo))
-    ]);
+    // Silencio comercial: solo SKUs con ofertas realmente publicadas/habilitadas en nodos activos (> $1)
+    const skusCanalNodos = new Set();
+    for (const pn of (puertaNodosEstado.por_nodo || [])) {
+        for (const ofItem of (pn.ofertas || [])) {
+            skusCanalNodos.add(normSku(ofItem.sku_nodo));
+        }
+    }
     const skusActivosTotales = new Set([...skusActivosB2B, ...skusCanalNodos]);
 
     const conteoPorLdn = {
@@ -3510,6 +3873,11 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
         bunker_sin_impacto_activo: bunkerSinImpacto.length,
         canal_nodos_base: (div.catalogo_nodos || []).length,
         canal_nodos_ofertas: (div.ofertas_nodos || []).length,
+        nodos_con_pendientes: Number(puertaNodosEstado.nodos_con_pendientes || 0),
+        ofertas_nodos_pendientes: Number(puertaNodosEstado.total_ofertas_pendientes || 0),
+        skus_nodos_pendientes: Number(puertaNodosEstado.total_skus_pendientes || 0),
+        variacion_nodos_pct_promedio: Number(puertaNodosEstado.variacion_pct_promedio || 0),
+        alertas_referencia_bulto_count: alertasReferenciaBulto.length,
         alertas_costo_cero_activas: alertasCero.filter(a => a.tiene_lista_activa).length,
         alertas_costo_cero_totales: alertasCero.length,
         alertas_ganancia_baja_activas: alertasGananciaBaja.filter(a => a.disponible).length,
@@ -3524,7 +3892,7 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
 
     let selectores = null;
     if (opciones && opciones.incluirCatalogoSelectores) {
-        const [ingRes, bultosRes, listasRes] = await Promise.all([
+        const [ingRes, bultosRes, listasRes, nodosSelRes] = await Promise.all([
             q.query(`
                 SELECT id, codigo, nombre, COALESCE(costo_patron, 0)::numeric(14,2) AS costo_patron,
                        COALESCE(rol_ingrediente, 'MATERIA_PRIMA') AS rol_ingrediente,
@@ -3545,7 +3913,16 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
                 FROM public.bunker_listas_precios
                 WHERE COALESCE(activa, true) = true
                 ORDER BY id ASC
-            `)
+            `),
+            q.query(`
+                SELECT id, codigo_nodo, slug, nombre_marca,
+                       COALESCE(margen_lamda_default_pct, 25.00)::numeric(6,2) AS margen_lamda_default_pct,
+                       COALESCE(margen_gestor_default_pct, 28.00)::numeric(6,2) AS margen_gestor_default_pct,
+                       lista_precio_bunker_id
+                FROM public.nodos_maestro
+                WHERE COALESCE(activo, true) = true
+                ORDER BY id ASC
+            `).catch(() => ({ rows: [] }))
         ]);
         selectores = {
             ingredientes: ingRes.rows.map(ing => ({
@@ -3560,7 +3937,8 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
                     texto_busqueda: (metaSnap.indiceBusquedaSku && metaSnap.indiceBusquedaSku[k]) || construirTextoBusquedaArticulo(b)
                 };
             }),
-            listas: listasRes.rows
+            listas: listasRes.rows,
+            nodos: nodosSelRes.rows
         };
     }
 
@@ -3580,7 +3958,9 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
         alertas_en_suspenso: alertasEnSuspenso,
         alertas_nodos_en_suspenso: alertasNodosEnSuspenso,
         alertas_mano_obra: alertasManoObra,
+        alertas_referencia_bulto_ingrediente: alertasReferenciaBulto,
         inconsistencias_estructurales: inconsistencias,
+        puerta_nodos_estado: puertaNodosEstado,
         recetas_huerfanas_omitidas: auditoria.recetas_huerfanas_omitidas,
         divergencias: div,
         indice_busqueda_sku: metaSnap.indiceBusquedaSku || {},

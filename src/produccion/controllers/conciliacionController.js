@@ -540,6 +540,9 @@ class ConciliacionController {
                     es_ingrediente: true,
                     ingrediente_id: cleanIngId,
                     nuevo_costo: costoKiloVal,
+                    cascada_pendiente_radar: true,
+                    ingredientes_actualizados_ids: [cleanIngId],
+                    calibres_secundarios_protegidos: [],
                     message: `Costo del insumo #${cleanIngId} (${ingRow.nombre}) actualizado con éxito a $${costoKiloVal.toFixed(2)}/kg.`
                 });
             }
@@ -617,9 +620,12 @@ class ConciliacionController {
                 costoKiloVal = costoBaseVal / ku;
             }
 
-            // Capturar precios anteriores para el historial
+            // Capturar precios anteriores para el historial (excluyendo canal NODOS: gobernanza humana)
             const resPrevListas = await client.query(
-                `SELECT lista_id, costo_base_sobrescrito, precio_final, iva FROM public.bunker_lista_articulos WHERE TRIM(articulo_numero) = $1`,
+                `SELECT lista_id, costo_base_sobrescrito, precio_final, iva
+                 FROM public.bunker_lista_articulos
+                 WHERE TRIM(articulo_numero) = $1
+                   AND lista_id IN (SELECT id FROM public.bunker_listas_precios WHERE UPPER(COALESCE(canal_comercial, 'MAYORISTA')) <> 'NODOS')`,
                 [String(articulo_id).trim()]
             );
 
@@ -630,7 +636,8 @@ class ConciliacionController {
                          iva = $2::numeric,
                          precio_final = ($3::numeric * (1 + (COALESCE(margen_ganancia, 0) / 100)) + COALESCE(costo_tiempo, 0)) * (1 + ($2::numeric / 100)),
                          updated_at = NOW()
-                     WHERE TRIM(articulo_numero) = $4`,
+                     WHERE TRIM(articulo_numero) = $4
+                       AND lista_id IN (SELECT id FROM public.bunker_listas_precios WHERE UPPER(COALESCE(canal_comercial, 'MAYORISTA')) <> 'NODOS')`,
                     [costoKiloVal, porcentajeIvaVal, costoBaseVal, String(articulo_id).trim()]
                 );
             } else {
@@ -639,14 +646,18 @@ class ConciliacionController {
                      SET costo_base_sobrescrito = $1::numeric,
                          precio_final = ($2::numeric * (1 + (COALESCE(margen_ganancia, 0) / 100)) + COALESCE(costo_tiempo, 0)) * (1 + (COALESCE(iva, 0) / 100)),
                          updated_at = NOW()
-                     WHERE TRIM(articulo_numero) = $3`,
+                     WHERE TRIM(articulo_numero) = $3
+                       AND lista_id IN (SELECT id FROM public.bunker_listas_precios WHERE UPPER(COALESCE(canal_comercial, 'MAYORISTA')) <> 'NODOS')`,
                     [costoKiloVal, costoBaseVal, String(articulo_id).trim()]
                 );
             }
 
             // Registrar auditoría de variaciones en la base de datos
             const resPostListas = await client.query(
-                `SELECT lista_id, costo_base_sobrescrito, precio_final, iva FROM public.bunker_lista_articulos WHERE TRIM(articulo_numero) = $1`,
+                `SELECT lista_id, costo_base_sobrescrito, precio_final, iva
+                 FROM public.bunker_lista_articulos
+                 WHERE TRIM(articulo_numero) = $1
+                   AND lista_id IN (SELECT id FROM public.bunker_listas_precios WHERE UPPER(COALESCE(canal_comercial, 'MAYORISTA')) <> 'NODOS')`,
                 [String(articulo_id).trim()]
             );
             const mapPrev = new Map();
@@ -674,6 +685,7 @@ class ConciliacionController {
 
             // 2.2. Actualizar el costo_patron del ingrediente vinculado en public.ingredientes SOLAMENTE si se solicita explícitamente
             const ingredientesHooksConc = [];
+            const calibresSecundariosProtegidos = [];
             if (req.body.sincronizar_ingrediente === true) {
                 const targetIdsRaw = Array.isArray(req.body.ingredientes_target_ids)
                     ? req.body.ingredientes_target_ids.map(x => parseInt(x, 10)).filter(n => Number.isFinite(n) && n > 0)
@@ -701,7 +713,15 @@ class ConciliacionController {
                 } else {
                     const vincRes = await client.query(
                         `SELECT DISTINCT i.id,
+                                i.nombre,
                                 COALESCE(iba.es_vinculo_costo_primario, false) AS es_primario,
+                                EXISTS (
+                                    SELECT 1
+                                    FROM public.ingrediente_bunker_articulos iba_otro
+                                    WHERE iba_otro.ingrediente_id = i.id
+                                      AND iba_otro.es_vinculo_costo_primario = true
+                                      AND LOWER(TRIM(iba_otro.bunker_articulo_id)) <> LOWER(TRIM($1))
+                                ) AS tiene_otro_bulto_primario,
                                 (
                                     EXISTS (SELECT 1 FROM public.receta_ingredientes ri WHERE ri.ingrediente_id = i.id)
                                     OR EXISTS (SELECT 1 FROM public.ingrediente_composicion ic WHERE ic.ingrediente_id = i.id)
@@ -715,7 +735,19 @@ class ConciliacionController {
                             OR iba.ingrediente_id IS NOT NULL`,
                         [String(articulo_id).trim()]
                     );
-                    const candidatos = vincRes.rows || [];
+                    const candidatosTodos = vincRes.rows || [];
+                    // Regla anti-serrucho multi-calibre: nunca pisar recetas cuyo bulto primario es otro calibre
+                    const candidatos = [];
+                    for (const c of candidatosTodos) {
+                        if (c.es_primario !== true && c.tiene_otro_bulto_primario === true) {
+                            calibresSecundariosProtegidos.push({
+                                ingrediente_id: Number(c.id),
+                                nombre: c.nombre
+                            });
+                        } else {
+                            candidatos.push(c);
+                        }
+                    }
                     if (candidatos.length > 0) {
                         const primarios = candidatos.filter(c => c.es_primario === true);
                         const conRecetas = candidatos.filter(c => c.tiene_recetas === true);
@@ -834,6 +866,9 @@ class ConciliacionController {
 
             return res.json({
                 success: true,
+                cascada_pendiente_radar: true,
+                ingredientes_actualizados_ids: ingredientesHooksConc,
+                calibres_secundarios_protegidos: calibresSecundariosProtegidos,
                 message: `Costo base del artículo ${articulo_id} actualizado con éxito a $${costoBaseVal.toFixed(2)}/bulto.`
             });
 
@@ -858,7 +893,8 @@ class ConciliacionController {
     async sincronizarIngredienteDesdeArticulo(req, res) {
         const client = await pool.connect();
         try {
-            const { articulo_id, ingrediente_id, costo_kilo_manual, iva_manual } = req.body;
+            const { articulo_id, ingrediente_id, costo_kilo_manual, iva_manual, sincronizar_nodos } = req.body;
+            const sincronizarNodos = sincronizar_nodos === true;
 
             if (!articulo_id) {
                 return res.status(400).json({ success: false, message: 'Parámetro articulo_id requerido.' });
@@ -918,7 +954,7 @@ class ConciliacionController {
 
                 for (const la of resListas.rows) {
                     const esCanalNodos = String(la.canal_comercial || '').toUpperCase() === 'NODOS';
-                    if (esCanalNodos && la.disponible === false) {
+                    if (esCanalNodos && (!sincronizarNodos || la.disponible === false)) {
                         continue;
                     }
                     if (esCanalNodos) {
@@ -1021,8 +1057,8 @@ class ConciliacionController {
                 console.warn('[LDN1->SUSPENSO] Aviso recalculando En Suspenso:', suspErr.message);
             }
 
-            // 3. Sincronización aguas abajo: Nodos (Lista 8) y Combos (LDN 8)
-            if (articulosNodosActualizados.size > 0) {
+            // 3. Sincronización aguas abajo: Nodos (Lista 8, solo si se pidió explícitamente) y Combos (LDN 8)
+            if (sincronizarNodos && articulosNodosActualizados.size > 0) {
                 try {
                     const nodosBarrialesService = require('../services/nodosBarrialesService');
                     for (const artId of articulosNodosActualizados) {
@@ -1046,6 +1082,7 @@ class ConciliacionController {
             if (!ingActualizado) {
                 return res.json({
                     success: true,
+                    cascada_pendiente_radar: true,
                     message: `Costo y parámetros del artículo [${skuOficial}] actualizados con éxito ($${costoKiloFinal.toFixed(2)}/kg). El ingrediente de fábrica no fue modificado.`,
                     costoKilo: costoKiloFinal,
                     listasActualizadasCount: cambiosHistorial.length
@@ -1054,6 +1091,7 @@ class ConciliacionController {
 
             return res.json({
                 success: true,
+                cascada_pendiente_radar: true,
                 message: `Costo y parámetros actualizados con éxito: SKU [${skuOficial}] e Ingrediente "${ingActualizado.nombre}" a $${costoKiloFinal.toFixed(2)}/kg.`,
                 ingrediente: ingActualizado,
                 costoKilo: costoKiloFinal,
@@ -1087,7 +1125,7 @@ class ConciliacionController {
                 nuevo_costo_base_ap,
                 sincronizar_nodos
             } = req.body;
-            const sincronizarNodos = sincronizar_nodos !== undefined ? Boolean(sincronizar_nodos) : true;
+            const sincronizarNodos = sincronizar_nodos === true;
 
             if (!ingrediente_id) {
                 return res.status(400).json({ success: false, message: 'Parámetro ingrediente_id requerido.' });
@@ -1657,7 +1695,7 @@ class ConciliacionController {
                 console.warn('[CONCILIACION->SUSPENSO] Aviso recalculando En Suspenso:', suspErr.message);
             }
 
-            if (articulosNodosActualizados.size > 0) {
+            if (sincronizarNodos && articulosNodosActualizados.size > 0) {
                 const nodosBarrialesService = require('../services/nodosBarrialesService');
                 for (const artId of articulosNodosActualizados) {
                     await nodosBarrialesService.sincronizarCatalogoNodoDesdeBunker(artId);
