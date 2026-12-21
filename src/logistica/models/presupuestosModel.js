@@ -261,7 +261,11 @@ async function obtenerPresupuestosDisponibles(pool) {
             c.nombre as cliente_nombre,
             c.telefono as cliente_telefono,
             c.localidad as cliente_localidad,
-            COALESCE(bc.preferencia_facturacion, c.preferencia_facturacion, 'PREGUNTAR') as preferencia_facturacion,
+            CASE
+                WHEN UPPER(TRIM(COALESCE(bc.preferencia_facturacion, ''))) IN ('ARCA', 'INTERNO') THEN UPPER(TRIM(bc.preferencia_facturacion))
+                WHEN UPPER(TRIM(COALESCE(c.preferencia_facturacion, ''))) IN ('ARCA', 'INTERNO') THEN UPPER(TRIM(c.preferencia_facturacion))
+                ELSE COALESCE(NULLIF(UPPER(TRIM(bc.preferencia_facturacion)), ''), NULLIF(UPPER(TRIM(c.preferencia_facturacion)), ''), 'PREGUNTAR')
+            END as preferencia_facturacion,
             
             -- Datos del domicilio (opcional)
             cd.direccion as domicilio_direccion,
@@ -449,7 +453,11 @@ async function obtenerPresupuestosDisponibles(pool) {
             COALESCE(c.nombre, bc.cliente_nombre, bc.razon_social, p.cliente_id) as cliente_nombre,
             COALESCE(c.telefono, bc.whatsapp_facturas, p.colaborador_telefono) as cliente_telefono,
             COALESCE(cd.localidad, c.localidad) as cliente_localidad,
-            COALESCE(bc.preferencia_facturacion, c.preferencia_facturacion, 'PREGUNTAR') as preferencia_facturacion,
+            CASE
+                WHEN UPPER(TRIM(COALESCE(bc.preferencia_facturacion, ''))) IN ('ARCA', 'INTERNO') THEN UPPER(TRIM(bc.preferencia_facturacion))
+                WHEN UPPER(TRIM(COALESCE(c.preferencia_facturacion, ''))) IN ('ARCA', 'INTERNO') THEN UPPER(TRIM(c.preferencia_facturacion))
+                ELSE COALESCE(NULLIF(UPPER(TRIM(bc.preferencia_facturacion)), ''), NULLIF(UPPER(TRIM(c.preferencia_facturacion)), ''), 'PREGUNTAR')
+            END as preferencia_facturacion,
             CASE WHEN p.modalidad_entrega = 'LOCAL' THEN 'Entrega en Mostrador / Depósito LAMDA' ELSE cd.direccion END as domicilio_direccion,
             COALESCE(cd.localidad, c.localidad) as domicilio_localidad,
             COALESCE(cd.provincia, bc.provincia, '') as domicilio_provincia,
@@ -594,7 +602,11 @@ async function obtenerPresupuestosPorRuta(pool, rutaId) {
             c.cliente_id,
             c.nombre_completo as cliente_nombre,
             c.telefono as cliente_telefono,
-            COALESCE(bc.preferencia_facturacion, c.preferencia_facturacion, 'PREGUNTAR') as preferencia_facturacion,
+            CASE
+                WHEN UPPER(TRIM(COALESCE(bc.preferencia_facturacion, ''))) IN ('ARCA', 'INTERNO') THEN UPPER(TRIM(bc.preferencia_facturacion))
+                WHEN UPPER(TRIM(COALESCE(c.preferencia_facturacion, ''))) IN ('ARCA', 'INTERNO') THEN UPPER(TRIM(c.preferencia_facturacion))
+                ELSE COALESCE(NULLIF(UPPER(TRIM(bc.preferencia_facturacion)), ''), NULLIF(UPPER(TRIM(c.preferencia_facturacion)), ''), 'PREGUNTAR')
+            END as preferencia_facturacion,
             
             -- Datos del domicilio
             cd.direccion as domicilio_direccion,

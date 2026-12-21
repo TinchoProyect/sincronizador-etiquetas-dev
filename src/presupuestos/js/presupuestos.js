@@ -3446,6 +3446,14 @@ window.sincronizarBorrador = function (presupuestoId, borradorId) {
     }
 };
 
+function resolverUrlFacturacion(rutaRelativa) {
+    const ruta = String(rutaRelativa || '/').startsWith('/') ? String(rutaRelativa) : `/${rutaRelativa}`;
+    const apiPath = `/api/facturacion${ruta}`;
+    return (typeof window.LAMDA_RESOLVE_URL === 'function')
+        ? window.LAMDA_RESOLVE_URL(apiPath)
+        : apiPath;
+}
+
 async function ejecutarSincronizacionBorrador(presupuestoId) {
     try {
         if (typeof Swal !== 'undefined') {
@@ -3459,7 +3467,7 @@ async function ejecutarSincronizacionBorrador(presupuestoId) {
             });
         }
 
-        const response = await fetch(`http://localhost:3004/facturacion/presupuestos/${presupuestoId}/sincronizar`, {
+        const response = await fetch(resolverUrlFacturacion(`/presupuestos/${presupuestoId}/sincronizar`), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' }
         });
@@ -3519,12 +3527,13 @@ window.crearFacturaBorrador = async function (presupuestoId) {
     let clienteDni = '';
     let clienteCondicionIva = 'Consumidor Final';
     let totalPresupuesto = 0;
+    let prevFiscal = null;
 
     // 1. Mostrar loader de obtención de datos
     if (typeof Swal !== 'undefined') {
         Swal.fire({
             title: 'Obteniendo datos...',
-            text: 'Consultando preferencias del cliente.',
+            text: 'Consultando perfil fiscal y preferencias del cliente.',
             allowOutsideClick: false,
             didOpen: () => {
                 Swal.showLoading();
@@ -3533,22 +3542,44 @@ window.crearFacturaBorrador = async function (presupuestoId) {
     }
 
     try {
-        // Obtener datos del presupuesto y su cliente
-        const response = await fetch(URLS.PRESUPUESTO(presupuestoId));
-        if (response.ok) {
-            const resData = await response.json();
-            if (resData.success && resData.data) {
-                preferencia = resData.data.preferencia_facturacion || 'PREGUNTAR';
-                clienteId = resData.data.id_cliente;
-                clienteNombre = resData.data.concepto || 'Cliente';
-                clienteCuit = (resData.data.cuit || '').trim();
-                clienteDni = (resData.data.dni || '').trim();
-                clienteCondicionIva = (resData.data.condicion_iva || 'Consumidor Final').trim();
-                totalPresupuesto = parseFloat(resData.data.total_final) || 0;
+        // Fuente única de verdad fiscal en Facturación (:3004 vía proxy /api/facturacion)
+        const respPrev = await fetch(resolverUrlFacturacion(`/presupuestos/${presupuestoId}/previsualizacion-fiscal`));
+        if (respPrev.ok) {
+            const jsonPrev = await respPrev.json();
+            if (jsonPrev.success && jsonPrev.data) {
+                prevFiscal = jsonPrev.data;
+                preferencia = prevFiscal.preferencia_facturacion || 'PREGUNTAR';
+                clienteId = prevFiscal.receptor?.cliente_id ?? null;
+                clienteNombre = prevFiscal.receptor?.razon_social || 'Cliente';
+                clienteCuit = prevFiscal.receptor?.cuit || '';
+                clienteDni = prevFiscal.receptor?.dni || '';
+                clienteCondicionIva = prevFiscal.receptor?.condicion_iva || 'Consumidor Final';
+                totalPresupuesto = parseFloat(prevFiscal.total_estimado) || 0;
             }
         }
-    } catch (err) {
-        console.error('⚠️ [PRESUPUESTOS] Error al obtener datos de facturación del presupuesto:', err);
+    } catch (errPrev) {
+        console.warn('⚠️ [PRESUPUESTOS] Previsualización fiscal no disponible, usando fallback local:', errPrev.message);
+    }
+
+    if (!prevFiscal) {
+        try {
+            // Fallback defensivo si el proxy de Facturación no respondió
+            const response = await fetch(URLS.PRESUPUESTO(presupuestoId));
+            if (response.ok) {
+                const resData = await response.json();
+                if (resData.success && resData.data) {
+                    preferencia = resData.data.preferencia_facturacion || 'PREGUNTAR';
+                    clienteId = resData.data.id_cliente;
+                    clienteNombre = resData.data.concepto || 'Cliente';
+                    clienteCuit = (resData.data.cuit || '').trim();
+                    clienteDni = (resData.data.dni || '').trim();
+                    clienteCondicionIva = (resData.data.condicion_iva || 'Consumidor Final').trim();
+                    totalPresupuesto = parseFloat(resData.data.total_final) || 0;
+                }
+            }
+        } catch (err) {
+            console.error('⚠️ [PRESUPUESTOS] Error al obtener datos de facturación del presupuesto:', err);
+        }
     }
 
     // Cerrar loader anterior si existe
@@ -3556,13 +3587,17 @@ window.crearFacturaBorrador = async function (presupuestoId) {
         Swal.close();
     }
 
-    const cuitDigitos = clienteCuit.replace(/\D/g, '');
-    const dniDigitos = clienteDni.replace(/\D/g, '');
+    const topeCf = Number(prevFiscal?.tope_cf_sin_identificar) || TOPE_CF_SIN_IDENTIFICAR_ARCA;
+    const cuitDigitos = String(clienteCuit || '').replace(/\D/g, '');
+    const dniDigitos = String(clienteDni || '').replace(/\D/g, '');
     const esConsumidorFinal = clienteCondicionIva.toLowerCase().includes('consumidor') || clienteCondicionIva.toLowerCase().includes('final');
     const tieneDocumentoFiscal = cuitDigitos.length >= 10 || (dniDigitos.length >= 7 && !/^0+$/.test(dniDigitos));
-    const superaTopeCfSinDoc = esConsumidorFinal && !tieneDocumentoFiscal && totalPresupuesto >= TOPE_CF_SIN_IDENTIFICAR_ARCA;
-    const puedeFacturarCfSinDoc = esConsumidorFinal && !tieneDocumentoFiscal && !superaTopeCfSinDoc;
-    const habilitadoArca = tieneDocumentoFiscal || puedeFacturarCfSinDoc;
+    const superaTopeCfSinDoc = prevFiscal ? Boolean(prevFiscal.supera_tope_cf_sin_doc) : (esConsumidorFinal && !tieneDocumentoFiscal && totalPresupuesto >= topeCf);
+    const puedeFacturarCfSinDoc = prevFiscal ? Boolean(prevFiscal.puede_cf_sin_doc) : (esConsumidorFinal && !tieneDocumentoFiscal && !superaTopeCfSinDoc);
+    const habilitadoArca = prevFiscal ? Boolean(prevFiscal.habilitado_arca) : (tieneDocumentoFiscal || puedeFacturarCfSinDoc);
+    const tipoCbteLabel = prevFiscal?.tipo_cbte_label || (clienteCondicionIva.toLowerCase().includes('inscripto') ? 'Factura A' : 'Factura B');
+    const ptoVtaOficial = Number(prevFiscal?.pto_vta_oficial) || 32;
+    const docResumen = prevFiscal?.doc_nro_formateado ? ` · ${prevFiscal.doc_label || 'Doc'} ${prevFiscal.doc_nro_formateado}` : '';
 
     // 2. Evaluar preferencia
     if (preferencia === 'ARCA' && habilitadoArca) {
@@ -3570,9 +3605,9 @@ window.crearFacturaBorrador = async function (presupuestoId) {
     } else if (preferencia === 'INTERNO') {
         ejecutarFacturacionBorrador(presupuestoId, 'interno');
     } else if (preferencia === 'ARCA' && !habilitadoArca) {
-        const motivoBloqueo = superaTopeCfSinDoc
-            ? `El importe supera el tope de <strong>$${TOPE_CF_SIN_IDENTIFICAR_ARCA.toLocaleString('es-AR')}</strong> (RG 5700/2025 ARCA) para Consumidor Final sin identificar y el cliente no posee DNI/CUIL registrado.`
-            : `El cliente <strong>${clienteNombre}</strong> (${clienteCondicionIva}) tiene configurada facturación oficial ARCA, pero <strong>no posee CUIT registrado</strong>.`;
+        const motivoBloqueo = prevFiscal?.motivo_bloqueo_arca || (superaTopeCfSinDoc
+            ? `El importe supera el tope de <strong>$${topeCf.toLocaleString('es-AR')}</strong> (RG 5700/2025 ARCA) para Consumidor Final sin identificar y el cliente no posee DNI/CUIL registrado.`
+            : `El cliente <strong>${clienteNombre}</strong> (${clienteCondicionIva}) tiene configurada facturación oficial ARCA, pero <strong>no posee CUIT registrado</strong>.`);
         if (typeof Swal !== 'undefined') {
             Swal.fire({
                 title: superaTopeCfSinDoc ? 'DNI o CUIL requerido por importe' : 'Cliente sin CUIT para ARCA',
@@ -3602,13 +3637,13 @@ window.crearFacturaBorrador = async function (presupuestoId) {
         if (puedeFacturarCfSinDoc) {
             avisoDoc = `
                 <div style="background-color: #eff6ff; color: #1e40af; padding: 10px 12px; border-radius: 6px; font-size: 0.9em; margin-bottom: 14px; border-left: 4px solid #3b82f6; line-height: 1.4;">
-                    ℹ️ <strong>Consumidor Final sin DNI/CUIL:</strong> ARCA permite emitir Factura B sin identificar (<code>DocTipo 99</code>) hasta <strong>$${TOPE_CF_SIN_IDENTIFICAR_ARCA.toLocaleString('es-AR')}</strong> (RG 5700/2025). Podés enviarlo a <strong>ARCA</strong> o como <strong>Interno</strong>.
+                    ℹ️ <strong>Consumidor Final sin DNI/CUIL:</strong> ARCA permite emitir ${tipoCbteLabel} sin identificar (<code>DocTipo 99</code>) hasta <strong>$${topeCf.toLocaleString('es-AR')}</strong> (RG 5700/2025). Podés enviarlo a <strong>ARCA</strong> o como <strong>Interno</strong>.
                 </div>
             `;
         } else if (!habilitadoArca) {
-            const textoWarn = superaTopeCfSinDoc
-                ? `⚠️ <strong>Supera tope sin identificar ($${TOPE_CF_SIN_IDENTIFICAR_ARCA.toLocaleString('es-AR')}):</strong> ARCA exige DNI o CUIL para Factura B por este importe (RG 5700/2025). Cargá el documento en Clientes Búnker o envialo a <strong>Presupuestos Aprobados (Interno)</strong>.`
-                : `⚠️ <strong>Sin CUIT registrado:</strong> Para emitir comprobante oficial ARCA como <strong>${clienteCondicionIva}</strong> se requiere CUIT. <strong>Se recomienda Presupuestos Aprobados (Interno).</strong>`;
+            const textoWarn = prevFiscal?.motivo_bloqueo_arca || (superaTopeCfSinDoc
+                ? `⚠️ <strong>Supera tope sin identificar ($${topeCf.toLocaleString('es-AR')}):</strong> ARCA exige DNI o CUIL para ${tipoCbteLabel} por este importe (RG 5700/2025). Cargá el documento en Clientes Búnker o envialo a <strong>Presupuestos Aprobados (Interno)</strong>.`
+                : `⚠️ <strong>Sin CUIT registrado:</strong> Para emitir comprobante oficial ARCA como <strong>${clienteCondicionIva}</strong> se requiere CUIT. <strong>Se recomienda Presupuestos Aprobados (Interno).</strong>`);
             avisoDoc = `
                 <div style="background-color: #fff3cd; color: #856404; padding: 10px 12px; border-radius: 6px; font-size: 0.9em; margin-bottom: 14px; border-left: 4px solid #ffc107; line-height: 1.4;">
                     ${textoWarn}
@@ -3622,15 +3657,16 @@ window.crearFacturaBorrador = async function (presupuestoId) {
                 html: `
                     <div style="text-align: left; margin-top: 15px;">
                         ${avisoDoc}
-                        <p style="margin-bottom: 15px; font-size: 1.05em;">Selecciona el destino para el presupuesto de <strong>${clienteNombre}</strong>:</p>
+                        <p style="margin-bottom: 10px; font-size: 1.02em;">Selecciona el destino para el presupuesto de <strong>${clienteNombre}</strong>:</p>
+                        <p style="margin-bottom: 14px; font-size: 0.85em; color: #64748b;">Condición fiscal: <strong>${clienteCondicionIva}</strong>${docResumen}</p>
                         
                         <div style="margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
                             <input type="radio" id="fact-dest-interno" name="fact-dest" value="interno" ${radioInternoChecked} style="cursor: pointer; width: 18px; height: 18px;">
-                            <label for="fact-dest-interno" style="cursor: pointer; font-weight: 600; font-size: 1em; color: ${!habilitadoArca ? '#2e7d32' : 'inherit'};">Presupuestos Aprobados (Interno) ${!habilitadoArca ? '⭐ Recomendado' : ''}</label>
+                            <label for="fact-dest-interno" style="cursor: pointer; font-weight: 600; font-size: 1em; color: ${!habilitadoArca ? '#2e7d32' : 'inherit'};">Presupuestos Aprobados (Interno · Pto. 90) ${!habilitadoArca ? '⭐ Recomendado' : ''}</label>
                         </div>
                         <div style="margin-bottom: 20px; display: flex; align-items: center; gap: 8px;">
-                            <input type="radio" id="fact-dest-arca" name="fact-dest" value="arca" ${radioArcaChecked} style="cursor: pointer; width: 18px; height: 18px;">
-                            <label for="fact-dest-arca" style="cursor: pointer; font-weight: 600; font-size: 1em;">Verificador de Arca (Oficial AFIP)</label>
+                            <input type="radio" id="fact-dest-arca" name="fact-dest" value="arca" ${radioArcaChecked} ${!habilitadoArca ? 'disabled' : ''} style="cursor: ${habilitadoArca ? 'pointer' : 'not-allowed'}; width: 18px; height: 18px;">
+                            <label for="fact-dest-arca" style="cursor: ${habilitadoArca ? 'pointer' : 'not-allowed'}; font-weight: 600; font-size: 1em; opacity: ${habilitadoArca ? '1' : '0.55'};">Verificador de ARCA — ${tipoCbteLabel} (Pto. Vta. ${ptoVtaOficial})</label>
                         </div>
                         
                         <hr style="border: 0; border-top: 1px solid rgba(255,255,255,0.15); margin: 15px 0;">
@@ -3700,7 +3736,7 @@ async function ejecutarFacturacionBorrador(presupuestoId, tipoFactura) {
             });
         }
 
-        const response = await fetch(`http://localhost:3004/facturacion/presupuestos/${presupuestoId}/${endpoint}`, {
+        const response = await fetch(resolverUrlFacturacion(`/presupuestos/${presupuestoId}/${endpoint}`), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' }
         });

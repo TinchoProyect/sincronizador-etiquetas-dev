@@ -610,7 +610,9 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
                     snapshot_motivo: articulo.snapshot_motivo,
                     snapshot_numero_impresion: articulo.snapshot_numero_impresion,
                     snapshot_secuencia: articulo.snapshot_secuencia,
-                    presupuesto_estado: articulo.presupuesto_estado
+                    presupuesto_estado: articulo.presupuesto_estado,
+                    aviso_retiro_enviado_at: articulo.aviso_retiro_enviado_at || null,
+                    aviso_retiro_detalle: articulo.aviso_retiro_detalle || null
                 });
             }
             presupuestosMap.get(presupId).articulos.push(articulo);
@@ -1021,9 +1023,48 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
                     botonesPresupuesto.appendChild(btnFacturaLocal);
                 }
 
+                // Botón compacto "Avisar listo" / chip "✓ Avisado HH:MM" (solo en acordeón "Retira por Depósito")
+                const idPresupRetiro = presupuesto.id_presupuesto_local || presupuesto.presupuesto_id;
+                const chipAviso = (window.LamdaRetiroDepositoModal && typeof window.LamdaRetiroDepositoModal.formatearChipAvisoListo === 'function')
+                    ? window.LamdaRetiroDepositoModal.formatearChipAvisoListo(presupuesto.aviso_retiro_enviado_at, presupuesto.aviso_retiro_detalle)
+                    : { avisado: Boolean(presupuesto.aviso_retiro_enviado_at), texto: presupuesto.aviso_retiro_enviado_at ? '✓ Avisado' : '📲 Avisar listo', tooltip: 'Avisar al cliente por WhatsApp que su pedido está listo para retirar' };
+                const btnAvisarListo = document.createElement('button');
+                btnAvisarListo.type = 'button';
+                btnAvisarListo.textContent = chipAviso.texto;
+                btnAvisarListo.title = chipAviso.tooltip;
+                btnAvisarListo.className = 'admin-button';
+                btnAvisarListo.setAttribute('data-testid', `btn-avisar-listo-${idPresupRetiro}`);
+                btnAvisarListo.style.padding = '6px 11px';
+                btnAvisarListo.style.fontSize = '12px';
+                btnAvisarListo.style.fontWeight = '700';
+                btnAvisarListo.style.marginLeft = '8px';
+                if (chipAviso.avisado) {
+                    btnAvisarListo.style.background = '#dcfce7';
+                    btnAvisarListo.style.color = '#166534';
+                    btnAvisarListo.style.border = '1px solid #86efac';
+                } else {
+                    btnAvisarListo.style.background = '#f0fdfa';
+                    btnAvisarListo.style.color = '#0f766e';
+                    btnAvisarListo.style.border = '1px solid #5eead4';
+                }
+                btnAvisarListo.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    if (!window.LamdaRetiroDepositoModal || typeof window.LamdaRetiroDepositoModal.abrirAvisoListo !== 'function') {
+                        alert('El módulo de Aviso de Retiro todavía se está cargando. Recargá la página e intentá de nuevo.');
+                        return;
+                    }
+                    window.LamdaRetiroDepositoModal.abrirAvisoListo({
+                        presupuestoId: idPresupRetiro,
+                        onEnviado: async () => {
+                            mostrarToast('📲 Aviso enviado al cliente', 'success');
+                            await cargarPedidosPorCliente();
+                        }
+                    });
+                });
+                botonesPresupuesto.appendChild(btnAvisarListo);
+
                 // Botón "Registrar Retiro" (solo en acordeón "Retira por Depósito")
                 const btnEntregado = document.createElement('button');
-                const idPresupRetiro = presupuesto.id_presupuesto_local || presupuesto.presupuesto_id;
                 btnEntregado.textContent = '✅ Registrar Retiro';
                 btnEntregado.className = 'admin-button';
                 btnEntregado.setAttribute('data-testid', `btn-registrar-retiro-${idPresupRetiro}`);

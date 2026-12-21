@@ -689,6 +689,30 @@ const generarPDF = async (req, res) => {
 };
 
 /**
+ * Previsualización fiscal solo lectura de un presupuesto (Única Fuente de Verdad).
+ * GET /facturacion/presupuestos/:id/previsualizacion-fiscal
+ */
+const previsualizarFiscalPresupuesto = async (req, res) => {
+    const { id } = req.params;
+    try {
+        const data = await presupuestoFacturaService.evaluarPrevisualizacionFiscalPresupuesto(parseInt(id, 10));
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+            success: true,
+            data
+        });
+    } catch (error) {
+        const status = error.statusCode || (String(error.message || '').includes('no encontrado') ? 404 : 400);
+        console.error(`❌ [FACTURACION-CTRL] Error en previsualización fiscal de presupuesto ${id}:`, error.message);
+        return res.status(status).json({
+            success: false,
+            error: 'Error en previsualización fiscal',
+            message: error.message
+        });
+    }
+};
+
+/**
  * Facturar presupuesto (crear factura BORRADOR desde presupuesto)
  * POST /facturacion/presupuestos/:id/facturar
  */
@@ -1839,6 +1863,7 @@ module.exports = {
     generarTrazabilidadFinanciacionPDF,
     facturarPresupuesto,
     facturarPresupuestoLocal,
+    previsualizarFiscalPresupuesto,
     sincronizarBorrador,
     validarFacturaAfip,
     buscarDevoluciones,

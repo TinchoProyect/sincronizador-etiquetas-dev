@@ -18,7 +18,64 @@ console.log('🔍 [PRESUPUESTO-FACTURA] Cargando servicio de conversión...');
 console.log(`🔍 [PRESUPUESTO-FACTURA] Punto de Venta configurado: ${PTO_VTA}`);
 
 /**
- * Mapeo de Condición IVA a Tipo de Comprobante
+ * Normalización tolerante de Condición IVA (case/acento-insensible)
+ * Fuente única de verdad para determinar tipo de comprobante y CondicionIVAReceptorId ARCA.
+ */
+function normalizarCondicionIva(condicionIva) {
+    const raw = String(condicionIva || '').trim();
+    const norm = raw
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/\s+/g, ' ');
+
+    if (norm.includes('inscripto')) {
+        return { tipo_cbte: 1, condicion_iva_id: 1, label: 'Responsable Inscripto' };
+    }
+    if (norm.includes('monotributo') || norm.includes('monotributista')) {
+        return { tipo_cbte: 6, condicion_iva_id: 6, label: 'Monotributo' };
+    }
+    if (norm.includes('exento')) {
+        return { tipo_cbte: 6, condicion_iva_id: 4, label: 'Exento' };
+    }
+    if (norm.includes('no responsable')) {
+        return { tipo_cbte: 6, condicion_iva_id: 3, label: 'No Responsable' };
+    }
+    if (norm.includes('liberado')) {
+        return { tipo_cbte: 6, condicion_iva_id: 10, label: 'IVA Liberado' };
+    }
+    return { tipo_cbte: 6, condicion_iva_id: 5, label: 'Consumidor Final' };
+}
+
+const LABELS_TIPO_CBTE = {
+    1: 'Factura A',
+    6: 'Factura B',
+    11: 'Factura C',
+    3: 'Nota de Crédito A',
+    8: 'Nota de Crédito B',
+    13: 'Nota de Crédito C'
+};
+
+const LABELS_DOC_TIPO = {
+    80: 'CUIT',
+    86: 'CUIL',
+    96: 'DNI',
+    99: 'Sin identificar'
+};
+
+function formatearDocumentoFiscal(docTipo, docNro) {
+    const digits = String(docNro || '').replace(/\D/g, '');
+    if ((docTipo === 80 || docTipo === 86) && digits.length === 11) {
+        return `${digits.slice(0, 2)}-${digits.slice(2, 10)}-${digits.slice(10)}`;
+    }
+    if (docTipo === 96 && digits.length >= 7) {
+        return digits;
+    }
+    return '';
+}
+
+/**
+ * Mapeo de Condición IVA a Tipo de Comprobante (mantenido por compatibilidad)
  */
 const MAPEO_TIPO_CBTE = {
     'Responsable Inscripto': 1,      // Factura A
@@ -30,7 +87,7 @@ const MAPEO_TIPO_CBTE = {
 };
 
 /**
- * Mapeo de Condición IVA a Código AFIP
+ * Mapeo de Condición IVA a Código AFIP (mantenido por compatibilidad)
  */
 const MAPEO_CONDICION_IVA = {
     'Responsable Inscripto': 1,
@@ -42,7 +99,7 @@ const MAPEO_CONDICION_IVA = {
 };
 
 /**
- * Mapeo de Condición IVA a Tipo de Documento
+ * Mapeo de Condición IVA a Tipo de Documento (mantenido por compatibilidad)
  */
 const MAPEO_DOC_TIPO = {
     'Responsable Inscripto': 80,     // CUIT
@@ -111,7 +168,14 @@ async function obtenerDatosPresupuesto(presupuestoId) {
                     COALESCE(NULLIF(TRIM(bc.cuit_cuil), ''), NULLIF(TRIM(c.cuit), '')) AS cuit,
                     COALESCE(NULLIF(TRIM(bc.condicion_iva), ''), NULLIF(TRIM(c.condicion_iva), ''), 'Consumidor Final') AS condicion_iva,
                     COALESCE(NULLIF(TRIM(bc.domicilio_fiscal), ''), NULLIF(TRIM(c.domicilio), '')) AS domicilio,
-                    COALESCE(NULLIF(TRIM(bc.provincia), ''), NULLIF(TRIM(c.provincia), '')) AS provincia
+                    COALESCE(NULLIF(TRIM(bc.provincia), ''), NULLIF(TRIM(c.provincia), '')) AS provincia,
+                    bc.preferencia_facturacion AS preferencia_facturacion_bunker,
+                    c.preferencia_facturacion AS preferencia_facturacion_legacy,
+                    CASE
+                        WHEN UPPER(TRIM(COALESCE(bc.preferencia_facturacion, ''))) IN ('ARCA', 'INTERNO') THEN UPPER(TRIM(bc.preferencia_facturacion))
+                        WHEN UPPER(TRIM(COALESCE(c.preferencia_facturacion, ''))) IN ('ARCA', 'INTERNO') THEN UPPER(TRIM(c.preferencia_facturacion))
+                        ELSE COALESCE(NULLIF(UPPER(TRIM(bc.preferencia_facturacion)), ''), NULLIF(UPPER(TRIM(c.preferencia_facturacion)), ''), 'PREGUNTAR')
+                    END AS preferencia_facturacion
                 FROM public.clientes c
                 FULL OUTER JOIN public.bunker_clientes bc ON (
                     CASE
@@ -268,20 +332,22 @@ async function obtenerDatosPresupuesto(presupuestoId) {
 }
 
 /**
- * Determinar tipo de comprobante según condición IVA
+ * Determinar tipo de comprobante según condición IVA (normalizado case/acento-insensible)
  */
 function determinarTipoComprobante(condicionIva) {
-    const tipo = MAPEO_TIPO_CBTE[condicionIva] || 6; // Default: Factura B
-    console.log(`📋 [PRESUPUESTO-FACTURA] Condición IVA "${condicionIva}" → Tipo Cbte: ${tipo}`);
+    const norm = normalizarCondicionIva(condicionIva);
+    const tipo = norm.tipo_cbte;
+    console.log(`📋 [PRESUPUESTO-FACTURA] Condición IVA "${condicionIva}" → Tipo Cbte: ${tipo} (${LABELS_TIPO_CBTE[tipo] || 'Factura'})`);
     return tipo;
 }
 
 /**
- * Determinar código de condición IVA para AFIP
+ * Determinar código de condición IVA para AFIP (normalizado case/acento-insensible)
  */
 function determinarCondicionIvaAfip(condicionIva) {
-    const codigo = MAPEO_CONDICION_IVA[condicionIva] || 5; // Default: Consumidor Final
-    console.log(`📋 [PRESUPUESTO-FACTURA] Condición IVA "${condicionIva}" → Código AFIP: ${codigo}`);
+    const norm = normalizarCondicionIva(condicionIva);
+    const codigo = norm.condicion_iva_id;
+    console.log(`📋 [PRESUPUESTO-FACTURA] Condición IVA "${condicionIva}" → Código AFIP: ${codigo} (${norm.label})`);
     return codigo;
 }
 
@@ -1498,16 +1564,226 @@ async function sincronizarBorrador(presupuestoId) {
     }
 }
 
+/**
+ * Previsualización fiscal solo lectura (Única Fuente de Verdad para Pizarra, Presupuestos y Logística).
+ * Reutiliza la misma resolución unificada de cliente, detección de Nodo B2C, normalización de IVA,
+ * validación de documento y tope RG 5700/2025 que `facturarPresupuesto`.
+ */
+async function evaluarPrevisualizacionFiscalPresupuesto(presupuestoId) {
+    const pid = parseInt(presupuestoId, 10);
+    if (!Number.isFinite(pid) || pid <= 0) {
+        const err = new Error(`ID de presupuesto inválido: ${presupuestoId}`);
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const { presupuesto, cliente, detalles, pedidoNodo, itemsNodo, snapshotsB2C } = await obtenerDatosPresupuesto(pid);
+    const esVentaNodoB2C = Boolean(pedidoNodo);
+
+    // Total estimado sin disparar cálculos pesados de costos Búnker
+    let totalEstimado = 0;
+    if (esVentaNodoB2C) {
+        const totalVec = parseFloat(pedidoNodo.total_vecino);
+        if (Number.isFinite(totalVec) && totalVec > 0) {
+            totalEstimado = Math.round(totalVec * 100) / 100;
+        } else {
+            const sumaItems = (itemsNodo || []).reduce((acc, it) => {
+                const sub = it.subtotal_vecino !== null && it.subtotal_vecino !== undefined
+                    ? parseFloat(it.subtotal_vecino)
+                    : (parseFloat(it.cantidad) || 0) * (parseFloat(it.precio_unitario_vecino) || 0);
+                return acc + (Number.isFinite(sub) ? sub : 0);
+            }, 0);
+            totalEstimado = Math.round(sumaItems * 100) / 100;
+        }
+    } else {
+        const rawDesc = parseFloat(presupuesto.descuento) || 0;
+        const descGeneralPct = rawDesc > 1 ? rawDesc : rawDesc * 100;
+        const sumaDetalles = (detalles || []).reduce((acc, d) => {
+            const qty = parseFloat(d.cantidad) || 0;
+            const ivaFactor = parseFloat(d.camp2) || 0;
+            const pFinalUnit = (d.precio1 !== null && d.precio1 !== undefined && !Number.isNaN(Number(d.precio1)))
+                ? parseFloat(d.precio1)
+                : (parseFloat(d.valor1) || 0) * (1 + ivaFactor);
+            const descExtra = parseFloat(d.descuento_adicional) || 0;
+            const descTotalFrac = Math.min(1, Math.max(0, (descGeneralPct + descExtra) / 100));
+            return acc + (qty * pFinalUnit * (1 - descTotalFrac));
+        }, 0);
+        totalEstimado = Math.round(sumaDetalles * 100) / 100;
+    }
+
+    // Consultar borrador o factura aprobada existente para este presupuesto
+    const [borrRes, aprobRes] = await Promise.all([
+        pool.query(
+            `SELECT id, tipo_cbte, pto_vta, requiere_afip, estado, imp_total
+             FROM public.factura_facturas
+             WHERE (presupuesto_id = $1 OR ($2::int IS NOT NULL AND id = $2::int))
+               AND tipo_cbte NOT IN (3, 8, 13)
+               AND estado IN ('BORRADOR', 'RECHAZADA', 'PENDIENTE_FACTURACION')
+               AND (cae IS NULL OR cae = '')
+             ORDER BY id DESC
+             LIMIT 1`,
+            [pid, presupuesto.factura_id ? parseInt(presupuesto.factura_id, 10) : null]
+        ),
+        pool.query(
+            `SELECT id, tipo_cbte, pto_vta, cbte_nro, requiere_afip, estado, imp_total, emitida_en
+             FROM public.factura_facturas
+             WHERE (presupuesto_id = $1 OR ($2::int IS NOT NULL AND id = $2::int))
+               AND tipo_cbte NOT IN (3, 8, 13)
+               AND ((cae IS NOT NULL AND cae != '') OR estado IN ('APROBADA', 'APROBADA_LOCAL'))
+             ORDER BY id DESC
+             LIMIT 1`,
+            [pid, presupuesto.factura_id ? parseInt(presupuesto.factura_id, 10) : null]
+        )
+    ]);
+
+    const borrRow = borrRes.rows[0] || null;
+    const aprobRow = aprobRes.rows[0] || null;
+
+    const borradorExistente = borrRow ? {
+        id: Number(borrRow.id),
+        tipo_cbte: Number(borrRow.tipo_cbte),
+        tipo_cbte_label: Number(borrRow.pto_vta) === 90
+            ? (esVentaNodoB2C ? 'Comprobante de Compra Interno' : 'Presupuesto Aprobado Interno')
+            : (LABELS_TIPO_CBTE[Number(borrRow.tipo_cbte)] || 'Factura'),
+        pto_vta: Number(borrRow.pto_vta),
+        requiere_afip: borrRow.requiere_afip !== false,
+        estado: borrRow.estado,
+        imp_total: parseFloat(borrRow.imp_total) || totalEstimado
+    } : null;
+
+    const facturaAprobadaExistente = aprobRow ? {
+        id: Number(aprobRow.id),
+        tipo_cbte: Number(aprobRow.tipo_cbte),
+        tipo_cbte_label: Number(aprobRow.pto_vta) === 90
+            ? (esVentaNodoB2C ? 'Comprobante de Compra Interno' : 'Presupuesto Aprobado Interno')
+            : (LABELS_TIPO_CBTE[Number(aprobRow.tipo_cbte)] || 'Factura'),
+        pto_vta: Number(aprobRow.pto_vta),
+        cbte_nro: aprobRow.cbte_nro ? Number(aprobRow.cbte_nro) : null,
+        requiere_afip: aprobRow.requiere_afip !== false,
+        estado: aprobRow.estado,
+        imp_total: parseFloat(aprobRow.imp_total) || totalEstimado,
+        emitida_en: aprobRow.emitida_en
+    } : null;
+
+    const clienteParaCabecera = (esVentaNodoB2C && snapshotsB2C)
+        ? {
+            ...cliente,
+            condicion_iva: 'Consumidor Final',
+            dni: snapshotsB2C.receptor_snapshot_json.doc_tipo === 96 ? snapshotsB2C.receptor_snapshot_json.doc_nro : '',
+            cuit: snapshotsB2C.receptor_snapshot_json.doc_tipo === 80 ? snapshotsB2C.receptor_snapshot_json.doc_nro : '',
+            cuil: ''
+        }
+        : cliente;
+
+    const cabecera = mapearCabecera(presupuesto, clienteParaCabecera, false, totalEstimado);
+
+    if (esVentaNodoB2C && snapshotsB2C) {
+        const rec = snapshotsB2C.receptor_snapshot_json;
+        cabecera.tipo_cbte = 6;
+        cabecera.condicion_iva_id = 5;
+        cabecera.doc_tipo = rec.doc_tipo;
+        cabecera.doc_nro = rec.doc_nro;
+    }
+
+    const condNorm = normalizarCondicionIva(clienteParaCabecera.condicion_iva);
+    const tipoCbte = Number(cabecera.tipo_cbte);
+    const tipoCbteLabel = LABELS_TIPO_CBTE[tipoCbte] || 'Factura B';
+    const docTipo = Number(cabecera.doc_tipo) || 99;
+    const docNro = String(cabecera.doc_nro || '0');
+    const docLabel = LABELS_DOC_TIPO[docTipo] || 'Documento';
+    const docNroFormateado = formatearDocumentoFiscal(docTipo, docNro);
+
+    const esConsumidorFinal = Number(cabecera.condicion_iva_id) === 5;
+    const esComprobanteB = [6, 8, 11, 13].includes(tipoCbte);
+    const sinDocumento = !docTipo || docTipo === 99 || !docNro || docNro === '0';
+
+    let habilitadoArca = true;
+    let motivoBloqueoArca = null;
+    let puedeCfSinDoc = false;
+    let superaTopeCfSinDoc = false;
+
+    if (sinDocumento) {
+        if (esConsumidorFinal && esComprobanteB) {
+            if (totalEstimado >= TOPE_CF_SIN_IDENTIFICAR) {
+                habilitadoArca = false;
+                superaTopeCfSinDoc = true;
+                motivoBloqueoArca = `Para emitir ${tipoCbteLabel} a Consumidor Final por un importe igual o superior a $${TOPE_CF_SIN_IDENTIFICAR.toLocaleString('es-AR')} (RG 5700/2025 ARCA), el cliente debe tener DNI o CUIL registrado.`;
+            } else {
+                habilitadoArca = true;
+                puedeCfSinDoc = true;
+            }
+        } else {
+            habilitadoArca = false;
+            motivoBloqueoArca = `El cliente (${condNorm.label}) requiere CUIT/CUIL válido para emitir ${tipoCbteLabel} oficial en ARCA.`;
+        }
+    }
+
+    const prefRaw = esVentaNodoB2C ? 'PREGUNTAR' : String(cliente.preferencia_facturacion || 'PREGUNTAR').trim().toUpperCase();
+    const preferenciaFacturacion = ['ARCA', 'INTERNO', 'PREGUNTAR'].includes(prefRaw) ? prefRaw : 'PREGUNTAR';
+
+    let carrilSugerido = 'oficial';
+    if (!habilitadoArca) {
+        carrilSugerido = 'interno';
+    } else if (esVentaNodoB2C) {
+        carrilSugerido = 'oficial';
+    } else if (preferenciaFacturacion === 'INTERNO') {
+        carrilSugerido = 'interno';
+    } else {
+        carrilSugerido = 'oficial';
+    }
+
+    const razonSocialReceptor = esVentaNodoB2C && snapshotsB2C
+        ? (snapshotsB2C.receptor_snapshot_json.nombre || 'Consumidor Final')
+        : ([cliente.nombre, cliente.apellido].filter(Boolean).join(' ').trim() || cliente.otros || 'Cliente');
+
+    return {
+        presupuesto_id: pid,
+        es_venta_nodo_b2c: esVentaNodoB2C,
+        tipo_cbte: tipoCbte,
+        tipo_cbte_label: tipoCbteLabel,
+        pto_vta_oficial: Number(PTO_VTA) || 32,
+        pto_vta_interno: 90,
+        condicion_iva_id: Number(cabecera.condicion_iva_id),
+        doc_tipo: docTipo,
+        doc_label: docLabel,
+        doc_nro: docNro,
+        doc_nro_formateado: docNroFormateado,
+        total_estimado: totalEstimado,
+        tope_cf_sin_identificar: Number(TOPE_CF_SIN_IDENTIFICAR) || 10000000,
+        habilitado_arca: habilitadoArca,
+        motivo_bloqueo_arca: motivoBloqueoArca,
+        puede_cf_sin_doc: puedeCfSinDoc,
+        supera_tope_cf_sin_doc: superaTopeCfSinDoc,
+        preferencia_facturacion: preferenciaFacturacion,
+        carril_sugerido: carrilSugerido,
+        receptor: {
+            cliente_id: cliente.cliente_id ?? null,
+            bunker_cliente_id: cliente.bunker_cliente_id ?? null,
+            codigo_bunker_cliente: cliente.codigo_bunker_cliente ?? null,
+            razon_social: razonSocialReceptor,
+            condicion_iva: condNorm.label,
+            condicion_iva_raw: String(clienteParaCabecera.condicion_iva || '').trim() || condNorm.label,
+            cuit: String(clienteParaCabecera.cuit || '').trim(),
+            dni: String(clienteParaCabecera.dni || '').trim()
+        },
+        borrador_existente: borradorExistente,
+        factura_aprobada_existente: facturaAprobadaExistente
+    };
+}
+
 console.log('✅ [PRESUPUESTO-FACTURA] Servicio de conversión cargado');
 
 module.exports = {
     facturarPresupuesto,
     sincronizarBorrador,
+    evaluarPrevisualizacionFiscalPresupuesto,
     obtenerDatosPresupuesto,
     mapearCabecera,
     mapearItems,
     calcularTotales,
     calcularTotalesNodoB2C,
+    normalizarCondicionIva,
     determinarTipoComprobante,
+    determinarCondicionIvaAfip,
     determinarDocumento
 };

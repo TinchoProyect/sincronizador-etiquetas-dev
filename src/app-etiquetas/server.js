@@ -1095,6 +1095,8 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
         p.estado,
         p.secuencia,
         p.estado_logistico,
+        p.aviso_retiro_enviado_at,
+        p.aviso_retiro_detalle,
         p.nota,
         EXISTS (
           SELECT 1 FROM public.factura_facturas f
@@ -1203,6 +1205,7 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
           AND COALESCE(can_stats.pagos_ok, 0) = COALESCE(can_stats.total_activos, 0)
         ) as canasto_listo_cerrar_liquidacion,
         f_borr.id as borrador_factura_id,
+        f_borr.tipo_cbte as borrador_tipo_cbte,
         f_borr.pto_vta as borrador_pto_vta,
         f_borr.requiere_afip as borrador_requiere_afip,
         f_borr.estado as borrador_estado
@@ -1241,7 +1244,7 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
         ORDER BY id DESC LIMIT 1
       ) f ON true
       LEFT JOIN LATERAL (
-        SELECT id, pto_vta, requiere_afip, estado
+        SELECT id, tipo_cbte, pto_vta, requiere_afip, estado
         FROM public.factura_facturas
         WHERE (presupuesto_id = p.id OR (p.factura_id IS NOT NULL AND id = p.factura_id))
           AND tipo_cbte NOT IN (3, 8, 13)
@@ -1323,6 +1326,8 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
         p.estado,
         p.secuencia,
         p.estado_logistico,
+        p.aviso_retiro_enviado_at,
+        p.aviso_retiro_detalle,
         p.nota,
         p.fecha,
         p.fecha_actualizacion,
@@ -1730,6 +1735,8 @@ router.get('/pizarra/presupuestos/:id/trazabilidad', async (req, res) => {
         p.estado,
         p.secuencia,
         p.estado_logistico,
+        p.aviso_retiro_enviado_at,
+        p.aviso_retiro_detalle,
         p.descuento,
         p.id_ruta,
         p.orden_entrega,
@@ -1934,6 +1941,8 @@ router.get('/pizarra/presupuestos/:id/trazabilidad', async (req, res) => {
         estado: p.estado,
         secuencia: p.secuencia,
         estado_logistico: p.estado_logistico,
+        aviso_retiro_enviado_at: p.aviso_retiro_enviado_at || null,
+        aviso_retiro_detalle: p.aviso_retiro_detalle || null,
         descuento: p.descuento,
         total: totalImporte,
         total_unidades: totalUnidades,

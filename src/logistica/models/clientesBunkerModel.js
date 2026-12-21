@@ -613,7 +613,11 @@ class ClientesBunkerModel {
                 provincia = COALESCE(NULLIF(TRIM(EXCLUDED.provincia), ''), public.clientes.provincia),
                 celular = COALESCE(NULLIF(TRIM(EXCLUDED.celular), ''), public.clientes.celular),
                 email = COALESCE(NULLIF(TRIM(EXCLUDED.email), ''), public.clientes.email),
-                preferencia_facturacion = COALESCE(NULLIF(TRIM(EXCLUDED.preferencia_facturacion), ''), public.clientes.preferencia_facturacion),
+                preferencia_facturacion = CASE
+                    WHEN $12::boolean AND UPPER(TRIM(COALESCE(public.clientes.preferencia_facturacion, ''))) IN ('ARCA', 'INTERNO')
+                        THEN public.clientes.preferencia_facturacion
+                    ELSE COALESCE(NULLIF(TRIM(EXCLUDED.preferencia_facturacion), ''), public.clientes.preferencia_facturacion)
+                END,
                 updated_at = NOW()
             RETURNING cliente_id, (xmax = 0) AS insertado
         `;

@@ -58,6 +58,16 @@ async function asegurarEsquemaRetirosDeposito(db = defaultPool) {
         `);
         const faltaIdx = idxRes.rowCount === 0;
 
+        const presColsRes = await client.query(`
+            SELECT column_name
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'presupuestos'
+              AND column_name IN ('aviso_retiro_enviado_at', 'aviso_retiro_detalle')
+        `);
+        const presPresentes = new Set(presColsRes.rows.map(r => r.column_name));
+        const faltanColsPres = !presPresentes.has('aviso_retiro_enviado_at') || !presPresentes.has('aviso_retiro_detalle');
+
         if (faltanCols || faltaIdx) {
             await client.query(`
                 ALTER TABLE public.entregas_eventos
@@ -73,8 +83,16 @@ async function asegurarEsquemaRetirosDeposito(db = defaultPool) {
             `);
         }
 
+        if (faltanColsPres) {
+            await client.query(`
+                ALTER TABLE public.presupuestos
+                    ADD COLUMN IF NOT EXISTS aviso_retiro_enviado_at TIMESTAMPTZ,
+                    ADD COLUMN IF NOT EXISTS aviso_retiro_detalle JSONB;
+            `);
+        }
+
         _esquemaVerificado = true;
-        return { ok: true, fastPath: !faltanCols && !faltaIdx, ddlAplicado: faltanCols || faltaIdx };
+        return { ok: true, fastPath: !faltanCols && !faltaIdx && !faltanColsPres, ddlAplicado: faltanCols || faltaIdx || faltanColsPres };
     })().finally(() => {
         _esquemaPromesa = null;
     });
@@ -1257,6 +1275,406 @@ async function reenviarNotificacionRetiroDeposito(db = defaultPool, presupuestoI
     };
 }
 
+function resolverNombreSaludoAviso(contactosWa = [], clienteRow = {}, clienteUnificado = null) {
+    const waActivoConNombre = (contactosWa || []).find(w => {
+        if (!w || w.silenciado_global || !w.checked) return false;
+        const nom = String(w.nombre || '').trim();
+        return nom && !esNombreGenericoCliente(nom) && !/^contacto(\s+adicional|\s+directo|\s+retiro)?$/i.test(nom);
+    });
+    if (waActivoConNombre) {
+        return String(waActivoConNombre.nombre).trim();
+    }
+    const titular = resolverNombreTitularLimpio(clienteRow, clienteUnificado);
+    return titular || '';
+}
+
+async function obtenerContextoAvisoListoRetiro(db = defaultPool, presupuestoId) {
+    await asegurarEsquemaRetirosDeposito(db);
+
+    const p = await buscarPresupuestoPorIdOExt(db, presupuestoId);
+    if (!p) {
+        const err = new Error(`Presupuesto #${presupuestoId} no encontrado o inactivo.`);
+        err.statusCode = 404;
+        throw err;
+    }
+
+    const [items, clienteUnificado] = await Promise.all([
+        obtenerItemsPresupuesto(db, p.id),
+        obtenerClienteUnificado(db, p.id_cliente)
+    ]);
+
+    const clienteRow = {
+        nombre: p.legacy_nombre,
+        apellido: p.legacy_apellido,
+        otros: p.legacy_otros
+    };
+    const clienteNombreDisplay =
+        (clienteUnificado && clienteUnificado.cliente_nombre) ||
+        [p.legacy_nombre, p.legacy_apellido].filter(Boolean).join(' ').trim() ||
+        `Cliente ${p.id_cliente}`;
+
+    const { contactos_whatsapp, contactos_email } = parsearContactosBunker(clienteUnificado);
+    const nombreSaludo = resolverNombreSaludoAviso(contactos_whatsapp, clienteRow, clienteUnificado);
+    const mensajeDefault = whatsappMensajesService.construirMensajePedidoListoRetiro({
+        clienteNombre: nombreSaludo,
+        numeroPedido: p.id
+    });
+
+    const totalUnidades = items.reduce((acc, it) => acc + (parseFloat(it.cantidad) || 0), 0);
+    const tieneWaActivo = contactos_whatsapp.some(w => !w.silenciado_global && w.checked);
+    const tieneEmActivo = contactos_email.some(e => !e.silenciado_global && e.checked);
+    const yaEntregadoDeposito = ['ENTREGADO_DEPOSITO', 'ENTREGADO'].includes(String(p.estado_logistico || '').toUpperCase());
+    const yaAvisado = Boolean(p.aviso_retiro_enviado_at);
+
+    return {
+        presupuesto: {
+            id: p.id,
+            id_presupuesto_ext: p.id_presupuesto_ext,
+            id_cliente: p.id_cliente,
+            fecha: p.fecha,
+            estado: p.estado,
+            secuencia: p.secuencia,
+            estado_logistico: p.estado_logistico,
+            esta_facturado: Boolean(p.esta_facturado) || String(p.estado || '').toLowerCase() === 'facturado',
+            cant_items: items.length,
+            total_unidades: Number(totalUnidades.toFixed(2)),
+            ya_entregado_deposito: yaEntregadoDeposito,
+            aviso_retiro_enviado_at: p.aviso_retiro_enviado_at || null,
+            aviso_retiro_detalle: p.aviso_retiro_detalle || null,
+            ya_avisado: yaAvisado
+        },
+        cliente: {
+            id_cliente: p.id_cliente,
+            bunker_id: clienteUnificado?.bunker_id || null,
+            codigo_bunker_cliente: clienteUnificado?.codigo_bunker_cliente || null,
+            nombre: clienteNombreDisplay,
+            nombre_saludo: nombreSaludo,
+            tiene_bunker_cliente: Boolean(clienteUnificado?.tiene_bunker_cliente)
+        },
+        contactos_whatsapp,
+        contactos_email,
+        canales_default: {
+            whatsapp: tieneWaActivo,
+            email: !tieneWaActivo && tieneEmActivo
+        },
+        mensaje_default: mensajeDefault,
+        asunto_default: `Pedido #${p.id} listo para retirar en depósito`,
+        ya_avisado: yaAvisado,
+        ultimo_aviso: yaAvisado ? {
+            enviado_at: p.aviso_retiro_enviado_at,
+            detalle: p.aviso_retiro_detalle || null
+        } : null
+    };
+}
+
+async function enviarAvisoListoRetiro(db = defaultPool, presupuestoId, payload = {}) {
+    await asegurarEsquemaRetirosDeposito(db);
+
+    const {
+        canales = {},
+        destinatarios_whatsapp = [],
+        destinatarios_email = [],
+        mensaje_texto = '',
+        asunto_email = '',
+        confirmar_reenvio = false,
+        guardar_contacto_manual = false,
+        wa_manual_numero = '',
+        wa_manual_nombre = '',
+        wa_manual_cargo = '',
+        email_manual = '',
+        usuario_id = null
+    } = payload || {};
+
+    const p = await buscarPresupuestoPorIdOExt(db, presupuestoId);
+    if (!p) {
+        const err = new Error(`Presupuesto #${presupuestoId} no encontrado o inactivo.`);
+        err.statusCode = 404;
+        throw err;
+    }
+
+    const estLog = String(p.estado_logistico || '').toUpperCase();
+    if (estLog === 'ENTREGADO_DEPOSITO' || estLog === 'ENTREGADO') {
+        const err = new Error(`El pedido #${p.id} ya fue entregado y no admite aviso de retiro pendiente.`);
+        err.statusCode = 409;
+        err.code = 'YA_ENTREGADO_DEPOSITO';
+        throw err;
+    }
+
+    const esReenvio = Boolean(p.aviso_retiro_enviado_at);
+    if (esReenvio && !confirmar_reenvio) {
+        const err = new Error(`Este pedido ya fue avisado como listo para retirar.`);
+        err.statusCode = 409;
+        err.code = 'AVISO_YA_ENVIADO';
+        err.ultimoAviso = {
+            enviado_at: p.aviso_retiro_enviado_at,
+            detalle: p.aviso_retiro_detalle || null
+        };
+        throw err;
+    }
+
+    const usarWa = Boolean(canales?.whatsapp);
+    const usarEm = Boolean(canales?.email);
+
+    const waClean = Array.from(new Set(
+        (Array.isArray(destinatarios_whatsapp) ? destinatarios_whatsapp : [])
+            .map(n => normalizarTelefonoAR(n) || String(n || '').replace(/\D/g, ''))
+            .filter(n => n.length >= 8)
+    ));
+    const emClean = Array.from(new Set(
+        (Array.isArray(destinatarios_email) ? destinatarios_email : [])
+            .map(sanitizarEmailReal)
+            .filter(Boolean)
+    ));
+
+    if (!usarWa && !usarEm) {
+        const err = new Error('Seleccioná al menos un canal de envío (WhatsApp o Email).');
+        err.statusCode = 400;
+        throw err;
+    }
+    if (usarWa && waClean.length === 0 && (!usarEm || emClean.length === 0)) {
+        const err = new Error('Ingresá o seleccioná al menos un teléfono válido de WhatsApp.');
+        err.statusCode = 400;
+        throw err;
+    }
+    if (usarEm && emClean.length === 0 && (!usarWa || waClean.length === 0)) {
+        const err = new Error('Ingresá o seleccioná al menos un correo electrónico válido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const clienteUnificado = await obtenerClienteUnificado(db, p.id_cliente);
+    const clienteRow = {
+        nombre: p.legacy_nombre,
+        apellido: p.legacy_apellido,
+        otros: p.legacy_otros
+    };
+    const { contactos_whatsapp } = parsearContactosBunker(clienteUnificado);
+    const clienteNombre =
+        (clienteUnificado && clienteUnificado.cliente_nombre) ||
+        [p.legacy_nombre, p.legacy_apellido].filter(Boolean).join(' ').trim() ||
+        `Cliente ${p.id_cliente}`;
+    const nombreSaludo = resolverNombreSaludoAviso(contactos_whatsapp, clienteRow, clienteUnificado);
+
+    if (guardar_contacto_manual && clienteUnificado?.bunker_id && (wa_manual_numero || email_manual)) {
+        await guardarContactoManualEnBunker(db, clienteUnificado.bunker_id, {
+            waNumero: wa_manual_numero,
+            waNombre: wa_manual_nombre,
+            waCargo: wa_manual_cargo || 'Retiro en Depósito',
+            emailManual: email_manual
+        }).catch(e => console.warn('⚠️ [AVISO-LISTO] No se pudo guardar contacto manual:', e.message));
+    }
+
+    const textoFinal = String(mensaje_texto || '').trim() || whatsappMensajesService.construirMensajePedidoListoRetiro({
+        clienteNombre: nombreSaludo,
+        numeroPedido: p.id
+    });
+    const asuntoFinal = String(asunto_email || '').trim() || `Pedido #${p.id} listo para retirar en depósito`;
+    const factBase = resolverBaseFacturacionUrl();
+
+    const resultados = {
+        whatsapp: null,
+        email: null,
+        mensaje_texto: textoFinal,
+        asunto_email: asuntoFinal,
+        reenvio: esReenvio,
+        enviado_at: new Date().toISOString()
+    };
+
+    if (usarWa && waClean.length > 0) {
+        try {
+            const respWa = await fetch(`${factBase}/facturacion/whatsapp/enviar-mensaje`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    destinatarios: waClean.join(', '),
+                    mensajeTexto: textoFinal,
+                    origenEnvio: 'lamda_aviso_listo_retiro'
+                })
+            });
+            const dataWa = await respWa.json().catch(() => ({}));
+            const enviosArr = Array.isArray(dataWa?.data?.resultados) ? dataWa.data.resultados : [];
+            const ok = respWa.ok && dataWa.success === true;
+            resultados.whatsapp = {
+                attempted: true,
+                success: ok,
+                simulated: enviosArr.some(r => r.simulated === true),
+                destinatarios: waClean,
+                resultados: enviosArr,
+                error: ok ? null : (dataWa.error || dataWa.message || `HTTP ${respWa.status}`)
+            };
+        } catch (errWa) {
+            resultados.whatsapp = {
+                attempted: true,
+                success: false,
+                simulated: false,
+                destinatarios: waClean,
+                error: errWa.message
+            };
+        }
+    }
+
+    if (usarEm && emClean.length > 0) {
+        const datosDetalle = [
+            { label: 'Pedido Nro', value: `#${p.id}` },
+            { label: 'Estado', value: 'Listo para retirar en depósito' }
+        ];
+        try {
+            const respEm = await fetch(`${factBase}/facturacion/email/notificacion/enviar`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    clienteNombre,
+                    destinatarios: emClean,
+                    asunto: asuntoFinal,
+                    mensajeTexto: textoFinal,
+                    datosDetalle,
+                    adjuntos: []
+                })
+            });
+            const dataEm = await respEm.json().catch(() => ({}));
+            if (respEm.ok && dataEm.success) {
+                resultados.email = {
+                    attempted: true,
+                    success: true,
+                    simulated: Boolean(dataEm.simulated || dataEm?.data?.simulated),
+                    destinatarios: emClean,
+                    messageId: dataEm?.data?.messageId || null,
+                    error: null
+                };
+            } else {
+                throw new Error(dataEm.error || dataEm.message || `HTTP ${respEm.status}`);
+            }
+        } catch (errEmHttp) {
+            try {
+                const emailService = require('../../facturacion/services/emailService');
+                const htmlMensajeSeguro = textoFinal
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;')
+                    .replace(/\n/g, '<br>');
+                const htmlBody = emailService.obtenerPlantillaHtml({
+                    titulo: asuntoFinal,
+                    clienteNombre: clienteNombre || 'Estimado Cliente',
+                    mensajePrincipal: htmlMensajeSeguro,
+                    datosDetalle,
+                    piePagina: 'Sistema LAMDA - Gestión Comercial y Depósito',
+                    mostrarTransferencia: false
+                });
+                const resDirecto = await emailService.enviarEmail({
+                    to: emClean.join(', '),
+                    subject: asuntoFinal,
+                    htmlBody,
+                    attachments: []
+                });
+                resultados.email = {
+                    attempted: true,
+                    success: true,
+                    simulated: Boolean(resDirecto?.simulated),
+                    destinatarios: emClean,
+                    messageId: resDirecto?.messageId || null,
+                    error: null
+                };
+            } catch (errFallback) {
+                resultados.email = {
+                    attempted: true,
+                    success: false,
+                    simulated: false,
+                    destinatarios: emClean,
+                    error: errFallback.message || errEmHttp.message
+                };
+            }
+        }
+    }
+
+    const intentosCanal = [resultados.whatsapp, resultados.email].filter(r => r && r.attempted);
+    const exitos = intentosCanal.filter(r => r.success).length;
+    let estado = 'ERROR';
+    if (exitos === intentosCanal.length && exitos > 0) estado = 'ENVIADA';
+    else if (exitos > 0) estado = 'PARCIAL';
+
+    if (estado === 'ERROR') {
+        return {
+            success: false,
+            presupuesto_id: p.id,
+            notificacion: { estado, detalle: resultados },
+            error: resultados.whatsapp?.error || resultados.email?.error || 'No se pudo enviar el aviso por ningún canal.'
+        };
+    }
+
+    const prevDet = (p.aviso_retiro_detalle && typeof p.aviso_retiro_detalle === 'object')
+        ? p.aviso_retiro_detalle
+        : {};
+    const historialIntentos = Array.isArray(prevDet.intentos) ? [...prevDet.intentos] : [];
+    historialIntentos.push({
+        estado,
+        enviado_at: resultados.enviado_at,
+        whatsapp: resultados.whatsapp ? {
+            success: resultados.whatsapp.success,
+            simulated: resultados.whatsapp.simulated,
+            destinatarios: resultados.whatsapp.destinatarios,
+            error: resultados.whatsapp.error
+        } : null,
+        email: resultados.email ? {
+            success: resultados.email.success,
+            simulated: resultados.email.simulated,
+            destinatarios: resultados.email.destinatarios,
+            error: resultados.email.error
+        } : null,
+        reenvio: esReenvio
+    });
+
+    const detallePersistir = {
+        ...resultados,
+        estado,
+        intentos: historialIntentos
+    };
+
+    const updRes = await db.query(`
+        UPDATE public.presupuestos
+        SET aviso_retiro_enviado_at = NOW(),
+            aviso_retiro_detalle = $2::jsonb
+        WHERE id = $1
+        RETURNING aviso_retiro_enviado_at, aviso_retiro_detalle
+    `, [p.id, JSON.stringify(detallePersistir)]);
+
+    const userIdInt = usuario_id && /^\d+$/.test(String(usuario_id)) ? parseInt(usuario_id, 10) : null;
+    await db.query(`
+        INSERT INTO public.presupuestos_estados_historial (
+            id_presupuesto,
+            estado_anterior,
+            estado_nuevo,
+            metadata,
+            usuario_id,
+            fecha_cambio
+        )
+        VALUES ($1, $2, 'AVISO_LISTO_RETIRO', $3::jsonb, $4, NOW())
+    `, [
+        p.id,
+        p.estado || 'Retira por Deposito',
+        JSON.stringify({
+            canales: { whatsapp: usarWa, email: usarEm },
+            destinatarios_whatsapp: resultados.whatsapp?.destinatarios || [],
+            destinatarios_email: resultados.email?.destinatarios || [],
+            mensaje_texto: textoFinal,
+            resultado: estado,
+            simulated: Boolean(resultados.whatsapp?.simulated || resultados.email?.simulated),
+            reenvio: esReenvio
+        }),
+        userIdInt
+    ]).catch(e => console.warn('⚠️ [AVISO-LISTO] No se pudo insertar en presupuestos_estados_historial:', e.message));
+
+    return {
+        success: true,
+        presupuesto_id: p.id,
+        aviso_retiro_enviado_at: updRes.rows[0]?.aviso_retiro_enviado_at || resultados.enviado_at,
+        aviso_retiro_detalle: updRes.rows[0]?.aviso_retiro_detalle || detallePersistir,
+        notificacion: {
+            estado,
+            detalle: detallePersistir
+        }
+    };
+}
+
 function obtenerLogoLamdaBuffer() {
     const logoPath = path.resolve(__dirname, '../../app-etiquetas/img/logo_LAMDA.png');
     if (fs.existsSync(logoPath)) {
@@ -1271,6 +1689,8 @@ module.exports = {
     normalizarTelefonoAR,
     parsearContactosBunker,
     obtenerContextoRetiroDeposito,
+    obtenerContextoAvisoListoRetiro,
+    enviarAvisoListoRetiro,
     confirmarRetiroDeposito,
     reenviarNotificacionRetiroDeposito,
     obtenerLogoLamdaBuffer

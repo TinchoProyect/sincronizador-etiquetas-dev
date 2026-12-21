@@ -279,6 +279,14 @@ function construirMensajeRetiroDeposito({
     return lineas.join('\n');
 }
 
+function construirMensajePedidoListoRetiro({ clienteNombre = '', numeroPedido = '' } = {}) {
+    const cli = String(clienteNombre || '').trim();
+    const nro = String(numeroPedido || '').trim();
+    const saludo = cli ? `Hola ${cli},` : 'Hola,';
+    const pedParte = nro ? `tu pedido #${nro}` : 'tu pedido';
+    return `${saludo} ${pedParte} ya está listo para retirar por nuestro depósito.\nAvisanos por acá antes de pasar para coordinar el horario. Muchas gracias.`;
+}
+
 function construirMensajeCambioTitularidadFiscal({ razonSocial = '', cuit = '' } = {}) {
     const rs = String(razonSocial || '').trim();
     const cuitFmt = formatearCuitAR(cuit);
@@ -302,5 +310,6 @@ module.exports = {
     construirMensajeInicioRuta,
     construirMensajeEntregaConfirmada,
     construirMensajeRetiroDeposito,
+    construirMensajePedidoListoRetiro,
     construirMensajeCambioTitularidadFiscal
 };

@@ -1262,8 +1262,391 @@
         }
     }
 
+    const AVISO_MODAL_ID = 'lamda-aviso-listo-modal-overlay';
+    let _avisoState = null;
+
+    function formatearChipAvisoListo(avisoEnviadoAt, avisoDetalle) {
+        if (!avisoEnviadoAt) {
+            return {
+                avisado: false,
+                texto: '📲 Avisar listo',
+                tooltip: 'Avisar al cliente por WhatsApp que su pedido está listo para retirar'
+            };
+        }
+        const dt = new Date(avisoEnviadoAt);
+        if (isNaN(dt.getTime())) {
+            return {
+                avisado: true,
+                texto: '✓ Avisado',
+                tooltip: 'Pedido ya avisado como listo para retirar (clic para ver o reenviar)'
+            };
+        }
+        const tzOpts = { timeZone: 'America/Argentina/Buenos_Aires' };
+        const hoyKey = new Intl.DateTimeFormat('en-CA', tzOpts).format(new Date());
+        const dtKey = new Intl.DateTimeFormat('en-CA', tzOpts).format(dt);
+        const horaStr = new Intl.DateTimeFormat('es-AR', { ...tzOpts, hour: '2-digit', minute: '2-digit', hour12: false }).format(dt);
+        const fechaCorta = new Intl.DateTimeFormat('es-AR', { ...tzOpts, day: '2-digit', month: '2-digit' }).format(dt);
+
+        const waDests = Array.isArray(avisoDetalle?.whatsapp?.destinatarios) ? avisoDetalle.whatsapp.destinatarios : [];
+        const emDests = Array.isArray(avisoDetalle?.email?.destinatarios) ? avisoDetalle.email.destinatarios : [];
+        const todosDests = [...waDests, ...emDests];
+        const destTxt = todosDests.length > 0 ? ` a ${todosDests.join(', ')}` : '';
+        const cuandoTxt = (hoyKey === dtKey) ? `hoy a las ${horaStr}` : `el ${fechaCorta} a las ${horaStr}`;
+
+        return {
+            avisado: true,
+            texto: (hoyKey === dtKey) ? `✓ Avisado ${horaStr}` : `✓ Avisado ${fechaCorta} ${horaStr}`,
+            tooltip: `Avisado ${cuandoTxt}${destTxt}. Clic para ver o reenviar.`
+        };
+    }
+
+    function asegurarContenedorAvisoDom() {
+        inyectarEstilos();
+        let el = document.getElementById(AVISO_MODAL_ID);
+        if (!el) {
+            el = document.createElement('div');
+            el.id = AVISO_MODAL_ID;
+            el.style.cssText = 'position:fixed;inset:0;z-index:21060;background:rgba(15,23,42,0.72);backdrop-filter:blur(3px);display:none;align-items:center;justify-content:center;padding:14px;font-family:Inter,Segoe UI,system-ui,-apple-system,sans-serif;color:#0f172a;box-sizing:border-box;';
+            el.addEventListener('click', (ev) => {
+                if (ev.target === el && _avisoState && !_avisoState.enviando) {
+                    cerrarAvisoListo();
+                }
+            });
+            document.body.appendChild(el);
+        }
+        return el;
+    }
+
+    function cerrarAvisoListo() {
+        const el = document.getElementById(AVISO_MODAL_ID);
+        if (el) el.style.display = 'none';
+        _avisoState = null;
+    }
+
+    function mostrarFeedbackAviso(textoHtml, tipo = 'info') {
+        const fb = document.getElementById('lal-feedback');
+        if (!fb) return;
+        const estilos = {
+            ok: { bg: '#ecfdf5', color: '#065f46', border: '1px solid #6ee7b7' },
+            warn: { bg: '#fffbeb', color: '#92400e', border: '1px solid #fcd34d' },
+            err: { bg: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca' },
+            info: { bg: '#eff6ff', color: '#1e40af', border: '1px solid #bfdbfe' }
+        };
+        const st = estilos[tipo] || estilos.info;
+        fb.style.display = 'block';
+        fb.style.background = st.bg;
+        fb.style.color = st.color;
+        fb.style.border = st.border;
+        fb.innerHTML = textoHtml;
+    }
+
+    function actualizarEstadoBotonAviso() {
+        if (!_avisoState || _avisoState.enviando) return;
+        const usarWa = Boolean(document.getElementById('lal-canal-wa')?.checked);
+        const usarEm = Boolean(document.getElementById('lal-canal-em')?.checked);
+        const waBox = document.getElementById('lal-box-wa');
+        const emWrap = document.getElementById('lal-em-body');
+        if (waBox) waBox.classList.toggle('active-wa', usarWa);
+        if (emWrap) emWrap.style.display = usarEm ? 'flex' : 'none';
+
+        const waSel = Array.from(document.querySelectorAll('.lal-chk-wa:checked')).map(i => i.value.trim()).filter(Boolean);
+        const waManDigits = (document.getElementById('lal-wa-manual')?.value || '').replace(/\D/g, '');
+        const waTotal = waSel.length + (waManDigits.length >= 8 ? 1 : 0);
+
+        const emSel = Array.from(document.querySelectorAll('.lal-chk-em:checked')).map(i => i.value.trim()).filter(Boolean);
+        const emMan = (document.getElementById('lal-em-manual')?.value || '').trim();
+        const emManOk = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emMan);
+        const emTotal = emSel.length + (emManOk ? 1 : 0);
+
+        const listo = (usarWa && waTotal > 0) || (usarEm && emTotal > 0);
+        const btn = document.getElementById('lal-btn-enviar');
+        if (!btn) return;
+        btn.disabled = !listo;
+        btn.style.opacity = listo ? '1' : '0.5';
+        btn.style.cursor = listo ? 'pointer' : 'not-allowed';
+
+        const esReenvio = Boolean(_avisoState.ctx?.ya_avisado);
+        const ambos = usarWa && waTotal > 0 && usarEm && emTotal > 0;
+        const soloEm = (!usarWa || waTotal === 0) && usarEm && emTotal > 0;
+        if (esReenvio) {
+            btn.textContent = ambos ? '🔁 Reenviar (WA + Email)' : (soloEm ? '🔁 Reenviar por Email' : '🔁 Reenviar aviso');
+        } else {
+            btn.textContent = ambos ? '📲 Enviar aviso (WA + Email)' : (soloEm ? '📧 Enviar aviso por Email' : '📲 Enviar aviso por WhatsApp');
+        }
+    }
+
+    async function enviarAccionAvisoListo() {
+        if (!_avisoState || _avisoState.enviando) return;
+        const ctx = _avisoState.ctx;
+        const usarWa = Boolean(document.getElementById('lal-canal-wa')?.checked);
+        const usarEm = Boolean(document.getElementById('lal-canal-em')?.checked);
+        const waSel = Array.from(document.querySelectorAll('.lal-chk-wa:checked')).map(i => i.value.trim()).filter(Boolean);
+        const waManual = (document.getElementById('lal-wa-manual')?.value || '').trim();
+        const waManualNombre = (document.getElementById('lal-wa-manual-nombre')?.value || '').trim();
+        if (waManual && waManual.replace(/\D/g, '').length >= 8) waSel.push(waManual);
+
+        const emSel = Array.from(document.querySelectorAll('.lal-chk-em:checked')).map(i => i.value.trim()).filter(Boolean);
+        const emManual = (document.getElementById('lal-em-manual')?.value || '').trim();
+        if (emManual && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emManual)) emSel.push(emManual);
+
+        const msgTexto = (document.getElementById('lal-msg-preview')?.value || '').trim();
+        const asuntoEm = (document.getElementById('lal-asunto-email')?.value || '').trim();
+        const guardarManual = Boolean(document.getElementById('lal-guardar-manual')?.checked);
+
+        const btn = document.getElementById('lal-btn-enviar');
+        _avisoState.enviando = true;
+        if (btn) {
+            btn.disabled = true;
+            btn.style.cursor = 'wait';
+            btn.textContent = '⏳ Enviando...';
+        }
+
+        try {
+            const res = await fetch(`/api/produccion/retiros-deposito/${encodeURIComponent(ctx.presupuesto.id)}/avisar-listo`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    canales: { whatsapp: usarWa && waSel.length > 0, email: usarEm && emSel.length > 0 },
+                    destinatarios_whatsapp: waSel,
+                    destinatarios_email: emSel,
+                    mensaje_texto: msgTexto,
+                    asunto_email: asuntoEm,
+                    confirmar_reenvio: Boolean(ctx.ya_avisado),
+                    guardar_contacto_manual: Boolean(guardarManual && (waManual || emManual)),
+                    wa_manual_numero: waManual,
+                    wa_manual_nombre: waManualNombre,
+                    wa_manual_cargo: 'Retiro en Depósito',
+                    email_manual: emManual
+                })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) {
+                throw new Error(data.error || `Error HTTP ${res.status}`);
+            }
+
+            const det = data.notificacion?.detalle || {};
+            const partes = ['✅ Aviso procesado correctamente.'];
+            if (det.whatsapp?.attempted) {
+                partes.push(det.whatsapp.success
+                    ? `• WhatsApp ${det.whatsapp.simulated ? '(Simulado Lab) ' : ''}enviado a ${det.whatsapp.destinatarios.join(', ')}`
+                    : `• ❌ WhatsApp falló: ${det.whatsapp.error}`);
+            }
+            if (det.email?.attempted) {
+                partes.push(det.email.success
+                    ? `• Email ${det.email.simulated ? '(Simulado Lab) ' : ''}enviado a ${det.email.destinatarios.join(', ')}`
+                    : `• ❌ Email falló: ${det.email.error}`);
+            }
+
+            const parcial = data.notificacion?.estado === 'PARCIAL';
+            mostrarFeedbackAviso(partes.join('<br>'), parcial ? 'warn' : 'ok');
+
+            if (typeof _avisoState.onEnviado === 'function') {
+                Promise.resolve(_avisoState.onEnviado(data)).catch(() => {});
+            }
+
+            setTimeout(() => cerrarAvisoListo(), parcial ? 1800 : 1000);
+        } catch (err) {
+            mostrarFeedbackAviso(`❌ ${esc(err.message)}`, 'err');
+            if (_avisoState) {
+                _avisoState.enviando = false;
+                actualizarEstadoBotonAviso();
+            }
+        }
+    }
+
+    function renderAvisoListoContenido(ctx) {
+        const el = asegurarContenedorAvisoDom();
+        const p = ctx.presupuesto;
+        const c = ctx.cliente;
+        const waList = ctx.contactos_whatsapp || [];
+        const emList = ctx.contactos_email || [];
+        const tieneWaActivo = waList.some(w => !w.silenciado_global && w.checked);
+        const mostrarEmInicial = Boolean(ctx.canales_default?.email);
+
+        let bannerReenvioHtml = '';
+        if (ctx.ya_avisado && ctx.ultimo_aviso?.enviado_at) {
+            const chipPrev = formatearChipAvisoListo(ctx.ultimo_aviso.enviado_at, ctx.ultimo_aviso.detalle);
+            bannerReenvioHtml = `
+                <div style="background:#fffbeb;border:1px solid #fcd34d;color:#92400e;border-radius:9px;padding:8px 11px;font-size:0.78rem;line-height:1.4;">
+                    ⚠️ <strong>Ya avisado:</strong> ${esc(chipPrev.tooltip.replace(' Clic para ver o reenviar.', ''))}. Confirmá solo si necesitás reenviarlo.
+                </div>
+            `;
+        }
+
+        const waItemsHtml = waList.length > 0
+            ? waList.map(w => `
+                <label class="lrd-contact-item ${w.silenciado_global ? 'silenced' : ''}">
+                    <input type="checkbox" class="lal-chk-wa" value="${esc(w.numero)}" ${w.checked ? 'checked' : ''} ${w.silenciado_global ? 'disabled' : ''} style="margin-top:2px;accent-color:#10b981;">
+                    <div style="flex:1;min-width:0;">
+                        <div style="font-weight:700;color:#0f172a;">
+                            ${esc(w.nombre || 'Contacto')}${w.cargo ? ` <span style="color:#64748b;font-weight:600;">(${esc(w.cargo)})</span>` : ''}
+                            ${w.silenciado_global ? `<span style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;border-radius:4px;padding:0 4px;font-size:0.65rem;margin-left:4px;">🔇 Sin automáticos</span>` : ''}
+                        </div>
+                        <div style="color:#475569;font-size:0.72rem;">📱 ${esc(formatearTelDisplay(w.numero))}</div>
+                    </div>
+                </label>
+            `).join('')
+            : `<div style="font-size:0.75rem;color:#9a3412;background:#fff7ed;border:1px solid #fed7aa;border-radius:7px;padding:6px 8px;">Este cliente no tiene teléfono válido configurado. Cargá uno abajo para avisarle.</div>`;
+
+        const emItemsHtml = emList.length > 0
+            ? emList.map(em => `
+                <label class="lrd-contact-item ${em.silenciado_global ? 'silenced' : ''}">
+                    <input type="checkbox" class="lal-chk-em" value="${esc(em.email)}" ${em.checked ? 'checked' : ''} ${em.silenciado_global ? 'disabled' : ''} style="margin-top:2px;accent-color:#6366f1;">
+                    <div style="flex:1;min-width:0;">
+                        <div style="font-weight:700;color:#0f172a;">${esc(em.nombre || 'Correo')}${em.cargo ? ` <span style="color:#64748b;font-weight:600;">(${esc(em.cargo)})</span>` : ''}</div>
+                        <div style="color:#475569;font-size:0.72rem;word-break:break-all;">📧 ${esc(em.email)}</div>
+                    </div>
+                </label>
+            `).join('')
+            : `<div style="font-size:0.74rem;color:#64748b;padding:3px 2px;">Sin correos válidos en ficha.</div>`;
+
+        el.innerHTML = `
+            <div class="lrd-dialog" style="max-width:560px;" role="dialog" aria-modal="true" aria-labelledby="lal-title">
+                <div class="lrd-header" style="background:linear-gradient(135deg,#0f172a 0%,#115e59 100%);">
+                    <div>
+                        <h3 id="lal-title" class="lrd-title">📲 Avisar Pedido Listo para Retirar — #${esc(p.id)}</h3>
+                        <div class="lrd-sub">
+                            <strong>${esc(c.nombre)}</strong>
+                            ${c.codigo_bunker_cliente ? `<span class="lrd-pill">${esc(c.codigo_bunker_cliente)}</span>` : ''}
+                            <span class="lrd-pill">📦 ${p.cant_items} ítems (${p.total_unidades} u.)</span>
+                        </div>
+                    </div>
+                    <button type="button" class="lrd-close" id="lal-btn-close" title="Cerrar">×</button>
+                </div>
+
+                <div class="lrd-body">
+                    ${bannerReenvioHtml}
+
+                    <div id="lal-box-wa" class="lrd-channel-box ${!mostrarEmInicial || tieneWaActivo ? 'active-wa' : ''}">
+                        <label style="display:flex;align-items:center;justify-content:space-between;font-size:0.82rem;font-weight:800;color:#065f46;cursor:pointer;">
+                            <span><input type="checkbox" id="lal-canal-wa" ${tieneWaActivo || !mostrarEmInicial ? 'checked' : ''} style="accent-color:#10b981;margin-right:5px;" /> WhatsApp (:3004)</span>
+                        </label>
+                        <div class="lrd-contact-list">${waItemsHtml}</div>
+                        <div style="display:grid;grid-template-columns:1.15fr 0.85fr;gap:5px;margin-top:3px;">
+                            <input type="tel" id="lal-wa-manual" class="lrd-input" placeholder="+ WhatsApp manual (ej: 2215551234)" style="font-size:0.76rem;padding:6px 8px;" />
+                            <input type="text" id="lal-wa-manual-nombre" class="lrd-input" placeholder="Nombre (opcional)" style="font-size:0.76rem;padding:6px 8px;" />
+                        </div>
+                    </div>
+
+                    <div class="lrd-channel-box" style="padding:8px 10px;">
+                        <label style="display:flex;align-items:center;gap:6px;font-size:0.78rem;font-weight:700;color:#3730a3;cursor:pointer;">
+                            <input type="checkbox" id="lal-canal-em" ${mostrarEmInicial ? 'checked' : ''} style="accent-color:#6366f1;" />
+                            📧 También / enviar por Email SMTP
+                        </label>
+                        <div id="lal-em-body" style="display:${mostrarEmInicial ? 'flex' : 'none'};flex-direction:column;gap:6px;margin-top:6px;">
+                            <div class="lrd-contact-list">${emItemsHtml}</div>
+                            <input type="email" id="lal-em-manual" class="lrd-input" placeholder="+ Otro Email manual" style="font-size:0.76rem;padding:6px 8px;" />
+                            <div>
+                                <label class="lrd-label" for="lal-asunto-email">Asunto Email</label>
+                                <input type="text" id="lal-asunto-email" class="lrd-input" value="${esc(ctx.asunto_default)}" style="font-size:0.76rem;padding:6px 8px;" />
+                            </div>
+                        </div>
+                    </div>
+
+                    ${c.bunker_id ? `
+                    <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.73rem;color:#475569;cursor:pointer;">
+                        <input type="checkbox" id="lal-guardar-manual" checked style="accent-color:#0f766e;" />
+                        💾 Guardar destinatario manual en ficha Búnker
+                    </label>` : ''}
+
+                    <div class="lrd-card" style="padding:10px 12px;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                            <label class="lrd-label" for="lal-msg-preview" style="margin:0;">Vista previa editable del mensaje</label>
+                            <button type="button" id="lal-btn-reset-msg" class="lrd-btn-mini" style="display:none;">↺ Restablecer</button>
+                        </div>
+                        <textarea id="lal-msg-preview" rows="3" class="lrd-textarea">${esc(ctx.mensaje_default)}</textarea>
+                    </div>
+
+                    <div id="lal-feedback" class="lrd-feedback"></div>
+                </div>
+
+                <div class="lrd-footer">
+                    <button type="button" id="lal-btn-cancel" class="lrd-btn-sec">Cancelar</button>
+                    <button type="button" id="lal-btn-enviar" class="lrd-btn-pri">📲 Enviar aviso por WhatsApp</button>
+                </div>
+            </div>
+        `;
+        el.style.display = 'flex';
+
+        document.getElementById('lal-btn-close')?.addEventListener('click', () => { if (!_avisoState?.enviando) cerrarAvisoListo(); });
+        document.getElementById('lal-btn-cancel')?.addEventListener('click', () => { if (!_avisoState?.enviando) cerrarAvisoListo(); });
+        document.getElementById('lal-btn-enviar')?.addEventListener('click', enviarAccionAvisoListo);
+
+        const msgArea = document.getElementById('lal-msg-preview');
+        const btnReset = document.getElementById('lal-btn-reset-msg');
+        msgArea?.addEventListener('input', () => {
+            if (btnReset) btnReset.style.display = msgArea.value === ctx.mensaje_default ? 'none' : 'inline-flex';
+        });
+        btnReset?.addEventListener('click', () => {
+            if (msgArea) msgArea.value = ctx.mensaje_default;
+            btnReset.style.display = 'none';
+        });
+        msgArea?.addEventListener('keydown', (ev) => {
+            if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+                ev.preventDefault();
+                const btn = document.getElementById('lal-btn-enviar');
+                if (btn && !btn.disabled) enviarAccionAvisoListo();
+            }
+        });
+
+        ['lal-canal-wa', 'lal-canal-em', 'lal-wa-manual', 'lal-em-manual'].forEach(id => {
+            document.getElementById(id)?.addEventListener('input', actualizarEstadoBotonAviso);
+            document.getElementById(id)?.addEventListener('change', actualizarEstadoBotonAviso);
+        });
+        el.querySelectorAll('.lal-chk-wa, .lal-chk-em').forEach(chk => {
+            chk.addEventListener('change', actualizarEstadoBotonAviso);
+        });
+
+        actualizarEstadoBotonAviso();
+
+        // Foco rápido en WhatsApp manual si no hay ningún número activo
+        if (!tieneWaActivo) {
+            setTimeout(() => document.getElementById('lal-wa-manual')?.focus(), 50);
+        }
+    }
+
+    async function abrirAvisoListo({ presupuestoId, onEnviado = null } = {}) {
+        const el = asegurarContenedorAvisoDom();
+        el.innerHTML = `
+            <div class="lrd-dialog" style="max-width:420px;padding:24px;text-align:center;">
+                <div style="font-size:1.5rem;margin-bottom:8px;">📲</div>
+                <div style="font-weight:800;font-size:0.94rem;color:#0f172a;">Preparando aviso del pedido #${esc(presupuestoId)}...</div>
+                <div style="font-size:0.78rem;color:#64748b;margin-top:4px;">Consultando contactos de la ficha del cliente</div>
+            </div>
+        `;
+        el.style.display = 'flex';
+
+        try {
+            const res = await fetch(`/api/produccion/retiros-deposito/${encodeURIComponent(presupuestoId)}/aviso-listo/contexto`);
+            const json = await res.json();
+            if (!res.ok || !json.success || !json.data) {
+                throw new Error(json.error || 'No se pudo cargar el contexto del aviso.');
+            }
+            _avisoState = {
+                ctx: json.data,
+                onEnviado,
+                enviando: false
+            };
+            renderAvisoListoContenido(json.data);
+        } catch (err) {
+            el.innerHTML = `
+                <div class="lrd-dialog" style="max-width:420px;padding:22px;text-align:center;">
+                    <div style="font-size:1.5rem;margin-bottom:8px;">❌</div>
+                    <div style="font-weight:800;color:#991b1b;margin-bottom:10px;">${esc(err.message)}</div>
+                    <button type="button" id="lal-err-close" class="lrd-btn-sec">Cerrar</button>
+                </div>
+            `;
+            document.getElementById('lal-err-close')?.addEventListener('click', cerrarAvisoListo);
+        }
+    }
+
     document.addEventListener('keydown', (ev) => {
         if (ev.key === 'Escape') {
+            const avisoEl = document.getElementById(AVISO_MODAL_ID);
+            if (avisoEl && avisoEl.style.display === 'flex' && (!_avisoState || !_avisoState.enviando)) {
+                cerrarAvisoListo();
+                return;
+            }
             const prev = document.getElementById(PREVIEW_ID);
             if (prev) {
                 prev.remove();
@@ -1279,6 +1662,9 @@
     global.LamdaRetiroDepositoModal = {
         abrir,
         cerrar: cerrarModal,
+        abrirAvisoListo,
+        cerrarAvisoListo,
+        formatearChipAvisoListo,
         componerTarjetaConstanciaPng
     };
 })(window);

@@ -2524,7 +2524,11 @@ const obtenerPresupuestoPorId = async (req, res) => {
                 ), 0) AS total_final,
                 COALESCE(c.telefono, c.celular, '') as telefono,
                 COALESCE(c.email, '') as email,
-                COALESCE(bc.preferencia_facturacion, c.preferencia_facturacion, 'PREGUNTAR') AS preferencia_facturacion,
+                CASE
+                    WHEN UPPER(TRIM(COALESCE(bc.preferencia_facturacion, ''))) IN ('ARCA', 'INTERNO') THEN UPPER(TRIM(bc.preferencia_facturacion))
+                    WHEN UPPER(TRIM(COALESCE(c.preferencia_facturacion, ''))) IN ('ARCA', 'INTERNO') THEN UPPER(TRIM(c.preferencia_facturacion))
+                    ELSE COALESCE(NULLIF(UPPER(TRIM(bc.preferencia_facturacion)), ''), NULLIF(UPPER(TRIM(c.preferencia_facturacion)), ''), 'PREGUNTAR')
+                END AS preferencia_facturacion,
                 COALESCE(
                     p.factura_id,
                     (SELECT f.id FROM public.factura_facturas f 
@@ -4035,7 +4039,11 @@ const obtenerDatosCliente = async (req, res) => {
                     COALESCE(NULLIF(TRIM(bc.condicion_iva), ''), NULLIF(TRIM(c.condicion_iva), ''), 'Consumidor Final') AS condicion_iva,
                     COALESCE(NULLIF(TRIM(bc.cuit_cuil), ''), NULLIF(TRIM(c.cuit), ''), '') AS cuit,
                     COALESCE(NULLIF(TRIM(bc.dni), ''), NULLIF(NULLIF(TRIM(c.dni), '0'), ''), '') AS dni,
-                    COALESCE(bc.preferencia_facturacion, c.preferencia_facturacion, 'PREGUNTAR') AS preferencia_facturacion,
+                    CASE
+                    WHEN UPPER(TRIM(COALESCE(bc.preferencia_facturacion, ''))) IN ('ARCA', 'INTERNO') THEN UPPER(TRIM(bc.preferencia_facturacion))
+                    WHEN UPPER(TRIM(COALESCE(c.preferencia_facturacion, ''))) IN ('ARCA', 'INTERNO') THEN UPPER(TRIM(c.preferencia_facturacion))
+                    ELSE COALESCE(NULLIF(UPPER(TRIM(bc.preferencia_facturacion)), ''), NULLIF(UPPER(TRIM(c.preferencia_facturacion)), ''), 'PREGUNTAR')
+                END AS preferencia_facturacion,
                     c.lista_precios AS legacy_lista_precios,
                     bc.id AS bunker_cliente_id,
                     bc.codigo_bunker_cliente,

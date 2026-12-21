@@ -8332,6 +8332,37 @@ router.post('/retiros-deposito/:id/confirmar', async (req, res) => {
     }
 });
 
+router.get('/retiros-deposito/:id/aviso-listo/contexto', async (req, res) => {
+    try {
+        const data = await retiroDepositoService.obtenerContextoAvisoListoRetiro(req.db, req.params.id);
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.json({ success: true, data });
+    } catch (err) {
+        const status = err.statusCode || 500;
+        return res.status(status).json({
+            success: false,
+            code: err.code || 'AVISO_LISTO_CTX_ERROR',
+            error: err.message
+        });
+    }
+});
+
+router.post('/retiros-deposito/:id/avisar-listo', async (req, res) => {
+    try {
+        const resultado = await retiroDepositoService.enviarAvisoListoRetiro(req.db, req.params.id, req.body || {});
+        const status = resultado.success ? 200 : 502;
+        return res.status(status).json(resultado);
+    } catch (err) {
+        const status = err.statusCode || 500;
+        return res.status(status).json({
+            success: false,
+            code: err.code || 'AVISO_LISTO_ERROR',
+            error: err.message,
+            ultimo_aviso: err.ultimoAviso || null
+        });
+    }
+});
+
 router.post('/retiros-deposito/:id/reenviar-notificacion', async (req, res) => {
     try {
         const resultado = await retiroDepositoService.reenviarNotificacionRetiroDeposito(req.db, req.params.id, req.body || {});

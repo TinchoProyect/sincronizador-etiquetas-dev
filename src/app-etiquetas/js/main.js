@@ -1995,6 +1995,12 @@ async function actualizarAlertasPizarra({ force = false } = {}) {
           : `<span style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:1px 7px;border-radius:999px;font-size:0.72rem;font-weight:700;margin-left:6px;">⚠️ Sin facturar</span>`;
         const cantItems = Number(rp.cant_items || 0);
         const totUds = Number(rp.total_unidades || 0);
+        const chipAviso = (window.LamdaRetiroDepositoModal && typeof window.LamdaRetiroDepositoModal.formatearChipAvisoListo === 'function')
+          ? window.LamdaRetiroDepositoModal.formatearChipAvisoListo(rp.aviso_retiro_enviado_at, rp.aviso_retiro_detalle)
+          : { avisado: Boolean(rp.aviso_retiro_enviado_at), texto: rp.aviso_retiro_enviado_at ? '✓ Avisado' : '📲 Avisar listo', tooltip: 'Enviar aviso de pedido listo para retirar' };
+        const estiloAvisoBtn = chipAviso.avisado
+          ? 'background:#dcfce7;color:#166534;border:1px solid #86efac;font-weight:700;padding:5px 10px;border-radius:7px;cursor:pointer;'
+          : 'background:#f0fdfa;color:#0f766e;border:1px solid #5eead4;font-weight:700;padding:5px 10px;border-radius:7px;cursor:pointer;';
         html += `
           <div class="pizarra-entrega-wrapper" id="retiro-dep-wrapper-${rp.id}">
             <div class="pizarra-entrega-fila" style="justify-content:space-between;align-items:center;gap:8px;">
@@ -2006,7 +2012,8 @@ async function actualizarAlertasPizarra({ force = false } = {}) {
                   ${factBadge}
                 </span>
               </div>
-              <div class="pizarra-entrega-acciones">
+              <div class="pizarra-entrega-acciones" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <button type="button" class="btn-demanda-action" data-testid="btn-pizarra-avisar-listo-${rp.id}" style="${estiloAvisoBtn}" title="${chipAviso.tooltip.replace(/"/g, '&quot;')}" onclick="window.abrirModalAvisoListoPizarra(${rp.id})">${chipAviso.texto}</button>
                 <button type="button" class="btn-demanda-action" data-testid="btn-pizarra-registrar-retiro-${rp.id}" style="background:#16a34a;color:#ffffff;border:none;font-weight:700;padding:5px 11px;border-radius:7px;cursor:pointer;" onclick="window.abrirModalRetiroDepositoPizarra(${rp.id}, '${rp.id_cliente}')">✅ Registrar Retiro</button>
               </div>
             </div>
@@ -2339,7 +2346,58 @@ window.abrirModalCierreAdministrativo = async function(presupuestoId) {
   const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
   const urlFactBase = window.resolverUrlModuloLamda(3004, '/facturacion');
+  const urlFactApi = '/api/facturacion';
   const urlNodosBase = window.resolverUrlModuloLamda(3002, '/api/produccion/nodos');
+
+  // Consultar la fuente única de verdad fiscal en Facturación (:3004 vía proxy /api/facturacion)
+  let prevFiscal = null;
+  try {
+    const respPrev = await fetch(`${urlFactApi}/presupuestos/${encodeURIComponent(pid)}/previsualizacion-fiscal`);
+    if (respPrev.ok) {
+      const jsonPrev = await respPrev.json();
+      if (jsonPrev.success && jsonPrev.data) {
+        prevFiscal = jsonPrev.data;
+      }
+    }
+  } catch (errPrev) {
+    console.warn('⚠️ [PIZARRA] No se pudo obtener previsualización fiscal, intentando endpoint directo:', errPrev.message);
+    try {
+      const respPrev2 = await fetch(`${urlFactBase}/presupuestos/${encodeURIComponent(pid)}/previsualizacion-fiscal`);
+      if (respPrev2.ok) {
+        const jsonPrev2 = await respPrev2.json();
+        if (jsonPrev2.success && jsonPrev2.data) prevFiscal = jsonPrev2.data;
+      }
+    } catch (_) {}
+  }
+
+  const labelCbteDeId = (tipoCbte, ptoVta) => {
+    if (Number(ptoVta) === 90) return esNodoB2C ? 'Comprobante de Compra Interno' : 'Presupuesto Aprobado Interno';
+    const map = { 1: 'Factura A', 6: 'Factura B', 11: 'Factura C', 3: 'Nota de Crédito A', 8: 'Nota de Crédito B', 13: 'Nota de Crédito C' };
+    return map[Number(tipoCbte)] || 'Factura';
+  };
+
+  const buildResumenFiscalHtml = () => {
+    if (esNodoB2C || !prevFiscal || !prevFiscal.receptor) return '';
+    const rec = prevFiscal.receptor;
+    const docTxt = prevFiscal.doc_nro_formateado
+      ? `${esc(prevFiscal.doc_label || 'Doc')} ${esc(prevFiscal.doc_nro_formateado)}`
+      : '<em>Sin documento cargado</em>';
+    const totTxt = Number(prevFiscal.total_estimado || 0) > 0 ? ` · Total est.: <strong>$${fmtAr(prevFiscal.total_estimado)}</strong>` : '';
+    const prefBadge = (prevFiscal.preferencia_facturacion === 'ARCA' || prevFiscal.preferencia_facturacion === 'INTERNO')
+      ? `<span style="background:#e0e7ff;color:#3730a3;border:1px solid #c7d2fe;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:700;">⭐ Predet.: ${esc(prevFiscal.preferencia_facturacion)}</span>`
+      : '';
+    return `
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:9px;padding:9px 12px;margin-bottom:12px;text-align:left;font-size:12.5px;line-height:1.45;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="color:#0f172a;">${esc(rec.razon_social || 'Cliente')}${rec.codigo_bunker_cliente ? ` <span style="color:#64748b;font-weight:600;">(${esc(rec.codigo_bunker_cliente)})</span>` : ''}</strong>
+          ${prefBadge}
+        </div>
+        <div style="color:#334155;margin-top:2px;">
+          <strong>${esc(rec.condicion_iva || 'Consumidor Final')}</strong> · ${docTxt}${totTxt}
+        </div>
+      </div>
+    `;
+  };
 
   const urlLiq = meta.nodo_id
     ? window.resolverUrlModuloLamda(3002, `/liquidacion-nodos?nodo_id=${encodeURIComponent(meta.nodo_id)}${meta.lote_canasto_id ? `&canasto_id=${encodeURIComponent(meta.lote_canasto_id)}` : ''}`)
@@ -2484,17 +2542,27 @@ window.abrirModalCierreAdministrativo = async function(presupuestoId) {
   };
 
   // Caso 1: Ya existe borrador activo para este presupuesto
-  if (meta.borrador_factura_id) {
-    const bId = Number(meta.borrador_factura_id);
-    const esIntBorr = meta.borrador_requiere_afip === false || Number(meta.borrador_pto_vta) === 90;
+  const borrInfo = prevFiscal?.borrador_existente || (meta.borrador_factura_id ? {
+    id: Number(meta.borrador_factura_id),
+    tipo_cbte: meta.borrador_tipo_cbte,
+    pto_vta: meta.borrador_pto_vta,
+    requiere_afip: meta.borrador_requiere_afip,
+    tipo_cbte_label: labelCbteDeId(meta.borrador_tipo_cbte, meta.borrador_pto_vta)
+  } : null);
+  if (borrInfo && borrInfo.id) {
+    const bId = Number(borrInfo.id);
+    const esIntBorr = borrInfo.requiere_afip === false || Number(borrInfo.pto_vta) === 90;
     const circuitoBorr = esIntBorr ? 'internos' : 'oficiales';
+    const labelBorr = borrInfo.tipo_cbte_label || labelCbteDeId(borrInfo.tipo_cbte, borrInfo.pto_vta);
+    const ptoVtaBorr = Number(borrInfo.pto_vta) || (esIntBorr ? 90 : (Number(prevFiscal?.pto_vta_oficial) || 32));
     const r = await Swal.fire({
       title: `Borrador #${bId} pendiente`,
       width: 620,
       html: `
         ${buildResumenB2CHtml()}
+        ${buildResumenFiscalHtml()}
         <p style="font-size:13.5px;color:#334155;text-align:left;margin:0;">
-          Este presupuesto ya tiene un borrador activo en <strong>${esIntBorr ? 'Presupuestos Aprobados (Interno Pto. 90)' : 'Factura Oficial ARCA (Pto. 32)'}</strong>.
+          Este presupuesto ya tiene un borrador activo como <strong>${esc(labelBorr)} (Pto. Vta. ${ptoVtaBorr})</strong>.
         </p>
       `,
       showCancelButton: true,
@@ -2565,24 +2633,44 @@ window.abrirModalCierreAdministrativo = async function(presupuestoId) {
     return { newFacturaId, circuito, emitirAhora };
   };
 
+  const tipoCbteLabelOficial = prevFiscal?.tipo_cbte_label || (esNodoB2C ? 'Factura B' : 'Factura');
+  const ptoVtaOficial = Number(prevFiscal?.pto_vta_oficial) || 32;
+  const habilitadoArca = prevFiscal ? Boolean(prevFiscal.habilitado_arca) : true;
+  const carrilSugerido = prevFiscal?.carril_sugerido || 'oficial';
+  const chkOficial = (habilitadoArca && carrilSugerido !== 'interno') ? 'checked' : '';
+  const chkInterno = chkOficial ? '' : 'checked';
+  const avisoFiscalHtml = (!habilitadoArca && prevFiscal?.motivo_bloqueo_arca)
+    ? `<div style="background:#fff3cd;color:#856404;border-left:4px solid #ffc107;padding:8px 10px;border-radius:6px;font-size:12px;margin-bottom:10px;text-align:left;">⚠️ ${esc(prevFiscal.motivo_bloqueo_arca)}</div>`
+    : (prevFiscal?.puede_cf_sin_doc
+        ? `<div style="background:#eff6ff;color:#1e40af;border-left:4px solid #3b82f6;padding:8px 10px;border-radius:6px;font-size:11.5px;margin-bottom:10px;text-align:left;">ℹ️ Consumidor Final sin DNI/CUIL: habilitado para ${esc(tipoCbteLabelOficial)} hasta $${(Number(prevFiscal.tope_cf_sin_identificar) || 10000000).toLocaleString('es-AR')} (RG 5700/2025).</div>`
+        : '');
+  const badgePrefOficial = (prevFiscal?.preferencia_facturacion === 'ARCA' && habilitadoArca)
+    ? `<span style="background:#e0e7ff;color:#3730a3;border:1px solid #c7d2fe;border-radius:999px;padding:0 6px;font-size:10px;font-weight:700;margin-left:6px;">⭐ Predeterminado</span>`
+    : '';
+  const badgePrefInterno = (prevFiscal?.preferencia_facturacion === 'INTERNO' || !habilitadoArca)
+    ? `<span style="background:#dcfce7;color:#166534;border:1px solid #86efac;border-radius:999px;padding:0 6px;font-size:10px;font-weight:700;margin-left:6px;">${!habilitadoArca ? '⭐ Recomendado' : '⭐ Predeterminado'}</span>`
+    : '';
+
   const res = await Swal.fire({
     title: esNodoB2C ? 'Cierre Administrativo — Venta Tienda' : `Cierre Administrativo — Presupuesto #${pid}`,
     width: 640,
     html: `
       ${buildResumenB2CHtml()}
+      ${buildResumenFiscalHtml()}
+      ${avisoFiscalHtml}
       <div style="text-align:left;font-size:13px;">
         <div style="font-weight:700;color:#0f172a;margin-bottom:8px;">Elegí el carril del comprobante:</div>
-        <label style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1.5px solid #cbd5e1;border-radius:9px;margin-bottom:8px;cursor:pointer;background:#fff;">
-          <input type="radio" name="pizarra-cierre-carril" value="oficial" checked style="margin-top:3px;width:16px;height:16px;accent-color:#4f46e5;">
+        <label style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1.5px solid ${chkOficial ? '#4f46e5' : '#cbd5e1'};border-radius:9px;margin-bottom:8px;cursor:${habilitadoArca ? 'pointer' : 'not-allowed'};background:${habilitadoArca ? '#fff' : '#f1f5f9'};opacity:${habilitadoArca ? '1' : '0.6'};">
+          <input type="radio" name="pizarra-cierre-carril" value="oficial" ${chkOficial} ${!habilitadoArca ? 'disabled' : ''} style="margin-top:3px;width:16px;height:16px;accent-color:#4f46e5;">
           <div>
-            <div style="font-weight:800;color:#0f172a;">🏛️ Factura Oficial ARCA (Factura B · Pto. Vta. 32)</div>
+            <div style="font-weight:800;color:#0f172a;">🏛️ Factura Oficial ARCA (${esc(tipoCbteLabelOficial)} · Pto. Vta. ${ptoVtaOficial})${badgePrefOficial}</div>
             <div style="font-size:11.5px;color:#475569;">${esNodoB2C ? 'Ticket 80 mm Marca Blanca con Ley 27.743 (IVA Contenido), QR ARCA, CAE y pie fiscal discreto.' : 'Emisión fiscal electrónica con validación WSFE y CAE.'}</div>
           </div>
         </label>
-        <label style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1.5px solid #cbd5e1;border-radius:9px;cursor:pointer;background:#fff;">
-          <input type="radio" name="pizarra-cierre-carril" value="interno" style="margin-top:3px;width:16px;height:16px;accent-color:#059669;">
+        <label style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1.5px solid ${chkInterno ? '#059669' : '#cbd5e1'};border-radius:9px;cursor:pointer;background:#fff;">
+          <input type="radio" name="pizarra-cierre-carril" value="interno" ${chkInterno} style="margin-top:3px;width:16px;height:16px;accent-color:#059669;">
           <div>
-            <div style="font-weight:800;color:#0f172a;">🧾 ${esNodoB2C ? 'Comprobante de Compra Interno (Pto. Vta. 90)' : 'Presupuesto Aprobado Interno (Pto. Vta. 90)'}</div>
+            <div style="font-weight:800;color:#0f172a;">🧾 ${esNodoB2C ? 'Comprobante de Compra Interno (Pto. Vta. 90)' : 'Presupuesto Aprobado Interno (Pto. Vta. 90)'}${badgePrefInterno}</div>
             <div style="font-size:11.5px;color:#475569;">${esNodoB2C ? 'Ticket 80 mm 100% Marca Blanca con logo de la tienda ("Documento no válido como factura"). Sin ARCA.' : 'Circuito interno sin validación ARCA.'}</div>
           </div>
         </label>
@@ -2691,6 +2779,20 @@ window.toggleAcordeonRetirosDeposito = function() {
     container.classList.toggle('abierto', nuevoEstado);
     if (chevron) chevron.classList.toggle('rotado', nuevoEstado);
   }
+};
+
+window.abrirModalAvisoListoPizarra = function(presupuestoId) {
+  if (!window.LamdaRetiroDepositoModal || typeof window.LamdaRetiroDepositoModal.abrirAvisoListo !== 'function') {
+    alert('El módulo de Aviso de Retiro todavía se está cargando. Recargá la página e intentá de nuevo.');
+    return;
+  }
+  window.LamdaRetiroDepositoModal.abrirAvisoListo({
+    presupuestoId,
+    onEnviado: async () => {
+      if (window.trazabilidadCache) window.trazabilidadCache.delete(Number(presupuestoId));
+      await actualizarAlertasPizarra({ force: true });
+    }
+  });
 };
 
 window.abrirModalRetiroDepositoPizarra = function(presupuestoId, clienteId) {
@@ -3063,14 +3165,17 @@ window.renderizarTrazabilidadHTML = function(data) {
 
   // WhatsApp envíos
   let enviosWpHtml = '';
+  const avisoRetiroHtml = p.aviso_retiro_enviado_at
+    ? `<div style="color: #0f766e; font-size: 0.86rem; margin-top: 3px;">📲 Aviso <strong>"Pedido listo para retirar"</strong> enviado el <strong>${formatoFechaHora(p.aviso_retiro_enviado_at)}</strong>${(p.aviso_retiro_detalle?.whatsapp?.destinatarios || []).length ? ` (${p.aviso_retiro_detalle.whatsapp.destinatarios.join(', ')})` : ''}</div>`
+    : '';
   if (com.envios_factura_whatsapp && com.envios_factura_whatsapp.length > 0) {
-    enviosWpHtml = com.envios_factura_whatsapp.map(ew => `
+    enviosWpHtml = avisoRetiroHtml + com.envios_factura_whatsapp.map(ew => `
       <div style="color: #15803d; font-size: 0.86rem; margin-top: 3px;">
         ✅ Factura <strong>${ew.cbte}</strong> enviada por WhatsApp el <strong>${formatoFechaHora(ew.enviado_at)}</strong> (Canal: ${ew.canal || 'WhatsApp'})
       </div>
     `).join('');
   } else {
-    enviosWpHtml = '<div style="color: #64748b; font-size: 0.86rem; margin-top: 3px;">Sin registro de envío de factura por WhatsApp.</div>';
+    enviosWpHtml = avisoRetiroHtml + '<div style="color: #64748b; font-size: 0.86rem; margin-top: 3px;">Sin registro de envío de factura por WhatsApp.</div>';
   }
 
   // Tabla de items

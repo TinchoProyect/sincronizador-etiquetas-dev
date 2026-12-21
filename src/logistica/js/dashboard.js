@@ -1284,43 +1284,70 @@ async function enviarAFacturacionSeleccionados() {
         label: esNodoLocalItem(p) ? (p.codigo_pedido || p.id) : p.id
     });
 
-    // Caso 1: Envío individual
+    // Caso 1: Envío individual (consulta la fuente única de verdad fiscal en Facturación :3004)
     if (selectedPedidos.length === 1) {
         const p = selectedPedidos[0];
         const esNodo = esNodoLocalItem(p);
-        const pref = esNodo ? 'PREGUNTAR' : (p.preferencia_facturacion || 'PREGUNTAR');
-        const clienteNombre = p.cliente_nombre || 'Cliente';
-        const clienteId = p.cliente_id;
+        const targetPresupId = esNodo ? p.presupuesto_id_local : p.id;
+        let prevFiscal = null;
+        try {
+            const respPrev = await fetch(`/api/facturacion/presupuestos/${encodeURIComponent(targetPresupId)}/previsualizacion-fiscal`);
+            if (respPrev.ok) {
+                const jsonPrev = await respPrev.json();
+                if (jsonPrev.success && jsonPrev.data) {
+                    prevFiscal = jsonPrev.data;
+                }
+            }
+        } catch (errPrev) {
+            console.warn('⚠️ [LOGISTICA] No se pudo obtener previsualización fiscal:', errPrev.message);
+        }
+
+        const pref = esNodo ? 'PREGUNTAR' : (prevFiscal?.preferencia_facturacion || p.preferencia_facturacion || 'PREGUNTAR');
+        const habilitadoArca = prevFiscal ? Boolean(prevFiscal.habilitado_arca) : true;
+        const tipoCbteLabel = prevFiscal?.tipo_cbte_label || 'Factura';
+        const ptoVtaOficial = Number(prevFiscal?.pto_vta_oficial) || 32;
+        const clienteNombre = prevFiscal?.receptor?.razon_social || p.cliente_nombre || 'Cliente';
+        const clienteId = prevFiscal?.receptor?.cliente_id ?? p.cliente_id;
 
         if (pref === 'INTERNO') {
             return procesarEnvioFacturacionLote([resolverPayloadFacturacion(p, 'interno')]);
-        } else if (pref === 'ARCA') {
+        } else if (pref === 'ARCA' && habilitadoArca) {
             return procesarEnvioFacturacionLote([resolverPayloadFacturacion(p, 'arca')]);
         } else {
             const subtituloNodo = esNodo
                 ? `<p style="margin-bottom: 10px; font-size: 0.9em; color: #059669; font-weight: 600;">🛍️ Venta B2C Marca Blanca (${p.nodo_nombre_marca || 'Tienda'} · ${p.codigo_pedido || p.id})</p>`
                 : '';
+            const lineaFiscal = prevFiscal
+                ? `<p style="margin-bottom: 10px; font-size: 0.85em; color: #475569;">Condición fiscal: <strong>${prevFiscal.receptor?.condicion_iva || 'Consumidor Final'}</strong>${prevFiscal.doc_nro_formateado ? ` · ${prevFiscal.doc_label} ${prevFiscal.doc_nro_formateado}` : ''}</p>`
+                : '';
+            const alertaBloqueo = (!habilitadoArca && prevFiscal?.motivo_bloqueo_arca)
+                ? `<div style="background:#fff3cd;color:#856404;border-left:4px solid #ffc107;padding:8px 10px;border-radius:6px;font-size:0.84em;margin-bottom:12px;">⚠️ ${prevFiscal.motivo_bloqueo_arca}</div>`
+                : '';
+            const checkedInterno = (!habilitadoArca || pref === 'INTERNO') ? 'checked' : (prevFiscal ? (prevFiscal.carril_sugerido === 'interno' ? 'checked' : '') : 'checked');
+            const checkedArca = checkedInterno ? '' : 'checked';
             const bloqueRecordar = esNodo ? '' : `
                         <hr style="border: 0; border-top: 1px solid rgba(0,0,0,0.1); margin: 15px 0;">
                         <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px;">
                             <input type="checkbox" id="log-fact-remember" style="cursor: pointer; width: 16px; height: 16px;">
                             <label for="log-fact-remember" style="cursor: pointer; font-size: 0.9em; color: #64748b;">Establecer como opción predeterminada para este cliente</label>
                         </div>`;
-            // Modal de consulta interactiva (idéntico al de Presupuestos)
+            // Modal de consulta interactiva (unificado con Facturación :3004)
             Swal.fire({
                 title: '¿Cómo deseas facturar?',
                 html: `
                     <div style="text-align: left; margin-top: 15px;">
                         ${subtituloNodo}
-                        <p style="margin-bottom: 15px; font-size: 1.05em;">Selecciona el destino para el pedido de <strong>${clienteNombre}</strong>:</p>
+                        ${alertaBloqueo}
+                        <p style="margin-bottom: 8px; font-size: 1.02em;">Selecciona el destino para el pedido de <strong>${clienteNombre}</strong>:</p>
+                        ${lineaFiscal}
                         
                         <div style="margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
-                            <input type="radio" id="log-fact-dest-interno" name="log-fact-dest" value="interno" checked style="cursor: pointer; width: 18px; height: 18px;">
-                            <label for="log-fact-dest-interno" style="cursor: pointer; font-weight: 600; font-size: 1em;">🏢 Presupuestos Aprobados (Interno / Sin ARCA)</label>
+                            <input type="radio" id="log-fact-dest-interno" name="log-fact-dest" value="interno" ${checkedInterno} style="cursor: pointer; width: 18px; height: 18px;">
+                            <label for="log-fact-dest-interno" style="cursor: pointer; font-weight: 600; font-size: 1em;">🏢 Presupuestos Aprobados (Interno · Pto. 90)</label>
                         </div>
                         <div style="margin-bottom: 20px; display: flex; align-items: center; gap: 8px;">
-                            <input type="radio" id="log-fact-dest-arca" name="log-fact-dest" value="arca" style="cursor: pointer; width: 18px; height: 18px;">
-                            <label for="log-fact-dest-arca" style="cursor: pointer; font-weight: 600; font-size: 1em;">📄 Verificador de ARCA (Oficial)</label>
+                            <input type="radio" id="log-fact-dest-arca" name="log-fact-dest" value="arca" ${checkedArca} ${!habilitadoArca ? 'disabled' : ''} style="cursor: ${habilitadoArca ? 'pointer' : 'not-allowed'}; width: 18px; height: 18px;">
+                            <label for="log-fact-dest-arca" style="cursor: ${habilitadoArca ? 'pointer' : 'not-allowed'}; font-weight: 600; font-size: 1em; opacity: ${habilitadoArca ? '1' : '0.55'};">📄 Verificador de ARCA — ${tipoCbteLabel} (Pto. Vta. ${ptoVtaOficial})</label>
                         </div>
                         ${bloqueRecordar}
                     </div>

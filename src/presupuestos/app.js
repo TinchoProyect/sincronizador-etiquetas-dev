@@ -71,6 +71,23 @@ app.use('/api/produccion', createProxyMiddleware({
     changeOrigin: true
 }));
 
+// Proxy para el módulo de facturación (3004) - Fuente única de verdad fiscal y borradores
+app.use('/api/facturacion', createProxyMiddleware({
+    target: 'http://localhost:3004',
+    changeOrigin: true,
+    pathRewrite: (_path, req) => '/facturacion' + req.url,
+    onError: (err, _req, res) => {
+        console.error('❌ [PRESUPUESTOS-PROXY] Error conectando a Facturación (3004):', err.message);
+        if (!res.headersSent) {
+            res.status(503).json({
+                success: false,
+                error: 'Servicio de Facturación no disponible',
+                message: 'El módulo de facturación (puerto 3004) no responde.'
+            });
+        }
+    }
+}));
+
 // Middleware de logging personalizado
 app.use(requestLogger);
 

@@ -30822,6 +30822,26 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "aviso_retiro_enviado_at": {
+        "ordinal_position": 42,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "aviso_retiro_detalle": {
+        "ordinal_position": 43,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "presupuestos_articulos_sin_stock": {

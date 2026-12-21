@@ -1987,38 +1987,94 @@ router.get('/sync/health', validatePermissions('presupuestos.read'), async (req,
  */
 router.put('/clientes/:clienteId/preferencia-facturacion', validatePermissions('presupuestos.write'), async (req, res) => {
     const { clienteId } = req.params;
-    const { preferencia_facturacion } = req.body;
+    const prefNorm = String(req.body?.preferencia_facturacion || '').trim().toUpperCase();
 
-    console.log(`[CLIENTES] Ruta PUT /clientes/${clienteId}/preferencia-facturacion - preferencia: ${preferencia_facturacion}`);
+    console.log(`[CLIENTES] Ruta PUT /clientes/${clienteId}/preferencia-facturacion - preferencia: ${prefNorm}`);
 
+    if (!['ARCA', 'INTERNO', 'PREGUNTAR'].includes(prefNorm)) {
+        return res.status(400).json({
+            success: false,
+            error: "Valor inválido para 'preferencia_facturacion'. Valores permitidos: ARCA, INTERNO, PREGUNTAR."
+        });
+    }
+
+    const rawId = String(clienteId || '').trim();
+    const esNumerico = /^\d+$/.test(rawId);
+    const clienteIdInt = esNumerico ? parseInt(rawId, 10) : null;
+    const ltrimId = rawId.replace(/^0+/, '');
+
+    const client = await req.db.connect();
     try {
-        const query = `
-            UPDATE public.clientes 
-            SET preferencia_facturacion = $1 
-            WHERE cliente_id = $2
-            RETURNING cliente_id, preferencia_facturacion
-        `;
-        const result = await req.db.query(query, [preferencia_facturacion, parseInt(clienteId, 10)]);
+        await client.query('BEGIN');
 
-        if (result.rowCount === 0) {
+        let legacyRow = null;
+        if (clienteIdInt !== null) {
+            const legRes = await client.query(
+                `UPDATE public.clientes
+                 SET preferencia_facturacion = $1,
+                     updated_at = NOW()
+                 WHERE cliente_id = $2
+                 RETURNING cliente_id, preferencia_facturacion`,
+                [prefNorm, clienteIdInt]
+            );
+            legacyRow = legRes.rows[0] || null;
+        }
+
+        const bkRes = await client.query(
+            `UPDATE public.bunker_clientes
+             SET preferencia_facturacion = $1,
+                 updated_at = NOW()
+             WHERE codigo_bunker_cliente = $2
+                OR ($3 <> '' AND lomas_soft_id IS NOT NULL AND LTRIM(TRIM(lomas_soft_id), '0') = $3)
+             RETURNING id, codigo_bunker_cliente, lomas_soft_id, preferencia_facturacion`,
+            [prefNorm, rawId, ltrimId]
+        );
+
+        if (!legacyRow && bkRes.rowCount > 0) {
+            const bkLomas = String(bkRes.rows[0].lomas_soft_id || '').trim();
+            if (/^\d+$/.test(bkLomas) && bkLomas.length < 10) {
+                const legRes2 = await client.query(
+                    `UPDATE public.clientes
+                     SET preferencia_facturacion = $1,
+                         updated_at = NOW()
+                     WHERE cliente_id = $2
+                     RETURNING cliente_id, preferencia_facturacion`,
+                    [prefNorm, parseInt(bkLomas, 10)]
+                );
+                legacyRow = legRes2.rows[0] || null;
+            }
+        }
+
+        if (!legacyRow && bkRes.rowCount === 0) {
+            await client.query('ROLLBACK');
             return res.status(404).json({
                 success: false,
                 error: 'Cliente no encontrado en la base de datos'
             });
         }
 
+        await client.query('COMMIT');
+
         res.json({
             success: true,
             message: 'Preferencia de facturación actualizada con éxito',
-            data: result.rows[0]
+            data: {
+                cliente_id: legacyRow?.cliente_id ?? clienteIdInt,
+                preferencia_facturacion: prefNorm,
+                bunker_actualizados: bkRes.rowCount,
+                legacy_actualizado: Boolean(legacyRow)
+            }
         });
     } catch (error) {
+        try { await client.query('ROLLBACK'); } catch (_) {}
         console.error('❌ [CLIENTES] Error actualizando preferencia:', error);
         res.status(500).json({
             success: false,
             error: 'Error interno al actualizar preferencia de facturación',
             message: error.message
         });
+    } finally {
+        client.release();
     }
 });
 

@@ -133,6 +133,8 @@ const obtenerPedidosPorCliente = async (req, res) => {
                     p.fecha,
                     COALESCE(p.secuencia, 'Imprimir') as secuencia,
                     p.estado,
+                    p.aviso_retiro_enviado_at,
+                    p.aviso_retiro_detalle,
                     CAST(p.id_cliente AS integer) as cliente_id_int,
                     EXISTS (
                         SELECT 1 FROM public.factura_facturas f 
@@ -274,6 +276,8 @@ const obtenerPedidosPorCliente = async (req, res) => {
                     pc.fecha as presupuesto_fecha,
                     pc.secuencia,
                     pc.estado as presupuesto_estado,
+                    pc.aviso_retiro_enviado_at,
+                    pc.aviso_retiro_detalle,
                     pc.esta_facturado,
                     pc.origen_factura_canal,
                     COALESCE(bcc_app.componente_articulo_id, pd.articulo) as articulo_numero,
@@ -292,7 +296,7 @@ const obtenerPedidosPorCliente = async (req, res) => {
                 LEFT JOIN public.bunker_combos_componentes bcc_app
                        ON UPPER(BTRIM(bcc_app.combo_articulo_id)) = UPPER(BTRIM(COALESCE(ba_app.articulo_id::text, pd.articulo)))
                 WHERE pd.articulo IS NOT NULL AND TRIM(pd.articulo) != ''
-                GROUP BY pc.cliente_id_int, ${presupuestoIdFieldMain}, pc.id, pc.id_presupuesto_ext, pc.fecha, pc.secuencia, pc.estado, pc.esta_facturado, pc.origen_factura_canal, COALESCE(bcc_app.componente_articulo_id, pd.articulo)
+                GROUP BY pc.cliente_id_int, ${presupuestoIdFieldMain}, pc.id, pc.id_presupuesto_ext, pc.fecha, pc.secuencia, pc.estado, pc.aviso_retiro_enviado_at, pc.aviso_retiro_detalle, pc.esta_facturado, pc.origen_factura_canal, COALESCE(bcc_app.componente_articulo_id, pd.articulo)
             )
             SELECT 
                 app.cliente_id_int as cliente_id,
@@ -312,6 +316,8 @@ const obtenerPedidosPorCliente = async (req, res) => {
                         'presupuesto_fecha', app.presupuesto_fecha,
                         'secuencia', app.secuencia,
                         'presupuesto_estado', app.presupuesto_estado,
+                        'aviso_retiro_enviado_at', app.aviso_retiro_enviado_at,
+                        'aviso_retiro_detalle', app.aviso_retiro_detalle,
                         'esta_facturado', app.esta_facturado,
                         'origen_factura_canal', app.origen_factura_canal,
                         'articulo_numero', app.articulo_numero,

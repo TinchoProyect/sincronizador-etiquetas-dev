@@ -170,6 +170,8 @@ router.get('/facturas/:id/trazabilidad-financiacion-pdf', facturasController.gen
  */
 router.post('/facturas/heredadas/:presupuestoId/pdf', facturasController.generarPDFHeredada);
 
+router.get('/presupuestos/:id/previsualizacion-fiscal', facturasController.previsualizarFiscalPresupuesto);
+
 router.post('/presupuestos/:id/facturar', facturasController.facturarPresupuesto);
 
 /**
