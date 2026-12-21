@@ -18108,6 +18108,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "true"
+      },
+      "margen_lamda_default_pct": {
+        "ordinal_position": 73,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 6,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "25.00"
       }
     },
     "nodos_movimientos_cta_cte": {
@@ -18472,6 +18482,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "'PORCENTAJE'::character varying"
+      },
+      "margen_lamda_override_pct": {
+        "ordinal_position": 25,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 6,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "nodos_pedidos_avisos_pago": {

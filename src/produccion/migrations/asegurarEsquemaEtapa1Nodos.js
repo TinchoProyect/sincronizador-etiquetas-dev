@@ -70,6 +70,10 @@ const {
     esquemaEtapa15YaAplicado,
     ejecutarMigracionEsquemaEtapa15Nodos
 } = require('./asegurarEsquemaEtapa15Nodos');
+const {
+    esquemaEtapa16YaAplicado,
+    ejecutarMigracionEsquemaEtapa16Nodos
+} = require('./asegurarEsquemaEtapa16Nodos');
 
 const ADVISORY_LOCK_KEY_ETAPA1 = 884201;
 
@@ -132,7 +136,7 @@ function marcarTodosLosServiciosListos() {
 /**
  * Verificación 100% read-only (sin locks DDL) para determinar si Etapa 1 ya fue aplicada.
  */
-async function esquemaEtapa1YaAplicado(client) {
+async function esquemaEtapa1BaseYaAplicado(client) {
     const res = await client.query(
         `SELECT
             (to_regclass('public.nodos_maestro') IS NOT NULL
@@ -204,7 +208,7 @@ async function esquemaEtapa1YaAplicado(client) {
     );
 
     const row = res.rows[0] || {};
-    const etapa1Ok = Boolean(
+    return Boolean(
         row.tablas_ok
         && row.col_paq_snap_ok
         && row.col_paq_cob_ok
@@ -215,34 +219,57 @@ async function esquemaEtapa1YaAplicado(client) {
         && Number(row.fks_presentes || 0) === FKS_REQUERIDAS_ETAPA1.length
         && Number(row.indices_presentes || 0) === INDICES_REQUERIDOS_ETAPA1.length
     );
-    if (!etapa1Ok) return false;
+}
+
+async function evaluarEstadoEtapasNodos(client) {
+    const etapa1BaseOk = await esquemaEtapa1BaseYaAplicado(client);
     const etapa2Ok = await esquemaEtapa2YaAplicado(client);
-    if (!etapa2Ok) return false;
     const etapa3Ok = await esquemaEtapa3YaAplicado(client);
-    if (!etapa3Ok) return false;
     const etapa4Ok = await esquemaEtapa4YaAplicado(client);
-    if (!etapa4Ok) return false;
     const etapa5Ok = await esquemaEtapa5YaAplicado(client);
-    if (!etapa5Ok) return false;
     const etapa6Ok = await esquemaEtapa6YaAplicado(client);
-    if (!etapa6Ok) return false;
     const etapa7Ok = await esquemaEtapa7YaAplicado(client);
-    if (!etapa7Ok) return false;
     const etapa8Ok = await esquemaEtapa8YaAplicado(client);
-    if (!etapa8Ok) return false;
     const etapa9Ok = await esquemaEtapa9YaAplicado(client);
-    if (!etapa9Ok) return false;
     const etapa10Ok = await esquemaEtapa10YaAplicado(client);
-    if (!etapa10Ok) return false;
     const etapa11Ok = await esquemaEtapa11YaAplicado(client);
-    if (!etapa11Ok) return false;
     const etapa12Ok = await esquemaEtapa12YaAplicado(client);
-    if (!etapa12Ok) return false;
     const etapa13Ok = await esquemaEtapa13YaAplicado(client);
-    if (!etapa13Ok) return false;
     const etapa14Ok = await esquemaEtapa14YaAplicado(client);
-    if (!etapa14Ok) return false;
-    return esquemaEtapa15YaAplicado(client);
+    const etapa15Ok = await esquemaEtapa15YaAplicado(client);
+    const etapa16Ok = await esquemaEtapa16YaAplicado(client);
+    const todasOk = Boolean(
+        etapa1BaseOk && etapa2Ok && etapa3Ok && etapa4Ok && etapa5Ok &&
+        etapa6Ok && etapa7Ok && etapa8Ok && etapa9Ok && etapa10Ok &&
+        etapa11Ok && etapa12Ok && etapa13Ok && etapa14Ok && etapa15Ok && etapa16Ok
+    );
+    return {
+        todasOk,
+        etapa1BaseOk,
+        etapa2Ok,
+        etapa3Ok,
+        etapa4Ok,
+        etapa5Ok,
+        etapa6Ok,
+        etapa7Ok,
+        etapa8Ok,
+        etapa9Ok,
+        etapa10Ok,
+        etapa11Ok,
+        etapa12Ok,
+        etapa13Ok,
+        etapa14Ok,
+        etapa15Ok,
+        etapa16Ok
+    };
+}
+
+/**
+ * Verificación 100% read-only (sin locks DDL) para determinar si todas las etapas (1..16) ya fueron aplicadas.
+ */
+async function esquemaEtapa1YaAplicado(client) {
+    const estado = await evaluarEstadoEtapasNodos(client);
+    return estado.todasOk;
 }
 
 /**
@@ -543,11 +570,29 @@ async function inicializarEsquemaEtapa1Nodos(opciones = {}) {
             await client.query('SELECT pg_advisory_lock($1)', [ADVISORY_LOCK_KEY_ETAPA1]);
             lockAdquirido = true;
 
-            const yaAplicado = (!forzar && !sembrarDemo)
-                ? await esquemaEtapa1YaAplicado(client)
-                : false;
+            const estadoEtapas = (!forzar && !sembrarDemo)
+                ? await evaluarEstadoEtapasNodos(client)
+                : {
+                    todasOk: false,
+                    etapa1BaseOk: false,
+                    etapa2Ok: false,
+                    etapa3Ok: false,
+                    etapa4Ok: false,
+                    etapa5Ok: false,
+                    etapa6Ok: false,
+                    etapa7Ok: false,
+                    etapa8Ok: false,
+                    etapa9Ok: false,
+                    etapa10Ok: false,
+                    etapa11Ok: false,
+                    etapa12Ok: false,
+                    etapa13Ok: false,
+                    etapa14Ok: false,
+                    etapa15Ok: false,
+                    etapa16Ok: false
+                };
 
-            if (yaAplicado) {
+            if (estadoEtapas.todasOk) {
                 marcarTodosLosServiciosListos();
                 if (logActivo) {
                     console.log('✅ [BOOTSTRAP-ETAPA1-NODOS] Fast-path read-only OK (0 DDL emitidos).');
@@ -556,35 +601,41 @@ async function inicializarEsquemaEtapa1Nodos(opciones = {}) {
             }
 
             aplicoDdl = true;
-            const { nodosService, combosService, analiticaService, pagosService } = obtenerServiciosNodos();
+            const { nodosService, analiticaService, pagosService } = obtenerServiciosNodos();
 
             await client.query('BEGIN');
-            await ejecutarMigracionEsquemaEtapa2Nodos(client);
-            await ejecutarMigracionEsquemaEtapa5Nodos(client);
-            // Nota: ejecutarMigracionEsquemaNodosBarriales ya invoca ejecutarMigracionCombosCompuestos(client) antes de normalizar nodos_articulos_catalogo con es_combo.
-            await nodosService.ejecutarMigracionEsquemaNodosBarriales(client, { sembrarDemo });
-            await analiticaService.ejecutarMigracionAnaliticaNodos(client);
-            await pagosService.ejecutarMigracionPagosBancariosNodos(client);
-            await aplicarIntegridadReferencialEtapa1(client);
-            await ejecutarMigracionEsquemaEtapa3Nodos(client);
-            await ejecutarMigracionEsquemaEtapa4Nodos(client);
-            await ejecutarMigracionEsquemaEtapa6Nodos(client);
-            await ejecutarMigracionEsquemaEtapa7Nodos(client);
-            await ejecutarMigracionEsquemaEtapa8Nodos(client);
-            await ejecutarMigracionEsquemaEtapa9Nodos(client);
-            if (!(await esquemaEtapa10YaAplicado(client))) {
-                await ejecutarMigracionEsquemaEtapa10Nodos(client);
+            // Solo correr el bootstrap legacy de Etapa 1 si Etapa 1 base aún no está instalada.
+            // Las etapas 2..16 se evalúan y aplican de forma estrictamente independiente para
+            // evitar re-ejecutar migraciones viejas cuando se agrega una nueva etapa.
+            if (!estadoEtapas.etapa1BaseOk) {
+                if (!estadoEtapas.etapa2Ok) await ejecutarMigracionEsquemaEtapa2Nodos(client);
+                if (!estadoEtapas.etapa5Ok) await ejecutarMigracionEsquemaEtapa5Nodos(client);
+                await nodosService.ejecutarMigracionEsquemaNodosBarriales(client, { sembrarDemo });
+                await analiticaService.ejecutarMigracionAnaliticaNodos(client);
+                await pagosService.ejecutarMigracionPagosBancariosNodos(client);
+                await aplicarIntegridadReferencialEtapa1(client);
+            } else {
+                if (!estadoEtapas.etapa2Ok) await ejecutarMigracionEsquemaEtapa2Nodos(client);
+                if (!estadoEtapas.etapa5Ok) await ejecutarMigracionEsquemaEtapa5Nodos(client);
             }
-            await ejecutarMigracionEsquemaEtapa11Nodos(client);
-            await ejecutarMigracionEsquemaEtapa12Nodos(client);
-            await ejecutarMigracionEsquemaEtapa13Nodos(client);
-            await ejecutarMigracionEsquemaEtapa14Nodos(client);
-            await ejecutarMigracionEsquemaEtapa15Nodos(client);
+            if (!estadoEtapas.etapa3Ok) await ejecutarMigracionEsquemaEtapa3Nodos(client);
+            if (!estadoEtapas.etapa4Ok) await ejecutarMigracionEsquemaEtapa4Nodos(client);
+            if (!estadoEtapas.etapa6Ok) await ejecutarMigracionEsquemaEtapa6Nodos(client);
+            if (!estadoEtapas.etapa7Ok) await ejecutarMigracionEsquemaEtapa7Nodos(client);
+            if (!estadoEtapas.etapa8Ok) await ejecutarMigracionEsquemaEtapa8Nodos(client);
+            if (!estadoEtapas.etapa9Ok) await ejecutarMigracionEsquemaEtapa9Nodos(client);
+            if (!estadoEtapas.etapa10Ok) await ejecutarMigracionEsquemaEtapa10Nodos(client);
+            if (!estadoEtapas.etapa11Ok) await ejecutarMigracionEsquemaEtapa11Nodos(client);
+            if (!estadoEtapas.etapa12Ok) await ejecutarMigracionEsquemaEtapa12Nodos(client);
+            if (!estadoEtapas.etapa13Ok) await ejecutarMigracionEsquemaEtapa13Nodos(client);
+            if (!estadoEtapas.etapa14Ok) await ejecutarMigracionEsquemaEtapa14Nodos(client);
+            if (!estadoEtapas.etapa15Ok) await ejecutarMigracionEsquemaEtapa15Nodos(client);
+            if (!estadoEtapas.etapa16Ok) await ejecutarMigracionEsquemaEtapa16Nodos(client);
             await client.query('COMMIT');
 
             marcarTodosLosServiciosListos();
 
-            if (typeof nodosService.sincronizarCanastosEstacionNodos === 'function') {
+            if (!estadoEtapas.etapa1BaseOk && typeof nodosService.sincronizarCanastosEstacionNodos === 'function') {
                 await nodosService.sincronizarCanastosEstacionNodos();
             }
 
