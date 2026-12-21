@@ -96,6 +96,19 @@ async function main() {
         console.log(`✅ Test 1b: ${critRes.total} criterios activos, #21 REVISAR (STOCK_BULTO_ACTIVO_AGOTADO) OK`);
 
         // Test 2: solo_simular: true (0 escrituras en DB, precios_comerciales_modificados === 0)
+        // 2a: con AP13-15X10 (coincide con las listas actuales en etiquetas_pruebas)
+        const simAlDia = await costosGrafoService.decidirCriterioCostoIngrediente(db, 21, {
+            modo: 'BULTO_PRIMARIO',
+            bunker_articulo_id: 'AP13-15X10',
+            solo_simular: true
+        });
+        assert.strictEqual(simAlDia.ok, true);
+        assert.strictEqual(simAlDia.solo_simular, true);
+        assert.strictEqual(simAlDia.precios_comerciales_modificados, 0);
+        assert(simAlDia.skus_que_quedan_al_dia >= 5, `Se esperaban >= 5 SKUs al día con AP13-15X10, se obtuvo ${simAlDia.skus_que_quedan_al_dia}`);
+        assert.strictEqual(simAlDia.skus_mayoristas_con_pendiente, 0, `Se esperaban 0 pendientes mayoristas con AP13-15X10, se obtuvo ${simAlDia.skus_mayoristas_con_pendiente}`);
+
+        // 2b: con AP15+X10 ($26.082/kg)
         const simRes = await costosGrafoService.decidirCriterioCostoIngrediente(db, 21, {
             modo: 'BULTO_PRIMARIO',
             bunker_articulo_id: 'AP15+X10',
@@ -105,11 +118,13 @@ async function main() {
         assert.strictEqual(simRes.solo_simular, true);
         assert.strictEqual(simRes.precios_comerciales_modificados, 0);
         assert.strictEqual(Number(simRes.costo_patron_nuevo), 26082);
+        assert(simRes.skus_mayoristas_con_pendiente >= 5, `Se esperaban >= 5 pendientes mayoristas con AP15+X10, se obtuvo ${simRes.skus_mayoristas_con_pendiente}`);
+        assert(Number.isFinite(Number(simRes.nodos_ofertas_pendientes)) && Number(simRes.nodos_ofertas_pendientes) >= 0, 'nodos_ofertas_pendientes debe ser un número válido >= 0');
         const ing21PostSim = (await db.query(`SELECT costo_patron, costo_fuente_actualizado_en FROM public.ingredientes WHERE id = 21`)).rows[0];
         assert.strictEqual(Number(ing21PostSim.costo_patron), Number(backupIng.find(x => x.id === 21).costo_patron), 'solo_simular modificó costo_patron!');
         assert.strictEqual(ing21PostSim.costo_fuente_actualizado_en, backupIng.find(x => x.id === 21).costo_fuente_actualizado_en, 'solo_simular modificó costo_fuente_actualizado_en!');
         await checkPreciosIntactos('Test 2 (solo_simular)');
-        console.log(`✅ Test 2: solo_simular OK (al_dia=${simRes.skus_que_quedan_al_dia}, pend_may=${simRes.skus_mayoristas_con_pendiente}, pend_nodos=${simRes.nodos_ofertas_pendientes})`);
+        console.log(`✅ Test 2: solo_simular OK (AP13-15X10 al_dia=${simAlDia.skus_que_quedan_al_dia}/pend=0; AP15+X10 pend_may=${simRes.skus_mayoristas_con_pendiente}/pend_nodos=${simRes.nodos_ofertas_pendientes})`);
 
         // Test 3: Aplicar BULTO_PRIMARIO -> AP15+X10 en #21
         const aplRes = await costosGrafoService.decidirCriterioCostoIngrediente(db, 21, {

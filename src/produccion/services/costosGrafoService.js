@@ -4796,19 +4796,32 @@ async function decidirCriterioCostoIngrediente(runner = defaultPool, ingrediente
         const listasMayActivas = (simImpacto.cambios?.listas_b2b || []).filter(
             r => r.disponible === true && String(r.canal_comercial || 'MAYORISTA').toUpperCase() !== 'NODOS'
         );
-        const skusAlDiaSet = new Set();
+        const bultosKeys = new Set(bultos.map(b => b.sku_key));
+        const subDown = resolverSubgrafoImpactado(snapshot, { tipo: 'INGREDIENTE', ingrediente_id: ingredienteId });
+        const skusActivosDownstream = new Set();
+        for (const sKey of subDown.artImpactados) {
+            if (bultosKeys.has(sKey)) continue;
+            const rowsSku = snapshot.listaArticulosBySku.get(sKey) || [];
+            if (rowsSku.some(r => r.disponible === true && String(snapshot.listaById.get(r.lista_id)?.canal_comercial || 'MAYORISTA').toUpperCase() !== 'NODOS')) {
+                skusActivosDownstream.add(sKey);
+            }
+        }
         const skusPendientesSet = new Set();
         for (const r of listasMayActivas) {
             const k = normSku(r.articulo_numero);
-            if (Math.abs(Number(r.diff_precio || 0)) <= 1.0) skusAlDiaSet.add(k);
-            else skusPendientesSet.add(k);
+            if (bultosKeys.has(k)) continue;
+            if (Math.abs(Number(r.diff_precio || 0)) > 1.0) skusPendientesSet.add(k);
         }
-        // Si un SKU tiene alguna lista pendiente, figura como pendiente (no al día)
-        for (const k of skusPendientesSet) skusAlDiaSet.delete(k);
+        const skusAlDiaSet = new Set();
+        for (const k of skusActivosDownstream) {
+            if (!skusPendientesSet.has(k)) skusAlDiaSet.add(k);
+        }
 
-        const ofertasNodosPendientes = (simImpacto.cambios?.ofertas_nodos || []).filter(
-            o => o.publicado_tienda === true && o.habilitado_lamda !== false && Math.abs(Number(o.diff_precio_vecino || 0)) > 1.0
-        ).length;
+        const ofertasNodosPendientes = simImpacto.puerta_nodos_estado && simImpacto.puerta_nodos_estado.total_ofertas_pendientes !== undefined
+            ? Number(simImpacto.puerta_nodos_estado.total_ofertas_pendientes || 0)
+            : (simImpacto.cambios?.ofertas_nodos || []).filter(
+                o => o.publicado_tienda === true && o.habilitado_lamda !== false && Math.abs(Number(o.diff_vecino ?? o.diff_precio_vecino ?? 0)) > 1.0
+            ).length;
 
         const preview = {
             costo_patron_anterior: round2(ing.costo_patron),

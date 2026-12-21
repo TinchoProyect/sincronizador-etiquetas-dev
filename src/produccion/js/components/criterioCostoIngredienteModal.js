@@ -343,7 +343,11 @@
                 background: '#0f172a',
                 color: '#f1f5f9',
                 timer: icon === 'success' ? 2200 : undefined,
-                showConfirmButton: icon !== 'success'
+                showConfirmButton: icon !== 'success',
+                didOpen: (popup) => {
+                    const c = popup?.closest?.('.swal2-container');
+                    if (c) c.style.zIndex = '30000';
+                }
             });
         }
         window.alert(`${title}: ${text}`);
@@ -530,13 +534,16 @@
                                 <div style="font-size:0.74rem; color:#94a3b8; margin-bottom:4px;">Nota interna</div>
                                 <input type="text" class="cci-input" data-cci-detalle value="${esc(estado.detalle)}" placeholder="Ej.: Defendemos stock de 15+ hasta que entre 13-15">
                             </div>
-                            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                            <div data-cci-revision-row style="display:${estado.modo === 'BULTO_PRIMARIO' ? 'none' : 'flex'}; align-items:center; gap:10px; flex-wrap:wrap;">
                                 <span style="font-size:0.74rem; color:#94a3b8;">Recordar revisar en:</span>
                                 <select class="cci-input" data-cci-revision-dias style="width:auto; padding:5px 9px; font-size:0.79rem;">
                                     <option value="30" ${Number(estado.revisionDias) === 30 ? 'selected' : ''}>30 días (sugerido)</option>
                                     <option value="15" ${Number(estado.revisionDias) === 15 ? 'selected' : ''}>15 días</option>
                                     <option value="0" ${Number(estado.revisionDias) === 0 ? 'selected' : ''}>Sin vencimiento</option>
                                 </select>
+                            </div>
+                            <div data-cci-revision-auto-msg style="display:${estado.modo === 'BULTO_PRIMARIO' ? 'block' : 'none'}; font-size:0.74rem; color:#94a3b8;">
+                                Los bultos activos se vigilan automáticamente por stock y costo de entrada.
                             </div>
                         </div>
                     </details>
@@ -558,6 +565,10 @@
                     card.querySelectorAll('.cci-opcion').forEach(el => {
                         el.classList.toggle('activa', el.getAttribute('data-cci-op') === estado.modo);
                     });
+                    const revRow = card.querySelector('[data-cci-revision-row]');
+                    const revAutoMsg = card.querySelector('[data-cci-revision-auto-msg]');
+                    if (revRow) revRow.style.display = estado.modo === 'BULTO_PRIMARIO' ? 'none' : 'flex';
+                    if (revAutoMsg) revAutoMsg.style.display = estado.modo === 'BULTO_PRIMARIO' ? 'block' : 'none';
                     programarPreview();
                 });
             });
