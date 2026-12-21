@@ -256,7 +256,7 @@ async function run() {
         assert.ok(Math.abs(Number(afterIngBa.costo_base) - Number(afterIngCat.costo_puro_total)) < 0.02, 'bunker_articulos.costo_base debe igualar costo_puro_total');
         assert.ok(Math.abs(Number(afterIngLa8.precio_final) - Number(afterIngCat.precio_base_nodo_final)) <= 1, 'Lista 8 precio_final debe coincidir con nodos_articulos_catalogo');
         assert.ok(Math.abs(Number(afterIngOfA.precio_base_nodo_snapshot) - Number(afterIngCat.precio_base_nodo_final)) < 0.02, 'Oferta debe actualizar precio_base_nodo_snapshot');
-        assert.strictEqual(afterIngOfA.alerta_cambio_costo, true, 'Oferta debe marcar alerta_cambio_costo = true');
+        assert.strictEqual(afterIngOfA.alerta_cambio_costo, false, 'En modo simbiótico PORCENTAJE no debe encender alerta_cambio_costo');
 
         // 3b. TARIFA_MANO_OBRA (+25%)
         const nuevoValorHora = Math.round(tarValorOrig * 1.25);

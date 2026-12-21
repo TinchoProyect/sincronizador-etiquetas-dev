@@ -7043,6 +7043,9 @@
             </div>
 
             <div class="oferta-fin-caption">${esc(obtenerLeyendaFiscalMargenGestor())}</div>
+            <div style="font-size:0.69rem; color:var(--muted); margin-top:4px; line-height:1.3;">
+              Al guardar una ganancia en $, se traduce a tu <strong>% de margen</strong>: si cambia el costo base, tu precio de vidriera se ajusta solo manteniendo ese %.
+            </div>
           </div>
         </div>
       `;
@@ -7325,6 +7328,9 @@
               <div style="font-size:0.66rem; color:var(--brand-dark); font-weight:800;">En tienda</div>
               <div data-oferta-precio-tienda="${of.id}" style="font-size:0.96rem; font-weight:900; color:var(--brand-dark);">${fmt(of.precio_venta_vecino)}</div>
             </div>
+          </div>
+          <div style="font-size:0.68rem; color:var(--muted); margin-top:2px; line-height:1.25;">
+            Se guarda como <strong>% de margen</strong> simbiótico: si varía el costo base, el precio de tienda acompaña manteniendo tu %.
           </div>
 
           ${detalleAbierto ? `

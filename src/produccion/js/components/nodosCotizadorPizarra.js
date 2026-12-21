@@ -681,6 +681,10 @@
                         Mostrando <strong>${ESTADO_NODOS.catalogo.length}</strong> de <strong>${ESTADO_NODOS.catalogoTotal}</strong> artículos · Página ${ESTADO_NODOS.catalogoPage} / ${ESTADO_NODOS.catalogoTotalPages}
                     </div>
                 </div>
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px; padding:7px 11px; border-radius:8px; background:rgba(2,132,199,0.14); border:1px solid rgba(56,189,248,0.35); font-size:0.75rem; color:#bae6fd;">
+                    <span>🏭 <strong>Modelo 3 Escalones:</strong> el costo físico es único y proviene directo de Producción / Búnker (sin merma ni etiqueta paralela).</span>
+                    <a href="/centro-nodos" style="color:#38bdf8; font-weight:800; text-decoration:underline; white-space:nowrap;">💰 Márgenes LAMDA por tienda → Centro de Nodos</a>
+                </div>
                 <div style="display:grid; grid-template-columns: 1.8fr 1fr 0.9fr 0.9fr ${persp === 'nodo' ? '1.2fr' : ''}; gap:8px; align-items:center;">
                     <input type="text" id="matriz-search-input" value="${escaparHtml(ESTADO_NODOS.filtroBusqueda)}"
                         oninput="window.NodosPizarra.onInputBusquedaMatriz(this.value)"

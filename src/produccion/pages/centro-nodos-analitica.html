@@ -195,12 +195,13 @@
     /* Two-column Ficha layout */
     .ficha-grid {
       display: grid;
-      grid-template-columns: 420px 1fr;
+      grid-template-columns: 390px minmax(0, 1fr);
       gap: 18px;
       align-items: start;
     }
+    .ficha-grid > * { min-width: 0; }
     @media (max-width: 1120px) {
-      .ficha-grid { grid-template-columns: 1fr; }
+      .ficha-grid { grid-template-columns: minmax(0, 1fr); }
     }
 
     .panel-card {
@@ -208,6 +209,7 @@
       border: 1px solid var(--border);
       border-radius: 14px;
       padding: 18px;
+      min-width: 0;
       box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
     }
     .panel-title {
@@ -490,6 +492,9 @@
       z-index: 300;
       padding: 18px;
     }
+    .modal-backdrop.open {
+      display: flex;
+    }
     .modal-box {
       background: #ffffff;
       border-radius: 16px;
@@ -695,6 +700,11 @@
     <div class="modal-box" id="modo-prueba-modal-content" data-testid="modal-lanzamiento-activo" style="max-width:600px; width:96%; max-height:92vh; overflow-y:auto; text-align:left; padding:22px 24px;"></div>
   </div>
 
+  <!-- Modal Preview Margen General LAMDA (Modelo 3 Escalones) -->
+  <div id="margen-lamda-preview-modal" class="modal-backdrop" onclick="if(event.target===this) cerrarModalPreviewMargenLamda()">
+    <div class="modal-box" id="margen-lamda-preview-content" data-testid="modal-preview-margen-lamda" style="max-width:680px; width:96%; max-height:92vh; overflow-y:auto; text-align:left; padding:22px 24px;"></div>
+  </div>
+
   <script>
     const CSTATE = {
       tabActiva: 'fichas',
@@ -702,6 +712,15 @@
       nodoSeleccionadoId: null,
       fichaActual: null,
       subtabFicha: 'contable',
+      margenesLamda: {
+        nodoId: null,
+        cargando: false,
+        datos: null,
+        busqueda: '',
+        filtro: 'todos',
+        borradores: {},
+        guardando: false
+      },
       mostrarSimulacionFicha: true,
       modoPruebaBusy: false,
       qrCachePorNodo: {},
@@ -1622,6 +1641,10 @@
                   onclick="CSTATE.subtabFicha='postventa'; renderizarTablaSubtabFicha();">
                   💬 Postventa y Reclamos
                 </button>
+                <button type="button" id="btn-subtab-margenes-lamda" data-testid="subtab-margenes-lamda" class="subtab-btn ${CSTATE.subtabFicha === 'margenes_lamda' ? 'active' : ''}"
+                  onclick="CSTATE.subtabFicha='margenes_lamda'; renderizarTablaSubtabFicha(); if(Number(CSTATE.margenesLamda.nodoId)!==Number(${Number(n.id)}) || !CSTATE.margenesLamda.datos) cargarMargenesLamdaFicha(${Number(n.id)});">
+                  💰 Márgenes LAMDA (${Number(n.margen_lamda_default_pct ?? 25)}%)
+                </button>
               </div>
               <div id="subtab-ficha-body"></div>
             </div>
@@ -1636,11 +1659,20 @@
       const container = document.getElementById('subtab-ficha-body');
       const f = CSTATE.fichaActual;
       if (!container || !f) return;
+      document.querySelectorAll('.subtab-btn').forEach(btn => {
+        const oc = btn.getAttribute('onclick') || '';
+        const match = oc.match(/CSTATE\.subtabFicha\s*=\s*'([^']+)'/);
+        if (match) btn.classList.toggle('active', match[1] === CSTATE.subtabFicha);
+      });
       const n = f.nodo;
       const usaMadre = n.contabilidad.usar_cuenta_madre_unificada;
 
       if (CSTATE.subtabFicha === 'postventa') {
         renderizarSubtabPostventaFicha(container, n.id);
+        return;
+      }
+      if (CSTATE.subtabFicha === 'margenes_lamda') {
+        renderizarSubtabMargenesLamdaFicha(container, n.id);
         return;
       }
       if (CSTATE.subtabFicha === 'contable') {
@@ -4312,7 +4344,7 @@
         <!-- TAB 4: RECAUDACIÓN, LISTA PRECIOS, FISCAL Y PERFIL PÚBLICO -->
         <div class="abm-tab-panel" data-abm-panel="recaudacion">
           <div style="background:#f8fafc; border:1px solid var(--border); border-radius:12px; padding:13px 14px; margin-bottom:12px;">
-            <div style="display:grid; grid-template-columns:1.4fr 0.7fr 0.7fr 0.7fr; gap:10px; margin-bottom:12px;">
+            <div style="display:grid; grid-template-columns:1.25fr 0.7fr 0.7fr 0.65fr 0.65fr; gap:10px; margin-bottom:12px;">
               <div>
                 <label style="display:block; font-size:0.75rem; font-weight:800; margin-bottom:3px;">Lista de Precios Búnker (<code>NODOS</code>) *</label>
                 <select id="abm-centro-lista-precio" style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--border-strong); font-size:0.83rem; font-weight:700; background:#fff;">
@@ -4322,7 +4354,11 @@
                 </select>
               </div>
               <div>
-                <label style="display:block; font-size:0.75rem; font-weight:800; margin-bottom:3px;">Margen inicial (%)</label>
+                <label style="display:block; font-size:0.75rem; font-weight:800; margin-bottom:3px;">Margen LAMDA (%)</label>
+                <input type="number" step="0.5" min="0" max="300" id="abm-centro-margen-lamda" value="${Number(baseRef?.margen_lamda_default_pct ?? 25)}" style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid #0284c7; background:#f0f9ff; font-weight:800; color:#0c4a6e;" title="Margen general que LAMDA aplica sobre Costo Único de producción para esta tienda." />
+              </div>
+              <div>
+                <label style="display:block; font-size:0.75rem; font-weight:800; margin-bottom:3px;">Margen Tienda (%)</label>
                 <input type="number" step="0.5" id="abm-centro-margen" value="${Number(baseRef?.margen_gestor_default_pct ?? 28)}" style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--border-strong); font-weight:800;" />
               </div>
               <div>
@@ -5927,6 +5963,7 @@
         direccion_retiro: document.getElementById('abm-centro-direccion')?.value?.trim() || '',
         cargo_envio_barrial: Number(document.getElementById('abm-centro-cargo-barrial')?.value || 0),
         config_envio_barrial: CSTATE.abmDraft?.configEnvioBarrial || undefined,
+        margen_lamda_default_pct: Number(document.getElementById('abm-centro-margen-lamda')?.value ?? 25),
         margen_gestor_default_pct: Number(document.getElementById('abm-centro-margen')?.value || 28),
         alicuota_iva_margen_pct: Number(document.getElementById('abm-centro-iva-margen')?.value ?? 21),
         alicuota_iibb_margen_pct: Number(document.getElementById('abm-centro-iibb-margen')?.value ?? 4),
@@ -6661,6 +6698,425 @@
         asuntoPersonalizadoInicial: `Seguimiento pedido #${codPedido} — ${marca}`,
         mensajePersonalizadoInicial: `Hola ${nombre || ''}! Te escribimos de *${marca}* por tu comentario sobre el pedido #${codPedido}.`.trim()
       });
+    }
+    // -------------------------------------------------------------------------
+    // MODELO 3 ESCALONES — SUBTAB 💰 MÁRGENES LAMDA POR TIENDA Y ARTÍCULO
+    // -------------------------------------------------------------------------
+    async function cargarMargenesLamdaFicha(nodoId) {
+      const ml = CSTATE.margenesLamda;
+      ml.nodoId = Number(nodoId);
+      ml.cargando = true;
+      if (CSTATE.subtabFicha === 'margenes_lamda') renderizarTablaSubtabFicha();
+      try {
+        const res = await fetch(`/api/produccion/nodos/admin/${Number(nodoId)}/margenes-lamda`);
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || `Error HTTP ${res.status}`);
+        }
+        ml.datos = data;
+        ml.borradores = {};
+      } catch (err) {
+        ml.datos = { error: err.message || 'No se pudieron cargar los márgenes LAMDA.' };
+      } finally {
+        ml.cargando = false;
+        if (CSTATE.subtabFicha === 'margenes_lamda') renderizarTablaSubtabFicha();
+      }
+    }
+
+    function calcularPreview3EscalonesCliente(art, margenLamdaNum) {
+      const cMerc = Number(art.costo_mercaderia_y_envase || 0);
+      const cMo = Number(art.costo_mano_obra || 0);
+      const cCob = Number(art.cobertura_fiscal_monto || 0);
+      const iva = Number(art.iva_pct ?? 21);
+      const iibb = Number(art.iibb_tienda_pct ?? 4);
+      const mLamda = Number.isFinite(Number(margenLamdaNum)) ? Math.max(0, Number(margenLamdaNum)) : 25;
+      const neto = (cMerc * (1 + mLamda / 100)) + cCob + cMo;
+      const baseTienda = (art.es_combo && art.precio_manual_override !== null && art.precio_manual_override > 0)
+        ? Math.round(Number(art.precio_manual_override))
+        : Math.round(neto * (1 + iva / 100));
+      const mGestor = Number(art.margen_gestor_pct || 0);
+      const pVidriera = Math.max(baseTienda, Math.round(baseTienda * (1 + mGestor / 100)));
+      const factorNeto = Math.max(0.01, (1 / (1 + iva / 100)) - (iibb / 100));
+      const ganNeta = Math.round(Math.max(0, pVidriera - baseTienda) * factorNeto);
+      return { baseTienda, pVidriera, ganNeta };
+    }
+
+    function filtrarArticulosMargenesLamda(lista) {
+      const ml = CSTATE.margenesLamda;
+      let res = Array.isArray(lista) ? lista : [];
+      if (ml.filtro === 'excepciones') {
+        res = res.filter(a => a.es_excepcion || Object.prototype.hasOwnProperty.call(ml.borradores, a.oferta_id));
+      } else if (ml.filtro === 'publicados') {
+        res = res.filter(a => a.publicado_tienda);
+      } else if (ml.filtro === 'combos') {
+        res = res.filter(a => a.es_combo);
+      }
+      const qRaw = String(ml.busqueda || '').trim().toLowerCase();
+      if (qRaw) {
+        const terminos = qRaw.split(/\s+/).filter(Boolean);
+        res = res.filter(a => {
+          const bolsa = [
+            a.sku_nodo,
+            a.nomenclatura_oficial_lamda,
+            a.nombre_vidriera_personalizado || '',
+            a.familia_nombre || ''
+          ].join(' ').toLowerCase();
+          return terminos.every(t => bolsa.includes(t));
+        });
+      }
+      return res;
+    }
+
+    function renderizarSubtabMargenesLamdaFicha(container, nodoId) {
+      const ml = CSTATE.margenesLamda;
+      if (ml.cargando && !ml.datos) {
+        container.innerHTML = `<div style="padding:28px; text-align:center; color:var(--muted); font-size:0.86rem;">⏳ Cargando estructura de 3 escalones (Costo Único + Margen LAMDA + Vidriera)...</div>`;
+        return;
+      }
+      if (!ml.datos || ml.datos.error) {
+        container.innerHTML = `<div style="padding:22px; text-align:center; color:#b91c1c; font-size:0.85rem;">${esc(ml.datos?.error || 'Sin datos.')} <button type="button" class="btn" style="margin-left:8px;" onclick="cargarMargenesLamdaFicha(${Number(nodoId)})">Reintentar</button></div>`;
+        return;
+      }
+
+      const d = ml.datos;
+      const n = d.nodo;
+      const r = d.resumen || { total: 0, heredando_general: 0, con_excepcion: 0, publicados: 0 };
+      const pendientesKeys = Object.keys(ml.borradores || {});
+      const filtrados = filtrarArticulosMargenesLamda(d.articulos || []);
+
+      const filasHtml = filtrados.map(a => {
+        const tieneBorrador = Object.prototype.hasOwnProperty.call(ml.borradores, a.oferta_id);
+        const rawDraft = tieneBorrador ? ml.borradores[a.oferta_id] : null;
+        const esResetDraft = tieneBorrador && (rawDraft === null || rawDraft === '');
+        const margenInputVal = tieneBorrador
+          ? (esResetDraft ? n.margen_lamda_default_pct : rawDraft)
+          : a.margen_lamda_efectivo_pct;
+        const esExcVisual = tieneBorrador ? !esResetDraft : a.es_excepcion;
+        const prev = calcularPreview3EscalonesCliente(a, margenInputVal);
+        const labelPill = esExcVisual
+          ? `<span class="badge-pill" style="background:#fef3c7; color:#92400e; font-size:0.67rem;">Excepción ${Number(margenInputVal)}%</span>`
+          : `<span class="badge-pill" style="background:#e2e8f0; color:#334155; font-size:0.67rem;">General ${Number(n.margen_lamda_default_pct)}%</span>`;
+
+        return `
+          <tr data-testid="fila-margen-lamda-${esc(a.sku_nodo)}" style="${tieneBorrador ? 'background:#fffbeb;' : ''}">
+            <td style="min-width:230px;">
+              <div style="font-weight:800; color:#0f172a; font-size:0.81rem;">
+                <code>[${esc(a.sku_nodo)}]</code> ${esc(a.nomenclatura_oficial_lamda)}
+              </div>
+              <div style="margin-top:3px; display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+                <span style="font-size:0.69rem; color:#64748b;">${esc(a.familia_nombre || '')}</span>
+                ${a.publicado_tienda ? `<span class="badge-pill" style="background:#dcfce7; color:#166534; font-size:0.65rem;">Publicado</span>` : `<span class="badge-pill" style="background:#f1f5f9; color:#64748b; font-size:0.65rem;">Oculto</span>`}
+                ${a.es_combo ? `<span class="badge-pill" style="background:#ede9fe; color:#5b21b6; font-size:0.65rem;">Combo</span>` : ''}
+              </div>
+            </td>
+            <td style="white-space:nowrap;">
+              <div style="font-weight:800; color:#0f172a; font-size:0.83rem;">${fmtMoneda(a.costo_puro_total)}</div>
+              <div style="font-size:0.68rem; color:#64748b;">MP/Env ${fmtMoneda(a.costo_mercaderia_y_envase)} + MO ${fmtMoneda(a.costo_mano_obra)} · IVA ${Number(a.iva_pct)}%</div>
+            </td>
+            <td style="min-width:190px;">
+              <div style="display:flex; align-items:center; gap:6px;">
+                <input type="number" step="0.5" min="0" max="300"
+                  data-testid="input-override-oferta-${a.oferta_id}"
+                  value="${Number(Number(margenInputVal).toFixed(2))}"
+                  oninput="editarMargenLamdaFila(${a.oferta_id}, this.value)"
+                  style="width:74px; padding:5px 7px; border-radius:7px; border:1px solid ${esExcVisual ? '#f59e0b' : '#cbd5e1'}; font-weight:800; font-size:0.82rem; background:#fff;" />
+                <span style="font-size:0.75rem; font-weight:800; color:#475569;">%</span>
+                ${(a.es_excepcion || (tieneBorrador && !esResetDraft))
+                  ? `<button type="button" data-testid="btn-reset-override-${a.oferta_id}" class="btn" title="Volver al margen general (${Number(n.margen_lamda_default_pct)}%)" style="padding:3px 7px; font-size:0.75rem;" onclick="resetearMargenLamdaFila(${a.oferta_id})">↺</button>`
+                  : ''}
+              </div>
+              <div style="margin-top:4px;" id="pill-override-${a.oferta_id}">${labelPill}</div>
+            </td>
+            <td style="white-space:nowrap;">
+              <div id="preview-base-${a.oferta_id}" style="font-weight:900; color:#0369a1; font-size:0.87rem;">${fmtMoneda(prev.baseTienda)}</div>
+              <div style="font-size:0.68rem; color:#64748b;">Precio Base Tienda</div>
+            </td>
+            <td style="white-space:nowrap;">
+              <div style="font-size:0.74rem; color:#334155;">Titular: <strong>${Number(a.margen_gestor_pct)}%</strong></div>
+              <div id="preview-vidriera-${a.oferta_id}" style="font-weight:800; color:#15803d; font-size:0.83rem;">→ ${fmtMoneda(prev.pVidriera)} <span style="font-size:0.68rem; color:#64748b; font-weight:600;">(gana ${fmtMoneda(prev.ganNeta)})</span></div>
+            </td>
+            <td style="white-space:nowrap; text-align:right;">
+              <button type="button"
+                id="btn-save-override-${a.oferta_id}"
+                data-testid="btn-guardar-override-${a.oferta_id}"
+                class="btn ${tieneBorrador ? 'btn-primary' : ''}"
+                ${tieneBorrador ? '' : 'disabled'}
+                style="padding:5px 10px; font-size:0.76rem;"
+                onclick="guardarMargenLamdaFila(${Number(nodoId)}, ${a.oferta_id})">
+                Guardar
+              </button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+
+      container.innerHTML = `
+        <div style="background:#f0f9ff; border:1px solid #bae6fd; border-radius:12px; padding:14px 16px; margin-bottom:14px;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-end; gap:14px; flex-wrap:wrap;">
+            <div>
+              <div style="font-size:0.9rem; font-weight:900; color:#0c4a6e;">💰 Escalón 2 — Margen General de LAMDA hacia ${esc(n.nombre_marca)}</div>
+              <div style="font-size:0.77rem; color:#0369a1; margin-top:2px;">
+                Fórmula única (paridad Búnker Opción A): <code>(Mercadería/Envase × (1 + Margen%) + Mano de Obra) × (1 + IVA%)</code>.
+                Al variar, cada vidriera se ajusta sola respetando el % del titular.
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">
+                <span class="badge-pill" style="background:#e0f2fe; color:#075985;">${r.heredando_general} heredando general (${Number(n.margen_lamda_default_pct)}%)</span>
+                <span class="badge-pill" style="background:#fef3c7; color:#92400e;">${r.con_excepcion} excepciones puntuales</span>
+                <span class="badge-pill" style="background:#dcfce7; color:#166534;">${r.publicados} publicados en vidriera</span>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <div>
+                <label style="display:block; font-size:0.7rem; font-weight:800; color:#0c4a6e; margin-bottom:2px;">Margen General (%)</label>
+                <div style="display:flex; align-items:center; gap:4px;">
+                  <input type="number" step="0.5" min="0" max="300" id="input-margen-lamda-general" data-testid="input-margen-lamda-general"
+                    value="${Number(n.margen_lamda_default_pct)}"
+                    style="width:82px; padding:7px 9px; border-radius:8px; border:1px solid #0284c7; font-weight:900; font-size:0.95rem; background:#fff;" />
+                  <span style="font-weight:800; color:#0c4a6e;">%</span>
+                </div>
+              </div>
+              <button type="button" class="btn btn-primary" data-testid="btn-aplicar-margen-lamda-general"
+                style="margin-top:16px; background:#0284c7; border-color:#0284c7;"
+                onclick="previsualizarMargenLamdaGeneral(${Number(nodoId)})">
+                Previsualizar y Aplicar
+              </button>
+            </div>
+          </div>
+          <label style="display:inline-flex; align-items:center; gap:6px; margin-top:9px; font-size:0.75rem; font-weight:700; color:#0c4a6e; cursor:pointer;">
+            <input type="checkbox" id="chk-reset-excepciones-lamda" data-testid="chk-reset-excepciones-lamda" />
+            <span>Resetear también las ${r.con_excepcion} excepciones puntuales al margen general</span>
+          </label>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+          <input type="text" id="input-buscar-margenes-lamda" data-testid="input-buscar-margenes-lamda"
+            value="${esc(ml.busqueda || '')}"
+            oninput="CSTATE.margenesLamda.busqueda=this.value; renderizarTablaSubtabFicha(); const el=document.getElementById('input-buscar-margenes-lamda'); if(el){ el.focus(); el.setSelectionRange(el.value.length, el.value.length); }"
+            placeholder="🔎 Buscar por SKU, nombre oficial LAMDA o familia (espacios = AND)..."
+            style="flex:1; min-width:250px; padding:8px 11px; border-radius:9px; border:1px solid var(--border-strong); font-size:0.81rem;" />
+          <div style="display:flex; gap:5px; flex-wrap:wrap;">
+            ${[
+              { k: 'todos', lbl: `Todos (${r.total})` },
+              { k: 'excepciones', lbl: `Excepciones (${r.con_excepcion})` },
+              { k: 'publicados', lbl: `Publicados (${r.publicados})` },
+              { k: 'combos', lbl: 'Combos' }
+            ].map(ch => `
+              <button type="button" class="btn ${ml.filtro === ch.k ? 'btn-primary' : ''}"
+                style="padding:5px 10px; font-size:0.74rem;"
+                onclick="CSTATE.margenesLamda.filtro='${ch.k}'; renderizarTablaSubtabFicha();">
+                ${esc(ch.lbl)}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+
+        ${pendientesKeys.length > 0 ? `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:9px 13px; background:#fef3c7; border:1px solid #fcd34d; border-radius:10px; margin-bottom:10px;">
+            <span style="font-size:0.8rem; font-weight:800; color:#92400e;">Tenés ${pendientesKeys.length} cambio(s) puntual(es) sin guardar.</span>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="btn" style="padding:5px 10px; font-size:0.76rem;" onclick="CSTATE.margenesLamda.borradores={}; renderizarTablaSubtabFicha();">Descartar</button>
+              <button type="button" class="btn btn-primary" data-testid="btn-guardar-todos-overrides" style="padding:5px 12px; font-size:0.76rem; background:#d97706; border-color:#d97706;" onclick="guardarCambiosPendientesMargenesLamda(${Number(nodoId)})">Guardar ${pendientesKeys.length} cambio(s)</button>
+            </div>
+          </div>
+        ` : ''}
+
+        <div style="overflow-x:auto;">
+          <table class="tbl" data-testid="tabla-margenes-lamda">
+            <thead>
+              <tr>
+                <th>Artículo Oficial LAMDA</th>
+                <th>Costo Único LAMDA</th>
+                <th>Margen LAMDA (%)</th>
+                <th>Precio Base Tienda</th>
+                <th>Vidriera Simbiótica</th>
+                <th style="text-align:right;">Acción</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filasHtml || `<tr><td colspan="6" style="padding:20px; text-align:center; color:var(--muted);">No hay artículos que coincidan con el filtro.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function editarMargenLamdaFila(ofertaId, val) {
+      const ml = CSTATE.margenesLamda;
+      const art = (ml.datos?.articulos || []).find(a => Number(a.oferta_id) === Number(ofertaId));
+      if (!art) return;
+      ml.borradores[ofertaId] = String(val);
+      const prev = calcularPreview3EscalonesCliente(art, val);
+      const baseEl = document.getElementById(`preview-base-${ofertaId}`);
+      if (baseEl) baseEl.textContent = fmtMoneda(prev.baseTienda);
+      const vidEl = document.getElementById(`preview-vidriera-${ofertaId}`);
+      if (vidEl) vidEl.innerHTML = `→ ${fmtMoneda(prev.pVidriera)} <span style="font-size:0.68rem; color:#64748b; font-weight:600;">(gana ${fmtMoneda(prev.ganNeta)})</span>`;
+      const pillEl = document.getElementById(`pill-override-${ofertaId}`);
+      if (pillEl) pillEl.innerHTML = `<span class="badge-pill" style="background:#fef3c7; color:#92400e; font-size:0.67rem;">Excepción ${Number(val || 0)}%</span>`;
+      const btnEl = document.getElementById(`btn-save-override-${ofertaId}`);
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.classList.add('btn-primary');
+      }
+    }
+
+    function resetearMargenLamdaFila(ofertaId) {
+      const ml = CSTATE.margenesLamda;
+      const art = (ml.datos?.articulos || []).find(a => Number(a.oferta_id) === Number(ofertaId));
+      if (!art) return;
+      if (art.es_excepcion) {
+        ml.borradores[ofertaId] = null;
+      } else {
+        delete ml.borradores[ofertaId];
+      }
+      renderizarTablaSubtabFicha();
+    }
+
+    async function guardarMargenLamdaFila(nodoId, ofertaId) {
+      const ml = CSTATE.margenesLamda;
+      if (!Object.prototype.hasOwnProperty.call(ml.borradores, ofertaId)) return;
+      const raw = ml.borradores[ofertaId];
+      await _enviarCambiosMargenesLamdaArticulos(nodoId, [
+        { oferta_id: Number(ofertaId), margen_lamda_override_pct: (raw === null || raw === '') ? null : Number(raw) }
+      ]);
+    }
+
+    async function guardarCambiosPendientesMargenesLamda(nodoId) {
+      const ml = CSTATE.margenesLamda;
+      const cambios = Object.entries(ml.borradores).map(([oid, raw]) => ({
+        oferta_id: Number(oid),
+        margen_lamda_override_pct: (raw === null || raw === '') ? null : Number(raw)
+      }));
+      if (!cambios.length) return;
+      await _enviarCambiosMargenesLamdaArticulos(nodoId, cambios);
+    }
+
+    async function _enviarCambiosMargenesLamdaArticulos(nodoId, cambios) {
+      const ml = CSTATE.margenesLamda;
+      try {
+        const res = await fetch(`/api/produccion/nodos/admin/${Number(nodoId)}/margenes-lamda/articulos`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cambios })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || `Error HTTP ${res.status}`);
+        if (ml.datos) {
+          ml.datos.resumen = data.resumen;
+          ml.datos.articulos = data.articulos;
+        }
+        for (const c of cambios) delete ml.borradores[c.oferta_id];
+        if (CSTATE.fichaActual?.nodo?.comercial) {
+          CSTATE.fichaActual.nodo.comercial.excepciones_margen_lamda = data.resumen.con_excepcion;
+        }
+        renderizarTablaSubtabFicha();
+      } catch (err) {
+        alert('No se pudo guardar el margen puntual: ' + (err.message || err));
+      }
+    }
+
+    async function previsualizarMargenLamdaGeneral(nodoId) {
+      const val = Number(document.getElementById('input-margen-lamda-general')?.value);
+      const resetear = Boolean(document.getElementById('chk-reset-excepciones-lamda')?.checked);
+      if (!Number.isFinite(val) || val < 0 || val > 300) {
+        alert('Ingresá un margen válido entre 0% y 300%.');
+        return;
+      }
+      try {
+        const res = await fetch(`/api/produccion/nodos/admin/${Number(nodoId)}/margen-lamda-general`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            margen_lamda_default_pct: val,
+            resetear_excepciones: resetear,
+            preview: true
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || `Error HTTP ${res.status}`);
+        const modal = document.getElementById('margen-lamda-preview-modal');
+        const box = document.getElementById('margen-lamda-preview-content');
+        const filasMuestra = (data.muestra_impacto || []).map(m => `
+          <tr>
+            <td style="font-size:0.78rem;"><code>[${esc(m.sku_nodo)}]</code> ${esc(m.nombre_oficial)}</td>
+            <td style="white-space:nowrap; font-size:0.78rem;">${fmtMoneda(m.precio_base_antes)} → <strong>${fmtMoneda(m.precio_base_despues)}</strong></td>
+            <td style="white-space:nowrap; font-size:0.78rem; color:#15803d;">${Number(m.margen_gestor_pct)}% · ${fmtMoneda(m.precio_vidriera_antes)} → <strong>${fmtMoneda(m.precio_vidriera_despues)}</strong></td>
+          </tr>
+        `).join('');
+        box.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:12px;">
+            <h3 style="margin:0; font-size:1.05rem; font-weight:900;">Confirmar Margen General LAMDA · ${esc(data.nodo?.nombre_marca || '')}</h3>
+            <button type="button" class="btn" onclick="cerrarModalPreviewMargenLamda()">✕</button>
+          </div>
+          <div style="font-size:0.84rem; margin-bottom:10px;">
+            Margen general: <strong>${Number(data.margen_anterior)}%</strong> → <strong style="color:#0284c7;">${Number(data.margen_nuevo)}%</strong>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+            <span class="badge-pill" style="background:#e0f2fe; color:#075985;">${Number(data.articulos_afectados)} artículo(s) afectados</span>
+            <span class="badge-pill" style="background:#fef3c7; color:#92400e;">${Number(data.excepciones_preservadas)} excepción(es) preservadas</span>
+            ${Number(data.excepciones_reseteadas) > 0 ? `<span class="badge-pill" style="background:#fee2e2; color:#991b1b;">${Number(data.excepciones_reseteadas)} excepción(es) serán reseteadas</span>` : ''}
+          </div>
+          <div style="font-size:0.77rem; color:#166534; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:8px 10px; margin-bottom:12px;">
+            ✅ <strong>Ley Simbiótica activa:</strong> el porcentaje de margen del titular se preserva intacto en el 100% de los artículos; su precio de vidriera se acomoda automáticamente.
+          </div>
+          <div style="overflow-x:auto; margin-bottom:14px;">
+            <table class="tbl">
+              <thead>
+                <tr>
+                  <th>Muestra de artículos</th>
+                  <th>Precio Base Tienda</th>
+                  <th>Vidriera (margen titular intacto)</th>
+                </tr>
+              </thead>
+              <tbody>${filasMuestra}</tbody>
+            </table>
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:8px;">
+            <button type="button" class="btn" onclick="cerrarModalPreviewMargenLamda()">Cancelar</button>
+            <button type="button" class="btn btn-primary" data-testid="btn-confirmar-margen-lamda-general"
+              style="background:#0284c7; border-color:#0284c7;"
+              onclick="confirmarMargenLamdaGeneral(${Number(nodoId)}, ${Number(data.margen_nuevo)}, ${resetear ? 'true' : 'false'})">
+              Confirmar y Recalcular Tienda
+            </button>
+          </div>
+        `;
+        modal.classList.add('open');
+        modal.style.display = 'flex';
+      } catch (err) {
+        alert('No se pudo previsualizar el margen: ' + (err.message || err));
+      }
+    }
+
+    function cerrarModalPreviewMargenLamda() {
+      const m = document.getElementById('margen-lamda-preview-modal');
+      if (m) {
+        m.classList.remove('open');
+        m.style.display = 'none';
+      }
+    }
+
+    async function confirmarMargenLamdaGeneral(nodoId, margenNuevo, resetear) {
+      try {
+        const res = await fetch(`/api/produccion/nodos/admin/${Number(nodoId)}/margen-lamda-general`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            margen_lamda_default_pct: Number(margenNuevo),
+            resetear_excepciones: Boolean(resetear),
+            preview: false
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || `Error HTTP ${res.status}`);
+        cerrarModalPreviewMargenLamda();
+        if (CSTATE.fichaActual?.nodo) CSTATE.fichaActual.nodo.margen_lamda_default_pct = Number(data.margen_nuevo);
+        const nRow = (CSTATE.nodos || []).find(x => Number(x.id) === Number(nodoId));
+        if (nRow) nRow.margen_lamda_default_pct = Number(data.margen_nuevo);
+        const tabBtn = document.getElementById('btn-subtab-margenes-lamda');
+        if (tabBtn) tabBtn.textContent = `💰 Márgenes LAMDA (${Number(data.margen_nuevo)}%)`;
+        await cargarMargenesLamdaFicha(nodoId);
+      } catch (err) {
+        alert('No se pudo aplicar el margen general: ' + (err.message || err));
+      }
     }
   </script>
   <script src="/api/produccion/nodos/comunicaciones-modal.js?v=fase6_radar_otp"></script>

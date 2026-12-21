@@ -295,7 +295,7 @@ async function main() {
         const ogCheck = (await client.query(`SELECT margen_gestor_pct, precio_venta_vecino, precio_venta_vecino_anterior, alerta_cambio_costo FROM public.nodos_ofertas_gestor WHERE nodo_id = $1 AND articulo_catalogo_id = $2`, [nm1, catId2])).rows[0];
         assert.strictEqual(Number(ogCheck.margen_gestor_pct), 31, 'Debe preservar margen_gestor_pct = 31%');
         assert.strictEqual(Number(ogCheck.precio_venta_vecino_anterior), 12421, 'Debe resguardar precio_venta_vecino_anterior = 12421');
-        assert.strictEqual(ogCheck.alerta_cambio_costo, true, 'Debe activar alerta_cambio_costo = true');
+        assert.strictEqual(ogCheck.alerta_cambio_costo, false, 'En modo simbiótico PORCENTAJE no debe encender alerta_cambio_costo');
         await client.query('ROLLBACK TO SAVEPOINT sp_nodos_sync_direct');
 
         await client.query('ROLLBACK');
