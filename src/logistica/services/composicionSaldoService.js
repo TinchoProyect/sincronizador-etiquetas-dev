@@ -70,6 +70,10 @@ function resolverEstadoComodinesAnio({
  * Convierte una fecha a medianoche UTC del día calendario en huso horario Argentina (UTC-3).
  */
 function aFechaCalendarioAR(d) {
+  if (typeof d === 'string') {
+    const m = d.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  }
   const dt = d instanceof Date ? d : new Date(d);
   if (isNaN(dt.getTime())) return Date.UTC(1970, 0, 1);
   const str = dt.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }); // YYYY-MM-DD
@@ -81,6 +85,10 @@ function aFechaCalendarioAR(d) {
  * Obtiene el año calendario en huso horario Argentina (UTC-3).
  */
 function anioCalendarioAR(d) {
+  if (typeof d === 'string') {
+    const m = d.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) return Number(m[1]);
+  }
   const dt = d instanceof Date ? d : new Date(d);
   if (isNaN(dt.getTime())) return new Date().getFullYear();
   const str = dt.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
@@ -1394,7 +1402,7 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
     
     capasPendientes.forEach(c => {
       const fechaObj = new Date(c.punto_cero);
-      const fechaFormateada = fechaObj.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' });
+      const fechaFormateada = fechaObj.toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', day: '2-digit', month: '2-digit' });
       const horaFormateada = fechaObj.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
       
       const partsPend = c.monto_pendiente.toFixed(2).split('.');

@@ -379,6 +379,10 @@ function formatMontoARConSigno(val) {
 }
 
 function formatFechaCortaSaldoAR(val) {
+    if (typeof val === 'string') {
+        const m = val.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (m) return `${m[3]}/${m[2]}`;
+    }
     const dt = val ? new Date(val) : new Date();
     if (isNaN(dt.getTime())) return '';
     return dt.toLocaleDateString('es-AR', {

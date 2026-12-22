@@ -390,12 +390,17 @@ async function main() {
             ]
         };
         const siActivo = portalB2BAccesoService.calcularResumenSaldoConsolidado(ccSample, salvActivo, true);
+        // Regresión blindaje YYYY-MM-DD -> ART (nunca desplazar 1 día atrás por parseo UTC)
+        assert.strictEqual(composicionSaldoService.aFechaCalendarioAR('2026-09-27'), Date.UTC(2026, 8, 27), 'aFechaCalendarioAR("2026-09-27") debe ser 2026-09-27 exacto');
+        assert.strictEqual(cuentaCorrienteController._testHelpers.formatearFechaArchivoArgentina('2026-12-21'), '20261221', 'formatearFechaArchivoArgentina("2026-12-21") debe ser 20261221');
+        assert.strictEqual(siActivo.fechaCorteCortaAR, '21/12', `fechaCorteCortaAR debe ser "21/12" (no "20/12"), obtuvo "${siActivo.fechaCorteCortaAR}"`);
         const pdfM1 = await cuentaCorrienteController._testHelpers.generarPdfBuffer(
             ccSample, movsSample, cliSample, false, null, true, salvActivo,
             { portalInfo: { modo: 'ACCESO_DIRECTO', url_final: 'https://clientes.lamdaser.com' }, saldoInfo: siActivo, salvavidasEvaluado: true }
         );
         const txtM1 = extraerTextoPdf(pdfM1);
         assert.ok(!/salvavidas|trimestral|metadatos|sombra/i.test(txtM1), 'Muestra 1 no debe tener Salvavidas/Trimestral/METADATOS/Sombra');
+        assert.ok(txtM1.includes('SALDO TOTAL AL 21/12') && !txtM1.includes('AL 20/12'), 'Muestra 1 debe mostrar "SALDO TOTAL AL 21/12" sin desfase UTC->ART');
         assert.ok(txtM1.includes('716.237,88') && txtM1.includes('5.720,14'), 'Muestra 1 debe mostrar total $716.237,88 y fin $5.720,14');
         fs.writeFileSync(path.join(MUESTRAS_DIR, 'Muestra_1_Resumen_CC_Con_Financiacion.pdf'), pdfM1);
 

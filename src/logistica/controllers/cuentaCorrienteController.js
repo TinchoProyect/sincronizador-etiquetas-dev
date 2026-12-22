@@ -19,6 +19,10 @@ const PoliticaComercialTextoHelper = require('../../shared/politicaComercialText
  * evitando que asientos cargados cerca de medianoche ART (ej. 23:59) salgan con la fecha UTC del día siguiente.
  */
 function formatearFechaArchivoArgentina(fechaInput) {
+    if (typeof fechaInput === 'string') {
+        const m = fechaInput.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (m) return `${m[1]}${m[2]}${m[3]}`;
+    }
     const d = fechaInput instanceof Date ? fechaInput : new Date(fechaInput || Date.now());
     const base = isNaN(d.getTime()) ? new Date() : d;
     return base.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).replace(/-/g, '');
@@ -954,6 +958,10 @@ function formatMontoWhatsapp(v) {
 
 function formatFechaCortaAR(val) {
     if (!val) return '-';
+    if (typeof val === 'string') {
+        const m = val.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+    }
     const d = new Date(val);
     if (isNaN(d.getTime())) return '-';
     return d.toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', day: '2-digit', month: '2-digit', year: 'numeric' });
@@ -1547,7 +1555,7 @@ exports.enviarReporteEmail = async (req, res) => {
 
         // 6. Enviar al microservicio en Facturación con timeout controlado de 30 segundos y sin 502/503/504
         console.log(`📧 [CC-CONTROLLER] Invocando microservicio de Correo para enviar reporte a: ${emailDestinos}`);
-        const fechaCorte = new Date().toLocaleDateString('es-AR');
+        const fechaCorte = new Date().toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' });
         const saldoActual = saldoInfo.saldoConsolidado;
 
         const envioEmail = await invocarEnvioReporteEmailInterno({
@@ -5549,7 +5557,7 @@ async function despacharItemLoteSaldo({ item, contexto }) {
         };
     }
 
-    const fechaCorte = new Date().toLocaleDateString('es-AR');
+    const fechaCorte = new Date().toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' });
     const resEm = await invocarEnvioReporteEmailInterno({
         payload: {
             cliente: {
