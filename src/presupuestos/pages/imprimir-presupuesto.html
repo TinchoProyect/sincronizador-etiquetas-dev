@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Imprimir Presupuesto - Gestiones Lamda</title>
-    <link rel="stylesheet" href="../css/imprimir-presupuesto.css?v=20261222_credito_v3">
+    <link rel="stylesheet" href="../css/imprimir-presupuesto.css?v=20261222_credito_v4">
     <link rel="icon" type="image/x-icon" href="/favicon.ico?v=2">
     <!-- JsBarcode para generar códigos de barras -->
     <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
@@ -168,6 +168,13 @@
                     <span id="badge-saldo-status" class="extra-badge">OFF</span>
                 </button>
                 <input type="checkbox" id="chk-saldo" style="display:none;" onchange="toggleEstadoCuenta(this.checked)">
+
+                <button type="button" id="btn-toggle-fundamentos" class="btn-extra-toggle" onclick="toggleFundamentosCupo()" style="display:none;" title="Agregar hoja 2 con el cálculo transparente del cupo operativo (solo visible cuando Estado de Cuenta está activo)">
+                    <span class="extra-icon">📋</span>
+                    <span class="extra-text">Fundamentos Cupo</span>
+                    <span id="badge-fundamentos-status" class="extra-badge">OFF</span>
+                </button>
+                <input type="checkbox" id="chk-fundamentos" style="display:none;" onchange="toggleFundamentosCupo(this.checked)">
             </div>
         </div>
         <!-- Barra discreta de control de liberación de crédito (solo en pantalla cuando hay corte/estado) -->
@@ -490,6 +497,9 @@
             </div>
         </div>
 
+        <!-- Anexo Ejecutivo Opcional Hoja 2: Fundamentos del Cupo Operativo -->
+        <section id="fundamentos-cupo-anexo" class="fundamentos-cupo-anexo" style="display: none;"></section>
+
         <!-- Error container -->
         <div id="error-container" class="error-container" style="display: none;">
             <div class="error-content">
@@ -502,8 +512,8 @@
         </div>
     </div>
 
-    <script src="../shared/politica-comercial-texto-helper.js?v=20261222_credito_v3"></script>
-    <script src="../shared/presupuesto-estado-cuenta-helper.js?v=20261222_credito_v3"></script>
-    <script src="../js/imprimir-presupuesto.js?v=20261222_credito_v3"></script>
+    <script src="../shared/politica-comercial-texto-helper.js?v=20261222_credito_v4"></script>
+    <script src="../shared/presupuesto-estado-cuenta-helper.js?v=20261222_credito_v4"></script>
+    <script src="../js/imprimir-presupuesto.js?v=20261222_credito_v4"></script>
 </body>
 </html>

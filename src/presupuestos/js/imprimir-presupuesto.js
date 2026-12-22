@@ -306,12 +306,22 @@ async function cargarPresupuesto(id) {
         }
 
         // Override: Modo Estado de Cuenta y Proyección
-        if (urlParamsOverride.get('saldo') === 'true'
+        const modoSoloFundamentos = urlParamsOverride.get('solo_fundamentos') === 'true'
+            && vistaActual !== 'nodo_vecino_b2c'
+            && vistaActual !== 'consolidado_nodo';
+        if (modoSoloFundamentos && document.body) {
+            document.body.classList.add('modo-solo-fundamentos');
+        }
+        if ((urlParamsOverride.get('saldo') === 'true' || modoSoloFundamentos)
             && vistaActual !== 'nodo_vecino_b2c'
             && vistaActual !== 'consolidado_nodo'
             && urlParamsOverride.get('sololista') !== 'true') {
             if (typeof window.toggleEstadoCuenta === 'function') {
                 window.toggleEstadoCuenta(true);
+            }
+            if ((urlParamsOverride.get('fundamentos') === 'true' || modoSoloFundamentos)
+                && typeof window.toggleFundamentosCupo === 'function') {
+                window.toggleFundamentosCupo(true);
             }
         }
 
@@ -425,9 +435,13 @@ window.toggleSoloLista = function() {
         if (condicionSec && presupuestoData && presupuestoData.presupuesto) {
             cargarCondicionComercial(presupuestoData.presupuesto);
         }
-        // En Consulta de Precios (sin totales) se oculta Estado de Cuenta y se atenúa su botón
+        // En Consulta de Precios (sin totales) se oculta Estado de Cuenta y Fundamentos Cupo
         const secSaldo = document.getElementById('estado-cuenta-section');
         if (secSaldo) secSaldo.style.display = 'none';
+        const secFund = document.getElementById('fundamentos-cupo-anexo');
+        if (secFund) secFund.style.display = 'none';
+        const btnFund = document.getElementById('btn-toggle-fundamentos');
+        if (btnFund) btnFund.style.display = 'none';
     } else {
         if (cabeceraTitulo) cabeceraTitulo.textContent = tituloDoc;
         if (documentoTipo) documentoTipo.textContent = tituloDoc;
@@ -440,6 +454,13 @@ window.toggleSoloLista = function() {
         if (chkSaldo?.checked && secSaldo && extrasData?.estado_cuenta?.tiene_cuenta && vistaActual !== 'nodo_vecino_b2c' && vistaActual !== 'consolidado_nodo') {
             renderizarEstadoCuenta();
             secSaldo.style.display = 'block';
+            const btnFund = document.getElementById('btn-toggle-fundamentos');
+            if (btnFund) btnFund.style.display = '';
+            if (document.getElementById('chk-fundamentos')?.checked && typeof window.renderizarFundamentosCupo === 'function') {
+                window.renderizarFundamentosCupo();
+                const secFund = document.getElementById('fundamentos-cupo-anexo');
+                if (secFund) secFund.style.display = 'block';
+            }
         }
     }
     if (typeof actualizarIndicadorBotonSaldo === 'function') {
@@ -579,6 +600,8 @@ function actualizarIndicadorBotonSaldo() {
         hint.classList.add('hint-neutro');
         hint.style.display = 'inline-block';
         if (badge && chk && !chk.checked) badge.textContent = 'OFF';
+        const btnFundSl = document.getElementById('btn-toggle-fundamentos');
+        if (btnFundSl) btnFundSl.style.display = 'none';
         return;
     }
 
@@ -591,6 +614,8 @@ function actualizarIndicadorBotonSaldo() {
         if (chk) chk.checked = false;
         btn.classList.remove('active-saldo');
         if (badge) badge.textContent = 'OFF';
+        const btnFundSc = document.getElementById('btn-toggle-fundamentos');
+        if (btnFundSc) btnFundSc.style.display = 'none';
         return;
     }
 
@@ -704,6 +729,7 @@ function renderizarBarraLiberacionCredito() {
                 Compras últimos 180d: <strong>${ev.cnt_compras_180d || 0}</strong> comprobantes (${escapeHtml(helper.formatMontoAR(ev.deb_180d || 0))} en ${ev.meses_historial || 1} mes/es · prom. mensual <strong>${escapeHtml(helper.formatMontoAR(ev.volumen_mensual_180d || 0))}</strong>).<br>
                 Cupo vigente: <strong>${escapeHtml(helper.formatMontoAR(lib.cupoVigente))}</strong> (${escapeHtml(lib.origenLabel || 'estándar')}) · Antigüedad máx. capas ≥ $ 15.000: <strong>${ev.max_dias_significativo || 0}d</strong> (corte ${lib.diasCorte}d).<br>
                 Opción 1: ${escapeHtml(lib.opciones?.[0]?.titulo || '-')} (${escapeHtml(lib.opciones?.[0]?.montoTexto || '-')}) · Opción 2: ${escapeHtml(lib.opciones?.[1]?.titulo || '-')} (${escapeHtml(lib.opciones?.[1]?.montoTexto || '-')}).
+                ${presupuestoId ? `<div style="margin-top:5px;"><a href="${CONFIG.API_BASE_URL}/${encodeURIComponent(presupuestoId)}/fundamentos-cupo-pdf" target="_blank" rel="noopener" style="color:#1d4ed8; font-weight:700; text-decoration:underline;">📄 Descargar anexo Fundamentos del Cupo (PDF solo)</a></div>` : ''}
             </div>
         </details>
     `;
@@ -711,8 +737,8 @@ function renderizarBarraLiberacionCredito() {
 }
 window.renderizarBarraLiberacionCredito = renderizarBarraLiberacionCredito;
 
-window.ejecutarAccionLiberacionCredito = async function(accion) {
-    const pid = presupuestoData?.id || presupuestoData?.id_presupuesto;
+    window.ejecutarAccionLiberacionCredito = async function(accion) {
+    const pid = presupuestoId || presupuestoData?.presupuesto?.id || presupuestoData?.id || presupuestoData?.id_presupuesto;
     if (!pid) return;
     let motivo = '';
     if (accion === 'EXCEPCION_DIRECCION' && typeof Swal !== 'undefined') {
@@ -867,10 +893,13 @@ function renderizarEstadoCuenta() {
     if (proy.liberacion && proy.liberacion.mostrarEnCliente && Array.isArray(proy.liberacion.opciones) && proy.liberacion.opciones.length > 0) {
         const lib = proy.liberacion;
         const cardsHtml = lib.opciones.map(op => `
-            <div class="ec-opcion-card ${op.destacada ? 'ec-opcion-destacada' : ''}">
+            <div class="ec-opcion-card ${op.destacada ? 'ec-opcion-destacada' : ''} ${op.badge ? 'ec-opcion-con-off' : ''}">
                 <div class="ec-opcion-head">
-                    <span class="ec-opcion-lbl">Opción ${op.orden} · ${escapeHtml(op.titulo)}</span>
-                    <span class="ec-opcion-monto">${escapeHtml(op.montoTexto)}</span>
+                    <span class="ec-opcion-lbl">Opción ${op.orden} · ${escapeHtml(op.titulo)}${op.badge ? `<span class="ec-opcion-badge-off">${escapeHtml(op.badge)}</span>` : ''}</span>
+                    <span class="ec-opcion-monto-wrap">
+                        ${op.montoTachadoTexto ? `<span class="ec-opcion-tachado">${escapeHtml(op.montoTachadoTexto)}</span>` : ''}
+                        <span class="ec-opcion-monto">${escapeHtml(op.montoTexto)}</span>
+                    </span>
                 </div>
                 <div class="ec-opcion-det">${escapeHtml(op.detalle)}</div>
             </div>
@@ -905,6 +934,205 @@ function renderizarEstadoCuenta() {
 window.renderizarEstadoCuenta = renderizarEstadoCuenta;
 
 /**
+ * Renderiza el Anexo Ejecutivo Opcional (Hoja 2 A4) "Fundamentos del Cupo Operativo".
+ */
+function renderizarFundamentosCupo() {
+    const sec = document.getElementById('fundamentos-cupo-anexo');
+    const helper = window.PresupuestoEstadoCuentaHelper;
+    if (!sec || !helper || typeof helper.construirDatosAnexoFundamentosCupo !== 'function') return;
+
+    const ec = extrasData?.estado_cuenta || null;
+    const isSoloLista = Boolean(document.getElementById('chk-solo-lista')?.checked);
+    if (!ec || !ec.tiene_cuenta || isSoloLista || vistaActual === 'nodo_vecino_b2c' || vistaActual === 'consolidado_nodo') {
+        sec.innerHTML = '';
+        sec.style.display = 'none';
+        return;
+    }
+
+    const totalBase = (Number.isFinite(ultimoTotalFinalCalculado) && ultimoTotalFinalCalculado > 0)
+        ? ultimoTotalFinalCalculado
+        : (parseFloat(ec.total_presupuesto_calculado) || 0);
+    const proy = helper.calcularProyeccionEstadoCuenta(ec, totalBase);
+    const datos = helper.construirDatosAnexoFundamentosCupo(ec, proy);
+    if (!datos || !datos.disponible) {
+        sec.innerHTML = '';
+        sec.style.display = 'none';
+        return;
+    }
+
+    const reglasHtml = datos.reglas.map(r => `
+        <div class="fc-regla-pill">
+            <strong>${escapeHtml(r.titulo)}</strong>
+            <span>${escapeHtml(r.sub)}</span>
+        </div>
+    `).join('');
+
+    let calculoHtml = '';
+    if (datos.origen === 'AUTOMATICO') {
+        const rowsMeses = (datos.calculo.desgloseMensual || []).map(m => `
+            <tr>
+                <td>${escapeHtml(m.mesLabel)}</td>
+                <td class="text-right">${m.cantComprobantes}</td>
+                <td class="text-right">${escapeHtml(m.totalMesFmt)}</td>
+            </tr>
+        `).join('');
+        calculoHtml = `
+            <div class="fc-section-title">Cálculo de su cupo (${escapeHtml(datos.calculo.periodoTexto)})</div>
+            <table class="fc-table">
+                <thead>
+                    <tr>
+                        <th>Mes</th>
+                        <th class="text-right">Comprobantes</th>
+                        <th class="text-right">Total compras</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${rowsMeses || '<tr><td colspan="3">Sin comprobantes en el período.</td></tr>'}
+                    <tr class="fc-total-row">
+                        <td>Total período considerado</td>
+                        <td class="text-right">${datos.calculo.cantComprobantes}</td>
+                        <td class="text-right">${escapeHtml(datos.calculo.totalDebitos180dFmt)}</td>
+                    </tr>
+                </tbody>
+            </table>
+            <div class="fc-formula-box">
+                <strong>Fórmula aplicada:</strong> ${escapeHtml(datos.calculo.formulaTexto || '')}
+            </div>
+        `;
+    } else if (datos.origen === 'MANUAL') {
+        calculoHtml = `
+            <div class="fc-section-title">Modalidad de cupo de su cuenta</div>
+            <div class="fc-info-box">${escapeHtml(datos.calculo.explicacionManual)}</div>
+        `;
+    } else {
+        calculoHtml = `
+            <div class="fc-section-title">Modalidad de cupo de su cuenta</div>
+            <div class="fc-info-box">${escapeHtml(datos.calculo.explicacionPiso)}</div>
+        `;
+    }
+
+    const est = datos.estadoHoy;
+    const estadoResumenDer = est.excesoFmt
+        ? `Excede cupo por ${est.excesoFmt}`
+        : (est.disponibleFmt ? `Margen disponible: ${est.disponibleFmt}` : 'En el límite del cupo');
+    const estadoAntig = est.montoVencido30dFmt
+        ? `Comprobantes > ${est.diasCorte}d: ${est.montoVencido30dFmt}`
+        : (est.maxDiasSignificativo > 0 ? `Antigüedad máx.: ${est.maxDiasSignificativo}d (límite ${est.diasCorte}d)` : 'Sin comprobantes vencidos');
+
+    const opcionesMiniHtml = (est.opciones || []).length > 0
+        ? `
+            <div class="fc-opciones-list">
+                ${est.opciones.map(op => `
+                    <div class="fc-opcion-mini ${op.badge ? 'fc-mini-off' : ''}">
+                        <div class="fc-opcion-mini-head">
+                            <strong>Opción ${op.orden} · ${escapeHtml(op.titulo)}${op.badge ? ` <span class="ec-opcion-badge-off">${escapeHtml(op.badge)}</span>` : ''}</strong>
+                            <span class="fc-opcion-mini-monto">${escapeHtml(op.montoTexto)}</span>
+                        </div>
+                        <p>${escapeHtml(op.detalle)}</p>
+                    </div>
+                `).join('')}
+            </div>
+        `
+        : '';
+
+    sec.innerHTML = `
+        <div class="fc-header">
+            <div class="fc-header-left">
+                <img src="../img/logo_LAMDA_grande.png" class="fc-logo" alt="LAMDA" onerror="this.src='../img/isotipo_L_LAMDA.png'">
+                <div class="fc-title-group">
+                    <h2>Fundamentos del Cupo Operativo</h2>
+                    <p>Criterio general transparente aplicado a su cuenta corriente</p>
+                </div>
+            </div>
+            <div class="fc-header-right">
+                <div><strong>Fecha:</strong> ${escapeHtml(datos.fechaCorteAR)}</div>
+                ${datos.presupuestoId ? `<div><strong>Referencia:</strong> Presupuesto N° ${escapeHtml(String(datos.presupuestoId))}</div>` : ''}
+                <div>ALIAS: LAMDA.SER.MARTIN</div>
+            </div>
+        </div>
+
+        <div class="fc-cupo-hero">
+            <div class="fc-cliente-info">
+                <strong>${escapeHtml(datos.clienteNombre)}</strong>
+                <div class="fc-cliente-meta">
+                    Código: ${escapeHtml(datos.clienteCodigo)}${datos.clienteCuit ? ` · CUIT: ${escapeHtml(datos.clienteCuit)}` : ''}
+                </div>
+            </div>
+            <div class="fc-cupo-valor-box">
+                <span class="fc-cupo-valor-lbl">Cupo vigente</span>
+                <span class="fc-cupo-valor-num">${escapeHtml(datos.cupoVigenteFmt)}</span>
+                <span class="fc-cupo-valor-sub">${escapeHtml(datos.origenLabel)}</span>
+            </div>
+        </div>
+
+        <div class="fc-section-title">Regla general de Cuenta Corriente</div>
+        <div class="fc-reglas-grid">${reglasHtml}</div>
+
+        ${calculoHtml}
+
+        <div class="fc-section-title">Estado actual frente a su cupo</div>
+        <div class="fc-uso-card">
+            <div class="fc-uso-metrics">
+                <div>
+                    <span class="fc-uso-metric-lbl">Saldo actual en cuenta</span>
+                    <span class="fc-uso-metric-val">${escapeHtml(est.saldoActualFmt)}</span>
+                </div>
+                <div>
+                    <span class="fc-uso-metric-lbl">${est.sumaPresupuesto ? 'Este presupuesto' : 'Situación de este doc.'}</span>
+                    <span class="fc-uso-metric-val">${est.sumaPresupuesto ? escapeHtml(est.montoPedidoFmt) : 'Sin suma'}</span>
+                </div>
+                <div>
+                    <span class="fc-uso-metric-lbl">Proyectado vs. cupo</span>
+                    <span class="fc-uso-metric-val">${escapeHtml(est.saldoProyectadoFmt)} (${String(est.porcentajeUso).replace('.', ',')}%)</span>
+                </div>
+            </div>
+            <div class="fc-progress-track">
+                <div class="fc-progress-fill ${est.enCorte ? 'fc-fill-corte' : ''}" style="width: ${est.porcentajeBarra}%;"></div>
+            </div>
+            <div class="fc-progress-caption">
+                <span>${escapeHtml(estadoResumenDer)}</span>
+                <span>${escapeHtml(estadoAntig)}</span>
+            </div>
+            ${opcionesMiniHtml}
+        </div>
+
+        <div class="fc-pie">
+            <span>${escapeHtml(datos.notaPie)}</span>
+            <span>Banco Galicia · Alias: <strong>LAMDA.SER.MARTIN</strong></span>
+        </div>
+    `;
+}
+window.renderizarFundamentosCupo = renderizarFundamentosCupo;
+
+/**
+ * Alternar visibilidad del Anexo Ejecutivo opcional "Fundamentos Cupo" (Hoja 2 A4).
+ * Solo disponible cuando Estado de Cuenta está activo.
+ */
+window.toggleFundamentosCupo = function(forceState) {
+    const chk = document.getElementById('chk-fundamentos');
+    const btn = document.getElementById('btn-toggle-fundamentos');
+    const badge = document.getElementById('badge-fundamentos-status');
+    const sec = document.getElementById('fundamentos-cupo-anexo');
+    if (!chk || !sec) return;
+
+    const saldoOn = Boolean(document.getElementById('chk-saldo')?.checked);
+    const newState = saldoOn && ((typeof forceState === 'boolean') ? forceState : !chk.checked);
+
+    if (newState) {
+        chk.checked = true;
+        renderizarFundamentosCupo();
+        sec.style.display = 'block';
+        if (btn) btn.classList.add('active-fundamentos');
+        if (badge) badge.textContent = 'ON ✓';
+    } else {
+        chk.checked = false;
+        sec.style.display = 'none';
+        if (btn) btn.classList.remove('active-fundamentos');
+        if (badge) badge.textContent = 'OFF';
+    }
+};
+
+/**
  * Alternar visibilidad del bloque integrado Estado de Cuenta y Proyección.
  */
 window.toggleEstadoCuenta = function(forceState) {
@@ -912,6 +1140,7 @@ window.toggleEstadoCuenta = function(forceState) {
     const btn = document.getElementById('btn-toggle-saldo');
     const badge = document.getElementById('badge-saldo-status');
     const sec = document.getElementById('estado-cuenta-section');
+    const btnFund = document.getElementById('btn-toggle-fundamentos');
     if (!chk || !sec) return;
 
     const newState = (typeof forceState === 'boolean') ? forceState : !chk.checked;
@@ -920,11 +1149,13 @@ window.toggleEstadoCuenta = function(forceState) {
         if (vistaActual === 'nodo_vecino_b2c' || vistaActual === 'consolidado_nodo') {
             chk.checked = false;
             sec.style.display = 'none';
+            if (btnFund) btnFund.style.display = 'none';
             return;
         }
         if (document.getElementById('chk-solo-lista')?.checked) {
             chk.checked = false;
             sec.style.display = 'none';
+            if (btnFund) btnFund.style.display = 'none';
             if (typeof forceState !== 'boolean' && typeof Swal !== 'undefined') {
                 Swal.fire({
                     icon: 'info',
@@ -939,6 +1170,7 @@ window.toggleEstadoCuenta = function(forceState) {
         if (!extrasData?.estado_cuenta?.tiene_cuenta) {
             chk.checked = false;
             sec.style.display = 'none';
+            if (btnFund) btnFund.style.display = 'none';
             if (typeof forceState !== 'boolean' && typeof Swal !== 'undefined') {
                 Swal.fire({
                     icon: 'info',
@@ -955,11 +1187,16 @@ window.toggleEstadoCuenta = function(forceState) {
         sec.style.display = 'block';
         if (btn) btn.classList.add('active-saldo');
         if (badge) badge.textContent = 'ON ✓';
+        if (btnFund) btnFund.style.display = '';
     } else {
         chk.checked = false;
         sec.style.display = 'none';
         if (btn) btn.classList.remove('active-saldo');
         if (badge) badge.textContent = 'OFF';
+        if (btnFund) btnFund.style.display = 'none';
+        if (typeof window.toggleFundamentosCupo === 'function') {
+            window.toggleFundamentosCupo(false);
+        }
     }
     console.log(`📊 [UI] Estado de Cuenta: ${newState ? 'Activado' : 'Desactivado'}`);
 };
@@ -1067,7 +1304,7 @@ function renderizarContenidoPromos(promos, politicaComercial, totales = {}) {
                         </strong>
                         <div style="margin-top: 3px; line-height: 1.35; color: #854d0e;">
                             • <strong>No acumulable:</strong> ${tienePolitica && helperPol ? escapeHtml(helperPol.formatearLeyendaComercial(politicaComercial, { modoIva: modoIvaPrint, formato: 'pdf_corto', incluirCondiciones: false })) + ' — no acumulable con ofertas.' : 'No acumulable con otras bonificaciones comerciales por volumen.'}<br>
-                            • <strong>Cuenta al día:</strong> Beneficio comercial exclusivo para pedidos con cuenta al día (saldo $0 / no aplica ante saldos vencidos o deudas pendientes).
+                            • <strong>Cuenta al día:</strong> Beneficio comercial aplicable con cuenta al día (saldo $0) o mediante Pago Anticipado del pedido.
                         </div>
                     </div>
                 </div>
@@ -1107,12 +1344,19 @@ function renderizarContenidoPromos(promos, politicaComercial, totales = {}) {
         let estadoCalificacionHtml = '';
         if (subtotalEval > 0) {
             if (bloqueadoPorSaldo) {
-                estadoCalificacionHtml = `
-                    <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 4px; padding: 5px 8px; margin-top: 6px; font-size: 0.76em; color: #991b1b; display: flex; align-items: center; justify-content: space-between;">
-                        <span>⛔ <strong>Beneficio retenido por saldo pendiente</strong> (Deuda en cuenta corriente: $${saldoFmt} — Debe regularizar saldo para acceder al descuento)</span>
-                        <span style="font-weight: 700; color: #dc2626; background: white; padding: 1px 6px; border-radius: 10px; border: 1px solid #fca5a5;">RETENIDO</span>
+                estadoCalificacionHtml = calificaPorMonto
+                    ? `
+                    <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 4px; padding: 5px 8px; margin-top: 6px; font-size: 0.76em; color: #166534; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                        <span>✨ <strong>Disponible con Pago Anticipado:</strong> Este pedido supera ${montoMinFmt} netos — abonándolo por anticipado accedés al <strong>${pctDesc}% OFF</strong> aun con saldo en cuenta corriente.</span>
+                        <span style="font-weight: 700; color: #15803d; background: white; padding: 1px 6px; border-radius: 10px; border: 1px solid #86efac; white-space: nowrap;">${pctDesc}% ANTICIPADO</span>
                     </div>
-                `;
+                    `
+                    : `
+                    <div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 4px; padding: 5px 8px; margin-top: 6px; font-size: 0.76em; color: #1e40af; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                        <span>ℹ️ <strong>Con saldo en cuenta corriente (${saldoFmt}):</strong> El <strong>${pctDesc}% OFF</strong> se habilita superando ${montoMinFmt} netos mediante <strong>Pago Anticipado</strong> o al regularizar la cuenta.</span>
+                        <span style="font-weight: 700; color: #1d4ed8; background: white; padding: 1px 6px; border-radius: 10px; border: 1px solid #93c5fd; white-space: nowrap;">PAGO ANTICIPADO</span>
+                    </div>
+                    `;
             } else if (calificaPorMonto) {
                 const etiquetaMeta = aplicaSobre === 'BRUTO' ? `${montoMinFmt} finales` : `${montoMinFmt} netos`;
                 estadoCalificacionHtml = `
@@ -1177,7 +1421,7 @@ function renderizarContenidoPromos(promos, politicaComercial, totales = {}) {
                         <span>ℹ️</span> Condiciones comerciales:
                     </strong>
                     <div style="margin-top: 3px; line-height: 1.35; color: #475569;">
-                        • <strong>Cuenta al día:</strong> ${exigeSaldoCero ? `Exige saldo en cuenta corriente cancelado (tolerancia hasta $${toleranciaSaldo.toLocaleString('es-AR')}). Estado actual del cliente: ${bloqueadoPorSaldo ? `<strong style="color: #dc2626;">Deuda pendiente de $${saldoFmt}</strong> (descuento bloqueado)` : `<strong style="color: #166534;">Al día ($${saldoCC <= 0 ? '0,00' : saldoFmt})</strong> (habilitado)`}.` : 'No condicionada a saldo de cuenta corriente.'}<br>
+                        • <strong>Condición de aplicación:</strong> ${exigeSaldoCero ? `Aplica en Cuenta Corriente con saldo al día (tolerancia hasta $${toleranciaSaldo.toLocaleString('es-AR')}), o mediante <strong>Pago Anticipado</strong> del pedido aun con saldo en cuenta corriente. Estado actual: ${bloqueadoPorSaldo ? `<strong style="color: #1d4ed8;">Saldo abierto de $${saldoFmt}</strong> (habilitado vía Pago Anticipado)` : `<strong style="color: #166534;">Al día ($${saldoCC <= 0 ? '0,00' : saldoFmt})</strong> (habilitado)`}.` : 'No condicionada a saldo de cuenta corriente.'}<br>
                         • <strong>No acumulable:</strong> ${pol.no_acumulable !== false ? 'Aplica sobre los artículos a precio regular de lista; no duplica bonificación sobre productos con ofertas especiales vigentes.' : 'Acumulable con otras promociones activas.'}
                     </div>
                 </div>
@@ -3765,6 +4009,7 @@ async function enviarPresupuestoOmnicanal() {
     const pagos = document.getElementById('chk-pagos')?.checked || false;
     const intereses = document.getElementById('chk-intereses')?.checked || false;
     const saldo = Boolean(document.getElementById('chk-saldo')?.checked) && !sololista && !esMarcaBlanca && !esConsolidado;
+    const fundamentos = saldo && Boolean(document.getElementById('chk-fundamentos')?.checked);
 
     // A. Enviar por WhatsApp
     if (wpAttempted) {
@@ -3791,6 +4036,7 @@ async function enviarPresupuestoOmnicanal() {
                     pagos,
                     intereses,
                     saldo,
+                    fundamentos,
                     vista: vistaActual || undefined,
                     discriminar_iva: vistaActual === 'lamda_nodo' ? discriminarIvaNodoPrint : undefined,
                     nombreCliente: presupuesto.nombre_cliente || presupuesto.concepto || '',
@@ -3840,6 +4086,7 @@ async function enviarPresupuestoOmnicanal() {
                     pagos,
                     intereses,
                     saldo,
+                    fundamentos,
                     vista: vistaActual || undefined,
                     discriminar_iva: vistaActual === 'lamda_nodo' ? discriminarIvaNodoPrint : undefined,
                     mensajeTexto

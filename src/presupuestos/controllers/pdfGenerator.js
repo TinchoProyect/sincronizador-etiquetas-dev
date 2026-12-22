@@ -53,13 +53,15 @@ function resolverChromeExecutableFallback() {
  */
 async function generarPDFPresupuestoBuffer(id, queryParams = {}) {
     const {
-    formato,
+        formato,
         sololista,
         faltantes,
         promos,
         pagos,
         intereses,
         saldo,
+        fundamentos,
+        solo_fundamentos,
         vista,
         discriminar_iva,
         ids,
@@ -89,10 +91,16 @@ async function generarPDFPresupuestoBuffer(id, queryParams = {}) {
             && vista !== 'nodo_vecino_b2c'
             && vista !== 'consolidado_nodo'
             && !(sololista === 'true' || sololista === true);
+        const esSoloFundamentosPdf = (solo_fundamentos === 'true' || solo_fundamentos === true)
+            && vista !== 'nodo_vecino_b2c'
+            && vista !== 'consolidado_nodo';
+        const incluirFundamentosPdf = incluirSaldoPdf && (fundamentos === 'true' || fundamentos === true);
         if (vista === 'consolidado_nodo') {
             pdfUrl = `http://localhost:3003/pages/imprimir-presupuesto.html?vista=consolidado_nodo&ids=${encodeURIComponent(String(ids || ''))}&nodo_id=${encodeURIComponent(String(nodo_id || ''))}&discriminar_iva=${(discriminar_iva === 'true' || discriminar_iva === true) ? 'true' : 'false'}&headless_pdf=1`;
+        } else if (esSoloFundamentosPdf) {
+            pdfUrl = `http://localhost:3003/pages/imprimir-presupuesto.html?id=${id}&formato=${formato || ''}&saldo=true&fundamentos=true&solo_fundamentos=true&headless_pdf=1`;
         } else {
-            pdfUrl = `http://localhost:3003/pages/imprimir-presupuesto.html?id=${id}&formato=${formato || ''}${vista ? `&vista=${encodeURIComponent(vista)}` : ''}${(discriminar_iva === 'true' || discriminar_iva === true) ? '&discriminar_iva=true' : ''}${(sololista === 'true' || sololista === true) ? '&sololista=true' : ''}${(faltantes === 'false' || faltantes === false) ? '&faltantes=false' : ''}${(promos === 'true' || promos === true) ? '&promos=true' : ''}${(pagos === 'true' || pagos === true) ? '&pagos=true' : ''}${(intereses === 'true' || intereses === true) ? '&intereses=true' : ''}${incluirSaldoPdf ? '&saldo=true' : ''}&headless_pdf=1`;
+            pdfUrl = `http://localhost:3003/pages/imprimir-presupuesto.html?id=${id}&formato=${formato || ''}${vista ? `&vista=${encodeURIComponent(vista)}` : ''}${(discriminar_iva === 'true' || discriminar_iva === true) ? '&discriminar_iva=true' : ''}${(sololista === 'true' || sololista === true) ? '&sololista=true' : ''}${(faltantes === 'false' || faltantes === false) ? '&faltantes=false' : ''}${(promos === 'true' || promos === true) ? '&promos=true' : ''}${(pagos === 'true' || pagos === true) ? '&pagos=true' : ''}${(intereses === 'true' || intereses === true) ? '&intereses=true' : ''}${incluirSaldoPdf ? '&saldo=true' : ''}${incluirFundamentosPdf ? '&fundamentos=true' : ''}&headless_pdf=1`;
         }
 
         console.log(`📄 [PDF-BUFFER] Navegando (Headless) a: ${pdfUrl}`);
@@ -212,11 +220,41 @@ async function generarPDFPresupuesto(req, res) {
 }
 
 /**
+ * Genera el PDF ejecutivo individual (1 hoja A4) de Fundamentos del Cupo Operativo.
+ */
+async function generarPDFFundamentosCupo(req, res) {
+    const { id } = req.params;
+    if (!id) {
+        return res.status(400).json({ success: false, error: 'ID de presupuesto requerido' });
+    }
+    try {
+        const pdfBuffer = await generarPDFPresupuestoBuffer(id, {
+            formato: req.query.formato,
+            saldo: true,
+            fundamentos: true,
+            solo_fundamentos: true
+        });
+        const filename = `Fundamentos_Cupo_Presupuesto_${id}.pdf`;
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename=${filename}`);
+        res.setHeader('Content-Length', pdfBuffer.length);
+        res.end(pdfBuffer);
+    } catch (error) {
+        console.error('❌ [PDF-FUNDAMENTOS ERROR]:', error);
+        res.status(error.statusCode || 500).json({
+            success: false,
+            error: 'Fallo interno al generar el anexo de Fundamentos del Cupo',
+            details: error.message
+        });
+    }
+}
+
+/**
  * Genera el PDF del presupuesto en el backend y lo despacha al servicio de WhatsApp en el puerto 3004
  */
 async function enviarPDFPresupuestoWhatsApp(req, res) {
     const { id } = req.params;
-    const { destinatarios, formato, sololista, faltantes, nombreCliente, estado, promos, pagos, intereses, saldo, vista, discriminar_iva } = req.body;
+    const { destinatarios, formato, sololista, faltantes, nombreCliente, estado, promos, pagos, intereses, saldo, fundamentos, vista, discriminar_iva } = req.body;
 
     if (!id) {
         return res.status(400).json({ success: false, error: 'ID de presupuesto requerido' });
@@ -243,7 +281,8 @@ async function enviarPDFPresupuestoWhatsApp(req, res) {
 
         // 1. Generar el PDF buffer
         const incluirSaldoWp = !esMarcaBlanca && (saldo === true || saldo === 'true') && !(sololista === true || sololista === 'true');
-        const pdfBuffer = await generarPDFPresupuestoBuffer(id, { formato, sololista, faltantes, promos, pagos, intereses, saldo: incluirSaldoWp, vista, discriminar_iva });
+        const incluirFundamentosWp = incluirSaldoWp && (fundamentos === true || fundamentos === 'true');
+        const pdfBuffer = await generarPDFPresupuestoBuffer(id, { formato, sololista, faltantes, promos, pagos, intereses, saldo: incluirSaldoWp, fundamentos: incluirFundamentosWp, vista, discriminar_iva });
         
         // 2. Convertir buffer a Base64
         const pdfBase64 = pdfBuffer.toString('base64');
@@ -334,7 +373,7 @@ async function enviarPDFPresupuestoWhatsApp(req, res) {
  */
 async function enviarPDFPresupuestoEmail(req, res) {
     const { id } = req.params;
-    const { destinatarios, formato, sololista, faltantes, promos, pagos, intereses, saldo, vista, discriminar_iva, mensajeTexto } = req.body;
+    const { destinatarios, formato, sololista, faltantes, promos, pagos, intereses, saldo, fundamentos, vista, discriminar_iva, mensajeTexto } = req.body;
 
     if (!id) {
         return res.status(400).json({ success: false, error: 'ID de presupuesto requerido' });
@@ -361,7 +400,8 @@ async function enviarPDFPresupuestoEmail(req, res) {
         
         // 1. Generar el PDF buffer
         const incluirSaldoEm = !esMarcaBlanca && (saldo === true || saldo === 'true') && !(sololista === true || sololista === 'true');
-        const pdfBuffer = await generarPDFPresupuestoBuffer(id, { formato, sololista, faltantes, promos, pagos, intereses, saldo: incluirSaldoEm, vista, discriminar_iva });
+        const incluirFundamentosEm = incluirSaldoEm && (fundamentos === true || fundamentos === 'true');
+        const pdfBuffer = await generarPDFPresupuestoBuffer(id, { formato, sololista, faltantes, promos, pagos, intereses, saldo: incluirSaldoEm, fundamentos: incluirFundamentosEm, vista, discriminar_iva });
         const pdfBase64 = pdfBuffer.toString('base64');
         
         // 2. Obtener datos del cliente de la base de datos
@@ -588,6 +628,7 @@ function cleanSlugSafe(str) {
 
 module.exports = {
     generarPDFPresupuesto,
+    generarPDFFundamentosCupo,
     enviarPDFPresupuestoWhatsApp,
     enviarPDFPresupuestoEmail,
     generarPDFPresupuestoBuffer,

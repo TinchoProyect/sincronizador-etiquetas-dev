@@ -143,13 +143,15 @@ async function obtenerEstadoCuentaParaPresupuesto(presupuestoId, db = pool, opci
 
     const qPresu = `
         SELECT p.id, p.id_presupuesto_ext, p.id_cliente, p.estado, p.tipo_comprobante,
-               p.descuento, p.factura_id, p.origen_facturacion, p.origen_punto_venta,
+               p.descuento, p.formato_impresion, p.factura_id, p.origen_facturacion, p.origen_punto_venta,
                p.origen_numero_factura, p.comprobante_lomasoft,
                p.modalidad_cobro, p.estado_liberacion_credito, p.liberacion_credito_meta, p.bloqueo_entrega,
                bc.id AS bunker_cliente_id,
                bc.codigo_bunker_cliente,
                bc.cliente_nombre,
                bc.razon_social,
+               bc.cuit_cuil,
+               bc.condicion_iva,
                bc.limite_credito_manual,
                bc.excepcion_corte_credito,
                bc.motivo_excepcion_credito,
@@ -205,9 +207,10 @@ async function obtenerEstadoCuentaParaPresupuesto(presupuestoId, db = pool, opci
 
     // Calcular total del presupuesto (por si el caller no lo pasó, ej. Email/WA desde backend)
     const detRes = await db.query(
-        `SELECT cantidad, valor1, camp2, descuento_adicional
+        `SELECT id, cantidad, valor1, camp2, descuento_adicional
          FROM public.presupuestos_detalles
-         WHERE id_presupuesto = $1`,
+         WHERE id_presupuesto = $1
+         ORDER BY id ASC`,
         [pid]
     );
     const totalesCalc = calcularTotalFinalPresupuesto(p, detRes.rows);
@@ -348,16 +351,30 @@ async function obtenerEstadoCuentaParaPresupuesto(presupuestoId, db = pool, opci
     const cobroAnticipadoAplicado = normalizarMonto2Dec(cobAntRes.rows[0]?.total_aplicado || 0);
     const cobroAnticipadoCant = parseInt(cobAntRes.rows[0]?.cant_cobros, 10) || 0;
 
+    // Evaluar beneficio comercial (ej: 5% OFF) bajo vía Pago Anticipado (solo lectura)
+    let beneficioPagoAnticipado = null;
+    try {
+        beneficioPagoAnticipado = await creditoAnticipadoService.evaluarBeneficioPagoAnticipadoPresupuesto(p, detRes.rows, db);
+    } catch (errBen) {
+        console.warn('⚠️ [ESTADO-CUENTA-PRESU] Error evaluando beneficio Pago Anticipado:', errBen.message);
+        beneficioPagoAnticipado = { tiene_politica: false, califica: false, porcentaje: 0 };
+    }
+
     return {
         tiene_cuenta: true,
         presupuesto_id: p.id,
         presupuesto_estado: estadoNorm,
+        formato_impresion: p.formato_impresion || null,
         es_pedido: estadoNorm.toLowerCase() === 'pedido',
         es_orden_retiro: esOrdenRetiro,
         es_anulado: esAnulado,
         es_pedido_vecino_nodo: Boolean(p.nodo_pedido_id),
         cuenta_corriente_id: cc.id,
         codigo_bunker_cliente: codigoDestino,
+        cliente_nombre: p.razon_social || p.cliente_nombre || codigoDestino,
+        cliente_codigo: codigoDestino,
+        cliente_cuit: p.cuit_cuil || '',
+        condicion_iva: p.condicion_iva || '',
         fecha_corte_evaluada: fechaEvalIso,
         fecha_corte_ar: fechaCorteAR,
         fecha_corte_corta_ar: fechaCorteCortaAR,
@@ -381,6 +398,7 @@ async function obtenerEstadoCuentaParaPresupuesto(presupuestoId, db = pool, opci
         cobro_anticipado_aplicado: cobroAnticipadoAplicado,
         cobro_anticipado_cant: cobroAnticipadoCant,
         evaluacion_credito: evaluacionCredito,
+        beneficio_pago_anticipado: beneficioPagoAnticipado,
         comodines: {
             mostrar: mostrarNotaComodines,
             anio: anioCorte,

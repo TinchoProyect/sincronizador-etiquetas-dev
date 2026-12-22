@@ -2260,10 +2260,18 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                             slotAnt.innerHTML = '';
                             return;
                         }
-                        const sugeridoExacto = pedidosCli.find(p => Math.abs(montoP - Number(p.faltante_anticipado || p.total_presupuesto || 0)) <= 500) || null;
+                        const sugeridoExacto = pedidosCli.find(p => {
+                            const objetivoDesc = Number(p.faltante_anticipado_efectivo ?? p.total_con_descuento ?? 0);
+                            const objetivoNorm = Number(p.faltante_anticipado ?? p.total_presupuesto ?? 0);
+                            return (objetivoDesc > 0 && Math.abs(montoP - objetivoDesc) <= 500)
+                                || (objetivoNorm > 0 && Math.abs(montoP - objetivoNorm) <= 500);
+                        }) || null;
                         const optsHtml = pedidosCli.map(p => {
                             const selAttr = (sugeridoExacto && sugeridoExacto.presupuesto_id === p.presupuesto_id) ? 'selected' : '';
-                            return `<option value="${p.presupuesto_id}" ${selAttr}>#${p.presupuesto_id} · Total ${currencyFormatter.format(p.total_presupuesto)} · Resta ${currencyFormatter.format(p.faltante_anticipado)} (Mín. CC: ${currencyFormatter.format(p.minimo_encuadre_cc || 0)})</option>`;
+                            const etiquetaDesc = p.califica_descuento_anticipado
+                                ? ` · c/${p.porcentaje_pago_anticipado}% OFF: ${currencyFormatter.format(p.faltante_anticipado_efectivo ?? p.total_con_descuento)} (Normal: ${currencyFormatter.format(p.total_presupuesto)})`
+                                : ` · Total ${currencyFormatter.format(p.total_presupuesto)} · Resta ${currencyFormatter.format(p.faltante_anticipado)}`;
+                            return `<option value="${p.presupuesto_id}" ${selAttr}>#${p.presupuesto_id}${etiquetaDesc} (Mín. CC: ${currencyFormatter.format(p.minimo_encuadre_cc || 0)})</option>`;
                         }).join('');
                         slotAnt.innerHTML = `
                             <div style="margin-top:10px; padding:10px 12px; background:rgba(14,165,233,0.1); border:1px solid rgba(56,189,248,0.4); border-radius:8px; font-size:12px;">
@@ -2708,15 +2716,52 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
     });
 
     if (resObj && resObj.__esAnticipado) {
-        try {
+        const enviarVinculoAnticipado = async (modoDescuento = 'AUTO') => {
             mostrarLoading(true, 'Aplicando Pago Anticipado...');
             const respA = await fetch(`${API_BASE_URL}/movimientos/${movimientoId}/vincular-pedido-anticipado`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ presupuesto_id: resObj.presupuesto_id })
+                body: JSON.stringify({
+                    presupuesto_id: resObj.presupuesto_id,
+                    modo_descuento_anticipado: modoDescuento
+                })
             });
             const jsonA = await respA.json();
             mostrarLoading(false);
+            return { respA, jsonA };
+        };
+        try {
+            let { respA, jsonA } = await enviarVinculoAnticipado('AUTO');
+            if (respA.status === 409 && jsonA?.code === 'EXCEDENTE_DESCUENTO_ANTICIPADO' && jsonA?.details) {
+                const det = jsonA.details;
+                const eleccion = await Swal.fire({
+                    icon: 'question',
+                    title: `Excedente detectado (${det.porcentaje}% OFF disponible)`,
+                    html: `
+                        <div style="text-align:left; font-size:13px; line-height:1.5; color:#1e293b;">
+                            Este pedido <strong>#${det.presupuesto_id}</strong> califica al <strong>${det.porcentaje}% OFF</strong> por Pago Anticipado:<br>
+                            • Importe normal: <strong>${currencyFormatter.format(det.total_normal)}</strong><br>
+                            • Importe con ${det.porcentaje}% OFF: <strong style="color:#15803d;">${currencyFormatter.format(det.total_con_descuento)}</strong> (ahorro ${currencyFormatter.format(det.ahorro_total)})<br>
+                            • Transferencia recibida: <strong>${currencyFormatter.format(det.total_acumulado)}</strong><br>
+                            • Diferencia a favor: <strong style="color:#0284c7;">${currencyFormatter.format(det.excedente_a_favor)}</strong>
+                        </div>
+                    `,
+                    showDenyButton: true,
+                    showCancelButton: true,
+                    confirmButtonText: `Aplicar ${det.porcentaje}% OFF + crédito en Cta. Cte.`,
+                    denyButtonText: 'Conciliar a precio regular (sin 5%)',
+                    cancelButtonText: 'Cancelar',
+                    confirmButtonColor: '#16a34a',
+                    denyButtonColor: '#475569'
+                });
+                if (eleccion.isConfirmed) {
+                    ({ respA, jsonA } = await enviarVinculoAnticipado('APLICAR_CON_EXCEDENTE_CC'));
+                } else if (eleccion.isDenied) {
+                    ({ respA, jsonA } = await enviarVinculoAnticipado('SIN_DESCUENTO'));
+                } else {
+                    return;
+                }
+            }
             if (!respA.ok || !jsonA.success) {
                 Swal.fire({ icon: 'error', title: 'No se pudo aplicar', text: jsonA.error || 'Error aplicando Pago Anticipado.' });
                 return;

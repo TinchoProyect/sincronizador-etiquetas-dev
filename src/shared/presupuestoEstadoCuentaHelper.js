@@ -38,6 +38,15 @@
     }
 
     /**
+     * Formatea un importe absoluto entero en ARS sin decimales (ej: "$ 300.000").
+     */
+    function formatMontoEnteroAR(val) {
+        const num = Math.round(Math.abs(normalizarMonto2Dec(val)));
+        const formattedInt = String(num).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+        return '$ ' + formattedInt;
+    }
+
+    /**
      * Formatea una fecha a DD/MM/YYYY en huso Argentina, blindando strings YYYY-MM-DD contra desfase UTC->ART.
      */
     function formatFechaAR(val) {
@@ -451,8 +460,61 @@
         const montoPedido = normalizarMonto2Dec(ctx.montoPresupuesto);
         const saldoActual = normalizarMonto2Dec(ctx.saldoActual);
         const cobAntAplicado = normalizarMonto2Dec(ctx.cobroAnticipadoAplicado || 0);
-        const faltanteAnticipado = Math.max(0, normalizarMonto2Dec(montoPedido - cobAntAplicado));
+        const ben = ec && ec.beneficio_pago_anticipado && typeof ec.beneficio_pago_anticipado === 'object'
+            ? ec.beneficio_pago_anticipado
+            : null;
+        const calificaBenAnt = Boolean(
+            ben && ben.califica && !ben.ya_tiene_descuento && normalizarMonto2Dec(ben.ahorro_total) > 0.01
+        );
+        const pctBenAnt = calificaBenAnt ? (parseFloat(ben.porcentaje) || 0) : 0;
+        const montoPedidoEfectivoAnt = calificaBenAnt ? normalizarMonto2Dec(ben.total_con_descuento) : montoPedido;
+        const faltanteAnticipado = Math.max(0, normalizarMonto2Dec(montoPedidoEfectivoAnt - cobAntAplicado));
         const sinFinTexto = (!ctx.esModoSombra && !ctx.esExcluido) ? ' ni generar financiación' : '';
+
+        // Determinar si el cliente ve precios con IVA incluido o discriminado
+        const fmtImp = String(ec.formato_impresion || '').toUpperCase();
+        const condIva = String(ec.condicion_iva || '').toUpperCase();
+        const esIvaIncluido = fmtImp === 'IVA_INCLUIDO'
+            || (fmtImp !== 'IVA_DISCRIMINADO' && !condIva.includes('RESPONSABLE INSCRIPTO'));
+
+        function construirDetallePagoAnticipado(esPrimerOpcion) {
+            const prefijoParcial = cobAntAplicado > 0.005
+                ? ('Resta cubrir ' + formatMontoAR(faltanteAnticipado) + ' (acreditado ' + formatMontoAR(cobAntAplicado) + '). ')
+                : '';
+            if (calificaBenAnt) {
+                return prefijoParcial
+                    + 'Ahorrás ' + formatMontoAR(ben.ahorro_total)
+                    + ' · Sale saldado sin sumar a Cuenta Corriente' + sinFinTexto
+                    + '; el saldo anterior sigue su curso habitual.';
+            }
+            let notaUmbral = '';
+            if (ben && ben.tiene_politica && !ben.ya_tiene_descuento && !ben.es_excluido && Number(ben.umbral_neto) > 0 && Number(ben.porcentaje_potencial) > 0) {
+                const pctPot = parseFloat(ben.porcentaje_potencial) || 0;
+                const aplSobre = String(ben.aplica_sobre || 'NETO').toUpperCase();
+                if (ben.mostrar_faltante_exacto && Number(ben.faltante_neto) > 0.01) {
+                    if (aplSobre === 'BRUTO') {
+                        notaUmbral = ' · Con ' + formatMontoAR(ben.faltante_neto) + ' más accedés al ' + pctPot + '% OFF.';
+                    } else if (esIvaIncluido) {
+                        notaUmbral = ' · Con ~' + formatMontoAR(ben.faltante_final_aprox) + ' más accedés al ' + pctPot + '% OFF.';
+                    } else {
+                        notaUmbral = ' · Sumando ' + formatMontoAR(ben.faltante_neto) + ' netos accedés al ' + pctPot + '% OFF.';
+                    }
+                } else if (aplSobre === 'BRUTO') {
+                    notaUmbral = ' · Desde ' + formatMontoEnteroAR(ben.umbral_neto) + ' finales incluye ' + pctPot + '% OFF.';
+                } else if (esIvaIncluido) {
+                    notaUmbral = ' · Superando ' + formatMontoEnteroAR(ben.umbral_neto) + ' netos (+IVA) incluye ' + pctPot + '% OFF.';
+                } else {
+                    notaUmbral = ' · Desde ' + formatMontoEnteroAR(ben.umbral_neto) + ' netos incluye ' + pctPot + '% OFF.';
+                }
+            }
+            const baseTxt = esPrimerOpcion
+                ? ('Sale saldado sin sumar a Cuenta Corriente' + sinFinTexto + '; el saldo anterior sigue su curso habitual')
+                : ('Queda saldado sin sumar a Cuenta Corriente' + sinFinTexto + '; el saldo anterior continúa su curso habitual');
+            return prefijoParcial + baseTxt + (notaUmbral || '.');
+        }
+
+        const badgeBenAnt = calificaBenAnt ? (pctBenAnt + '% OFF') : null;
+        const tachadoBenAnt = (calificaBenAnt && cobAntAplicado <= 0.005) ? formatMontoAR(ben.total_normal) : null;
 
         const opciones = [];
         let ordenEscenario = 'CC_PRIMERO';
@@ -476,10 +538,17 @@
                 titulo: 'Pago Anticipado total',
                 monto: faltanteAnticipado,
                 montoTexto: formatMontoAR(faltanteAnticipado),
-                detalle: 'El pedido queda cancelado en su totalidad antes de la entrega' + sinFinTexto + '.',
+                montoNormal: montoPedido,
+                montoTachadoTexto: tachadoBenAnt,
+                badge: badgeBenAnt,
+                ahorroTotal: calificaBenAnt ? normalizarMonto2Dec(ben.ahorro_total) : 0,
+                porcentajeDescuento: pctBenAnt,
+                detalle: calificaBenAnt
+                    ? ('Ahorrás ' + formatMontoAR(ben.ahorro_total) + ' · El pedido queda cancelado antes de la entrega' + sinFinTexto + '.')
+                    : ('El pedido queda cancelado en su totalidad antes de la entrega' + sinFinTexto + '.'),
                 destacada: false
             });
-        } else if (minEncuadreCc > 0.005 && minEncuadreCc >= montoPedido - 0.005) {
+        } else if (minEncuadreCc > 0.005 && minEncuadreCc >= montoPedidoEfectivoAnt - 0.005) {
             // Corte por antigüedad o exceso grande: Pago Anticipado exige MENOS efectivo hoy
             ordenEscenario = 'ANTICIPADO_PRIMERO';
             opciones.push({
@@ -488,9 +557,12 @@
                 titulo: 'Pago Anticipado de este pedido',
                 monto: faltanteAnticipado,
                 montoTexto: formatMontoAR(faltanteAnticipado),
-                detalle: (cobAntAplicado > 0.005
-                    ? ('Resta cubrir ' + formatMontoAR(faltanteAnticipado) + ' (acreditado ' + formatMontoAR(cobAntAplicado) + '). ')
-                    : '') + 'Sale saldado sin sumar a Cuenta Corriente' + sinFinTexto + '; el saldo anterior sigue su curso habitual.',
+                montoNormal: montoPedido,
+                montoTachadoTexto: tachadoBenAnt,
+                badge: badgeBenAnt,
+                ahorroTotal: calificaBenAnt ? normalizarMonto2Dec(ben.ahorro_total) : 0,
+                porcentajeDescuento: pctBenAnt,
+                detalle: construirDetallePagoAnticipado(true),
                 destacada: true
             });
             const etiquetaCc = 'Regularizar Cuenta Corriente';
@@ -528,9 +600,12 @@
                 titulo: 'Pago Anticipado de este pedido',
                 monto: faltanteAnticipado,
                 montoTexto: formatMontoAR(faltanteAnticipado),
-                detalle: (cobAntAplicado > 0.005
-                    ? ('Resta cubrir ' + formatMontoAR(faltanteAnticipado) + ' (acreditado ' + formatMontoAR(cobAntAplicado) + '). ')
-                    : '') + 'Queda saldado sin sumar a Cuenta Corriente' + sinFinTexto + '; el saldo anterior continúa su curso habitual.',
+                montoNormal: montoPedido,
+                montoTachadoTexto: tachadoBenAnt,
+                badge: badgeBenAnt,
+                ahorroTotal: calificaBenAnt ? normalizarMonto2Dec(ben.ahorro_total) : 0,
+                porcentajeDescuento: pctBenAnt,
+                detalle: construirDetallePagoAnticipado(false),
                 destacada: false
             });
         }
@@ -555,6 +630,9 @@
             saldoProyectado: saldoProy,
             cobroAnticipadoAplicado: cobAntAplicado,
             faltanteAnticipado: faltanteAnticipado,
+            calificaBeneficioAnticipado: calificaBenAnt,
+            porcentajeBeneficioAnticipado: pctBenAnt,
+            ahorroBeneficioAnticipado: calificaBenAnt ? normalizarMonto2Dec(ben.ahorro_total) : 0,
             fundamentalsTexto: fundamentalsTexto,
             opciones: opciones,
             pieTexto: 'Banco Galicia · Alias: LAMDA.SER.MARTIN. La entrega se habilita al acreditarse cualquiera de las dos opciones.'
@@ -596,25 +674,28 @@
         } else if (proy.liberacion && proy.liberacion.mostrarEnCliente && !proy.motivoNoSuma) {
             const lib = proy.liberacion;
             const cupoFmt = formatMontoAR(lib.cupoVigente);
+            const tagAnt = lib.calificaBeneficioAnticipado
+                ? (' (pago anticipado con ' + lib.porcentajeBeneficioAnticipado + '% OFF)')
+                : ' (pago anticipado)';
             if (lib.ordenEscenario === 'ANTICIPO_PARCIAL_PRIMERO') {
                 linea1 = headBase + ' (' + montoFmt + ' · cupo ' + cupoFmt + ').';
-                linea2 = 'Para liberar el pedido, transferí a LAMDA.SER.MARTIN: '
+                linea2 = 'Para liberar: transferí '
                     + formatMontoAR(lib.opciones[0].monto) + ' (anticipo parcial) o '
-                    + formatMontoAR(lib.opciones[1].monto) + ' (pago anticipado).';
+                    + formatMontoAR(lib.opciones[1].monto) + tagAnt + '.';
             } else if (lib.ordenEscenario === 'ANTICIPADO_PRIMERO') {
                 const detMot = lib.motivoCorte === 'ANTIGUEDAD' || lib.motivoCorte === 'MONTO_Y_ANTIGUEDAD'
-                    ? (' (comprobantes >' + lib.diasCorte + ' días · cupo ' + cupoFmt + ')')
+                    ? (' (comprobantes >' + lib.diasCorte + 'd · cupo ' + cupoFmt + ')')
                     : (' (cupo ' + cupoFmt + ')');
                 linea1 = headBase + ' (' + montoFmt + '). Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual) + detMot + '.';
-                linea2 = 'Para liberar el pedido, transferí a LAMDA.SER.MARTIN: '
-                    + formatMontoAR(lib.opciones[0].monto) + ' (pago anticipado) o '
-                    + formatMontoAR(lib.opciones[1].monto) + ' (regularizar cuenta).';
+                linea2 = 'Para liberar: transferí '
+                    + formatMontoAR(lib.opciones[0].monto) + tagAnt + ' o '
+                    + formatMontoAR(lib.opciones[1].monto) + ' (Cta. Cte.).';
             } else {
                 linea1 = headBase + ' (' + montoFmt + '). Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual)
                     + ' · Proyectado: ' + formatMontoAR(proy.saldoProyectado) + ' (cupo ' + cupoFmt + ').';
-                linea2 = 'Para liberar el pedido, transferí a LAMDA.SER.MARTIN: desde '
-                    + formatMontoAR(lib.opciones[0].monto) + ' (a cuenta) o '
-                    + formatMontoAR(lib.opciones[1].monto) + ' (pago anticipado).';
+                linea2 = 'Para liberar: transferí '
+                    + formatMontoAR(lib.opciones[0].monto) + ' (Cta. Cte.) o '
+                    + formatMontoAR(lib.opciones[1].monto) + tagAnt + '.';
             }
         } else if (proy.motivoNoSuma === 'YA_EN_CC') {
             linea1 = montoFmt
@@ -733,7 +814,10 @@
             const lib = proy.liberacion;
             filas.push({ label: 'Cupo operativo en Cta. Cte.', value: formatMontoAR(lib.cupoVigente) + ' (' + lib.origenLabel + ' · máx. ' + lib.diasCorte + ' días)' });
             for (const op of lib.opciones) {
-                filas.push({ label: 'Opción ' + op.orden + ' — ' + op.titulo, value: op.montoTexto });
+                const valTxt = op.badge
+                    ? (op.montoTexto + ' (' + op.badge + (op.montoTachadoTexto ? ', antes ' + op.montoTachadoTexto : '') + (op.ahorroTotal > 0 ? ', ahorrás ' + formatMontoAR(op.ahorroTotal) : '') + ')')
+                    : op.montoTexto;
+                filas.push({ label: 'Opción ' + op.orden + ' — ' + op.titulo, value: valTxt });
             }
         }
 
@@ -744,14 +828,135 @@
         };
     }
 
+    /**
+     * Construye los datos estructurados para el Anexo Ejecutivo opcional "Fundamentos del Cupo" (Hoja 2 A4).
+     * Transparente, verificable y sin jerga interna ni notas privadas de Dirección.
+     */
+    function construirDatosAnexoFundamentosCupo(estadoCuenta, proyeccionOpt) {
+        const ec = estadoCuenta && typeof estadoCuenta === 'object' ? estadoCuenta : null;
+        if (!ec || !ec.tiene_cuenta || !ec.evaluacion_credito) {
+            return { disponible: false };
+        }
+        const proy = proyeccionOpt || calcularProyeccionEstadoCuenta(ec, ec.total_presupuesto_calculado);
+        const ev = ec.evaluacion_credito;
+        const cupoVigente = normalizarMonto2Dec(ev.cupo_vigente || 250000);
+        const cupoPiso = normalizarMonto2Dec(ev.cupo_piso_estandar || 250000);
+        const origen = String(ev.cupo_origen || 'PISO_ESTANDAR').toUpperCase();
+        const multiplicador = Number(ev.multiplicador_volumen || 1.5);
+        const multTxt = String(multiplicador).replace('.', ',') + '×';
+        const diasCorte = parseInt(ev.dias_corte_antiguedad, 10) || 30;
+        const umbralSig = normalizarMonto2Dec(ev.umbral_capa_significativa || 15000);
+        const deb180 = normalizarMonto2Dec(ev.deb_180d || 0);
+        const mesesHist = Number(ev.meses_historial || 1);
+        const mesesTxt = String(parseFloat(mesesHist.toFixed(1))).replace('.', ',');
+        const promMensual = normalizarMonto2Dec(ev.volumen_mensual_180d || 0);
+        const cupoSinRedondeo = normalizarMonto2Dec(promMensual * multiplicador);
+        const desglose = Array.isArray(ev.desglose_mensual_180d) ? ev.desglose_mensual_180d : [];
+
+        let origenLabel = 'Cupo base estándar';
+        let origenResumen = 'Estándar de apertura';
+        if (origen === 'AUTOMATICO') {
+            origenLabel = 'Calculado s/ historial de compras';
+            origenResumen = multTxt + ' promedio mensual (180 días)';
+        } else if (origen === 'MANUAL') {
+            origenLabel = 'Cupo acordado';
+            origenResumen = 'Acordado para su cuenta';
+        }
+
+        const periodoTexto = (ev.ventana_180d_desde && ev.ventana_180d_hasta)
+            ? (ev.ventana_180d_desde + ' al ' + ev.ventana_180d_hasta)
+            : 'Últimos 180 días';
+
+        const saldoBase = normalizarMonto2Dec(proy.saldoActual);
+        const montoPedido = normalizarMonto2Dec(proy.montoPresupuesto);
+        const saldoProy = normalizarMonto2Dec(proy.saldoProyectado);
+        const pctUso = cupoVigente > 0 ? Math.min(200, Math.round((saldoProy / cupoVigente) * 1000) / 10) : 0;
+        const pctBarra = Math.max(0, Math.min(100, Math.round((Math.max(0, saldoProy) / (cupoVigente || 1)) * 100)));
+        const exceso = saldoProy > cupoVigente + 0.005 ? normalizarMonto2Dec(saldoProy - cupoVigente) : 0;
+        const disponibleCupo = saldoProy < cupoVigente ? normalizarMonto2Dec(cupoVigente - saldoProy) : 0;
+
+        const maxDias = parseInt(ev.max_dias_significativo, 10) || 0;
+        const montoVenc30 = normalizarMonto2Dec(ev.monto_vencido_30d || 0);
+
+        return {
+            disponible: true,
+            presupuestoId: ec.presupuesto_id || null,
+            fechaCorteAR: proy.fechaCorteAR || formatFechaAR(ec.fecha_corte_evaluada),
+            clienteNombre: ec.cliente_nombre || ec.codigo_bunker_cliente || '',
+            clienteCodigo: ec.cliente_codigo || ec.codigo_bunker_cliente || '',
+            clienteCuit: ec.cliente_cuit || '',
+            origen: origen,
+            origenLabel: origenLabel,
+            origenResumen: origenResumen,
+            cupoVigente: cupoVigente,
+            cupoVigenteFmt: formatMontoAR(cupoVigente),
+            reglas: [
+                { titulo: multTxt + ' promedio', sub: 'Últimos 180 días (redondeado a $ 50.000)' },
+                { titulo: formatMontoEnteroAR(cupoPiso) + ' piso', sub: 'Cupo estándar inicial' },
+                { titulo: diasCorte + ' días máx.', sub: 'Sobre comprobantes ≥ ' + formatMontoEnteroAR(umbralSig) }
+            ],
+            calculo: {
+                periodoTexto: periodoTexto,
+                cantComprobantes: parseInt(ev.cnt_compras_180d, 10) || 0,
+                totalDebitos180d: deb180,
+                totalDebitos180dFmt: formatMontoAR(deb180),
+                mesesConsiderados: mesesHist,
+                mesesConsideradosTxt: mesesTxt,
+                promedioMensual: promMensual,
+                promedioMensualFmt: formatMontoAR(promMensual),
+                multiplicadorTxt: multTxt,
+                cupoSinRedondeo: cupoSinRedondeo,
+                cupoSinRedondeoFmt: formatMontoAR(cupoSinRedondeo),
+                cupoRedondeadoFmt: formatMontoAR(cupoVigente),
+                desgloseMensual: desglose.map(m => ({
+                    mesLabel: m.mes_label || m.mes_ym,
+                    cantComprobantes: m.cant_comprobantes || 0,
+                    totalMes: normalizarMonto2Dec(m.total_mes || 0),
+                    totalMesFmt: formatMontoAR(m.total_mes || 0)
+                })),
+                formulaTexto: origen === 'AUTOMATICO'
+                    ? (formatMontoAR(deb180) + ' ÷ ' + mesesTxt + (mesesHist === 1 ? ' mes' : ' meses')
+                        + ' = ' + formatMontoAR(promMensual) + '/mes × ' + String(multiplicador).replace('.', ',')
+                        + ' = ' + formatMontoAR(cupoSinRedondeo)
+                        + ' → ' + formatMontoAR(cupoVigente))
+                    : null,
+                explicacionPiso: 'Las cuentas nuevas o con menos de 2 comprobantes en los últimos 180 días (o cuyo promedio proyectado es menor al piso) operan con el cupo base estándar de ' + formatMontoAR(cupoPiso) + '. El cupo se actualiza automáticamente a medida que crece el historial de compras.',
+                explicacionManual: 'Su cuenta opera con un cupo operativo especial de ' + formatMontoAR(cupoVigente) + ' acordado comercialmente, sujeto al plazo máximo general de ' + diasCorte + ' días.'
+            },
+            estadoHoy: {
+                saldoActual: saldoBase,
+                saldoActualFmt: formatMontoAR(saldoBase),
+                montoPedido: montoPedido,
+                montoPedidoFmt: formatMontoAR(montoPedido),
+                sumaPresupuesto: Boolean(proy.sumaPresupuesto),
+                saldoProyectado: saldoProy,
+                saldoProyectadoFmt: formatMontoAR(saldoProy),
+                porcentajeUso: pctUso,
+                porcentajeBarra: pctBarra,
+                enCorte: Boolean(proy.liberacion && proy.liberacion.mostrarEnCliente),
+                excesoFmt: exceso > 0 ? formatMontoAR(exceso) : null,
+                disponibleFmt: disponibleCupo > 0 ? formatMontoAR(disponibleCupo) : null,
+                maxDiasSignificativo: maxDias,
+                diasCorte: diasCorte,
+                montoVencido30dFmt: montoVenc30 > 0 ? formatMontoAR(montoVenc30) : null,
+                opciones: (proy.liberacion && proy.liberacion.mostrarEnCliente && Array.isArray(proy.liberacion.opciones))
+                    ? proy.liberacion.opciones
+                    : []
+            },
+            notaPie: 'Solo se computan comprobantes de compras en cuenta corriente (excluye ajustes administrativos, redondeos, devoluciones y movimientos internos).'
+        };
+    }
+
     return {
         normalizarMonto2Dec: normalizarMonto2Dec,
         formatMontoAR: formatMontoAR,
+        formatMontoEnteroAR: formatMontoEnteroAR,
         formatFechaAR: formatFechaAR,
         formatFechaCortaAR: formatFechaCortaAR,
         resolverTipoDocumentoCorto: resolverTipoDocumentoCorto,
         calcularProyeccionEstadoCuenta: calcularProyeccionEstadoCuenta,
         construirMensajeWhatsappPresupuesto: construirMensajeWhatsappPresupuesto,
-        construirDetalleEmailEstadoCuenta: construirDetalleEmailEstadoCuenta
+        construirDetalleEmailEstadoCuenta: construirDetalleEmailEstadoCuenta,
+        construirDatosAnexoFundamentosCupo: construirDatosAnexoFundamentosCupo
     };
 }));

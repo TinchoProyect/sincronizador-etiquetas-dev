@@ -141,6 +141,16 @@ router.get('/:id/pdf', validatePermissions('presupuestos.read'), async (req, res
 });
 
 /**
+ * @route GET /api/presupuestos/:id/fundamentos-cupo-pdf
+ * @desc Generar PDF ejecutivo individual (1 hoja A4) con los fundamentos del cupo operativo
+ * @access Privado
+ */
+router.get('/:id/fundamentos-cupo-pdf', validatePermissions('presupuestos.read'), async (req, res) => {
+    const { generarPDFFundamentosCupo } = require('../controllers/pdfGenerator');
+    await generarPDFFundamentosCupo(req, res);
+});
+
+/**
  * @route POST /api/presupuestos/:id/whatsapp
  * @desc Generar PDF del presupuesto en el backend y enviarlo vía WhatsApp por el puerto 3004
  * @access Privado

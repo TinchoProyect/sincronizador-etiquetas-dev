@@ -1822,7 +1822,7 @@ async function vincularMovimientoAPedidoAnticipado(req, res) {
     const dbClient = await pool.connect();
     try {
         const movimientoId = parseInt(req.params.id, 10);
-        const { presupuesto_id, monto_aplicado, observaciones, responsable } = req.body || {};
+        const { presupuesto_id, monto_aplicado, modo_descuento_anticipado, observaciones, responsable } = req.body || {};
         const creditoAnticipadoService = require('../../shared/creditoAnticipadoService');
 
         await dbClient.query('BEGIN');
@@ -1830,16 +1830,30 @@ async function vincularMovimientoAPedidoAnticipado(req, res) {
             movimientoBancarioId: movimientoId,
             presupuestoId: presupuesto_id,
             montoAplicado: monto_aplicado,
+            modoDescuentoAnticipado: modo_descuento_anticipado || 'AUTO',
             observaciones,
             responsable: responsable || 'Cuentas Bancarias LAMDA'
         }, dbClient);
         await dbClient.query('COMMIT');
 
+        let msg = '';
+        if (data.liberado) {
+            msg = `Pago anticipado acreditado. Presupuesto #${data.presupuesto_id} liberado para entrega`;
+            if (data.descuento_anticipado_aplicado) {
+                msg += ` con ${data.descuento_porcentaje}% OFF (ahorro $${Number(data.ahorro_total || 0).toLocaleString('es-AR', { minimumFractionDigits: 2 })})`;
+            }
+            if (data.excedente_acreditado_cc > 0.01) {
+                msg += ` y excedente de $${Number(data.excedente_acreditado_cc).toLocaleString('es-AR', { minimumFractionDigits: 2 })} acreditado en Cuenta Corriente.`;
+            } else {
+                msg += ' (sin tocar Cuenta Corriente).';
+            }
+        } else {
+            msg = `Transferencia aplicada como anticipo parcial a #${data.presupuesto_id}. Resta cubrir $${data.faltante_anticipado.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`;
+        }
+
         res.json({
             success: true,
-            message: data.liberado
-                ? `Pago anticipado acreditado. Presupuesto #${data.presupuesto_id} liberado para entrega (sin tocar Cuenta Corriente).`
-                : `Transferencia aplicada como anticipo parcial a #${data.presupuesto_id}. Resta cubrir $${data.faltante_anticipado.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`,
+            message: msg,
             data
         });
     } catch (error) {
@@ -1849,6 +1863,7 @@ async function vincularMovimientoAPedidoAnticipado(req, res) {
         res.status(status).json({
             success: false,
             code: error.code || undefined,
+            details: error.details || undefined,
             error: error.message
         });
     } finally {
@@ -1868,7 +1883,9 @@ async function desvincularMovimientoDePedidoAnticipado(req, res) {
 
         res.json({
             success: true,
-            message: `Cobro anticipado desvinculado del Presupuesto #${data.presupuesto_id}.`,
+            message: data.descuento_revertido
+                ? `Cobro anticipado desvinculado del Presupuesto #${data.presupuesto_id}. Se revirtió el beneficio de Pago Anticipado${data.excedente_cc_revertido > 0.01 ? ' y el excedente en Cta. Cte.' : ''}.`
+                : `Cobro anticipado desvinculado del Presupuesto #${data.presupuesto_id}.`,
             data
         });
     } catch (error) {

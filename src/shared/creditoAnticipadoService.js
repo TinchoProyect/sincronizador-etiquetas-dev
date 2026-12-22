@@ -40,6 +40,139 @@ function getCuentasBancariasService() {
     return require('../facturacion/services/cuentasBancariasService');
 }
 
+function getPoliticasDescuentoService() {
+    return require('../presupuestos/services/politicasDescuentoService');
+}
+
+const TIPOS_EXCLUIDOS_VOLUMEN_180D = [
+    'SALDO_INICIAL',
+    'AJUSTE',
+    'INTERES',
+    'PAGO_A_CLIENTE',
+    'AJUSTE_REDONDEO',
+    'AJUSTE_MANUAL',
+    'AJUSTE_AUTOMATICO'
+];
+
+const MESES_CORTOS_ES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+
+function formatearMesYmCorto(ym = '') {
+    const m = /^(\d{4})-(\d{2})$/.exec(String(ym || ''));
+    if (!m) return String(ym || '');
+    const idx = parseInt(m[2], 10) - 1;
+    const mes = MESES_CORTOS_ES[idx] || m[2];
+    return `${mes} ${m[1]}`;
+}
+
+function formatearFechaCortaARDesdeIso(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    try {
+        return new Intl.DateTimeFormat('es-AR', {
+            timeZone: 'America/Argentina/Buenos_Aires',
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric'
+        }).format(d);
+    } catch (_) {
+        const dd = String(d.getDate()).padStart(2, '0');
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        return `${dd}/${mm}/${d.getFullYear()}`;
+    }
+}
+
+async function recalcularSaldoCCEnTransaccion(ccId, dbClient) {
+    const resCC = await dbClient.query(
+        `SELECT saldo_apertura FROM public.factura_cuentas_corrientes WHERE id = $1`,
+        [ccId]
+    );
+    const saldoApertura = resCC.rows.length > 0 ? parseFloat(resCC.rows[0].saldo_apertura) || 0 : 0;
+    const resMovs = await dbClient.query(
+        `SELECT id, tipo_movimiento, monto
+         FROM public.factura_cuenta_corriente_movimientos
+         WHERE cuenta_corriente_id = $1
+         ORDER BY fecha_movimiento ASC, id ASC`,
+        [ccId]
+    );
+    let saldoAcumulado = saldoApertura;
+    for (const mov of resMovs.rows) {
+        const monto = parseFloat(mov.monto) || 0;
+        if (mov.tipo_movimiento === 'DEBITO') {
+            saldoAcumulado += monto;
+        } else if (mov.tipo_movimiento === 'CREDITO') {
+            saldoAcumulado -= monto;
+        }
+        saldoAcumulado = parseFloat(saldoAcumulado.toFixed(2));
+        await dbClient.query(
+            `UPDATE public.factura_cuenta_corriente_movimientos
+             SET saldo_resultante = $1
+             WHERE id = $2`,
+            [saldoAcumulado, mov.id]
+        );
+    }
+    await dbClient.query(
+        `UPDATE public.factura_cuentas_corrientes
+         SET saldo = $1, actualizada_en = CURRENT_TIMESTAMP
+         WHERE id = $2`,
+        [saldoAcumulado, ccId]
+    );
+    return saldoAcumulado;
+}
+
+/**
+ * Calcula totales exactos línea por línea siguiendo la misma fórmula de AFIP
+ * (`presupuestoFacturaService.js` → `mapearItems`), soportando:
+ *  - descuentoGlobalFrac (ej: 0.05 = 5%)
+ *  - extraPorcentajePorLinea (para modo LINEAS_REGULARES con no_acumulable)
+ */
+function calcularTotalesAfipLineaALinea(detalles = [], { descuentoGlobalFrac = 0, extraPctRegulares = 0, idsRegularesSet = null } = {}) {
+    let subtotalBaseSinDesc = 0;
+    let netoTotal = 0;
+    let ivaTotal = 0;
+    let iva21 = 0;
+    let iva105 = 0;
+
+    for (const d of detalles) {
+        const qty = parseFloat(d.cantidad) || 0;
+        const pUnit = parseFloat(d.valor1) || 0;
+        const ivaFactorRaw = parseFloat(d.camp2) || 0;
+        const ivaFactor = (ivaFactorRaw > 0 && ivaFactorRaw <= 1) ? ivaFactorRaw : 0;
+        const baseLinea = qty * pUnit;
+        subtotalBaseSinDesc += baseLinea;
+
+        const descAdicPct = parseFloat(d.descuento_adicional) || 0;
+        const aplicaExtra = extraPctRegulares > 0 && (!idsRegularesSet || idsRegularesSet.has(Number(d.id)));
+        const descTotalPct = Math.min(100, (descuentoGlobalFrac * 100) + descAdicPct + (aplicaExtra ? extraPctRegulares : 0));
+        const descTotalFrac = descTotalPct / 100;
+
+        const impNeto = Math.round(baseLinea * (1 - descTotalFrac) * 100) / 100;
+        const impIva = Math.round(impNeto * ivaFactor * 100) / 100;
+
+        netoTotal += impNeto;
+        ivaTotal += impIva;
+        if (Math.abs(ivaFactor - 0.21) < 0.002) {
+            iva21 += impIva;
+        } else if (Math.abs(ivaFactor - 0.105) < 0.002) {
+            iva105 += impIva;
+        } else if (ivaFactor > 0) {
+            iva21 += impIva;
+        }
+    }
+
+    const subtotalNetoBase = normalizarMonto2Dec(subtotalBaseSinDesc);
+    const netoNorm = normalizarMonto2Dec(netoTotal);
+    const ivaNorm = normalizarMonto2Dec(ivaTotal);
+    return {
+        subtotal_neto_base: subtotalNetoBase,
+        neto_total: netoNorm,
+        iva_21: normalizarMonto2Dec(iva21),
+        iva_105: normalizarMonto2Dec(iva105),
+        iva_total: ivaNorm,
+        final_total: normalizarMonto2Dec(netoNorm + ivaNorm)
+    };
+}
+
 function redondearCupo(monto) {
     const num = Number(monto);
     if (!Number.isFinite(num) || num <= 0) return CUPO_PISO_ESTANDAR;
@@ -107,23 +240,53 @@ async function evaluarCupoYEstadoCreditoCliente({
     await asegurarEsquemaCreditoAnticipado(db);
 
     const refNowMs = fechaCorte ? new Date(fechaCorte).getTime() : Date.now();
+    const refNowIso = new Date(refNowMs).toISOString();
     const resVol = await db.query(
         `SELECT
             COALESCE(SUM(m.monto) FILTER (
                 WHERE m.tipo_movimiento = 'DEBITO'
-                  AND m.fecha_movimiento >= NOW() - INTERVAL '180 days'
-                  AND COALESCE(m.tipo_comprobante, '') NOT IN ('SALDO_INICIAL', 'AJUSTE', 'INTERES')
+                  AND m.fecha_movimiento >= ($2::timestamptz - INTERVAL '180 days')
+                  AND m.fecha_movimiento <= $2::timestamptz
+                  AND UPPER(COALESCE(m.tipo_comprobante, '')) <> ALL($3::text[])
             ), 0)::numeric(14,2) AS deb_180,
             COUNT(*) FILTER (
                 WHERE m.tipo_movimiento = 'DEBITO'
-                  AND m.fecha_movimiento >= NOW() - INTERVAL '180 days'
-                  AND COALESCE(m.tipo_comprobante, '') NOT IN ('SALDO_INICIAL', 'AJUSTE', 'INTERES')
+                  AND m.fecha_movimiento >= ($2::timestamptz - INTERVAL '180 days')
+                  AND m.fecha_movimiento <= $2::timestamptz
+                  AND UPPER(COALESCE(m.tipo_comprobante, '')) <> ALL($3::text[])
             )::int AS cnt_180,
+            MIN(m.fecha_movimiento) FILTER (
+                WHERE m.tipo_movimiento = 'DEBITO'
+                  AND m.fecha_movimiento >= ($2::timestamptz - INTERVAL '180 days')
+                  AND m.fecha_movimiento <= $2::timestamptz
+                  AND UPPER(COALESCE(m.tipo_comprobante, '')) <> ALL($3::text[])
+            ) AS primer_mov_180d,
             MIN(m.fecha_movimiento) AS primer_mov
          FROM public.factura_cuenta_corriente_movimientos m
          WHERE m.cuenta_corriente_id = $1`,
-        [ccId]
+        [ccId, refNowIso, TIPOS_EXCLUIDOS_VOLUMEN_180D]
     );
+    const resMeses = await db.query(
+        `SELECT
+            TO_CHAR(m.fecha_movimiento AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM') AS mes_ym,
+            COUNT(*)::int AS cant_comprobantes,
+            COALESCE(SUM(m.monto), 0)::numeric(14,2) AS total_mes
+         FROM public.factura_cuenta_corriente_movimientos m
+         WHERE m.cuenta_corriente_id = $1
+           AND m.tipo_movimiento = 'DEBITO'
+           AND m.fecha_movimiento >= ($2::timestamptz - INTERVAL '180 days')
+           AND m.fecha_movimiento <= $2::timestamptz
+           AND UPPER(COALESCE(m.tipo_comprobante, '')) <> ALL($3::text[])
+         GROUP BY 1
+         ORDER BY 1 ASC`,
+        [ccId, refNowIso, TIPOS_EXCLUIDOS_VOLUMEN_180D]
+    );
+    const desgloseMensual180d = (resMeses.rows || []).map(r => ({
+        mes_ym: r.mes_ym,
+        mes_label: formatearMesYmCorto(r.mes_ym),
+        cant_comprobantes: parseInt(r.cant_comprobantes, 10) || 0,
+        total_mes: normalizarMonto2Dec(r.total_mes || 0)
+    }));
     const volRow = resVol.rows[0] || {};
     const deb180 = Number(volRow.deb_180 || 0);
     const cnt180 = parseInt(volRow.cnt_180, 10) || 0;
@@ -131,9 +294,10 @@ async function evaluarCupoYEstadoCreditoCliente({
         ? Math.max(0, (refNowMs - new Date(volRow.primer_mov).getTime()) / 86400000)
         : 0;
     const mesesHistorial = volRow.primer_mov
-        ? Math.max(1, Math.min(6, diasHist / 30))
+        ? parseFloat(Math.max(1, Math.min(6, diasHist / 30)).toFixed(1))
         : 1;
     const volumenMensual180d = normalizarMonto2Dec(deb180 / mesesHistorial);
+    const ventana180DesdeIso = new Date(refNowMs - (180 * 86400000)).toISOString();
 
     const tieneHistorialSuficiente = cnt180 >= 2 && volumenMensual180d > 0;
     const cupoAutomatico = tieneHistorialSuficiente
@@ -213,6 +377,12 @@ async function evaluarCupoYEstadoCreditoCliente({
         cnt_compras_180d: cnt180,
         meses_historial: parseFloat(mesesHistorial.toFixed(1)),
         volumen_mensual_180d: volumenMensual180d,
+        desglose_mensual_180d: desgloseMensual180d,
+        ventana_180d_desde: formatearFechaCortaARDesdeIso(ventana180DesdeIso),
+        ventana_180d_hasta: formatearFechaCortaARDesdeIso(refNowIso),
+        fecha_primer_mov_180d: formatearFechaCortaARDesdeIso(volRow.primer_mov_180d),
+        fecha_primer_mov_global: formatearFechaCortaARDesdeIso(volRow.primer_mov),
+        tipos_excluidos_180d: TIPOS_EXCLUIDOS_VOLUMEN_180D,
         multiplicador_volumen: MULTIPLICADOR_VOLUMEN_MENSUAL,
         cupo_piso_estandar: CUPO_PISO_ESTANDAR,
         cupo_automatico: cupoAutomatico,
@@ -297,9 +467,10 @@ async function obtenerContextoPresupuestoCredito(presupuestoId, db) {
     }
     const p = resP.rows[0];
     const detRes = await db.query(
-        `SELECT cantidad, valor1, camp2, descuento_adicional
+        `SELECT id, cantidad, valor1, camp2, descuento_adicional
          FROM public.presupuestos_detalles
-         WHERE id_presupuesto = $1`,
+         WHERE id_presupuesto = $1
+         ORDER BY id ASC`,
         [pid]
     );
     const totalPresupuesto = calcularTotalPresupuestoDesdeDetalles(p, detRes.rows);
@@ -316,9 +487,212 @@ async function obtenerContextoPresupuestoCredito(presupuestoId, db) {
 
     return {
         presupuesto: p,
+        detalles: detRes.rows,
         totalPresupuesto,
         totalAnticipado,
         cantCobrosAnt
+    };
+}
+
+/**
+ * Evalúa si un presupuesto califica para el beneficio comercial (ej: 5% OFF por volumen)
+ * bajo la vía de PAGO ANTICIPADO, levantando ÚNICAMENTE `exige_saldo_cero`.
+ * Calcula totales exactos línea por línea alineados con AFIP (`mapearItems`).
+ * Estrictamente solo lectura.
+ */
+async function evaluarBeneficioPagoAnticipadoPresupuesto(presupuestoIdOrRow, detallesOptional = null, db) {
+    let p = null;
+    let detalles = Array.isArray(detallesOptional) ? detallesOptional : null;
+
+    if (presupuestoIdOrRow && typeof presupuestoIdOrRow === 'object' && presupuestoIdOrRow.id) {
+        p = presupuestoIdOrRow;
+    } else {
+        const pid = parseInt(presupuestoIdOrRow, 10);
+        if (!Number.isInteger(pid) || pid <= 0) {
+            return { tiene_politica: false, califica: false, porcentaje: 0 };
+        }
+        const ctx = await obtenerContextoPresupuestoCredito(pid, db);
+        p = ctx.presupuesto;
+        if (!detalles) detalles = ctx.detalles;
+    }
+
+    if (!detalles) {
+        const detRes = await db.query(
+            `SELECT id, cantidad, valor1, camp2, descuento_adicional
+             FROM public.presupuestos_detalles
+             WHERE id_presupuesto = $1
+             ORDER BY id ASC`,
+            [p.id]
+        );
+        detalles = detRes.rows;
+    }
+
+    if (!p.bunker_cliente_id || !Array.isArray(detalles) || detalles.length === 0) {
+        return { tiene_politica: false, califica: false, porcentaje: 0 };
+    }
+
+    const descRaw = parseFloat(p.descuento) || 0;
+    const descActualFrac = descRaw > 1 ? descRaw / 100 : descRaw;
+    const yaTieneDescuentoGlobal = descActualFrac > 0.0001;
+    const metaDescAnt = (p.liberacion_credito_meta && typeof p.liberacion_credito_meta === 'object')
+        ? p.liberacion_credito_meta.descuento_anticipado_aplicado
+        : null;
+    const descuentoYaAplicadoPorAnticipado = Boolean(metaDescAnt && metaDescAnt.aplicado === true);
+
+    const normales = calcularTotalesAfipLineaALinea(detalles, { descuentoGlobalFrac: descActualFrac });
+
+    // Calcular subtotal de ofertas existentes (para no_acumulable)
+    let subtotalOfertasNeto = 0;
+    let subtotalOfertasBruto = 0;
+    const detalleIdsRegulares = [];
+    let cantLineasConDescAdic = 0;
+
+    for (const d of detalles) {
+        const qty = parseFloat(d.cantidad) || 0;
+        const pUnit = parseFloat(d.valor1) || 0;
+        const ivaFactorRaw = parseFloat(d.camp2) || 0;
+        const ivaFactor = (ivaFactorRaw > 0 && ivaFactorRaw <= 1) ? ivaFactorRaw : 0;
+        const baseLinea = qty * pUnit;
+        const descAdicPct = parseFloat(d.descuento_adicional) || 0;
+        if (descAdicPct > 0.0001) {
+            cantLineasConDescAdic += 1;
+            const netoLine = baseLinea * (1 - descAdicPct / 100);
+            subtotalOfertasNeto += baseLinea;
+            subtotalOfertasBruto += netoLine * (1 + ivaFactor);
+        } else if (d.id !== undefined && d.id !== null) {
+            detalleIdsRegulares.push(Number(d.id));
+        }
+    }
+
+    const PoliticasDescuentoService = getPoliticasDescuentoService();
+    const evalPol = await PoliticasDescuentoService.evaluarDescuento({
+        clienteId: p.bunker_cliente_id,
+        subtotalNeto: normales.subtotal_neto_base,
+        subtotalBruto: normales.final_total,
+        subtotalOfertasNeto: normalizarMonto2Dec(subtotalOfertasNeto),
+        subtotalOfertasBruto: normalizarMonto2Dec(subtotalOfertasBruto),
+        esPagoAnticipado: true
+    }, db);
+
+    const tienePolitica = Boolean(evalPol && evalPol.politica_id);
+    if (!tienePolitica) {
+        return {
+            tiene_politica: false,
+            califica: false,
+            ya_tiene_descuento: yaTieneDescuentoGlobal || descuentoYaAplicadoPorAnticipado,
+            descuento_ya_aplicado_anticipado: descuentoYaAplicadoPorAnticipado,
+            total_normal: normales.final_total,
+            neto_normal: normales.neto_total,
+            iva_normal: normales.iva_total,
+            porcentaje: 0
+        };
+    }
+
+    const noAcumulable = evalPol.no_acumulable !== false;
+    const porcentaje = parseFloat(evalPol.descuento_porcentaje) || 0;
+    const esExcluido = evalPol.tipo_excepcion === 'EXCLUIDO';
+    const hayLineasRegulares = detalleIdsRegulares.length > 0 || cantLineasConDescAdic === 0;
+    const califica = Boolean(
+        !esExcluido
+        && !yaTieneDescuentoGlobal
+        && !descuentoYaAplicadoPorAnticipado
+        && evalPol.aplica
+        && porcentaje > 0
+        && (!noAcumulable || hayLineasRegulares)
+    );
+
+    const modoAplicacion = (noAcumulable && cantLineasConDescAdic > 0) ? 'LINEAS_REGULARES' : 'GLOBAL';
+
+    if (califica) {
+        const idsSet = new Set(detalleIdsRegulares);
+        const descontados = modoAplicacion === 'LINEAS_REGULARES'
+            ? calcularTotalesAfipLineaALinea(detalles, {
+                descuentoGlobalFrac: descActualFrac,
+                extraPctRegulares: porcentaje,
+                idsRegularesSet: idsSet
+            })
+            : calcularTotalesAfipLineaALinea(detalles, {
+                descuentoGlobalFrac: Math.min(1, descActualFrac + (porcentaje / 100))
+            });
+
+        const ahorroTotal = normalizarMonto2Dec(Math.max(0, normales.final_total - descontados.final_total));
+        return {
+            tiene_politica: true,
+            politica_id: evalPol.politica_id,
+            politica_nombre: evalPol.politica_nombre || 'Bonificación por Volumen',
+            aplica_sobre: evalPol.aplica_sobre || 'NETO',
+            no_acumulable: noAcumulable,
+            califica: ahorroTotal > 0.01,
+            ya_tiene_descuento: false,
+            descuento_ya_aplicado_anticipado: false,
+            exige_saldo_cero_omitido: Boolean(evalPol.exige_saldo_cero_omitido),
+            modo_aplicacion: modoAplicacion,
+            detalle_ids_regulares: modoAplicacion === 'LINEAS_REGULARES' ? detalleIdsRegulares : [],
+            cant_lineas_con_desc_adic: cantLineasConDescAdic,
+            porcentaje,
+            porcentaje_decimal: parseFloat((porcentaje / 100).toFixed(4)),
+            subtotal_neto_base: normales.subtotal_neto_base,
+            neto_normal: normales.neto_total,
+            iva_normal: normales.iva_total,
+            total_normal: normales.final_total,
+            neto_con_descuento: descontados.neto_total,
+            iva_con_descuento: descontados.iva_total,
+            iva_21_con_descuento: descontados.iva_21,
+            iva_105_con_descuento: descontados.iva_105,
+            total_con_descuento: descontados.final_total,
+            ahorro_total: ahorroTotal,
+            umbral_neto: evalPol.tramo_actual?.monto_minimo || 0,
+            iva_efectivo_ratio: normales.subtotal_neto_base > 0
+                ? parseFloat((normales.final_total / normales.subtotal_neto_base).toFixed(4))
+                : 1.21
+        };
+    }
+
+    // No califica (ya tiene descuento, excluido o aún por debajo del umbral)
+    const prox = evalPol.proximo_tramo || null;
+    const umbralNeto = prox ? parseFloat(prox.monto_minimo) || 0 : 0;
+    const pctPotencial = prox ? parseFloat(prox.descuento_porcentaje) || 0 : 0;
+    const aplicaSobre = String(evalPol.aplica_sobre || 'NETO').toUpperCase();
+    const baseEval = aplicaSobre === 'BRUTO' ? normales.final_total : normales.subtotal_neto_base;
+    const faltanteNeto = umbralNeto > 0 ? normalizarMonto2Dec(Math.max(0, umbralNeto - baseEval)) : 0;
+    const ivaEfectivoRatio = normales.subtotal_neto_base > 0
+        ? parseFloat((normales.final_total / normales.subtotal_neto_base).toFixed(4))
+        : 1.21;
+    const faltanteFinalAprox = normalizarMonto2Dec(
+        aplicaSobre === 'BRUTO' ? faltanteNeto : (faltanteNeto * ivaEfectivoRatio)
+    );
+    const mostrarFaltanteExacto = Boolean(
+        !esExcluido
+        && !yaTieneDescuentoGlobal
+        && !descuentoYaAplicadoPorAnticipado
+        && umbralNeto > 0
+        && faltanteNeto > 0.01
+        && faltanteNeto <= umbralNeto * 0.35
+    );
+
+    return {
+        tiene_politica: true,
+        politica_id: evalPol.politica_id,
+        politica_nombre: evalPol.politica_nombre || 'Bonificación por Volumen',
+        aplica_sobre: aplicaSobre,
+        no_acumulable: noAcumulable,
+        califica: false,
+        es_excluido: esExcluido,
+        ya_tiene_descuento: yaTieneDescuentoGlobal || descuentoYaAplicadoPorAnticipado,
+        descuento_ya_aplicado_anticipado: descuentoYaAplicadoPorAnticipado,
+        porcentaje: descuentoYaAplicadoPorAnticipado ? (parseFloat(metaDescAnt.porcentaje) || 0) : 0,
+        subtotal_neto_base: normales.subtotal_neto_base,
+        neto_normal: normales.neto_total,
+        iva_normal: normales.iva_total,
+        total_normal: normales.final_total,
+        total_con_descuento: normales.final_total,
+        ahorro_total: 0,
+        umbral_neto: umbralNeto,
+        porcentaje_potencial: pctPotencial,
+        faltante_neto: faltanteNeto,
+        iva_efectivo_ratio: ivaEfectivoRatio,
+        faltante_final_aprox: faltanteFinalAprox,
+        mostrar_faltante_exacto: mostrarFaltanteExacto
     };
 }
 
@@ -562,6 +936,7 @@ async function vincularMovimientoBancarioAPedidoAnticipado({
     movimientoBancarioId,
     presupuestoId,
     montoAplicado = null,
+    modoDescuentoAnticipado = 'AUTO',
     responsable = 'Cuentas Bancarias LAMDA',
     observaciones = null
 }, db) {
@@ -657,11 +1032,54 @@ async function vincularMovimientoBancarioAPedidoAnticipado({
         throw err;
     }
 
+    const modoDescNorm = String(modoDescuentoAnticipado || 'AUTO').trim().toUpperCase();
+    const beneficio = await evaluarBeneficioPagoAnticipadoPresupuesto(p, ctx.detalles, db);
+    const aplicaBeneficio = Boolean(beneficio && beneficio.califica && modoDescNorm !== 'SIN_DESCUENTO');
+    const totalObjetivo = aplicaBeneficio ? beneficio.total_con_descuento : ctx.totalPresupuesto;
+    const totalAcumuladoTentativo = normalizarMonto2Dec(ctx.totalAnticipado + montoNum);
+
+    // Si el cliente califica al 5% OFF y transfirió por encima del monto con descuento (ej. el total sin descuento)
+    if (aplicaBeneficio && modoDescNorm === 'AUTO' && totalAcumuladoTentativo > beneficio.total_con_descuento + TOLERANCIA_CONCILIACION_ANTICIPADO) {
+        const excedente = normalizarMonto2Dec(totalAcumuladoTentativo - beneficio.total_con_descuento);
+        const err = new Error(
+            `El cliente califica al ${beneficio.porcentaje}% OFF por Pago Anticipado (${formatMontoAR(beneficio.total_con_descuento)}), ` +
+            `pero la transferencia acumula ${formatMontoAR(totalAcumuladoTentativo)} (excedente ${formatMontoAR(excedente)}). ` +
+            `Elegí si aplicar el ${beneficio.porcentaje}% OFF y acreditar el excedente en Cuenta Corriente, o conciliar a precio regular.`
+        );
+        err.statusCode = 409;
+        err.code = 'EXCEDENTE_DESCUENTO_ANTICIPADO';
+        err.details = {
+            presupuesto_id: pid,
+            porcentaje: beneficio.porcentaje,
+            total_normal: beneficio.total_normal,
+            total_con_descuento: beneficio.total_con_descuento,
+            ahorro_total: beneficio.ahorro_total,
+            monto_movimiento: montoNum,
+            ya_aplicado: ctx.totalAnticipado,
+            total_acumulado: totalAcumuladoTentativo,
+            excedente_a_favor: excedente
+        };
+        throw err;
+    }
+
+    let excedenteACreditarCc = 0;
+    let montoRegistroAnticipado = montoNum;
+    if (aplicaBeneficio && modoDescNorm === 'APLICAR_CON_EXCEDENTE_CC' && totalAcumuladoTentativo > beneficio.total_con_descuento + 0.01) {
+        excedenteACreditarCc = normalizarMonto2Dec(totalAcumuladoTentativo - beneficio.total_con_descuento);
+        montoRegistroAnticipado = normalizarMonto2Dec(montoNum - excedenteACreditarCc);
+        if (montoRegistroAnticipado <= 0) {
+            const err = new Error(`El presupuesto #${pid} ya cubre el importe con ${beneficio.porcentaje}% OFF (${formatMontoAR(beneficio.total_con_descuento)}); imputá esta transferencia directamente a Cuenta Corriente.`);
+            err.statusCode = 409;
+            err.code = 'EXCEDENTE_SUPERA_TRANSFERENCIA';
+            throw err;
+        }
+    }
+
     await db.query(
         `INSERT INTO public.presupuestos_cobros_anticipados
             (presupuesto_id, bunker_cliente_id, movimiento_bancario_id, monto_aplicado, estado, observaciones, responsable)
          VALUES ($1, $2, $3, $4, 'APLICADO', $5, $6)`,
-        [pid, p.bunker_cliente_id, movId, montoNum, observaciones || null, responsable]
+        [pid, p.bunker_cliente_id, movId, montoRegistroAnticipado, observaciones || null, responsable]
     );
 
     await db.query(
@@ -671,10 +1089,11 @@ async function vincularMovimientoBancarioAPedidoAnticipado({
              metadata_adicional = COALESCE(metadata_adicional, '{}'::jsonb) || jsonb_build_object(
                  'presupuesto_anticipado_id', $2::int,
                  'origen_pago_anticipado', true,
+                 'excedente_acreditado_cc', $4::numeric,
                  'estado_clasificacion_previo', COALESCE(metadata_adicional->>'estado_clasificacion_previo', NULLIF(estado_clasificacion, 'COBRO_PEDIDO_ANTICIPADO'), 'AUTO')
              )
          WHERE id = $3`,
-        [p.bunker_cliente_id, pid, movId]
+        [p.bunker_cliente_id, pid, movId, excedenteACreditarCc]
     );
 
     // Aprender alias bancario igual que vincularCliente
@@ -710,17 +1129,109 @@ async function vincularMovimientoBancarioAPedidoAnticipado({
         console.warn('⚠️ [CREDITO-ANTICIPADO] No se pudo aprender alias bancario:', errAlias.message);
     }
 
-    const totalAcumulado = normalizarMonto2Dec(ctx.totalAnticipado + montoNum);
-    const faltante = Math.max(0, normalizarMonto2Dec(ctx.totalPresupuesto - totalAcumulado));
-    const completo = totalAcumulado >= ctx.totalPresupuesto - TOLERANCIA_CONCILIACION_ANTICIPADO;
+    const totalAcumulado = normalizarMonto2Dec(ctx.totalAnticipado + montoRegistroAnticipado);
+    const faltante = Math.max(0, normalizarMonto2Dec(totalObjetivo - totalAcumulado));
+    const completo = totalAcumulado >= totalObjetivo - TOLERANCIA_CONCILIACION_ANTICIPADO;
 
     const metaPrev = p.liberacion_credito_meta && typeof p.liberacion_credito_meta === 'object' ? p.liberacion_credito_meta : {};
+    let metaDescuentoAplicado = null;
+    let descuentoAplicadoAhora = false;
+    let movimientoCcExcedenteId = null;
+    let ccExcedenteId = null;
+
+    if (completo && aplicaBeneficio) {
+        const descPrevRaw = parseFloat(p.descuento) || 0;
+        const descPrevFrac = descPrevRaw > 1 ? descPrevRaw / 100 : descPrevRaw;
+
+        if (beneficio.modo_aplicacion === 'LINEAS_REGULARES' && beneficio.detalle_ids_regulares.length > 0) {
+            const idsSet = new Set(beneficio.detalle_ids_regulares);
+            const lineasAnteriores = (ctx.detalles || [])
+                .filter(d => idsSet.has(Number(d.id)))
+                .map(d => ({ id: Number(d.id), descuento_adicional: parseFloat(d.descuento_adicional) || 0 }));
+
+            await db.query(
+                `UPDATE public.presupuestos_detalles
+                 SET descuento_adicional = $1
+                 WHERE id_presupuesto = $2 AND id = ANY($3::int[])`,
+                [beneficio.porcentaje, pid, beneficio.detalle_ids_regulares]
+            );
+            metaDescuentoAplicado = {
+                aplicado: true,
+                modo_aplicacion: 'LINEAS_REGULARES',
+                porcentaje: beneficio.porcentaje,
+                descuento_anterior: descPrevFrac,
+                lineas_anteriores: lineasAnteriores,
+                total_normal_previo: beneficio.total_normal,
+                total_con_descuento: beneficio.total_con_descuento,
+                ahorro_total: beneficio.ahorro_total,
+                movimiento_bancario_trigger_id: movId,
+                aplicado_en: new Date().toISOString()
+            };
+        } else {
+            await db.query(
+                `UPDATE public.presupuestos
+                 SET descuento = $1
+                 WHERE id = $2`,
+                [beneficio.porcentaje_decimal, pid]
+            );
+            metaDescuentoAplicado = {
+                aplicado: true,
+                modo_aplicacion: 'GLOBAL',
+                porcentaje: beneficio.porcentaje,
+                descuento_anterior: descPrevFrac,
+                lineas_anteriores: [],
+                total_normal_previo: beneficio.total_normal,
+                total_con_descuento: beneficio.total_con_descuento,
+                ahorro_total: beneficio.ahorro_total,
+                movimiento_bancario_trigger_id: movId,
+                aplicado_en: new Date().toISOString()
+            };
+        }
+        descuentoAplicadoAhora = true;
+
+        // Si el operador eligió APLICAR_CON_EXCEDENTE_CC y quedó excedente real, acreditar en Cuenta Principal
+        if (excedenteACreditarCc > 0.01 && p.codigo_bunker_cliente) {
+            const dest = await resolverDestinoContableClienteBunker(db, {
+                bunkerClienteId: p.bunker_cliente_id,
+                codigoBunkerCliente: p.codigo_bunker_cliente
+            });
+            const codPrincipal = dest.unificada && dest.madreCodigoBunker ? dest.madreCodigoBunker : p.codigo_bunker_cliente;
+            const ccDest = await obtenerOCrearCuentaPrincipalBunker(db, codPrincipal, { crearSiNoExiste: true, forUpdate: true });
+            if (ccDest?.id) {
+                ccExcedenteId = ccDest.id;
+                const descExc = `Excedente Pago Anticipado (${beneficio.porcentaje}% OFF) Presupuesto #${pid} [Mov: ${movId}]`;
+                const metaExc = {
+                    origen: 'EXCEDENTE_PAGO_ANTICIPADO',
+                    presupuesto_id: pid,
+                    movimiento_bancario_id: movId,
+                    ahorro_porcentaje: beneficio.porcentaje,
+                    ahorro_total: beneficio.ahorro_total
+                };
+                const resExc = await db.query(
+                    `INSERT INTO public.factura_cuenta_corriente_movimientos (
+                        cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante,
+                        tipo_comprobante, comprobante_id, descripcion, fecha_movimiento, metadatos
+                     ) VALUES ($1, 'CREDITO', $2, 0.00, 'COBRO_BANCARIO', NULL, $3, $4, $5::jsonb)
+                     RETURNING id`,
+                    [ccDest.id, excedenteACreditarCc, descExc, mov.fecha_movimiento || new Date(), JSON.stringify(metaExc)]
+                );
+                movimientoCcExcedenteId = resExc.rows[0]?.id || null;
+                await recalcularSaldoCCEnTransaccion(ccDest.id, db);
+                metaDescuentoAplicado.movimiento_cc_excedente_id = movimientoCcExcedenteId;
+                metaDescuentoAplicado.cc_excedente_id = ccExcedenteId;
+                metaDescuentoAplicado.excedente_acreditado_cc = excedenteACreditarCc;
+            }
+        }
+    }
+
     const metaNew = {
         ...metaPrev,
         monto_anticipado_acumulado: totalAcumulado,
         saldo_faltante_anticipado: completo ? 0 : faltante,
         ultimo_movimiento_anticipado_id: movId,
         actualizado_anticipado_en: new Date().toISOString(),
+        ...(metaDescuentoAplicado ? { descuento_anticipado_aplicado: metaDescuentoAplicado } : {}),
+        ...(modoDescNorm === 'SIN_DESCUENTO' ? { descuento_anticipado_omitido_manual: true } : {}),
         ...(completo ? {
             liberado_por: 'PAGO_ANTICIPADO',
             liberado_en: new Date().toISOString(),
@@ -747,11 +1258,19 @@ async function vincularMovimientoBancarioAPedidoAnticipado({
         bunker_cliente_id: p.bunker_cliente_id,
         codigo_bunker_cliente: p.codigo_bunker_cliente,
         movimiento_bancario_id: movId,
-        monto_aplicado: montoNum,
+        monto_aplicado: montoRegistroAnticipado,
+        monto_transferencia_original: montoNum,
         total_presupuesto: ctx.totalPresupuesto,
+        total_objetivo: totalObjetivo,
         total_anticipado_acumulado: totalAcumulado,
         faltante_anticipado: completo ? 0 : faltante,
         liberado: completo,
+        descuento_anticipado_aplicado: descuentoAplicadoAhora,
+        descuento_porcentaje: descuentoAplicadoAhora ? beneficio.porcentaje : 0,
+        ahorro_total: descuentoAplicadoAhora ? beneficio.ahorro_total : 0,
+        modo_aplicacion_descuento: descuentoAplicadoAhora ? beneficio.modo_aplicacion : null,
+        excedente_acreditado_cc: movimientoCcExcedenteId ? excedenteACreditarCc : 0,
+        movimiento_cc_excedente_id: movimientoCcExcedenteId,
         estado_liberacion_credito: nuevoEstado,
         modalidad_cobro: nuevaModalidad,
         bloqueo_entrega: nuevoBloqueo
@@ -803,16 +1322,70 @@ async function desvincularMovimientoBancarioDePedidoAnticipado(movimientoBancari
         `UPDATE public.fin_movimientos_bancarios
          SET cliente_id = NULL,
              estado_clasificacion = COALESCE(NULLIF(metadata_adicional->>'estado_clasificacion_previo', ''), 'AUTO'),
-             metadata_adicional = COALESCE(metadata_adicional, '{}'::jsonb) - 'presupuesto_anticipado_id' - 'origen_pago_anticipado' - 'estado_clasificacion_previo'
+             metadata_adicional = COALESCE(metadata_adicional, '{}'::jsonb) - 'presupuesto_anticipado_id' - 'origen_pago_anticipado' - 'excedente_acreditado_cc' - 'estado_clasificacion_previo'
          WHERE id = $1`,
         [movId]
     );
 
-    const ctx = await obtenerContextoPresupuestoCredito(cob.presupuesto_id, db);
+    const ctxPrev = await obtenerContextoPresupuestoCredito(cob.presupuesto_id, db);
+    const metaPrev = cob.liberacion_credito_meta && typeof cob.liberacion_credito_meta === 'object' ? { ...cob.liberacion_credito_meta } : {};
+    const descMeta = metaPrev.descuento_anticipado_aplicado;
+    let descuentoRevertido = false;
+    let excedenteCcRevertido = 0;
+
+    // Revertir 5% OFF (y excedente acreditado en CC si existió) cuando corresponde
+    if (descMeta && descMeta.aplicado === true) {
+        const objetivoDesc = Number(descMeta.total_con_descuento) || ctxPrev.totalPresupuesto;
+        const debeRevertir = ctxPrev.totalAnticipado < objetivoDesc - TOLERANCIA_CONCILIACION_ANTICIPADO
+            || Number(descMeta.movimiento_bancario_trigger_id) === movId;
+
+        if (debeRevertir) {
+            if (descMeta.modo_aplicacion === 'LINEAS_REGULARES' && Array.isArray(descMeta.lineas_anteriores)) {
+                for (const ln of descMeta.lineas_anteriores) {
+                    await db.query(
+                        `UPDATE public.presupuestos_detalles
+                         SET descuento_adicional = $1
+                         WHERE id = $2 AND id_presupuesto = $3`,
+                        [parseFloat(ln.descuento_adicional) || 0, Number(ln.id), cob.presupuesto_id]
+                    );
+                }
+            } else {
+                const descAnt = Number(descMeta.descuento_anterior) || 0;
+                await db.query(
+                    `UPDATE public.presupuestos SET descuento = $1 WHERE id = $2`,
+                    [descAnt, cob.presupuesto_id]
+                );
+            }
+
+            if (descMeta.movimiento_cc_excedente_id) {
+                const movExcId = Number(descMeta.movimiento_cc_excedente_id);
+                const delExc = await db.query(
+                    `DELETE FROM public.factura_cuenta_corriente_movimientos WHERE id = $1 RETURNING cuenta_corriente_id, monto`,
+                    [movExcId]
+                );
+                if (delExc.rowCount > 0) {
+                    const ccExcId = Number(delExc.rows[0].cuenta_corriente_id || descMeta.cc_excedente_id);
+                    excedenteCcRevertido = normalizarMonto2Dec(delExc.rows[0].monto || descMeta.excedente_acreditado_cc || 0);
+                    if (ccExcId) {
+                        await recalcularSaldoCCEnTransaccion(ccExcId, db);
+                    }
+                }
+            }
+
+            metaPrev.descuento_anticipado_aplicado = {
+                ...descMeta,
+                aplicado: false,
+                revertido_en: new Date().toISOString(),
+                revertido_por_mov_id: movId
+            };
+            descuentoRevertido = true;
+        }
+    }
+
+    const ctx = descuentoRevertido ? await obtenerContextoPresupuestoCredito(cob.presupuesto_id, db) : ctxPrev;
     const totalRestante = ctx.totalAnticipado;
     const sigueCompleto = totalRestante >= ctx.totalPresupuesto - TOLERANCIA_CONCILIACION_ANTICIPADO;
 
-    const metaPrev = cob.liberacion_credito_meta && typeof cob.liberacion_credito_meta === 'object' ? cob.liberacion_credito_meta : {};
     const metaNew = {
         ...metaPrev,
         monto_anticipado_acumulado: totalRestante,
@@ -839,6 +1412,8 @@ async function desvincularMovimientoBancarioDePedidoAnticipado(movimientoBancari
         movimiento_bancario_id: movId,
         monto_desvinculado: normalizarMonto2Dec(cob.monto_aplicado),
         total_anticipado_restante: totalRestante,
+        descuento_revertido: descuentoRevertido,
+        excedente_cc_revertido: excedenteCcRevertido,
         estado_liberacion_credito: nuevoEstado,
         modalidad_cobro: nuevaModalidad,
         bloqueo_entrega: nuevoBloqueo
@@ -896,14 +1471,22 @@ async function listarPedidosPendientesLiberacionParaBanco(db) {
     const out = [];
     for (const row of res.rows) {
         const detRes = await db.query(
-            `SELECT cantidad, valor1, camp2, descuento_adicional
+            `SELECT id, cantidad, valor1, camp2, descuento_adicional
              FROM public.presupuestos_detalles
-             WHERE id_presupuesto = $1`,
+             WHERE id_presupuesto = $1
+             ORDER BY id ASC`,
             [row.id]
         );
         const totalPresu = calcularTotalPresupuestoDesdeDetalles(row, detRes.rows);
         const aplicado = normalizarMonto2Dec(row.monto_anticipado_aplicado || 0);
         const faltante = Math.max(0, normalizarMonto2Dec(totalPresu - aplicado));
+        let beneficioAnt = null;
+        try {
+            beneficioAnt = await evaluarBeneficioPagoAnticipadoPresupuesto(row, detRes.rows, db);
+        } catch (_) {}
+        const califica5 = Boolean(beneficioAnt && beneficioAnt.califica);
+        const totalConDesc = califica5 ? beneficioAnt.total_con_descuento : totalPresu;
+        const faltanteEfectivo = Math.max(0, normalizarMonto2Dec(totalConDesc - aplicado));
 
         let minimoEncuadreCc = 0;
         let cupoVigente = CUPO_PISO_ESTANDAR;
@@ -955,8 +1538,13 @@ async function listarPedidosPendientesLiberacionParaBanco(db) {
             codigo_bunker_cliente: row.codigo_bunker_cliente,
             cliente_nombre: row.cliente_nombre || row.razon_social || row.id_cliente,
             total_presupuesto: totalPresu,
+            total_con_descuento: totalConDesc,
+            ahorro_pago_anticipado: califica5 ? beneficioAnt.ahorro_total : 0,
+            porcentaje_pago_anticipado: califica5 ? beneficioAnt.porcentaje : 0,
+            califica_descuento_anticipado: califica5,
             monto_anticipado_aplicado: aplicado,
             faltante_anticipado: faltante,
+            faltante_anticipado_efectivo: faltanteEfectivo,
             minimo_encuadre_cc: minimoEncuadreCc,
             cupo_vigente: cupoVigente,
             motivo_corte: motivoCorte
@@ -976,6 +1564,8 @@ module.exports = {
     TOLERANCIA_CONCILIACION_ANTICIPADO,
     asegurarEsquemaCreditoAnticipado,
     evaluarCupoYEstadoCreditoCliente,
+    evaluarBeneficioPagoAnticipadoPresupuesto,
+    calcularTotalesAfipLineaALinea,
     obtenerContextoPresupuestoCredito,
     activarEsperaLiberacion,
     autorizarExcepcionDireccion,

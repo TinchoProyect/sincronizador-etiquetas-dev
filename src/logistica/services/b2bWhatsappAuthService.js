@@ -613,11 +613,10 @@ async function buscarProspectoPendientePorIdentificador(dbPool, identificadorRaw
                    AND (
                        UPPER(codigo_prospecto) = $1
                        OR UPPER(codigo_prospecto) = $2
-                       OR id = $3
                    )
                  ORDER BY id DESC
                  LIMIT 1`,
-                [clean.toUpperCase(), `PROSP-${padded3}`, num]
+                [clean.toUpperCase(), `PROSP-${padded3}`]
             );
             return resProsp.rows[0] || null;
         }

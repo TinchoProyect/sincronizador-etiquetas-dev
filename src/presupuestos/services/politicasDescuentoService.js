@@ -523,7 +523,7 @@ class PoliticasDescuentoService {
      * @param {Object} params - { clienteId, listaPrecioId, subtotalNeto, subtotalBruto, subtotalOfertasNeto, subtotalOfertasBruto }
      * @returns {Object} Evaluación detallada con porcentaje sugerido, tramo activo y avance al siguiente escalón
      */
-    static async evaluarDescuento({ clienteId, listaPrecioId, subtotalNeto = 0, subtotalBruto = 0, subtotalOfertasNeto = 0, subtotalOfertasBruto = 0, esRetiro = false }, db = pool) {
+    static async evaluarDescuento({ clienteId, listaPrecioId, subtotalNeto = 0, subtotalBruto = 0, subtotalOfertasNeto = 0, subtotalOfertasBruto = 0, esRetiro = false, esPagoAnticipado = false }, db = pool) {
         let infoCliente = null;
         let politica = null;
 
@@ -602,13 +602,15 @@ class PoliticasDescuentoService {
         }
 
         // Condición Comercial: Exige cuenta al día (saldo cero o inferior a la tolerancia configurada, default $500)
-        // En notas de crédito u órdenes de retiro (esRetiro=true) NO aplica el bloqueo por saldo.
+        // En notas de crédito / órdenes de retiro (esRetiro=true) o Pago Anticipado (esPagoAnticipado=true)
+        // se levanta ÚNICAMENTE exige_saldo_cero, preservando el resto de reglas (EXCLUIDO, tramos netos, no_acumulable).
         const exigeSaldoCero = politica.exige_saldo_cero !== false;
         const tolParsed = parseFloat(politica.tolerancia_saldo);
         const toleranciaSaldo = Number.isFinite(tolParsed) ? tolParsed : 500.00;
         const saldoCliente = parseFloat(infoCliente?.saldo_cuenta_corriente) || 0;
+        const exigeSaldoCeroOmitido = Boolean(esPagoAnticipado && exigeSaldoCero && saldoCliente > toleranciaSaldo);
 
-        if (!esRetiro && exigeSaldoCero && saldoCliente > toleranciaSaldo) {
+        if (!esRetiro && !esPagoAnticipado && exigeSaldoCero && saldoCliente > toleranciaSaldo) {
             return {
                 aplica: false,
                 bloqueado_por_saldo: true,
@@ -676,6 +678,12 @@ class PoliticasDescuentoService {
                 politica_id: politica.id,
                 politica_nombre: politica.nombre,
                 aplica_sobre: politica.aplica_sobre,
+                exige_saldo_cero: exigeSaldoCero,
+                no_acumulable: politica.no_acumulable !== false,
+                modo_pago_anticipado: Boolean(esPagoAnticipado),
+                exige_saldo_cero_omitido: exigeSaldoCeroOmitido,
+                saldo_actual: saldoCliente,
+                tolerancia_saldo: toleranciaSaldo,
                 subtotal_evaluado: montoBase,
                 base_bonificable: baseBonificable,
                 subtotal_ofertas_excluido: montoOfertas,
@@ -709,6 +717,12 @@ class PoliticasDescuentoService {
                 politica_id: politica.id,
                 politica_nombre: politica.nombre,
                 aplica_sobre: politica.aplica_sobre,
+                exige_saldo_cero: exigeSaldoCero,
+                no_acumulable: politica.no_acumulable !== false,
+                modo_pago_anticipado: Boolean(esPagoAnticipado),
+                exige_saldo_cero_omitido: exigeSaldoCeroOmitido,
+                saldo_actual: saldoCliente,
+                tolerancia_saldo: toleranciaSaldo,
                 subtotal_evaluado: montoBase,
                 base_bonificable: baseBonificable,
                 subtotal_ofertas_excluido: montoOfertas,
