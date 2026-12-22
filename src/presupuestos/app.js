@@ -103,6 +103,7 @@ app.get('/shared/politica-comercial-texto-helper.js', (_req, res) => {
     res.sendFile(path.join(__dirname, '../shared/politicaComercialTextoHelper.js'));
 });
 app.get('/shared/presupuesto-estado-cuenta-helper.js', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.sendFile(path.join(__dirname, '../shared/presupuestoEstadoCuentaHelper.js'));
 });
 app.use(express.static(staticPath));

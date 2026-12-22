@@ -34,6 +34,7 @@ const NODOS_READ_ONLY_PREFIXES = Object.freeze([
 const SHARED_FRONTEND_ASSETS = Object.freeze([
   { route: '/shared/busqueda-articulo-helper.js', file: 'busquedaArticuloHelper.js' },
   { route: '/shared/politica-comercial-texto-helper.js', file: 'politicaComercialTextoHelper.js', noStore: true },
+  { route: '/shared/presupuesto-estado-cuenta-helper.js', file: 'presupuestoEstadoCuentaHelper.js', noStore: true },
   { route: '/shared/api-safe-parser.js', file: 'apiSafeParser.js' },
   { route: '/shared/geo-poligono-helper.js', file: 'geoPoligonoHelper.js' },
   { route: '/shared/rutas-maestras-calendario-helper.js', file: 'rutasMaestrasCalendarioHelper.js' },
