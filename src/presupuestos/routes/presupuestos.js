@@ -1144,40 +1144,67 @@ router.get('/:id/impresion-extras', validatePermissions('presupuestos.read'), va
             console.warn('⚠️ [PRESUPUESTOS] Error al obtener política comercial:', errPol.message);
         }
 
-        // 3. Reglas de Asistencia Financiera (Modo Sombra)
+        // 3. Estado de Cuenta y Proyección (solo lectura, fuente única de verdad con Logística/CC)
+        let estadoCuenta = null;
+        try {
+            const estadoCuentaPresupuestoService = require('../services/estadoCuentaPresupuestoService');
+            estadoCuenta = await estadoCuentaPresupuestoService.obtenerEstadoCuentaParaPresupuesto(parseInt(id, 10), req.db);
+        } catch (errEc) {
+            console.warn('⚠️ [PRESUPUESTOS] Error al obtener estado de cuenta para impresión:', errEc.message);
+            estadoCuenta = { tiene_cuenta: false, motivo_sin_cuenta: 'ERROR_CONSULTA' };
+        }
+
+        // 4. Reglas de Financiación (sincronizadas con comodines reales FIFO/override)
         let politicaIntereses = null;
         try {
             const codigoCli = presupuesto.codigo_bunker_cliente || '';
             const reglas = await salvavidasService.resolverReglasFinanciacion(codigoCli, req.db);
+            const comReales = estadoCuenta?.comodines_reales || null;
+            const modoSwitchRaw = String(reglas.modo_switch || reglas.modo_sistema || 'SOMBRA').toUpperCase();
+            const esSombraOExcluido = (modoSwitchRaw === 'SOMBRA' || modoSwitchRaw === 'EXCLUIDO' || reglas.habilitado === false);
+            const cupoReal = comReales?.cupo_anual ?? reglas?.cupo_cortesias_anual ?? 3;
+            const usadasReal = comReales?.usadas ?? reglas?.cortesias_usadas_anio ?? 0;
+            const dispReal = comReales?.disponibles ?? reglas?.cortesias_disponibles_anio ?? cupoReal;
+
             politicaIntereses = {
                 habilitado: reglas.habilitado !== false,
                 salvavidas_modo: reglas.salvavidas_modo,
+                modo_switch: modoSwitchRaw,
+                es_modo_sombra: modoSwitchRaw === 'SOMBRA',
                 dias_ventana_estandar: reglas.dias_ventana_estandar || 7,
                 dias_gracia_natural: reglas.dias_gracia_natural || 3,
                 dias_tope_sin_comodin: (reglas.dias_ventana_estandar || 7) + (reglas.dias_gracia_natural || 3),
                 dias_ventana_cortesia: reglas?.dias_ventana_cortesia ?? 7,
                 dias_total_cortesia: (reglas?.dias_ventana_estandar || 7) + (reglas?.dias_ventana_cortesia ?? 7),
-                cupo_cortesias_anual: reglas?.cupo_cortesias_anual ?? 3,
-                cortesias_usadas_anio: reglas?.cortesias_usadas_anio ?? 0,
-                cortesias_disponibles_anio: reglas?.cortesias_disponibles_anio ?? reglas?.cortesias_restantes_anio ?? 3,
-                cortesias_restantes_anio: reglas?.cortesias_disponibles_anio ?? reglas?.cortesias_restantes_anio ?? 3,
+                cupo_cortesias_anual: cupoReal,
+                cortesias_usadas_anio: usadasReal,
+                cortesias_disponibles_anio: dispReal,
+                cortesias_restantes_anio: dispReal,
+                anio_comodines: comReales?.anio ?? null,
+                mostrar_comodines_personales: !esSombraOExcluido && Boolean(estadoCuenta?.tiene_cuenta),
                 tasa_servicio_financiero: reglas.tasa_servicio_financiero || 3.0,
                 tasa_tem: reglas.tasa_tem || 3.0,
                 tasa_diaria: reglas.tasa_diaria || 0.001,
                 iva_porcentaje: 21,
-                modo_sistema: reglas.modo_sistema || 'SOMBRA',
+                modo_sistema: modoSwitchRaw,
                 motivo_excepcion: reglas.motivo_excepcion || null
             };
         } catch (errSalvavidas) {
             console.warn('⚠️ [PRESUPUESTOS] Error al resolver reglas financieras:', errSalvavidas.message);
             politicaIntereses = {
                 habilitado: true,
+                modo_switch: 'SOMBRA',
+                es_modo_sombra: true,
                 dias_ventana_estandar: 7,
-                dias_ventana_cortesia: reglas?.dias_ventana_cortesia ?? 7,
-                dias_total_cortesia: (reglas?.dias_ventana_estandar || 7) + (reglas?.dias_ventana_cortesia ?? 7),
-                cupo_cortesias_anual: reglas?.cupo_cortesias_anual ?? 3,
-                cortesias_usadas_anio: reglas?.cortesias_usadas_anio ?? 0,
-                cortesias_restantes_anio: reglas?.cortesias_restantes_anio ?? 3,
+                dias_gracia_natural: 3,
+                dias_tope_sin_comodin: 10,
+                dias_ventana_cortesia: 7,
+                dias_total_cortesia: 14,
+                cupo_cortesias_anual: 3,
+                cortesias_usadas_anio: 0,
+                cortesias_disponibles_anio: 3,
+                cortesias_restantes_anio: 3,
+                mostrar_comodines_personales: false,
                 tasa_servicio_financiero: 3.0,
                 tasa_tem: 3.0,
                 tasa_diaria: 0.001,
@@ -1185,7 +1212,7 @@ router.get('/:id/impresion-extras', validatePermissions('presupuestos.read'), va
             };
         }
 
-        // 4. Formas de Pago Oficiales
+        // 5. Formas de Pago Oficiales
         const formasPago = {
             banco: {
                 nombre: 'Banco Galicia',
@@ -1218,7 +1245,8 @@ router.get('/:id/impresion-extras', validatePermissions('presupuestos.read'), va
                 promos: ofertasAplicables,
                 politica_comercial: politicaComercial,
                 formas_pago: formasPago,
-                politica_intereses: politicaIntereses
+                politica_intereses: politicaIntereses,
+                estado_cuenta: estadoCuenta
             }
         });
 

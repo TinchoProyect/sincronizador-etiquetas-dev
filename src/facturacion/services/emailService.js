@@ -644,7 +644,8 @@ const enviarPresupuestoPdf = async (cliente, pdfBuffer, destinatarios, nroCompro
     const {
         mensajeTexto = '',
         filenameOverride = null,
-        marcaBlancaNodo = null
+        marcaBlancaNodo = null,
+        estadoCuentaDetalle = null
     } = opciones || {};
 
     const escHtml = (str) => String(str || '')
@@ -723,6 +724,17 @@ const enviarPresupuestoPdf = async (cliente, pdfBuffer, destinatarios, nroCompro
         { label: 'Código de cliente', value: cliente.codigo_bunker_cliente || 'N/A' },
         { label: 'Número de Presupuesto', value: nroComprobante }
     ];
+
+    if (estadoCuentaDetalle && Array.isArray(estadoCuentaDetalle.filas) && estadoCuentaDetalle.filas.length > 0) {
+        for (const fila of estadoCuentaDetalle.filas) {
+            if (fila && fila.label && fila.value !== undefined) {
+                datosDetalle.push({
+                    label: escHtml(String(fila.label)),
+                    value: escHtml(String(fila.value))
+                });
+            }
+        }
+    }
 
     const htmlBody = obtenerPlantillaHtml({
         titulo: 'Envío de Presupuesto',

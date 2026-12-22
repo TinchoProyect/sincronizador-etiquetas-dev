@@ -978,7 +978,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "true"
       },
       "estado_fiscal_compra": {
@@ -988,7 +988,7 @@
         "character_maximum_length": 32,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'SIN_VALIDAR'::character varying"
       },
       "cobertura_fiscal_informal_activa": {
@@ -998,7 +998,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "cobertura_fiscal_informal_modo": {
@@ -1008,7 +1008,7 @@
         "character_maximum_length": 24,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'PARIDAD_GANANCIA'::character varying"
       },
       "cobertura_fiscal_informal_pct": {
@@ -5200,7 +5200,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       }
     },
@@ -12392,7 +12392,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "true"
       },
       "estado_fiscal_compra": {
@@ -12402,7 +12402,7 @@
         "character_maximum_length": 32,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'SIN_VALIDAR'::character varying"
       },
       "cobertura_fiscal_informal_activa": {
@@ -12412,7 +12412,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "cobertura_fiscal_informal_modo": {
@@ -12422,7 +12422,7 @@
         "character_maximum_length": 24,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'PARIDAD_GANANCIA'::character varying"
       },
       "cobertura_fiscal_informal_pct": {
@@ -12442,7 +12442,7 @@
         "character_maximum_length": 32,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'BULTO_PRIMARIO'::character varying"
       },
       "costo_fuente_detalle": {
@@ -17122,7 +17122,7 @@
         "character_maximum_length": 40,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'CUENTA_CORRIENTE_TITULAR'::character varying"
       },
       "referencia_pago": {
@@ -17142,7 +17142,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'[]'::jsonb"
       }
     },
@@ -18176,7 +18176,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "config_productos_locales": {
@@ -18186,7 +18186,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'{}'::jsonb"
       },
       "mostrar_en_web_lamda": {
@@ -18196,7 +18196,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "true"
       },
       "margen_lamda_default_pct": {
@@ -18206,7 +18206,7 @@
         "character_maximum_length": null,
         "numeric_precision": 6,
         "numeric_scale": 2,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "25.00"
       }
     },
@@ -18570,7 +18570,7 @@
         "character_maximum_length": 24,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'PORCENTAJE'::character varying"
       },
       "margen_lamda_override_pct": {
@@ -34408,7 +34408,7 @@
         "character_maximum_length": 30,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'VERIFICADO'::character varying"
       },
       "otp_hash": {
@@ -34448,7 +34448,7 @@
         "character_maximum_length": null,
         "numeric_precision": 32,
         "numeric_scale": 0,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0"
       },
       "otp_envios_count": {
@@ -34458,7 +34458,7 @@
         "character_maximum_length": null,
         "numeric_precision": 32,
         "numeric_scale": 0,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0"
       },
       "otp_ultimo_envio_at": {
@@ -34498,7 +34498,7 @@
         "character_maximum_length": 20,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'PENDIENTE'::character varying"
       },
       "atendido_at": {
@@ -34558,7 +34558,7 @@
         "character_maximum_length": 20,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'RECIBIDOS'::character varying"
       },
       "destacado": {
@@ -34568,7 +34568,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "leido": {
@@ -34578,7 +34578,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "despejado_pizarra": {
@@ -34588,7 +34588,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "fecha_seguimiento": {
@@ -34608,7 +34608,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'[]'::jsonb"
       },
       "tarea_vinculada_id": {
@@ -34638,7 +34638,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "calificado_por": {
@@ -34740,7 +34740,7 @@
         "character_maximum_length": 16,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'whatsapp'::character varying"
       },
       "destino_normalizado": {

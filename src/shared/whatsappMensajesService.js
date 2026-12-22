@@ -170,12 +170,10 @@ function construirMensajeResumenCC({ esChequeReciente = false, incluyePoliticas 
     return `${opening}\n${closing}`;
 }
 
-function construirMensajePresupuesto({ numero = '', esPedido = false } = {}) {
-    const tipo = esPedido ? 'Pedido' : 'Presupuesto';
-    const nro = String(numero || '').trim();
-    return nro
-        ? `Adjuntamos ${tipo} Nº ${nro}.\nMuchas gracias.`
-        : `Adjuntamos ${tipo}.\nMuchas gracias.`;
+const presupuestoEstadoCuentaHelper = require('./presupuestoEstadoCuentaHelper');
+
+function construirMensajePresupuesto(opts = {}) {
+    return presupuestoEstadoCuentaHelper.construirMensajeWhatsappPresupuesto(opts);
 }
 
 function construirMensajeInicioRuta({ textoPedidos = '', numeroPedido = '', ventanaHoraria = '' } = {}) {

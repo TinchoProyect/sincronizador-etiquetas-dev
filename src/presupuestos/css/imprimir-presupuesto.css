@@ -300,6 +300,370 @@ body {
     color: #ffffff !important;
 }
 
+/* Estado activo y guía silenciosa para Estado de Cuenta */
+.btn-extra-toggle.active-saldo {
+    background: #f0f9ff !important;
+    border-color: #38bdf8 !important;
+    color: #0c4a6e !important;
+    box-shadow: 0 1px 3px rgba(56, 189, 248, 0.22) !important;
+}
+.btn-extra-toggle.active-saldo .extra-badge {
+    background: #0284c7 !important;
+    color: #ffffff !important;
+}
+.btn-extra-toggle.disabled-extra {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+.extra-hint {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 8px;
+    background: #f1f5f9;
+    color: #475569;
+    border: 1px solid #e2e8f0;
+    white-space: nowrap;
+}
+.extra-hint.hint-ok {
+    background: #ecfdf5;
+    color: #047857;
+    border-color: #a7f3d0;
+}
+.extra-hint.hint-neutro {
+    background: #f8fafc;
+    color: #334155;
+    border-color: #cbd5e1;
+}
+.extra-hint.hint-financiacion {
+    background: #fff1f2;
+    color: #9f1239;
+    border-color: #fecdd3;
+}
+.extra-hint.hint-aviso {
+    background: #fffbeb;
+    color: #92400e;
+    border-color: #fde68a;
+}
+
+/* ===== BLOQUE INTEGRADO: ESTADO DE CUENTA Y PROYECCIÓN ===== */
+.estado-cuenta-section {
+    margin-top: 14px;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-left: 4px solid #334155;
+    border-radius: 6px;
+    padding: 10px 13px;
+    page-break-inside: avoid;
+    break-inside: avoid;
+    color: #1e293b;
+}
+.estado-cuenta-section.ec-tono-ok {
+    border-left-color: #059669;
+    background: #f8fcfa;
+}
+.estado-cuenta-section.ec-tono-neutro {
+    border-left-color: #334155;
+    background: #f8fafc;
+}
+.estado-cuenta-section.ec-tono-financiacion {
+    border-left-color: #9f1239;
+    background: #fdfafb;
+}
+.ec-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 6px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid #e2e8f0;
+    flex-wrap: wrap;
+}
+.ec-title {
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+    color: #0f172a;
+}
+.ec-title-date {
+    font-weight: 600;
+    color: #64748b;
+    text-transform: none;
+    letter-spacing: 0;
+    margin-left: 4px;
+}
+.ec-badge {
+    font-size: 8.5px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 10px;
+    white-space: nowrap;
+}
+.ec-badge-ok {
+    background: #dcfce7;
+    color: #166534;
+    border: 1px solid #86efac;
+}
+.ec-badge-neutro {
+    background: #e2e8f0;
+    color: #334155;
+    border: 1px solid #cbd5e1;
+}
+.ec-badge-financiacion {
+    background: #ffe4e6;
+    color: #9f1239;
+    border: 1px solid #fecdd3;
+}
+.ec-capas-wrap {
+    margin-bottom: 8px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 4px;
+    overflow: hidden;
+}
+.ec-capas-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 8.6px;
+}
+.ec-capas-table th {
+    background: #f1f5f9;
+    color: #475569;
+    font-weight: 700;
+    text-align: left;
+    padding: 4px 7px;
+    border-bottom: 1px solid #cbd5e1;
+    font-size: 8px;
+    text-transform: uppercase;
+    letter-spacing: 0.2px;
+}
+.ec-capas-table th.text-right,
+.ec-capas-table td.text-right {
+    text-align: right;
+}
+.ec-capas-table td {
+    padding: 4px 7px;
+    border-bottom: 1px solid #f1f5f9;
+    color: #1e293b;
+    vertical-align: middle;
+}
+.ec-capas-table tbody tr:last-child td {
+    border-bottom: none;
+}
+.ec-capas-more {
+    font-style: italic;
+    color: #64748b !important;
+    background: #f8fafc;
+}
+.ec-est-ok { color: #047857; font-weight: 700; }
+.ec-est-gracia { color: #0369a1; font-weight: 700; }
+.ec-est-cortesia { color: #b45309; font-weight: 700; }
+.ec-est-financiacion { color: #9f1239; font-weight: 700; }
+.ec-est-neutro { color: #475569; font-weight: 600; }
+.ec-comodines-note {
+    font-size: 7.9px;
+    color: #64748b;
+    padding: 4px 8px;
+    background: #f8fafc;
+    border-top: 1px solid #e2e8f0;
+}
+.ec-body-layout {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.ec-nota-aviso {
+    padding: 5px 8px;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    border-radius: 4px;
+    color: #92400e;
+    font-weight: 600;
+    font-size: 8.3px;
+}
+.ec-proy-box {
+    width: 100%;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    padding: 7px 10px;
+}
+.ec-pie-nota {
+    font-size: 8px;
+    color: #64748b;
+    line-height: 1.35;
+}
+.ec-proy-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    font-size: 8.8px;
+    padding: 2.5px 0;
+    border-bottom: 1px solid #f1f5f9;
+}
+.ec-proy-row .ec-lbl { color: #475569; font-weight: 600; }
+.ec-proy-row .ec-val { color: #1e293b; font-weight: 700; white-space: nowrap; }
+.ec-proy-row .ec-val.val-fin { color: #9f1239; }
+.ec-proy-row .ec-val.val-ok { color: #047857; }
+.ec-proy-row.row-subtotal {
+    border-top: 1px solid #cbd5e1;
+    margin-top: 2px;
+    padding-top: 4px;
+}
+.ec-proy-row.row-subtotal .ec-lbl,
+.ec-proy-row.row-subtotal .ec-val {
+    color: #0f172a;
+    font-weight: 800;
+}
+.ec-proy-final {
+    margin-top: 4px;
+    padding-top: 5px;
+    border-top: 2px solid #334155;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+}
+.ec-proy-final.final-fin { border-top-color: #9f1239; }
+.ec-proy-final.final-ok { border-top-color: #059669; }
+.ec-proy-final.final-neutro { border-top-color: #334155; }
+.ec-proy-final .ec-final-lbl {
+    font-size: 8.7px;
+    font-weight: 800;
+    color: #0f172a;
+    line-height: 1.2;
+}
+.ec-proy-final .ec-final-val-wrap {
+    text-align: right;
+    white-space: nowrap;
+}
+.ec-proy-final .ec-final-val {
+    font-size: 11px;
+    font-weight: 800;
+    color: #0f172a;
+}
+.ec-proy-final.final-fin .ec-final-val { color: #9f1239; }
+.ec-proy-final.final-ok .ec-final-val { color: #047857; }
+.ec-proy-final .ec-final-sub {
+    display: block;
+    font-size: 7.7px;
+    font-weight: 600;
+    color: #047857;
+    margin-top: 1px;
+}
+
+/* ===== SECCIÓN POLÍTICA DE FINANCIACIÓN LAMDA (4 ETAPAS 2x2 + eCheq) ===== */
+.politica-intereses-section {
+    margin-top: 14px;
+    padding: 10px 13px;
+    background: #faf5ff;
+    border-left: 4px solid #7c3aed;
+    border-top: 1px solid #e9d5ff;
+    border-right: 1px solid #e9d5ff;
+    border-bottom: 1px solid #e9d5ff;
+    border-radius: 6px;
+    page-break-inside: avoid;
+    break-inside: avoid;
+}
+.pol-fin-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 5px;
+    margin-bottom: 8px;
+    border-bottom: 1px dashed #d8b4fe;
+    flex-wrap: wrap;
+}
+.pol-fin-title {
+    font-weight: 800;
+    color: #6b21a8;
+    text-transform: uppercase;
+    font-size: 9.2px;
+    letter-spacing: 0.35px;
+}
+.pol-fin-subtitle {
+    font-size: 8.1px;
+    color: #7e22ce;
+    font-weight: 600;
+}
+.pol-fin-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+}
+.pol-fin-card {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 5px;
+    padding: 7px 9px;
+    border-left: 3.5px solid #64748b;
+}
+.pol-fin-card-ok { border-left-color: #059669; }
+.pol-fin-card-gracia { border-left-color: #0284c7; }
+.pol-fin-card-comodin { border-left-color: #7c3aed; }
+.pol-fin-card-fin { border-left-color: #d97706; }
+.pol-fin-card-head {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-bottom: 3px;
+    flex-wrap: wrap;
+}
+.pol-fin-num {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 8px;
+    font-weight: 800;
+    color: #ffffff;
+    background: #64748b;
+    flex-shrink: 0;
+}
+.pol-fin-card-ok .pol-fin-num { background: #059669; }
+.pol-fin-card-gracia .pol-fin-num { background: #0284c7; }
+.pol-fin-card-comodin .pol-fin-num { background: #7c3aed; }
+.pol-fin-card-fin .pol-fin-num { background: #d97706; }
+.pol-fin-card-title {
+    font-size: 8.3px;
+    font-weight: 800;
+    color: #0f172a;
+    flex: 1;
+}
+.pol-fin-pill {
+    font-size: 7.4px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 8px;
+    background: #f1f5f9;
+    color: #334155;
+    border: 1px solid #cbd5e1;
+    white-space: nowrap;
+}
+.pol-fin-card-body {
+    margin: 0;
+    font-size: 7.9px;
+    color: #334155;
+    line-height: 1.35;
+}
+.pol-fin-echeq {
+    margin-top: 7px;
+    padding: 6px 9px;
+    background: #eff6ff;
+    border: 1px solid #93c5fd;
+    border-left: 3.5px solid #1d4ed8;
+    border-radius: 5px;
+    font-size: 8px;
+    color: #1e3a8a;
+    line-height: 1.35;
+}
+
 /* ===== CONTENEDOR PRINCIPAL ===== */
 
 .presupuesto-container {
@@ -766,9 +1130,26 @@ body {
     .condicion-comercial-section,
     .promos-section,
     .formas-pago-section,
+    .estado-cuenta-section,
     .politica-intereses-section,
     .observaciones-section {
         page-break-inside: avoid;
+        break-inside: avoid;
+    }
+
+    .estado-cuenta-section,
+    .ec-capas-wrap,
+    .ec-capas-table th,
+    .ec-badge,
+    .ec-proy-box,
+    .ec-nota-aviso,
+    .politica-intereses-section,
+    .pol-fin-card,
+    .pol-fin-num,
+    .pol-fin-pill,
+    .pol-fin-echeq {
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
     }
     
     /* Asegurar que el código de barras se imprima correctamente */
@@ -1017,6 +1398,10 @@ body {
         grid-template-columns: 1fr 1fr !important;
         gap: 6px !important;
         width: 100% !important;
+    }
+
+    .pol-fin-grid {
+        grid-template-columns: 1fr !important;
     }
 
     .presupuesto-container {

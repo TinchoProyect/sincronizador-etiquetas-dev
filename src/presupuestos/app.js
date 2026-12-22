@@ -102,6 +102,9 @@ app.get('/shared/busqueda-articulo-helper.js', (_req, res) => {
 app.get('/shared/politica-comercial-texto-helper.js', (_req, res) => {
     res.sendFile(path.join(__dirname, '../shared/politicaComercialTextoHelper.js'));
 });
+app.get('/shared/presupuesto-estado-cuenta-helper.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/presupuestoEstadoCuentaHelper.js'));
+});
 app.use(express.static(staticPath));
 app.use('/pages', express.static(path.join(staticPath, 'pages')));
 app.use('/js', express.static(path.join(staticPath, 'js')));

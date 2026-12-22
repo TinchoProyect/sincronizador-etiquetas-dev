@@ -289,7 +289,7 @@ const enviarPresupuesto = async (req, res) => {
     console.log(`📧 [EMAIL-CTRL] Petición de envío de presupuesto por Email`);
 
     try {
-        const { cliente, destinatarios, pdfBase64, nroComprobante, mensajeTexto, filenameOverride, marcaBlancaNodo } = req.body;
+        const { cliente, destinatarios, pdfBase64, nroComprobante, mensajeTexto, filenameOverride, marcaBlancaNodo, estadoCuentaDetalle } = req.body;
 
         if (!destinatarios || !destinatarios.trim()) {
             return res.status(400).json({
@@ -321,7 +321,7 @@ const enviarPresupuesto = async (req, res) => {
             pdfBuffer,
             destinatarios,
             nroComprobante,
-            { mensajeTexto, filenameOverride, marcaBlancaNodo }
+            { mensajeTexto, filenameOverride, marcaBlancaNodo, estadoCuentaDetalle: marcaBlancaNodo ? null : estadoCuentaDetalle }
         );
 
         res.json({

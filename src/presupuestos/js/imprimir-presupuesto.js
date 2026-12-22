@@ -24,6 +24,7 @@ let _originalEmpresaHeaderHTML = null;
 let _originalFooterInfoHTML = null;
 let _originalInfoClienteHTML = null;
 let _abrirEnvioAutoPendiente = false;
+let ultimoTotalFinalCalculado = 0;
 
 /**
  * Inicialización al cargar el DOM
@@ -154,6 +155,9 @@ async function cargarPresupuesto(id) {
                     }
                     if (typeof actualizarInfoPoliticaIntereses === 'function') {
                         actualizarInfoPoliticaIntereses(extrasData.politica_intereses);
+                    }
+                    if (typeof actualizarIndicadorBotonSaldo === 'function') {
+                        actualizarIndicadorBotonSaldo();
                     }
                 }
             }
@@ -292,7 +296,7 @@ async function cargarPresupuesto(id) {
             }
         }
 
-        // Override: Modo Política de Intereses
+        // Override: Modo Política de Financiación
         if (urlParamsOverride.get('intereses') === 'true') {
             const chk = document.getElementById('chk-intereses');
             if(chk) {
@@ -300,6 +304,19 @@ async function cargarPresupuesto(id) {
                 if(typeof window.toggleIntereses === 'function') window.toggleIntereses(true);
             }
         }
+
+        // Override: Modo Estado de Cuenta y Proyección
+        if (urlParamsOverride.get('saldo') === 'true'
+            && vistaActual !== 'nodo_vecino_b2c'
+            && vistaActual !== 'consolidado_nodo'
+            && urlParamsOverride.get('sololista') !== 'true') {
+            if (typeof window.toggleEstadoCuenta === 'function') {
+                window.toggleEstadoCuenta(true);
+            }
+        }
+
+        // Señal determinista para Puppeteer (sin race conditions)
+        window.__PRESUPUESTO_RENDER_READY = true;
 
     } catch (error) {
         console.error('❌ [IMPRIMIR-PRESUPUESTO] Error al cargar presupuesto:', error);
@@ -408,6 +425,9 @@ window.toggleSoloLista = function() {
         if (condicionSec && presupuestoData && presupuestoData.presupuesto) {
             cargarCondicionComercial(presupuestoData.presupuesto);
         }
+        // En Consulta de Precios (sin totales) se oculta Estado de Cuenta y se atenúa su botón
+        const secSaldo = document.getElementById('estado-cuenta-section');
+        if (secSaldo) secSaldo.style.display = 'none';
     } else {
         if (cabeceraTitulo) cabeceraTitulo.textContent = tituloDoc;
         if (documentoTipo) documentoTipo.textContent = tituloDoc;
@@ -415,6 +435,15 @@ window.toggleSoloLista = function() {
         if (condicionSec) {
             condicionSec.style.display = 'none';
         }
+        const chkSaldo = document.getElementById('chk-saldo');
+        const secSaldo = document.getElementById('estado-cuenta-section');
+        if (chkSaldo?.checked && secSaldo && extrasData?.estado_cuenta?.tiene_cuenta && vistaActual !== 'nodo_vecino_b2c' && vistaActual !== 'consolidado_nodo') {
+            renderizarEstadoCuenta();
+            secSaldo.style.display = 'block';
+        }
+    }
+    if (typeof actualizarIndicadorBotonSaldo === 'function') {
+        actualizarIndicadorBotonSaldo();
     }
 
     console.log(`👁️ [UI] Modo Solo Lista: ${isChecked ? 'Activado (Consulta de Precios)' : 'Desactivado (Presupuesto completo)'}`);
@@ -517,7 +546,250 @@ window.toggleIntereses = function(forceState) {
         if (btn) btn.classList.remove('active-intereses');
         if (badge) badge.textContent = 'OFF';
     }
-    console.log(`🛡️ [UI] Política de Intereses: ${newState ? 'Activado' : 'Desactivado'}`);
+    console.log(`🛡️ [UI] Política de Financiación: ${newState ? 'Activado' : 'Desactivado'}`);
+};
+
+/**
+ * Actualiza el indicador silencioso del botón Estado de Cuenta (solo visible en pantalla).
+ */
+function actualizarIndicadorBotonSaldo() {
+    const btn = document.getElementById('btn-toggle-saldo');
+    const hint = document.getElementById('saldo-operator-hint');
+    const badge = document.getElementById('badge-saldo-status');
+    const chk = document.getElementById('chk-saldo');
+    if (!btn || !hint) return;
+
+    const helper = window.PresupuestoEstadoCuentaHelper;
+    const ec = extrasData?.estado_cuenta || null;
+    const isSoloLista = Boolean(document.getElementById('chk-solo-lista')?.checked);
+    const bloqueadoVista = vistaActual === 'nodo_vecino_b2c' || vistaActual === 'consolidado_nodo';
+
+    hint.className = 'extra-hint';
+
+    if (bloqueadoVista) {
+        btn.style.display = 'none';
+        return;
+    }
+    btn.style.display = '';
+
+    if (isSoloLista) {
+        btn.classList.add('disabled-extra');
+        btn.title = 'Desactivá "Ocultar totales" para proyectar el Estado de Cuenta.';
+        hint.textContent = 'Sin totales';
+        hint.classList.add('hint-neutro');
+        hint.style.display = 'inline-block';
+        if (badge && chk && !chk.checked) badge.textContent = 'OFF';
+        return;
+    }
+
+    if (!ec || !ec.tiene_cuenta) {
+        btn.classList.add('disabled-extra');
+        btn.title = 'Este cliente no posee cuenta corriente activa.';
+        hint.textContent = 'Sin CC';
+        hint.classList.add('hint-neutro');
+        hint.style.display = 'inline-block';
+        if (chk) chk.checked = false;
+        btn.classList.remove('active-saldo');
+        if (badge) badge.textContent = 'OFF';
+        return;
+    }
+
+    btn.classList.remove('disabled-extra');
+    const saldoFmt = helper ? helper.formatMontoAR(ec.saldo_consolidado) : `$ ${ec.saldo_consolidado}`;
+
+    if (ec.ya_impactado_en_cc) {
+        hint.textContent = 'Ya en CC';
+        hint.classList.add('hint-aviso');
+        btn.title = `Este comprobante (${ec.comprobante_cc_ref || 'ya debitado'}) ya figura en la cuenta. Si lo activás, muestra solo el saldo actual sin duplicar (${saldoFmt}).`;
+    } else if (ec.estado_saldo === 'AL_DIA') {
+        hint.textContent = 'Al día';
+        hint.classList.add('hint-ok');
+        btn.title = 'Cuenta al día ($ 0,00). Si lo activás, proyecta el total de este presupuesto.';
+    } else if (ec.estado_saldo === 'A_FAVOR') {
+        hint.textContent = 'A favor ' + saldoFmt;
+        hint.classList.add('hint-ok');
+        btn.title = `Saldo a favor disponible: ${saldoFmt}. Si lo activás, descuenta el crédito de este presupuesto.`;
+    } else if (ec.mostrar_financiacion) {
+        hint.textContent = saldoFmt + ' · Fin.';
+        hint.classList.add('hint-financiacion');
+        btn.title = `Saldo actual al ${ec.fecha_corte_corta_ar}: ${saldoFmt} (con financiación vigente). Clic para incluir en el documento.`;
+    } else {
+        hint.textContent = saldoFmt;
+        hint.classList.add('hint-neutro');
+        btn.title = `Saldo actual al ${ec.fecha_corte_corta_ar}: ${saldoFmt}. Clic para incluir en el documento.`;
+    }
+    hint.style.display = 'inline-block';
+}
+window.actualizarIndicadorBotonSaldo = actualizarIndicadorBotonSaldo;
+
+/**
+ * Renderiza el bloque integrado #estado-cuenta-section usando el Helper SSOT.
+ */
+function renderizarEstadoCuenta() {
+    const sec = document.getElementById('estado-cuenta-section');
+    const helper = window.PresupuestoEstadoCuentaHelper;
+    if (!sec || !helper) return;
+
+    const ec = extrasData?.estado_cuenta || null;
+    const isSoloLista = Boolean(document.getElementById('chk-solo-lista')?.checked);
+    if (!ec || !ec.tiene_cuenta || isSoloLista || vistaActual === 'nodo_vecino_b2c' || vistaActual === 'consolidado_nodo') {
+        sec.innerHTML = '';
+        sec.style.display = 'none';
+        return;
+    }
+
+    const totalBase = (Number.isFinite(ultimoTotalFinalCalculado) && ultimoTotalFinalCalculado > 0)
+        ? ultimoTotalFinalCalculado
+        : (parseFloat(ec.total_presupuesto_calculado) || 0);
+    const proy = helper.calcularProyeccionEstadoCuenta(ec, totalBase);
+
+    sec.className = `estado-cuenta-section ec-tono-${proy.tono}`;
+
+    let capasHtml = '';
+    if (proy.mostrarCapas && Array.isArray(ec.capas_abiertas) && ec.capas_abiertas.length > 0) {
+        const capas = ec.capas_abiertas;
+        const maxMostrar = 4;
+        const visibles = capas.length > maxMostrar ? capas.slice(0, 3) : capas;
+        const restantes = capas.length > maxMostrar ? (capas.length - 3) : 0;
+
+        const rows = visibles.map(c => {
+            const estCls = `ec-est-${escapeHtml(c.estado_tono || 'neutro')}`;
+            return `
+                <tr>
+                    <td><strong>${escapeHtml(c.comprobante || 'Comprobante')}</strong></td>
+                    <td>${escapeHtml(c.fecha_entrega_corta || '-')} · ${c.antiguedad_dias || 0}d</td>
+                    <td class="text-right">${escapeHtml(helper.formatMontoAR(c.capital_pendiente))}</td>
+                    <td class="text-right ${estCls}">${escapeHtml(c.estado_texto || 'Pendiente')}</td>
+                </tr>
+            `;
+        }).join('');
+
+        const moreRow = restantes > 0
+            ? `<tr><td colspan="4" class="ec-capas-more">y ${restantes} ${restantes === 1 ? 'comprobante pendiente más' : 'comprobantes pendientes más'}.</td></tr>`
+            : '';
+
+        const comNote = proy.mostrarComodines
+            ? `<div class="ec-comodines-note">Comodines de cortesía ${escapeHtml(String(ec.comodines.anio || ''))}: ${ec.comodines.disponibles} de ${ec.comodines.cupo_anual} disponibles · Los importes con financiación se actualizan por día.</div>`
+            : '';
+
+        capasHtml = `
+            <div class="ec-capas-wrap">
+                <table class="ec-capas-table">
+                    <thead>
+                        <tr>
+                            <th>Comprobante</th>
+                            <th>Entrega / Días</th>
+                            <th class="text-right">Importe</th>
+                            <th class="text-right">Estado</th>
+                        </tr>
+                    </thead>
+                    <tbody>${rows}${moreRow}</tbody>
+                </table>
+                ${comNote}
+            </div>
+        `;
+    }
+
+    const filasProyHtml = (proy.filasProyeccion || []).map(f => `
+        <div class="ec-proy-row ${escapeHtml(f.cls || '')}">
+            <span class="ec-lbl">${escapeHtml(f.label)}</span>
+            <span class="ec-val ${escapeHtml(f.cls || '')}">${escapeHtml(f.value)}</span>
+        </div>
+    `).join('');
+
+    const finalHtml = proy.filaFinal ? `
+        <div class="ec-proy-final ${escapeHtml(proy.filaFinal.cls || '')}">
+            <span class="ec-final-lbl">${escapeHtml(proy.filaFinal.label)}</span>
+            <span class="ec-final-val-wrap">
+                <span class="ec-final-val">${escapeHtml(proy.filaFinal.value)}</span>
+                ${proy.filaFinal.sub ? `<span class="ec-final-sub">${escapeHtml(proy.filaFinal.sub)}</span>` : ''}
+            </span>
+        </div>
+    ` : '';
+
+    const avisoNoSumaHtml = proy.notaEstado
+        ? `<div class="ec-nota-aviso">${escapeHtml(proy.notaEstado)}</div>`
+        : '';
+    const pieTxtHtml = (!proy.notaEstado && proy.pieNota)
+        ? `<div class="ec-pie-nota">${escapeHtml(proy.pieNota)}</div>`
+        : '';
+
+    sec.innerHTML = `
+        <div class="ec-header">
+            <span class="ec-title">Estado de Cuenta y Proyección <span class="ec-title-date">· Al ${escapeHtml(proy.fechaCorteAR)}</span></span>
+            <span class="ec-badge ec-badge-${escapeHtml(proy.tono)}">${escapeHtml(proy.badgeTexto)}</span>
+        </div>
+        ${capasHtml}
+        <div class="ec-body-layout">
+            ${avisoNoSumaHtml}
+            <div class="ec-proy-box">
+                ${filasProyHtml}
+                ${finalHtml}
+            </div>
+            ${pieTxtHtml}
+        </div>
+    `;
+}
+window.renderizarEstadoCuenta = renderizarEstadoCuenta;
+
+/**
+ * Alternar visibilidad del bloque integrado Estado de Cuenta y Proyección.
+ */
+window.toggleEstadoCuenta = function(forceState) {
+    const chk = document.getElementById('chk-saldo');
+    const btn = document.getElementById('btn-toggle-saldo');
+    const badge = document.getElementById('badge-saldo-status');
+    const sec = document.getElementById('estado-cuenta-section');
+    if (!chk || !sec) return;
+
+    const newState = (typeof forceState === 'boolean') ? forceState : !chk.checked;
+
+    if (newState) {
+        if (vistaActual === 'nodo_vecino_b2c' || vistaActual === 'consolidado_nodo') {
+            chk.checked = false;
+            sec.style.display = 'none';
+            return;
+        }
+        if (document.getElementById('chk-solo-lista')?.checked) {
+            chk.checked = false;
+            sec.style.display = 'none';
+            if (typeof forceState !== 'boolean' && typeof Swal !== 'undefined') {
+                Swal.fire({
+                    icon: 'info',
+                    title: 'Consulta de Precios activa',
+                    text: 'Desactivá "Ocultar totales" para incluir el Estado de Cuenta y la proyección.',
+                    timer: 2600,
+                    showConfirmButton: false
+                });
+            }
+            return;
+        }
+        if (!extrasData?.estado_cuenta?.tiene_cuenta) {
+            chk.checked = false;
+            sec.style.display = 'none';
+            if (typeof forceState !== 'boolean' && typeof Swal !== 'undefined') {
+                Swal.fire({
+                    icon: 'info',
+                    title: 'Sin Cuenta Corriente',
+                    text: 'Este cliente no posee una cuenta corriente activa para proyectar saldo.',
+                    timer: 2600,
+                    showConfirmButton: false
+                });
+            }
+            return;
+        }
+        chk.checked = true;
+        renderizarEstadoCuenta();
+        sec.style.display = 'block';
+        if (btn) btn.classList.add('active-saldo');
+        if (badge) badge.textContent = 'ON ✓';
+    } else {
+        chk.checked = false;
+        sec.style.display = 'none';
+        if (btn) btn.classList.remove('active-saldo');
+        if (badge) badge.textContent = 'OFF';
+    }
+    console.log(`📊 [UI] Estado de Cuenta: ${newState ? 'Activado' : 'Desactivado'}`);
 };
 
 /**
@@ -765,20 +1037,39 @@ function actualizarVentana4Beneficios(politicaComercial) {
 }
 
 /**
- * Actualiza la información dinámica de política de intereses
+ * Actualiza la información dinámica de política de financiación (4 etapas + eCheq)
  */
 function actualizarInfoPoliticaIntereses(politica) {
     if (!politica) return;
+    const tasaNum = Number(politica.tasa_servicio_financiero || politica.tasa_tem || 3);
+    const tasaStr = Number.isFinite(tasaNum) ? (tasaNum % 1 === 0 ? tasaNum.toFixed(0) : tasaNum.toFixed(1).replace('.', ',')) : '3';
+    const tasaDiariaStr = (tasaNum / 30).toLocaleString('es-AR', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+
     const descEl = document.getElementById('intereses-tasa-descripcion');
-    if (descEl && politica.tasa_tem) {
-        const tasaDiaria = (politica.tasa_tem / 30).toFixed(2);
-        descEl.innerHTML = `Superado el Día 14 (o sin comodines disponibles), se liquida el interés exacto <strong>desde el Día 1 de entrega (${politica.tasa_tem}% TEM mensual / ${tasaDiaria}% diario)</strong> sobre el saldo pendiente, manteniendo la cuenta <strong>habilitada</strong>.`;
+    if (descEl) {
+        descEl.innerHTML = `Cuenta siempre habilitada con tasa de <strong>${tasaStr}% mensual + IVA</strong> (${tasaDiariaStr}%/día desde el Día 1 s/ saldo pendiente).`;
+    }
+    const tasaPill = document.getElementById('intereses-tasa-pill');
+    if (tasaPill) {
+        tasaPill.textContent = `${tasaStr}% mens. + IVA`;
+    }
+
+    const cupo = parseInt(politica.cupo_cortesias_anual, 10) || 3;
+    const comPill = document.getElementById('intereses-comodines-pill');
+    if (comPill) {
+        comPill.textContent = `${cupo}/año · $ 0,00`;
     }
     const comEl = document.getElementById('intereses-comodines-descripcion');
-    if (comEl && politica.cupo_cortesias_anual != null) {
-        const cupo = parseInt(politica.cupo_cortesias_anual, 10) || 3;
-        const disp = politica.cortesias_restantes_anio != null ? parseInt(politica.cortesias_restantes_anio, 10) : cupo;
-        comEl.innerHTML = `Excepción no habitual (máx. <strong>${cupo} comodines al año</strong>, ~1 por trimestre · Disponibles: <strong>${disp}/${cupo}</strong>). Cancelando hasta el Día 14 con comodín, el interés desde el Día 1 se <strong>bonifica al 100% ($0,00)</strong>.`;
+    if (comEl) {
+        const mostrarPersonal = Boolean(politica.mostrar_comodines_personales && !politica.es_modo_sombra && politica.habilitado !== false);
+        const disp = politica.cortesias_disponibles_anio != null
+            ? parseInt(politica.cortesias_disponibles_anio, 10)
+            : (politica.cortesias_restantes_anio != null ? parseInt(politica.cortesias_restantes_anio, 10) : cupo);
+        const anioLabel = politica.anio_comodines ? ` ${escapeHtml(String(politica.anio_comodines))}` : '';
+        const dispExtra = mostrarPersonal
+            ? ` Disponibles${anioLabel}: <strong>${disp} de ${cupo}</strong>.`
+            : '';
+        comEl.innerHTML = `Hasta <strong>${cupo} comodines por año calendario</strong> para extender pagos hasta el día 14 corrido a costo <strong>$ 0,00</strong>.${dispExtra}`;
     }
 }
 
@@ -945,6 +1236,7 @@ async function cargarConsolidadoNodo(ids, nodoId) {
         vistaActual = 'consolidado_nodo';
         ocultarLoading();
         renderizarVistaConsolidadoNodo(consolidadoData);
+        window.__PRESUPUESTO_RENDER_READY = true;
         if (_abrirEnvioAutoPendiente) {
             _abrirEnvioAutoPendiente = false;
             setTimeout(() => { enviarPresupuestoOmnicanal(); }, 250);
@@ -1147,6 +1439,7 @@ function renderizarVistaLamdaNodo(data) {
     });
 
     const liqBox = document.getElementById('nodo-liquidacion-print-box');
+    ultimoTotalFinalCalculado = Number(liq.cargo_total_nodo || 0);
     renderizarBloqueLiquidacionLamdaNodo(liqBox, {
         nombreMarca: nodo.nombre_marca || 'Nodo',
         totalMercaderia: liq.total_base_lamda,
@@ -1189,14 +1482,18 @@ function renderizarVistaMarcaBlancaB2C(data) {
     const promosSec = document.getElementById('promos-section');
     const pagosSec = document.getElementById('formas-pago-section');
     const intSec = document.getElementById('politica-intereses-section');
+    const saldoSec = document.getElementById('estado-cuenta-section');
     const condSec = document.getElementById('condicion-comercial-section');
     const faltSec = document.getElementById('faltantes-section');
     const consBox = document.getElementById('consolidado-pedidos-print-box');
     const liqBox = document.getElementById('nodo-liquidacion-print-box');
     const obsSec = document.getElementById('observaciones-section');
-    [grpFmt, rowExtras, bcLeft, promosSec, pagosSec, intSec, condSec, faltSec, consBox, liqBox, obsSec].forEach(el => {
+    const chkSaldo = document.getElementById('chk-saldo');
+    if (chkSaldo) chkSaldo.checked = false;
+    [grpFmt, rowExtras, bcLeft, promosSec, pagosSec, intSec, saldoSec, condSec, faltSec, consBox, liqBox, obsSec].forEach(el => {
         if (el) el.style.display = 'none';
     });
+    if (typeof actualizarIndicadorBotonSaldo === 'function') actualizarIndicadorBotonSaldo();
 
     // Cabecera 100% Marca Blanca del Nodo
     const eh = document.querySelector('.empresa-header');
@@ -1315,9 +1612,14 @@ function renderizarVistaConsolidadoNodo(consData) {
     const grpFmt = document.querySelector('.actions-group-format');
     const bcLeft = document.querySelector('.barcode-left');
     const faltSec = document.getElementById('faltantes-section');
+    const saldoSec = document.getElementById('estado-cuenta-section');
+    const chkSaldo = document.getElementById('chk-saldo');
+    if (chkSaldo) chkSaldo.checked = false;
+    if (saldoSec) saldoSec.style.display = 'none';
     if (grpFmt) grpFmt.style.display = 'none';
     if (bcLeft) bcLeft.style.display = 'none';
     if (faltSec) faltSec.style.display = 'none';
+    if (typeof actualizarIndicadorBotonSaldo === 'function') actualizarIndicadorBotonSaldo();
 
     const consBox = document.getElementById('consolidado-pedidos-print-box');
     if (consBox) {
@@ -1366,6 +1668,7 @@ function renderizarVistaConsolidadoNodo(consData) {
     });
 
     const liqBox = document.getElementById('nodo-liquidacion-print-box');
+    ultimoTotalFinalCalculado = Number(liq.cargo_total_nodo || 0);
     renderizarBloqueLiquidacionLamdaNodo(liqBox, {
         nombreMarca: nodo.nombre_marca || 'Nodo',
         totalMercaderia: tot.total_mercaderia_cobrable,
@@ -1477,6 +1780,12 @@ function renderizarPresupuesto(data) {
     cargarCondicionComercial(presupuesto);
     if (extrasData && typeof renderizarContenidoPromos === 'function') {
         renderizarContenidoPromos(extrasData.promos, extrasData.politica_comercial, totales);
+    }
+    if (document.getElementById('chk-saldo')?.checked && typeof renderizarEstadoCuenta === 'function') {
+        renderizarEstadoCuenta();
+    }
+    if (typeof actualizarIndicadorBotonSaldo === 'function') {
+        actualizarIndicadorBotonSaldo();
     }
 
     // Observaciones (si existen)
@@ -1960,6 +2269,7 @@ function renderizarTotalesDiscriminado(presupuesto, detalles) {
 
     // 4. TOTAL FINAL
     const totalFinal = baseConDescuento + iva21Total + iva105Total;
+    ultimoTotalFinalCalculado = totalFinal;
 
     console.log('📊 [TOTALES-DISCRIMINADO] Total Final:', totalFinal);
 
@@ -2042,6 +2352,7 @@ function renderizarTotalesIncluido(presupuesto, detalles) {
     });
 
     const totalFinal = subtotalGeneral - montoDescuentoGeneral - montoDescuentosEspeciales;
+    ultimoTotalFinalCalculado = totalFinal;
 
     console.log('💰 [TOTALES-INCLUIDO] Descuentos:', {
         generalPct: descuentoPorcentaje,
@@ -2397,32 +2708,48 @@ async function enviarPresupuestoOmnicanal() {
         }
         : presupuestoData.presupuesto;
 
-    // Generar mensaje por defecto sobrio o Marca Blanca según corresponda
+    // Generar mensaje por defecto bajo principio de economía extrema (o Marca Blanca según corresponda)
     const isSoloLista = document.getElementById('chk-solo-lista')?.checked || false;
     const isPromos = document.getElementById('chk-promos')?.checked || false;
     const isPagos = document.getElementById('chk-pagos')?.checked || false;
     const isIntereses = document.getElementById('chk-intereses')?.checked || false;
+    const isSaldo = Boolean(document.getElementById('chk-saldo')?.checked) && !isSoloLista && !esMarcaBlanca && !esConsolidado;
 
     let defaultMensaje = '';
     if (esConsolidado) {
         const marcaCons = consolidadoData.nodo?.nombre_marca || 'el Nodo';
         const cantOps = consolidadoData.totales_consolidado?.cantidad_pedidos || (consolidadoData.pedidos || []).length;
-        defaultMensaje = `Adjuntamos el resumen consolidado LAMDA → ${marcaCons} (${cantOps} operaciones).\nMuchas gracias.`;
+        defaultMensaje = `Consolidado LAMDA → ${marcaCons} (${cantOps} ops.).\nMuchas gracias.`;
     } else if (esMarcaBlanca && nr) {
         const em = nr.emisor_marca_blanca || nr.nodo || {};
         const vec = nr.vecino || {};
         const marcaClean = String(em.nombre_marca || 'nuestra tienda').replace(/lamda/gi, '').trim() || 'nuestra tienda';
         const codPedClean = String(nr.codigo_pedido || presupuestoId || '').replace(/lamda/gi, '').trim();
         const vecClean = String(vec.nombre || '').replace(/lamda/gi, '').trim();
-        defaultMensaje = `Hola${vecClean ? ' ' + vecClean : ''}, te adjuntamos el resumen de tu pedido ${codPedClean} de ${marcaClean}.\nMuchas gracias.`;
+        defaultMensaje = `Hola${vecClean ? ' ' + vecClean : ''}, resumen de tu pedido ${codPedClean} de ${marcaClean}.\nMuchas gracias.`;
     } else if (vistaActual === 'lamda_nodo' && nr) {
-        defaultMensaje = `Adjuntamos el detalle B2B del pedido ${nr.codigo_pedido || ('#' + presupuestoId)} para ${nr.nodo?.nombre_marca || 'el Nodo'}.\nMuchas gracias.`;
+        defaultMensaje = `Pedido B2B ${nr.codigo_pedido || ('#' + presupuestoId)} — ${nr.nodo?.nombre_marca || 'Nodo'}.\nMuchas gracias.`;
     } else {
         const esPedidoPresu = String(presupuesto.estado || '').trim().toLowerCase() === 'pedido';
         const esOrdenRetiro = presupuesto.estado === 'Orden de Retiro' || presupuesto.tipo_comprobante === 'Orden de Retiro';
-        defaultMensaje = esOrdenRetiro
-            ? `Adjuntamos Orden de Retiro Nº ${presupuestoId}.\nMuchas gracias.`
-            : `Adjuntamos ${esPedidoPresu ? 'Pedido' : 'Presupuesto'} Nº ${presupuestoId}.\nMuchas gracias.`;
+        const helperEc = window.PresupuestoEstadoCuentaHelper;
+        const totalActual = (Number.isFinite(ultimoTotalFinalCalculado) && ultimoTotalFinalCalculado > 0)
+            ? ultimoTotalFinalCalculado
+            : (extrasData?.estado_cuenta?.total_presupuesto_calculado || 0);
+        if (helperEc && typeof helperEc.construirMensajeWhatsappPresupuesto === 'function') {
+            defaultMensaje = helperEc.construirMensajeWhatsappPresupuesto({
+                numero: presupuestoId,
+                esPedido: esPedidoPresu,
+                esOrdenRetiro,
+                incluirEstadoCuenta: isSaldo,
+                estadoCuenta: isSaldo ? (extrasData?.estado_cuenta || null) : null,
+                totalPresupuesto: totalActual
+            });
+        } else {
+            defaultMensaje = esOrdenRetiro
+                ? `Orden de Retiro Nº ${presupuestoId}.\nMuchas gracias.`
+                : `${esPedidoPresu ? 'Pedido' : 'Presupuesto'} Nº ${presupuestoId}.\nMuchas gracias.`;
+        }
     }
 
     // 1. Recuperar y parsear contactos de WhatsApp
@@ -3265,6 +3592,7 @@ async function enviarPresupuestoOmnicanal() {
     const promos = document.getElementById('chk-promos')?.checked || false;
     const pagos = document.getElementById('chk-pagos')?.checked || false;
     const intereses = document.getElementById('chk-intereses')?.checked || false;
+    const saldo = Boolean(document.getElementById('chk-saldo')?.checked) && !sololista && !esMarcaBlanca && !esConsolidado;
 
     // A. Enviar por WhatsApp
     if (wpAttempted) {
@@ -3290,6 +3618,7 @@ async function enviarPresupuestoOmnicanal() {
                     promos,
                     pagos,
                     intereses,
+                    saldo,
                     vista: vistaActual || undefined,
                     discriminar_iva: vistaActual === 'lamda_nodo' ? discriminarIvaNodoPrint : undefined,
                     nombreCliente: presupuesto.nombre_cliente || presupuesto.concepto || '',
@@ -3338,6 +3667,7 @@ async function enviarPresupuestoOmnicanal() {
                     promos,
                     pagos,
                     intereses,
+                    saldo,
                     vista: vistaActual || undefined,
                     discriminar_iva: vistaActual === 'lamda_nodo' ? discriminarIvaNodoPrint : undefined,
                     mensajeTexto

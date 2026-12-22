@@ -53,12 +53,13 @@ function resolverChromeExecutableFallback() {
  */
 async function generarPDFPresupuestoBuffer(id, queryParams = {}) {
     const {
-        formato,
+    formato,
         sololista,
         faltantes,
         promos,
         pagos,
         intereses,
+        saldo,
         vista,
         discriminar_iva,
         ids,
@@ -84,20 +85,30 @@ async function generarPDFPresupuestoBuffer(id, queryParams = {}) {
 
         // Construir la URL local del servidor central (3003) para renderizar la plantilla HTML
         let pdfUrl;
+        const incluirSaldoPdf = (saldo === 'true' || saldo === true)
+            && vista !== 'nodo_vecino_b2c'
+            && vista !== 'consolidado_nodo'
+            && !(sololista === 'true' || sololista === true);
         if (vista === 'consolidado_nodo') {
             pdfUrl = `http://localhost:3003/pages/imprimir-presupuesto.html?vista=consolidado_nodo&ids=${encodeURIComponent(String(ids || ''))}&nodo_id=${encodeURIComponent(String(nodo_id || ''))}&discriminar_iva=${(discriminar_iva === 'true' || discriminar_iva === true) ? 'true' : 'false'}&headless_pdf=1`;
         } else {
-            pdfUrl = `http://localhost:3003/pages/imprimir-presupuesto.html?id=${id}&formato=${formato || ''}${vista ? `&vista=${encodeURIComponent(vista)}` : ''}${(discriminar_iva === 'true' || discriminar_iva === true) ? '&discriminar_iva=true' : ''}${(sololista === 'true' || sololista === true) ? '&sololista=true' : ''}${(faltantes === 'false' || faltantes === false) ? '&faltantes=false' : ''}${(promos === 'true' || promos === true) ? '&promos=true' : ''}${(pagos === 'true' || pagos === true) ? '&pagos=true' : ''}${(intereses === 'true' || intereses === true) ? '&intereses=true' : ''}&headless_pdf=1`;
+            pdfUrl = `http://localhost:3003/pages/imprimir-presupuesto.html?id=${id}&formato=${formato || ''}${vista ? `&vista=${encodeURIComponent(vista)}` : ''}${(discriminar_iva === 'true' || discriminar_iva === true) ? '&discriminar_iva=true' : ''}${(sololista === 'true' || sololista === true) ? '&sololista=true' : ''}${(faltantes === 'false' || faltantes === false) ? '&faltantes=false' : ''}${(promos === 'true' || promos === true) ? '&promos=true' : ''}${(pagos === 'true' || pagos === true) ? '&pagos=true' : ''}${(intereses === 'true' || intereses === true) ? '&intereses=true' : ''}${incluirSaldoPdf ? '&saldo=true' : ''}&headless_pdf=1`;
         }
 
         console.log(`📄 [PDF-BUFFER] Navegando (Headless) a: ${pdfUrl}`);
 
         await page.goto(pdfUrl, { waitUntil: 'networkidle0', timeout: 35000 });
         await page.waitForFunction(() => {
-            const content = document.getElementById('presupuesto-content');
+            if (window.__PRESUPUESTO_RENDER_READY === true) return true;
             const err = document.getElementById('error-container');
-            return (content && content.style.display !== 'none') || (err && err.style.display !== 'none');
-        }, { timeout: 15000 }).catch(() => {});
+            return Boolean(err && err.style.display !== 'none');
+        }, { timeout: 15000 }).catch(async () => {
+            await page.waitForFunction(() => {
+                const content = document.getElementById('presupuesto-content');
+                const err = document.getElementById('error-container');
+                return (content && content.style.display !== 'none') || (err && err.style.display !== 'none');
+            }, { timeout: 5000 }).catch(() => {});
+        });
         await page.emulateMediaType('print');
 
         await page.evaluate(() => {
@@ -205,7 +216,7 @@ async function generarPDFPresupuesto(req, res) {
  */
 async function enviarPDFPresupuestoWhatsApp(req, res) {
     const { id } = req.params;
-    const { destinatarios, formato, sololista, faltantes, nombreCliente, estado, promos, pagos, intereses, vista, discriminar_iva } = req.body;
+    const { destinatarios, formato, sololista, faltantes, nombreCliente, estado, promos, pagos, intereses, saldo, vista, discriminar_iva } = req.body;
 
     if (!id) {
         return res.status(400).json({ success: false, error: 'ID de presupuesto requerido' });
@@ -231,7 +242,8 @@ async function enviarPDFPresupuestoWhatsApp(req, res) {
         }
 
         // 1. Generar el PDF buffer
-        const pdfBuffer = await generarPDFPresupuestoBuffer(id, { formato, sololista, faltantes, promos, pagos, intereses, vista, discriminar_iva });
+        const incluirSaldoWp = !esMarcaBlanca && (saldo === true || saldo === 'true') && !(sololista === true || sololista === 'true');
+        const pdfBuffer = await generarPDFPresupuestoBuffer(id, { formato, sololista, faltantes, promos, pagos, intereses, saldo: incluirSaldoWp, vista, discriminar_iva });
         
         // 2. Convertir buffer a Base64
         const pdfBase64 = pdfBuffer.toString('base64');
@@ -254,15 +266,25 @@ async function enviarPDFPresupuestoWhatsApp(req, res) {
                 ? String(nombreCliente).trim().replace(/[\/\\:*?"<>|]/g, '-').replace(/\s+/g, '-') 
                 : 'Cliente';
             filename = `${id}-Presu-${cleanNombre}-${fechaHoy}.pdf`;
+            let estadoCuentaWp = null;
+            if (incluirSaldoWp && !(req.body.mensajeTexto && String(req.body.mensajeTexto).trim())) {
+                try {
+                    const estadoCuentaPresupuestoService = require('../services/estadoCuentaPresupuestoService');
+                    const { pool } = require('../config/database');
+                    estadoCuentaWp = await estadoCuentaPresupuestoService.obtenerEstadoCuentaParaPresupuesto(parseInt(id, 10), pool);
+                } catch (_) {}
+            }
             const defaultMensaje = whatsappMensajesService.construirMensajePresupuesto({
                 numero: id,
-                esPedido: String(estado || '').trim().toLowerCase() === 'pedido'
+                esPedido: String(estado || '').trim().toLowerCase() === 'pedido',
+                esOrdenRetiro: estado === 'Orden de Retiro',
+                incluirEstadoCuenta: incluirSaldoWp,
+                estadoCuenta: estadoCuentaWp,
+                totalPresupuesto: estadoCuentaWp?.total_presupuesto_calculado
             });
             mensajeTexto = (req.body.mensajeTexto && String(req.body.mensajeTexto).trim())
                 ? String(req.body.mensajeTexto).trim()
-                : (estado === 'Orden de Retiro'
-                    ? `Adjuntamos Orden de Retiro Nº ${id}.\nMuchas gracias.`
-                    : defaultMensaje);
+                : defaultMensaje;
         }
 
         console.log(`📱 [WHATSAPP-BACK] Despachando PDF por WhatsApp a destinatarios: "${destinatarios}"`);
@@ -312,7 +334,7 @@ async function enviarPDFPresupuestoWhatsApp(req, res) {
  */
 async function enviarPDFPresupuestoEmail(req, res) {
     const { id } = req.params;
-    const { destinatarios, formato, sololista, faltantes, promos, pagos, intereses, vista, discriminar_iva, mensajeTexto } = req.body;
+    const { destinatarios, formato, sololista, faltantes, promos, pagos, intereses, saldo, vista, discriminar_iva, mensajeTexto } = req.body;
 
     if (!id) {
         return res.status(400).json({ success: false, error: 'ID de presupuesto requerido' });
@@ -338,7 +360,8 @@ async function enviarPDFPresupuestoEmail(req, res) {
         }
         
         // 1. Generar el PDF buffer
-        const pdfBuffer = await generarPDFPresupuestoBuffer(id, { formato, sololista, faltantes, promos, pagos, intereses, vista, discriminar_iva });
+        const incluirSaldoEm = !esMarcaBlanca && (saldo === true || saldo === 'true') && !(sololista === true || sololista === 'true');
+        const pdfBuffer = await generarPDFPresupuestoBuffer(id, { formato, sololista, faltantes, promos, pagos, intereses, saldo: incluirSaldoEm, vista, discriminar_iva });
         const pdfBase64 = pdfBuffer.toString('base64');
         
         // 2. Obtener datos del cliente de la base de datos
@@ -365,6 +388,17 @@ async function enviarPDFPresupuestoEmail(req, res) {
         }
         
         const row = resQuery.rows[0];
+        let estadoCuentaDetalle = null;
+        if (incluirSaldoEm) {
+            try {
+                const estadoCuentaPresupuestoService = require('../services/estadoCuentaPresupuestoService');
+                const presupuestoEstadoCuentaHelper = require('../../shared/presupuestoEstadoCuentaHelper');
+                const ecEm = await estadoCuentaPresupuestoService.obtenerEstadoCuentaParaPresupuesto(parseInt(id, 10), pool);
+                estadoCuentaDetalle = presupuestoEstadoCuentaHelper.construirDetalleEmailEstadoCuenta(ecEm, ecEm?.total_presupuesto_calculado);
+            } catch (errEcEm) {
+                console.warn('⚠️ [EMAIL-BACK] No se pudo adjuntar detalle de estado de cuenta al email:', errEcEm.message);
+            }
+        }
         let payloadEmail = {
             cliente: {
                 cliente_nombre: row.cliente_nombre,
@@ -374,7 +408,8 @@ async function enviarPDFPresupuestoEmail(req, res) {
             destinatarios,
             pdfBase64,
             nroComprobante: String(id),
-            mensajeTexto: mensajeTexto ? String(mensajeTexto).trim() : ''
+            mensajeTexto: mensajeTexto ? String(mensajeTexto).trim() : '',
+            ...(estadoCuentaDetalle ? { estadoCuentaDetalle } : {})
         };
 
         if (esMarcaBlanca && metaNodo) {
