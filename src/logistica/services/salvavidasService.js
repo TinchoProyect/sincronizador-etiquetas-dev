@@ -623,6 +623,7 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
             tipo_cbte: c.tipo_cbte ?? null,
             tiene_cae: Boolean(c.tiene_cae),
             punto_cero: c.punto_cero,
+            tipo_punto_cero: c.tipo_punto_cero || null,
             fecha_vto_compromiso: c.fecha_vto_compromiso,
             fecha_vto_gracia_natural: c.fecha_vto_gracia_natural,
             fecha_vto_comodin: c.fecha_vto_comodin,

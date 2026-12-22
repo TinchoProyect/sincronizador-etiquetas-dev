@@ -818,8 +818,37 @@ function renderizarEstadoCuenta() {
         : (parseFloat(ec.total_presupuesto_calculado) || 0);
     const proy = helper.calcularProyeccionEstadoCuenta(ec, totalBase);
 
-    sec.className = `estado-cuenta-section ec-tono-${proy.tono}`;
+    sec.className = `estado-cuenta-section ec-tono-${escapeHtml(proy.tono || 'neutro')}`;
 
+    // Nivel 1: Conclusión inmediata (qué pasa con este pedido y si debe abonar algo hoy)
+    const conclusionHtml = proy.conclusion ? `
+        <div class="ec-conclusion ec-conc-${escapeHtml(proy.conclusion.tono || proy.tono || 'neutro')}">
+            <span class="ec-conc-icon">${escapeHtml(proy.conclusion.icono || '•')}</span>
+            <div class="ec-conc-body">
+                <div class="ec-conc-titulo">${escapeHtml(proy.conclusion.titulo || '')}</div>
+                ${proy.conclusion.detalle ? `<div class="ec-conc-detalle">${escapeHtml(proy.conclusion.detalle)}</div>` : ''}
+            </div>
+        </div>
+    ` : '';
+
+    // Nivel 2: Resumen numérico horizontal compacto (subordinado al TOTAL del presupuesto)
+    const metricasArr = Array.isArray(proy.metricas) ? proy.metricas : [];
+    const colsClass = metricasArr.length >= 3
+        ? 'ec-metricas-cols-3'
+        : (metricasArr.length === 2 ? 'ec-metricas-cols-2' : 'ec-metricas-cols-1');
+    const metricasHtml = metricasArr.length > 0 ? `
+        <div class="ec-metricas-grid ${colsClass}">
+            ${metricasArr.map(m => `
+                <div class="ec-metrica-card ec-metrica-${escapeHtml(m.tipo || 'principal')} ec-metrica-tono-${escapeHtml(m.tono || 'neutro')}">
+                    <span class="ec-metrica-lbl">${escapeHtml(m.etiqueta || '')}</span>
+                    <span class="ec-metrica-val">${escapeHtml(m.valor || '')}</span>
+                    ${m.subtitulo ? `<span class="ec-metrica-sub">${escapeHtml(m.subtitulo)}</span>` : ''}
+                </div>
+            `).join('')}
+        </div>
+    ` : '';
+
+    // Nivel 3a: Tabla de respaldo verificable (comprobantes abiertos)
     let capasHtml = '';
     if (proy.mostrarCapas && Array.isArray(ec.capas_abiertas) && ec.capas_abiertas.length > 0) {
         const capas = ec.capas_abiertas;
@@ -829,12 +858,13 @@ function renderizarEstadoCuenta() {
 
         const rows = visibles.map(c => {
             const estCls = `ec-est-${escapeHtml(c.estado_tono || 'neutro')}`;
+            const fechaTxt = c.fecha_etiqueta || c.fecha_entrega_corta || '-';
             return `
                 <tr>
                     <td><strong>${escapeHtml(c.comprobante || 'Comprobante')}</strong></td>
-                    <td>${escapeHtml(c.fecha_entrega_corta || '-')} · ${c.antiguedad_dias || 0}d</td>
-                    <td class="text-right">${escapeHtml(helper.formatMontoAR(c.capital_pendiente))}</td>
-                    <td class="text-right ${estCls}">${escapeHtml(c.estado_texto || 'Pendiente')}</td>
+                    <td class="ec-col-fecha">${escapeHtml(fechaTxt)}</td>
+                    <td class="text-right ec-col-importe">${escapeHtml(helper.formatMontoAR(c.capital_pendiente))}</td>
+                    <td class="text-right ${estCls}">${escapeHtml(c.estado_texto || 'En cuenta corriente')}</td>
                 </tr>
             `;
         }).join('');
@@ -853,9 +883,9 @@ function renderizarEstadoCuenta() {
                     <thead>
                         <tr>
                             <th>Comprobante</th>
-                            <th>Entrega / Días</th>
+                            <th>Fecha</th>
                             <th class="text-right">Importe</th>
-                            <th class="text-right">Estado</th>
+                            <th class="text-right">Situación</th>
                         </tr>
                     </thead>
                     <tbody>${rows}${moreRow}</tbody>
@@ -865,30 +895,22 @@ function renderizarEstadoCuenta() {
         `;
     }
 
-    const filasProyHtml = (proy.filasProyeccion || []).map(f => `
-        <div class="ec-proy-row ${escapeHtml(f.cls || '')}">
-            <span class="ec-lbl">${escapeHtml(f.label)}</span>
-            <span class="ec-val ${escapeHtml(f.cls || '')}">${escapeHtml(f.value)}</span>
-        </div>
-    `).join('');
+    // Nivel 3b: Franja opcional de ahorro por Pago Anticipado (SOLO cuando califica fuera de corte)
+    let beneficioOpcHtml = '';
+    if (proy.beneficioAnticipadoOpcional) {
+        const bo = proy.beneficioAnticipadoOpcional;
+        beneficioOpcHtml = `
+            <div class="ec-beneficio-opcional">
+                <span class="ec-ben-badge">${escapeHtml(bo.badge)}</span>
+                <span class="ec-ben-texto">
+                    <strong>Opción con ahorro (opcional):</strong> si preferís abonar este pedido por anticipado, accedés al <strong>${escapeHtml(bo.badge)}</strong>
+                    (<strong>${escapeHtml(bo.totalConDescuentoTexto)}</strong> en lugar de <span class="ec-ben-tachado">${escapeHtml(bo.totalNormalTexto)}</span> — ahorrás <strong>${escapeHtml(bo.ahorroTexto)}</strong>).
+                </span>
+            </div>
+        `;
+    }
 
-    const finalHtml = proy.filaFinal ? `
-        <div class="ec-proy-final ${escapeHtml(proy.filaFinal.cls || '')}">
-            <span class="ec-final-lbl">${escapeHtml(proy.filaFinal.label)}</span>
-            <span class="ec-final-val-wrap">
-                <span class="ec-final-val">${escapeHtml(proy.filaFinal.value)}</span>
-                ${proy.filaFinal.sub ? `<span class="ec-final-sub">${escapeHtml(proy.filaFinal.sub)}</span>` : ''}
-            </span>
-        </div>
-    ` : '';
-
-    const avisoNoSumaHtml = proy.notaEstado
-        ? `<div class="ec-nota-aviso">${escapeHtml(proy.notaEstado)}</div>`
-        : '';
-    const pieTxtHtml = (!proy.notaEstado && proy.pieNota)
-        ? `<div class="ec-pie-nota">${escapeHtml(proy.pieNota)}</div>`
-        : '';
-
+    // Nivel 3c: Bloque de opciones en corte por Doble Candado
     let liberacionHtml = '';
     if (proy.liberacion && proy.liberacion.mostrarEnCliente && Array.isArray(proy.liberacion.opciones) && proy.liberacion.opciones.length > 0) {
         const lib = proy.liberacion;
@@ -907,7 +929,7 @@ function renderizarEstadoCuenta() {
         liberacionHtml = `
             <div class="ec-liberacion-wrap">
                 <div class="ec-cupo-fundamentals">${escapeHtml(lib.fundamentalsTexto)}</div>
-                <div class="ec-opciones-titulo">Opciones para liberar este pedido</div>
+                <div class="ec-opciones-titulo">Elegí cómo confirmar la entrega de este pedido</div>
                 <div class="ec-opciones-grid">${cardsHtml}</div>
                 <div class="ec-opciones-pie">${escapeHtml(lib.pieTexto)}</div>
             </div>
@@ -916,18 +938,13 @@ function renderizarEstadoCuenta() {
 
     sec.innerHTML = `
         <div class="ec-header">
-            <span class="ec-title">Estado de Cuenta y Proyección <span class="ec-title-date">· Al ${escapeHtml(proy.fechaCorteAR)}</span></span>
-            <span class="ec-badge ec-badge-${escapeHtml(proy.tono)}">${escapeHtml(proy.badgeTexto)}</span>
+            <span class="ec-title">Estado de Cuenta Corriente <span class="ec-title-date">· Al ${escapeHtml(proy.fechaCorteAR)}</span></span>
+            <span class="ec-badge ec-badge-${escapeHtml(proy.tono || 'neutro')}">${escapeHtml(proy.badgeTexto)}</span>
         </div>
+        ${conclusionHtml}
+        ${metricasHtml}
         ${capasHtml}
-        <div class="ec-body-layout">
-            ${avisoNoSumaHtml}
-            <div class="ec-proy-box">
-                ${filasProyHtml}
-                ${finalHtml}
-            </div>
-            ${pieTxtHtml}
-        </div>
+        ${beneficioOpcHtml}
         ${liberacionHtml}
     `;
 }

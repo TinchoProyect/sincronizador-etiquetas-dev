@@ -362,6 +362,22 @@ body {
     border-left-color: #059669;
     background: #f8fcfa;
 }
+.estado-cuenta-section.ec-tono-gracia {
+    border-left-color: #0284c7;
+    background: #f8fbff;
+}
+.estado-cuenta-section.ec-tono-cortesia {
+    border-left-color: #d97706;
+    background: #fffdf7;
+}
+.estado-cuenta-section.ec-tono-alerta {
+    border-left-color: #d97706;
+    background: #fffdf7;
+}
+.estado-cuenta-section.ec-tono-corte {
+    border-left-color: #b45309;
+    background: #fffaf5;
+}
 .estado-cuenta-section.ec-tono-neutro {
     border-left-color: #334155;
     background: #f8fafc;
@@ -406,6 +422,22 @@ body {
     color: #166534;
     border: 1px solid #86efac;
 }
+.ec-badge-gracia {
+    background: #e0f2fe;
+    color: #075985;
+    border: 1px solid #7dd3fc;
+}
+.ec-badge-cortesia,
+.ec-badge-alerta {
+    background: #fef3c7;
+    color: #92400e;
+    border: 1px solid #fcd34d;
+}
+.ec-badge-corte {
+    background: #ffedd5;
+    color: #9a3412;
+    border: 1px solid #fdba74;
+}
 .ec-badge-neutro {
     background: #e2e8f0;
     color: #334155;
@@ -415,6 +447,192 @@ body {
     background: #ffe4e6;
     color: #9f1239;
     border: 1px solid #fecdd3;
+}
+
+/* Nivel 1: Franja de conclusión inmediata */
+.ec-conclusion {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 5px;
+    margin-bottom: 7px;
+    border: 1px solid #e2e8f0;
+    background: #ffffff;
+}
+.ec-conclusion.ec-conc-ok {
+    background: #ecfdf5;
+    border-color: #a7f3d0;
+    color: #065f46;
+}
+.ec-conclusion.ec-conc-gracia {
+    background: #f0f9ff;
+    border-color: #bae6fd;
+    color: #0c4a6e;
+}
+.ec-conclusion.ec-conc-cortesia,
+.ec-conclusion.ec-conc-alerta {
+    background: #fffbeb;
+    border-color: #fde68a;
+    color: #92400e;
+}
+.ec-conclusion.ec-conc-corte {
+    background: #fff7ed;
+    border-color: #fed7aa;
+    color: #9a3412;
+}
+.ec-conclusion.ec-conc-financiacion {
+    background: #fff1f2;
+    border-color: #fecdd3;
+    color: #881337;
+}
+.ec-conclusion.ec-conc-neutro {
+    background: #f1f5f9;
+    border-color: #cbd5e1;
+    color: #1e293b;
+}
+.ec-conc-icon {
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 800;
+    flex-shrink: 0;
+    margin-top: 1px;
+    background: rgba(15, 23, 42, 0.08);
+    color: currentColor;
+}
+.ec-conc-ok .ec-conc-icon { background: #059669; color: #ffffff; }
+.ec-conc-gracia .ec-conc-icon { background: #0284c7; color: #ffffff; }
+.ec-conc-cortesia .ec-conc-icon,
+.ec-conc-alerta .ec-conc-icon { background: #d97706; color: #ffffff; }
+.ec-conc-corte .ec-conc-icon { background: #c2410c; color: #ffffff; }
+.ec-conc-financiacion .ec-conc-icon { background: #9f1239; color: #ffffff; }
+.ec-conc-neutro .ec-conc-icon { background: #475569; color: #ffffff; }
+.ec-conc-body {
+    flex: 1;
+    min-width: 0;
+}
+.ec-conc-titulo {
+    font-size: 9.2px;
+    font-weight: 800;
+    line-height: 1.25;
+}
+.ec-conc-detalle {
+    font-size: 8.1px;
+    font-weight: 500;
+    line-height: 1.3;
+    margin-top: 2px;
+    opacity: 0.94;
+}
+
+/* Nivel 2: Barra horizontal de 1 a 3 métricas (subordinada al TOTAL del presupuesto) */
+.ec-metricas-grid {
+    display: grid;
+    gap: 7px;
+    margin-bottom: 7px;
+}
+.ec-metricas-cols-1 { grid-template-columns: 1fr; }
+.ec-metricas-cols-2 { grid-template-columns: 1fr 1fr; }
+.ec-metricas-cols-3 { grid-template-columns: 1fr 1fr 1.12fr; }
+.ec-metrica-card {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    padding: 5.5px 9px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1px;
+    min-width: 0;
+}
+.ec-metrica-card.ec-metrica-referencia {
+    background: #f8fafc;
+    border: 1px dashed #cbd5e1;
+}
+.ec-metrica-card.ec-metrica-alerta {
+    background: #fffbeb;
+    border: 1px solid #fcd34d;
+}
+.ec-metrica-card.ec-metrica-alerta.ec-metrica-tono-financiacion {
+    background: #fff1f2;
+    border: 1px solid #fda4af;
+}
+.ec-metrica-card.ec-metrica-ok {
+    background: #f0fdf4;
+    border: 1px solid #86efac;
+}
+.ec-metrica-lbl {
+    font-size: 7.4px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    color: #64748b;
+}
+.ec-metrica-val {
+    font-size: 10.6px;
+    font-weight: 800;
+    color: #0f172a;
+    line-height: 1.2;
+    white-space: nowrap;
+}
+/* Subordinación visual deliberada: nunca compite con el TOTAL del presupuesto */
+.ec-metrica-card.ec-metrica-referencia .ec-metrica-val {
+    font-size: 9.8px;
+    font-weight: 600;
+    color: #475569;
+}
+.ec-metrica-card.ec-metrica-tono-ok .ec-metrica-val { color: #047857; }
+.ec-metrica-card.ec-metrica-tono-financiacion .ec-metrica-val { color: #9f1239; }
+.ec-metrica-card.ec-metrica-tono-alerta .ec-metrica-val { color: #b45309; }
+.ec-metrica-card.ec-metrica-tono-corte .ec-metrica-val { color: #9a3412; }
+.ec-metrica-sub {
+    font-size: 7.3px;
+    color: #64748b;
+    font-weight: 500;
+    line-height: 1.25;
+}
+.ec-col-fecha {
+    color: #475569;
+    white-space: nowrap;
+}
+.ec-col-importe {
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+/* Nivel 3b: Franja opcional de ahorro por Pago Anticipado */
+.ec-beneficio-opcional {
+    margin-top: 6px;
+    padding: 5px 9px;
+    border-radius: 5px;
+    background: #f0fdf4;
+    border: 1px solid #86efac;
+    border-left: 3px solid #16a34a;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 7.9px;
+    color: #14532d;
+    line-height: 1.3;
+}
+.ec-ben-badge {
+    background: #16a34a;
+    color: #ffffff;
+    font-size: 7px;
+    font-weight: 800;
+    padding: 1.5px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    letter-spacing: 0.2px;
+}
+.ec-ben-tachado {
+    text-decoration: line-through;
+    color: #64748b;
 }
 .ec-capas-wrap {
     margin-bottom: 8px;
@@ -457,11 +675,11 @@ body {
     color: #64748b !important;
     background: #f8fafc;
 }
-.ec-est-ok { color: #047857; font-weight: 700; }
-.ec-est-gracia { color: #0369a1; font-weight: 700; }
-.ec-est-cortesia { color: #b45309; font-weight: 700; }
-.ec-est-financiacion { color: #9f1239; font-weight: 700; }
-.ec-est-neutro { color: #475569; font-weight: 600; }
+.ec-capas-table td.ec-est-ok, .ec-est-ok { color: #047857; font-weight: 700; }
+.ec-capas-table td.ec-est-gracia, .ec-est-gracia { color: #0369a1; font-weight: 700; }
+.ec-capas-table td.ec-est-cortesia, .ec-est-cortesia { color: #b45309; font-weight: 700; }
+.ec-capas-table td.ec-est-financiacion, .ec-est-financiacion { color: #9f1239; font-weight: 700; }
+.ec-capas-table td.ec-est-neutro, .ec-est-neutro { color: #475569; font-weight: 600; }
 .ec-comodines-note {
     font-size: 7.9px;
     color: #64748b;
@@ -1636,6 +1854,11 @@ body.modo-solo-fundamentos #fundamentos-cupo-anexo {
     }
 
     .estado-cuenta-section,
+    .ec-conclusion,
+    .ec-conc-icon,
+    .ec-metrica-card,
+    .ec-beneficio-opcional,
+    .ec-ben-badge,
     .ec-capas-wrap,
     .ec-capas-table th,
     .ec-badge,
@@ -1664,7 +1887,22 @@ body.modo-solo-fundamentos #fundamentos-cupo-anexo {
     }
     .estado-cuenta-section {
         margin-top: 6px;
-        padding: 6px 10px;
+        padding: 6px 9px;
+    }
+    .ec-conclusion {
+        padding: 5px 8px;
+        margin-bottom: 5px;
+    }
+    .ec-metricas-grid {
+        gap: 5px;
+        margin-bottom: 5px;
+    }
+    .ec-metrica-card {
+        padding: 4px 7px;
+    }
+    .ec-beneficio-opcional {
+        margin-top: 4px;
+        padding: 4px 7px;
     }
     .ec-proy-row {
         padding: 1.5px 0 !important;
@@ -2004,6 +2242,11 @@ body.modo-solo-fundamentos #fundamentos-cupo-anexo {
     }
 
     .ec-opciones-grid {
+        grid-template-columns: 1fr !important;
+    }
+
+    .ec-metricas-cols-2,
+    .ec-metricas-cols-3 {
         grid-template-columns: 1fr !important;
     }
 

@@ -41,7 +41,7 @@ const emailService = require('../src/facturacion/services/emailService');
 const ccFacturacionService = require('../src/facturacion/services/cuentaCorrienteService');
 const pedidosPorCliente = require('../src/produccion/controllers/pedidosPorCliente');
 
-const MUESTRAS_DIR = 'C:\\Users\\Martin\\.gemini\\antigravity\\brain\\3eb88373-85bb-4228-b1a7-754d9d6e0180\\muestras_pdf';
+const MUESTRAS_DIR = process.env.MUESTRAS_DIR || 'C:\\Users\\Martin\\.gemini\\antigravity\\brain\\fe8ae310-912b-466a-801e-73fd5955ec8f\\muestras_pdf';
 const PORT_PRESU = 3003;
 
 const REGEX_PROHIBIDAS_CLIENTE = /\b(salvavidas|sombra|trimestre|trimestral|deuda|atraso|mora|moros[oa]s?|punitori[oa]s?|inter[eé]s(?:es)?|armado|bloquead[oa]|suspendid[oa])\b/i;
@@ -205,7 +205,7 @@ async function main() {
         assertMensajeClienteSobrio(wa0475, 'WA 0475 corte cupo');
         assert.strictEqual(
             wa0475,
-            'Presupuesto Nº 8234985 ($ 375.455,49). Saldo al 22/12: $ 306.423,48 · Proyectado: $ 681.878,97 (cupo $ 550.000,00).\nPara liberar el pedido, transferí a LAMDA.SER.MARTIN: desde $ 131.878,97 (a cuenta) o $ 375.455,49 (pago anticipado).\nMuchas gracias.'
+            'Presupuesto Nº 8234985 ($ 375.455,49). Saldo al 22/12: $ 306.423,48 · Proyectado: $ 681.878,97 (cupo $ 550.000,00).\nPara confirmar entrega, transferí a LAMDA.SER.MARTIN: desde $ 131.878,97 (a cuenta) o $ 375.455,49 (pago anticipado).\nMuchas gracias.'
         );
 
         // 1b. Caso >30d (Pago anticipado primero)
@@ -226,7 +226,7 @@ async function main() {
         assertMensajeClienteSobrio(waVenc, 'WA corte >30d');
         assert.strictEqual(
             waVenc,
-            'Presupuesto Nº 9001 ($ 180.000,00). Saldo al 22/12: $ 520.352,48 (comprobantes >30 días · cupo $ 500.000,00).\nPara liberar el pedido, transferí a LAMDA.SER.MARTIN: $ 180.000,00 (pago anticipado) o $ 332.126,18 (regularizar cuenta).\nMuchas gracias.'
+            'Presupuesto Nº 9001 ($ 180.000,00). Saldo al 22/12: $ 520.352,48 (comprobantes >30 días · cupo $ 500.000,00).\nPara confirmar entrega, transferí a LAMDA.SER.MARTIN: $ 180.000,00 (pago anticipado) o $ 332.126,18 (regularizar cuenta).\nMuchas gracias.'
         );
 
         // 1c. Sin deuda previa que excede cupo
@@ -248,7 +248,7 @@ async function main() {
         assertMensajeClienteSobrio(waSinDeuda, 'WA sin deuda excede cupo');
         assert.strictEqual(
             waSinDeuda,
-            'Presupuesto Nº 9002 ($ 400.000,00 · cupo $ 250.000,00).\nPara liberar el pedido, transferí a LAMDA.SER.MARTIN: $ 150.000,00 (anticipo parcial) o $ 400.000,00 (pago anticipado).\nMuchas gracias.'
+            'Presupuesto Nº 9002 ($ 400.000,00 · cupo $ 250.000,00).\nPara confirmar entrega, transferí a LAMDA.SER.MARTIN: $ 150.000,00 (anticipo parcial) o $ 400.000,00 (pago anticipado).\nMuchas gracias.'
         );
 
         // 1d. Liberado por Pago Anticipado
@@ -289,7 +289,8 @@ async function main() {
         assert.strictEqual(proyReal.liberacion.ordenEscenario, 'CC_PRIMERO');
         assert.strictEqual(proyReal.liberacion.minimoEncuadreCc, 131878.97);
         assert.strictEqual(proyReal.liberacion.opciones[0].monto, 131878.97);
-        assert.strictEqual(proyReal.liberacion.opciones[1].monto, 375455.49);
+        assert.strictEqual(proyReal.liberacion.opciones[1].monto, 356682.72);
+        assert.strictEqual(proyReal.liberacion.opciones[1].badge, '5% OFF');
         console.log(`✅ Test 2 PASS — Real 0475 #8234985: cupo=$550.000, proy=$${proyReal.saldoProyectado}, Op1=$${proyReal.liberacion.opciones[0].monto}, Op2=$${proyReal.liberacion.opciones[1].monto}`);
 
         // =====================================================================
@@ -480,7 +481,7 @@ async function main() {
             pdfName: 'Muestra_A_0475_Cupo_y_Opciones_Liberacion.pdf',
             pngName: 'Muestra_A_0475_Cupo_y_Opciones_Liberacion.png',
             forbidRegex: forbidCliente,
-            requireTexts: ['Cupo operativo en Cta. Cte.: $ 550.000,00', 'Encuadrar Cuenta Corriente', '131.878,97', 'Pago Anticipado de este pedido', '375.455,49', 'LAMDA.SER.MARTIN'],
+            requireTexts: ['Cupo operativo en Cta. Cte.: $ 550.000,00', 'Encuadrar Cuenta Corriente', '131.878,97', 'Pago Anticipado de este pedido', '356.682,72', '5% OFF', 'LAMDA.SER.MARTIN'],
             expectPages: 1
         });
 

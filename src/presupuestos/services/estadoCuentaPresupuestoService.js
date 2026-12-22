@@ -45,9 +45,35 @@ function limpiarDescripcionComprobanteCliente(descRaw = '') {
     return desc || 'Comprobante';
 }
 
+function construirEtiquetaFechaCapa(c, comprobanteLimpio = '') {
+    const fechaCorta = formatFechaCortaAR(c?.punto_cero) || '-';
+    const dias = parseInt(c?.antiguedad_dias, 10) || 0;
+    const tipo = String(c?.tipo_punto_cero || '').toUpperCase();
+    const esFemenino = /^(fac|factura|nota)/i.test(String(comprobanteLimpio || '').trim());
+
+    let verbo = '';
+    if (tipo === 'RETIRO_DEPOSITO') {
+        verbo = esFemenino ? 'Retirada' : 'Retirado';
+    } else if (tipo === 'REPARTO_CONFIRMADO' || tipo === 'REPARTO_REAL') {
+        verbo = esFemenino ? 'Entregada' : 'Entregado';
+    } else if (
+        tipo === 'EMISION_ELECTRONICA' ||
+        tipo === 'FECHA_COMPROBANTE' ||
+        (tipo === 'FECHA_MOVIMIENTO' && /^(fac|factura|nota|rem|remito)/i.test(String(comprobanteLimpio || '').trim()))
+    ) {
+        verbo = esFemenino ? 'Emitida' : 'Emitido';
+    }
+
+    if (dias === 0) {
+        return verbo ? `${verbo} hoy (${fechaCorta})` : `Hoy (${fechaCorta})`;
+    }
+    const sufijoDias = dias === 1 ? '1 día' : `${dias} días`;
+    return verbo ? `${verbo} ${fechaCorta} (${sufijoDias})` : `${fechaCorta} (${sufijoDias})`;
+}
+
 function describirEstadoCapaSaneado(cs, reglas = {}, esSombra = false, esExcluido = false) {
     if (esSombra || esExcluido || !reglas || reglas.habilitado === false) {
-        return { texto: 'Pendiente', tono: 'neutro' };
+        return { texto: 'En cuenta corriente', tono: 'neutro' };
     }
     const tasaPct = reglas.tasa_servicio_financiero || 3;
     const cupoAnual = reglas.cupo_cortesias_anual ?? 3;
@@ -58,24 +84,34 @@ function describirEstadoCapaSaneado(cs, reglas = {}, esSombra = false, esExcluid
             ? `(sin comodines ${dispAnual}/${cupoAnual})`
             : `(${tasaPct}% mens. + IVA)`;
         return {
-            texto: `+ ${formatMontoAR(cs.interes_financiacion_con_iva)} c/IVA ${extra}`,
+            texto: `+ ${formatMontoAR(cs.interes_financiacion_con_iva)} fin. c/IVA ${extra}`,
             tono: 'financiacion'
         };
     }
     if (cs.ventana_codigo === 'ASISTENCIA_CORTESIA') {
         const f14 = formatFechaCortaAR(cs.fecha_vto_comodin);
         return {
-            texto: f14 ? `Comodín hasta ${f14} (sin cargo)` : 'Comodín (sin cargo)',
+            texto: f14 ? `Comodín hasta ${f14} (sin cargo)` : 'Comodín activo (sin cargo)',
             tono: 'cortesia'
         };
     }
     if (cs.ventana_codigo === 'GRACIA_NATURAL') {
-        return { texto: 'Días de gracia (sin cargo)', tono: 'gracia' };
+        const f10 = formatFechaCortaAR(cs.fecha_vto_gracia_natural);
+        return {
+            texto: f10 ? `Días de gracia hasta ${f10} (sin cargo)` : 'Días de gracia (sin cargo)',
+            tono: 'gracia'
+        };
     }
     if (cs.ventana_codigo === 'CIERRE_REMANENTE_EXENTO') {
-        return { texto: 'Remanente (sin cargo)', tono: 'ok' };
+        return { texto: 'Saldo remanente · sin cargo', tono: 'ok' };
     }
-    return { texto: 'En plazo (sin cargo)', tono: 'ok' };
+    const tipoPc = String(cs.tipo_punto_cero || '').toUpperCase();
+    const tieneEntregaFisica = ['REPARTO_CONFIRMADO', 'REPARTO_REAL', 'RETIRO_DEPOSITO'].includes(tipoPc);
+    const f7 = formatFechaCortaAR(cs.fecha_vto_compromiso);
+    if (tieneEntregaFisica && f7) {
+        return { texto: `Sin cargo hasta ${f7}`, tono: 'ok' };
+    }
+    return { texto: 'En plazo habitual · sin cargo', tono: 'ok' };
 }
 
 /**
@@ -293,10 +329,16 @@ async function obtenerEstadoCuentaParaPresupuesto(presupuestoId, db = pool, opci
 
     const capasAbiertas = saldoInfo.saldoCapital > 0.005
         ? capasRaw.map(c => {
+            const comprobanteLimpio = limpiarDescripcionComprobanteCliente(c.descripcion);
             const estObj = describirEstadoCapaSaneado(c, reglas, esModoSombra, esExcluido);
             return {
-                comprobante: limpiarDescripcionComprobanteCliente(c.descripcion),
+                comprobante: comprobanteLimpio,
+                tipo_punto_cero: c.tipo_punto_cero || null,
                 fecha_entrega_corta: formatFechaCortaAR(c.punto_cero),
+                fecha_etiqueta: construirEtiquetaFechaCapa(c, comprobanteLimpio),
+                fecha_vto_compromiso_corta: formatFechaCortaAR(c.fecha_vto_compromiso) || null,
+                fecha_vto_gracia_corta: formatFechaCortaAR(c.fecha_vto_gracia_natural) || null,
+                fecha_vto_comodin_corta: formatFechaCortaAR(c.fecha_vto_comodin) || null,
                 antiguedad_dias: parseInt(c.antiguedad_dias, 10) || 0,
                 capital_pendiente: normalizarMonto2Dec(c.capital_pendiente ?? c.monto_pendiente ?? 0),
                 financiacion_con_iva: mostrarFinanciacion ? normalizarMonto2Dec(c.interes_financiacion_con_iva || 0) : 0,
@@ -382,6 +424,7 @@ async function obtenerEstadoCuentaParaPresupuesto(presupuestoId, db = pool, opci
         es_modo_sombra: esModoSombra,
         tiene_financiacion_habilitada: tieneFinHabilitada,
         mostrar_financiacion: mostrarFinanciacion,
+        dias_ventana_estandar: reglas.dias_ventana_estandar || 7,
         estado_saldo: saldoInfo.estado, // 'DEUDOR' | 'AL_DIA' | 'A_FAVOR'
         saldo_capital: saldoInfo.saldoCapital,
         financiacion_con_iva: mostrarFinanciacion ? saldoInfo.financiacionActivaConIva : 0,
