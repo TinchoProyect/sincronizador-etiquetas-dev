@@ -963,6 +963,63 @@ function formatFechaCortaAR(val) {
  * Construye un recuadro sintético en formato WhatsApp (> ) indicando
  * el diagnóstico de comprobantes pendientes y las 4 etapas de financiación LAMDA.
  */
+function limpiarDescripcionMovimientoClientePdf(mov, metaMov = {}) {
+    let desc = String(mov?.descripcion || 'Sin concepto').replace(/\r/g, '').trim();
+    if (mov.tipo_comprobante === 'COBRO_BANCARIO') {
+        if (metaMov.es_pago_capital_separado) return 'Transferencia recibida (Cancelación comprobantes)';
+        if (metaMov.es_pago_financiacion) return 'Transferencia recibida (Servicio de financiación)';
+        const bancoMatch = desc.match(/Galicia|Macro|Naci[oó]n|Provincia|Santander|BBVA|Brubank|Mercado\s*Pago/i);
+        return bancoMatch ? `Transferencia recibida (${bancoMatch[0]})` : 'Transferencia recibida';
+    }
+    if (mov.tipo_comprobante === 'RECIBO_PAGO') {
+        if (metaMov.es_pago_capital_separado) return metaMov.codigo_sobre ? `Pago efectivo Sobre #${metaMov.codigo_sobre} (Comprobantes)` : 'Pago recibido (Comprobantes)';
+        if (metaMov.es_pago_financiacion) return metaMov.codigo_sobre ? `Pago efectivo Sobre #${metaMov.codigo_sobre} (Financiación)` : 'Pago recibido (Financiación)';
+        const medioPago = obtenerMedioPago(mov) || 'Efectivo';
+        return metaMov.codigo_sobre ? `Pago ${medioPago} (Sobre #${metaMov.codigo_sobre})` : `Pago ${medioPago}`;
+    }
+    if (mov.tipo_comprobante === 'PAGO_A_CLIENTE' || mov.tipo_comprobante === 'DEBITO_BANCARIO') {
+        return 'Transferencia emitida (Galicia)';
+    }
+    if (metaMov.es_cargo_financiacion) {
+        return desc.replace(/\s*\[Mov:\s*\d+\]/gi, '').replace(/\s*\(Transf\.[^)]*\)/gi, '').trim();
+    }
+    desc = desc
+        .replace(/^Factura Puesto 007 - Nro\s+/, 'Fac ')
+        .replace(/\s*\[Mov:\s*\d+\]/gi, '')
+        .replace(/\s*\(CAE:\s*[^)]+\)/gi, '')
+        .replace(/^Cobro Banc?[ao]rio?\s+/, 'Transferencia ')
+        .replace(/\s*-\s*Concepto:[\s\S]*$/i, '')
+        .trim();
+    return desc || 'Movimiento en cuenta corriente';
+}
+
+function describirEstadoCapaCliente(cs, reglas = {}) {
+    const diasEst = reglas.dias_ventana_estandar || 7;
+    const diasTopeGracia = reglas.dias_tope_sin_comodin || 10;
+    const diasComodin = reglas.dias_total_cortesia || 14;
+    const tasaPct = reglas.tasa_servicio_financiero || 3;
+    const cupoAnual = reglas.cupo_cortesias_anual ?? 3;
+    const dispAnual = reglas.cortesias_disponibles_anio ?? cupoAnual;
+
+    if (cs.ventana_codigo === 'ASISTENCIA_FORMALIZADA') {
+        const extra = cs.motivo_financiacion === 'SIN_COMODINES_11_14D'
+            ? `(sin comodines ${dispAnual}/${cupoAnual})`
+            : `(${tasaPct}% mens. + IVA)`;
+        return { texto: `+ ${formatCurrency(cs.interes_financiacion_con_iva)} c/IVA ${extra}`, color: '#b91c1c', bg: '#fff1f2' };
+    }
+    if (cs.ventana_codigo === 'ASISTENCIA_CORTESIA') {
+        const f14 = formatFechaCortaAR(cs.fecha_vto_comodin);
+        return { texto: `Comodín hasta ${f14} (sin cargo)`, color: '#b45309', bg: '#fffbeb' };
+    }
+    if (cs.ventana_codigo === 'GRACIA_NATURAL') {
+        return { texto: `Días de gracia (sin cargo)`, color: '#0369a1', bg: '#f0f9ff' };
+    }
+    if (cs.ventana_codigo === 'CIERRE_REMANENTE_EXENTO') {
+        return { texto: 'Remanente (sin cargo)', color: '#047857', bg: '#f0fdf4' };
+    }
+    return { texto: `En plazo (sin cargo)`, color: '#047857', bg: '#f0fdf4' };
+}
+
 function construirAvisoSaldoExcedido(composicionInfo, saldoTotal, salvavidasInfo = null) {
     if (saldoTotal <= 0.005) return '';
 
@@ -974,82 +1031,57 @@ function construirAvisoSaldoExcedido(composicionInfo, saldoTotal, salvavidasInfo
         const reglas = salvavidasInfo.reglas_aplicadas;
         const modoSwitch = reglas.modo_switch || 'ACTIVO';
         const esSombra = modoSwitch === 'SOMBRA';
-        const diasEst = reglas.dias_ventana_estandar || 7;
-        const diasGracia = reglas.dias_gracia_natural || 3;
-        const diasTopeGracia = reglas.dias_tope_sin_comodin || 10;
-        const diasComodin = reglas.dias_total_cortesia || 14;
-        const tasaPct = reglas.tasa_servicio_financiero || 3;
-        const comodinesDisp = reglas.cortesias_disponibles_anio ?? 3;
-        const cupoAnual = reglas.cupo_cortesias_anual ?? 3;
-        const comodinesUsados = reglas.cortesias_usadas_anio ?? 0;
 
-        const finCalcNeta = Number(salvavidasInfo.financiacion_calculada_neta ?? salvavidasInfo.financiacion_total ?? 0);
-        const finCalcIva = Number(salvavidasInfo.financiacion_calculada_iva ?? salvavidasInfo.financiacion_iva ?? 0);
-        const finCalcConIva = Number(salvavidasInfo.financiacion_calculada_con_iva ?? salvavidasInfo.financiacion_total_con_iva ?? 0);
+        // Modo Sombra: estrictamente interno en LAMDA; al cliente se le muestra únicamente su saldo limpio de comprobantes.
+        if (esSombra) {
+            const lineasSombra = ['> *Comprobantes pendientes:*'];
+            for (const cs of capasSim) {
+                const doc = limpiarDocWhatsapp(cs.descripcion);
+                lineasSombra.push(`> • *${doc}*: ${formatMontoWhatsapp(cs.capital_pendiente)} (${cs.antiguedad_dias} días)`);
+            }
+            return '\n\n' + lineasSombra.join('\n');
+        }
+
+        const cupoAnual = reglas.cupo_cortesias_anual ?? 3;
+        const comodinesDisp = reglas.cortesias_disponibles_anio ?? cupoAnual;
+        const fechaCorta = formatFechaCortaAR(salvavidasInfo?.fecha_corte_evaluada || new Date());
 
         const lineas = [];
-        lineas.push(`> 📌 *Diagnóstico de Cuenta y Plazos LAMDA${esSombra ? ' (Modo Informativo)' : ''} (Comodines año: ${comodinesDisp}/${cupoAnual} disp.):*`);
+        lineas.push(`> *Comprobantes pendientes (al ${fechaCorta}):*`);
 
         for (const cs of capasSim) {
             const doc = limpiarDocWhatsapp(cs.descripcion);
-            const fEnt = formatFechaCortaAR(cs.punto_cero);
-            const f7d = formatFechaCortaAR(cs.fecha_vto_compromiso);
-            const f10d = formatFechaCortaAR(cs.fecha_vto_gracia_natural);
-            const f14d = formatFechaCortaAR(cs.fecha_vto_comodin);
-
-            let estadoTag = '';
-            if (cs.ventana_codigo === 'ASISTENCIA_FORMALIZADA') {
-                estadoTag = esSombra
-                    ? `🌓 *Día ${cs.antiguedad_dias} · Simulación Informativa* (+${formatMontoWhatsapp(cs.interes_financiacion)} + IVA ${formatMontoWhatsapp(cs.iva_financiacion)} = *${formatMontoWhatsapp(cs.interes_financiacion_con_iva)}*)`
-                    : `🛡️ *Día ${cs.antiguedad_dias} · Financiación Activa* (+${formatMontoWhatsapp(cs.interes_financiacion)} + IVA ${formatMontoWhatsapp(cs.iva_financiacion)} = *${formatMontoWhatsapp(cs.interes_financiacion_con_iva)}*)`;
-            } else if (cs.ventana_codigo === 'ASISTENCIA_CORTESIA') {
-                estadoTag = `🎟️ *Día ${cs.antiguedad_dias}/${diasComodin} · Comodín Trimestral* (0% financiación bonificado)`;
-            } else if (cs.ventana_codigo === 'GRACIA_NATURAL') {
-                estadoTag = `⏳ *Día ${cs.antiguedad_dias}/${diasTopeGracia} · +${diasGracia}d Gracia Natural* (0% financiación · Sin usar comodín)`;
-            } else {
-                estadoTag = `🟢 *Día ${cs.antiguedad_dias}/${diasEst} · Compromiso Habitual* (0% financiación)`;
-            }
-
-            lineas.push(`> • *${doc}* (${formatMontoWhatsapp(cs.capital_pendiente)}): ${estadoTag}`);
-            lineas.push(`>   _Entrega: ${fEnt} · 7d: ${f7d} · +3d Gracia: ${f10d} · Tope Comodín 14d: ${f14d}_`);
+            const est = describirEstadoCapaCliente(cs, reglas);
+            lineas.push(`> • *${doc}*: ${formatMontoWhatsapp(cs.capital_pendiente)} · ${cs.antiguedad_dias}d · ${est.texto}`);
         }
 
-        if (!esSombra && salvavidasInfo.financiacion_total_con_iva > 0) {
-            lineas.push(`> 🛡️ *Financiación LAMDA (${tasaPct}% mensual + IVA = 0,1%/día + IVA):* ${formatMontoWhatsapp(salvavidasInfo.financiacion_total)} neto + IVA ${formatMontoWhatsapp(salvavidasInfo.financiacion_iva)} = *${formatMontoWhatsapp(salvavidasInfo.financiacion_total_con_iva)}*.`);
-            lineas.push(`> 💰 *Total Real Actualizado a Pagar Hoy (c/IVA): ${formatMontoWhatsapp(salvavidasInfo.saldo_total_proyectado_con_iva)}*`);
-        } else if (esSombra && finCalcConIva > 0) {
-            lineas.push(`> 🌓 *Simulación Informativa de Financiación (${tasaPct}% mensual + IVA):* ${formatMontoWhatsapp(finCalcNeta)} neto + IVA ${formatMontoWhatsapp(finCalcIva)} = *${formatMontoWhatsapp(finCalcConIva)}* _(A modo informativo, sin cargo efectivo hoy)_.`);
-            lineas.push(`> 💰 *Saldo de Capital Exigible Hoy: ${formatMontoWhatsapp(saldoTotal)}* _(Total simulado c/IVA: ${formatMontoWhatsapp(saldoTotal + finCalcConIva)})_`);
+        if (salvavidasInfo.financiacion_total_con_iva > 0) {
+            lineas.push(`> *Total al ${fechaCorta}: ${formatMontoWhatsapp(salvavidasInfo.saldo_total_proyectado_con_iva)}* (Comprobantes ${formatMontoWhatsapp(saldoTotal)} + Financiación c/IVA ${formatMontoWhatsapp(salvavidasInfo.financiacion_total_con_iva)})`);
         } else {
-            lineas.push(`> ✅ *Financiación actual: $ 0,00 (100% bonificada dentro de plazos).*`);
+            lineas.push(`> *Financiación actual: $ 0,00* (Comodines disponibles en el año: ${comodinesDisp}/${cupoAnual})`);
         }
-
-        lineas.push(`> ℹ️ _Esquema LAMDA: 1-${diasEst}d Compromiso (0%) · ${diasEst + 1}-${diasTopeGracia}d Gracia Natural +${diasGracia}d (0% sin comodín) · ${diasTopeGracia + 1}-${diasComodin}d Comodín Trimestral (1 c/3 meses, ${comodinesUsados}/${cupoAnual} usado) · Día ${diasComodin + 1}+ Salvavidas (${tasaPct}% mensual + IVA desde Día 1)._`);
 
         return '\n\n' + lineas.join('\n');
     }
 
     if (!composicionInfo || !composicionInfo.capas || composicionInfo.capas.length === 0) return '';
 
-    // Fallback clásico para cuentas exentas
     const capasExcedidas = composicionInfo.capas.filter(c => c.antiguedad_dias > 7);
     if (capasExcedidas.length === 0) return '';
 
-    const lineas = [];
-    lineas.push('> ⏱️ *Detalle de saldo excedido:*');
-
+    const lineas = ['> *Comprobantes pendientes:*'];
     for (const c of capasExcedidas) {
         const doc = limpiarDocWhatsapp(c.descripcion);
         const diasLabel = c.antiguedad_dias === 1 ? '1 día' : `${c.antiguedad_dias} días`;
-        lineas.push(`> • *${formatMontoWhatsapp(c.monto_pendiente)}* (${doc}): lleva *${diasLabel}* desde la entrega.`);
+        lineas.push(`> • *${formatMontoWhatsapp(c.monto_pendiente)}* (${doc}): ${diasLabel} desde la entrega.`);
     }
 
     return '\n\n' + lineas.join('\n');
 }
 
 /**
- * Construye un recuadro HTML con formato institucional para el correo electrónico indicando
- * el diagnóstico de cuenta y las 4 etapas de financiación LAMDA.
+ * Construye un recuadro HTML limpio para el correo electrónico con los comprobantes pendientes.
+ * En Modo Sombra no expone simulaciones ni montos de financiación al cliente.
  */
 function construirAvisoSaldoExcedidoHtml(composicionInfo, saldoTotal, salvavidasInfo = null) {
     if (saldoTotal <= 0.005) return '';
@@ -1062,66 +1094,74 @@ function construirAvisoSaldoExcedidoHtml(composicionInfo, saldoTotal, salvavidas
         const reglas = salvavidasInfo.reglas_aplicadas;
         const modoSwitch = reglas.modo_switch || 'ACTIVO';
         const esSombra = modoSwitch === 'SOMBRA';
-        const diasEst = reglas.dias_ventana_estandar || 7;
-        const diasGracia = reglas.dias_gracia_natural || 3;
-        const diasTopeGracia = reglas.dias_tope_sin_comodin || 10;
-        const diasComodin = reglas.dias_total_cortesia || 14;
-        const tasaPct = reglas.tasa_servicio_financiero || 3;
-        const comodinesDisp = reglas.cortesias_disponibles_anio ?? 3;
-        const cupoAnual = reglas.cupo_cortesias_anual ?? 3;
-        const finCalcConIva = Number(salvavidasInfo.financiacion_calculada_con_iva ?? salvavidasInfo.financiacion_total_con_iva ?? 0);
+        const fechaCorta = formatFechaCortaAR(salvavidasInfo?.fecha_corte_evaluada || new Date());
 
-        const listItems = capasSim.map(cs => {
-            const doc = limpiarDocWhatsapp(cs.descripcion);
-            const fEnt = formatFechaCortaAR(cs.punto_cero);
-            const f7d = formatFechaCortaAR(cs.fecha_vto_compromiso);
-            const f10d = formatFechaCortaAR(cs.fecha_vto_gracia_natural);
-            const f14d = formatFechaCortaAR(cs.fecha_vto_comodin);
-            let badgeHtml = '';
-            if (cs.ventana_codigo === 'ASISTENCIA_FORMALIZADA') {
-                badgeHtml = esSombra
-                    ? `<span style="color:#92400e;font-weight:700;">🌓 Día ${cs.antiguedad_dias} · Simulación Informativa (+${formatMontoWhatsapp(cs.interes_financiacion)} + IVA ${formatMontoWhatsapp(cs.iva_financiacion)} = ${formatMontoWhatsapp(cs.interes_financiacion_con_iva)})</span>`
-                    : `<span style="color:#b45309;font-weight:700;">🛡️ Día ${cs.antiguedad_dias} · Financiación Activa (+${formatMontoWhatsapp(cs.interes_financiacion)} + IVA ${formatMontoWhatsapp(cs.iva_financiacion)} = ${formatMontoWhatsapp(cs.interes_financiacion_con_iva)})</span>`;
-            } else if (cs.ventana_codigo === 'ASISTENCIA_CORTESIA') {
-                badgeHtml = `<span style="color:#0369a1;font-weight:700;">🎟️ Día ${cs.antiguedad_dias}/${diasComodin} · Comodín Trimestral (0% financiación)</span>`;
-            } else if (cs.ventana_codigo === 'GRACIA_NATURAL') {
-                badgeHtml = `<span style="color:#0f766e;font-weight:700;">⏳ Día ${cs.antiguedad_dias}/${diasTopeGracia} · +${diasGracia}d Gracia Natural (0% · Sin comodín)</span>`;
-            } else {
-                badgeHtml = `<span style="color:#047857;font-weight:700;">🟢 Día ${cs.antiguedad_dias}/${diasEst} · Compromiso Habitual (0% financiación)</span>`;
-            }
-            return `<li style="margin-bottom:8px;">
-                <strong>${doc}</strong> (Capital: <strong>${formatMontoWhatsapp(cs.capital_pendiente)}</strong>) — ${badgeHtml}<br/>
-                <span style="font-size:12px;color:#64748b;">Entrega: ${fEnt} · 7d Compromiso: ${f7d} · +3d Gracia: ${f10d} · Tope Comodín 14d: ${f14d}</span>
-            </li>`;
-        }).join('');
-
-        let totalBoxHtml = '';
-        if (!esSombra && salvavidasInfo.financiacion_total_con_iva > 0) {
-            totalBoxHtml = `<div style="margin-top:10px;padding-top:8px;border-top:1px dashed #fcd34d;font-size:13.5px;color:#78350f;">
-                <strong>Capital Comprobantes:</strong> ${formatMontoWhatsapp(saldoTotal)} + <strong>Financiación ${tasaPct}% + IVA:</strong> ${formatMontoWhatsapp(salvavidasInfo.financiacion_total_con_iva)}<br/>
-                <strong style="color:#dc2626;font-size:15px;">Total Real Actualizado a Pagar Hoy (c/IVA): ${formatMontoWhatsapp(salvavidasInfo.saldo_total_proyectado_con_iva)}</strong>
-               </div>`;
-        } else if (esSombra && finCalcConIva > 0) {
-            totalBoxHtml = `<div style="margin-top:10px;padding-top:8px;border-top:1px dashed #fcd34d;font-size:13px;color:#78350f;">
-                <strong>Saldo de Capital Exigible Hoy:</strong> ${formatMontoWhatsapp(saldoTotal)}<br/>
-                <span style="color:#92400e;">🌓 Simulación Informativa ${tasaPct}% + IVA: +${formatMontoWhatsapp(finCalcConIva)} <em>(sin aplicación efectiva hoy)</em>.</span>
-               </div>`;
-        } else {
-            totalBoxHtml = `<div style="margin-top:8px;font-size:12.5px;color:#047857;font-weight:700;">✅ Financiación actual: $ 0,00 (100% bonificada dentro de plazos).</div>`;
+        if (esSombra) {
+            const rowsSombra = capasSim.map(cs => {
+                const doc = limpiarDocWhatsapp(cs.descripcion);
+                return `<tr>
+                    <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-weight:600;color:#0f172a;">${doc}</td>
+                    <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:right;color:#1e293b;">${formatMontoWhatsapp(cs.capital_pendiente)}</td>
+                    <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:center;color:#475569;">${cs.antiguedad_dias}d</td>
+                    <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;color:#475569;">Pendiente</td>
+                </tr>`;
+            }).join('');
+            return `
+            <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:12px 14px;margin:18px 0;">
+                <div style="font-size:12px;font-weight:700;color:#334155;text-transform:uppercase;margin-bottom:8px;">Comprobantes pendientes</div>
+                <table style="width:100%;border-collapse:collapse;font-size:12.5px;">
+                    <thead>
+                        <tr style="background:#f1f5f9;color:#475569;font-size:11px;text-transform:uppercase;">
+                            <th style="padding:5px 8px;text-align:left;">Comprobante</th>
+                            <th style="padding:5px 8px;text-align:right;">Importe</th>
+                            <th style="padding:5px 8px;text-align:center;">Días</th>
+                            <th style="padding:5px 8px;text-align:left;">Estado</th>
+                        </tr>
+                    </thead>
+                    <tbody>${rowsSombra}</tbody>
+                </table>
+                <div style="margin-top:8px;text-align:right;font-size:13.5px;color:#0f172a;"><strong>Saldo actual: ${formatMontoWhatsapp(saldoTotal)}</strong></div>
+            </div>`;
         }
 
+        const cupoAnual = reglas.cupo_cortesias_anual ?? 3;
+        const comodinesDisp = reglas.cortesias_disponibles_anio ?? cupoAnual;
+        const rowsHtml = capasSim.map(cs => {
+            const doc = limpiarDocWhatsapp(cs.descripcion);
+            const est = describirEstadoCapaCliente(cs, reglas);
+            return `<tr>
+                <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-weight:600;color:#0f172a;">${doc}</td>
+                <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:right;color:#1e293b;">${formatMontoWhatsapp(cs.capital_pendiente)}</td>
+                <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:center;color:#475569;">${cs.antiguedad_dias}d</td>
+                <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-weight:600;color:${est.color};">${est.texto}</td>
+            </tr>`;
+        }).join('');
+
+        const totalBoxHtml = salvavidasInfo.financiacion_total_con_iva > 0
+            ? `<div style="margin-top:10px;padding-top:8px;border-top:1px dashed #cbd5e1;font-size:13px;color:#334155;text-align:right;">
+                Comprobantes: <strong>${formatMontoWhatsapp(saldoTotal)}</strong> + Financiación c/IVA: <strong style="color:#b45309;">${formatMontoWhatsapp(salvavidasInfo.financiacion_total_con_iva)}</strong><br/>
+                <span style="font-size:14.5px;color:#b91c1c;"><strong>Total al ${fechaCorta}: ${formatMontoWhatsapp(salvavidasInfo.saldo_total_proyectado_con_iva)}</strong></span>
+               </div>`
+            : `<div style="margin-top:8px;font-size:12.5px;color:#047857;font-weight:700;text-align:right;">Financiación actual: $ 0,00 (Comodines de cortesía: ${comodinesDisp}/${cupoAnual} disponibles)</div>`;
+
         return `
-        <div style="background-color: #fffbeb; border: 1px solid #fde68a; border-left: 4px solid #f59e0b; border-radius: 8px; padding: 14px 16px; margin: 20px 0;">
-            <div style="font-size: 12px; font-weight: 700; color: #b45309; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px;">
-                📌 Diagnóstico de Cuenta y Esquema de Financiación LAMDA${esSombra ? ' (Modo Informativo)' : ''} (Comodines Año: ${comodinesDisp}/${cupoAnual} disp.)
+        <div style="background:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid #8e4785;border-radius:8px;padding:12px 14px;margin:18px 0;">
+            <div style="font-size:12px;font-weight:700;color:#475569;text-transform:uppercase;margin-bottom:8px;">
+                Comprobantes pendientes (al ${fechaCorta})
             </div>
-            <ul style="margin: 0; padding-left: 18px; font-size: 13px; color: #1e293b; line-height: 1.45;">${listItems}</ul>
+            <table style="width:100%;border-collapse:collapse;font-size:12.5px;">
+                <thead>
+                    <tr style="background:#f1f5f9;color:#475569;font-size:11px;text-transform:uppercase;">
+                        <th style="padding:5px 8px;text-align:left;">Comprobante</th>
+                        <th style="padding:5px 8px;text-align:right;">Importe</th>
+                        <th style="padding:5px 8px;text-align:center;">Días</th>
+                        <th style="padding:5px 8px;text-align:left;">Estado</th>
+                    </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+            </table>
             ${totalBoxHtml}
-            <div style="margin-top:8px;font-size:11.5px;color:#64748b;line-height:1.4;">
-                <strong>Esquema LAMDA:</strong> 1-${diasEst}d Compromiso (0%) · ${diasEst + 1}-${diasTopeGracia}d +${diasGracia}d Gracia Natural (0% sin comodín) · ${diasTopeGracia + 1}-${diasComodin}d Comodín Trimestral (1 c/3 meses a 0%) · Día ${diasComodin + 1}+ Salvavidas (${tasaPct}% mensual + IVA desde Día 1).
-            </div>
-        </div>
-        `;
+        </div>`;
     }
 
     if (!composicionInfo || !composicionInfo.capas || composicionInfo.capas.length === 0) return '';
@@ -1131,17 +1171,16 @@ function construirAvisoSaldoExcedidoHtml(composicionInfo, saldoTotal, salvavidas
     const listItems = capasExcedidas.map(c => {
         const doc = limpiarDocWhatsapp(c.descripcion);
         const diasLabel = c.antiguedad_dias === 1 ? '1 día' : `${c.antiguedad_dias} días`;
-        return `<li style="margin-bottom: 5px;"><strong style="color: #b45309;">${formatMontoWhatsapp(c.monto_pendiente)}</strong> (<em>${doc}</em>): lleva <strong>${diasLabel}</strong> desde la entrega.</li>`;
+        return `<li style="margin-bottom: 5px;"><strong>${formatMontoWhatsapp(c.monto_pendiente)}</strong> (<em>${doc}</em>): ${diasLabel} desde la entrega.</li>`;
     }).join('');
 
     return `
-    <div style="background-color: #fffbeb; border: 1px solid #fde68a; border-left: 4px solid #f59e0b; border-radius: 8px; padding: 14px 16px; margin: 20px 0;">
-        <div style="font-size: 12px; font-weight: 700; color: #b45309; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px;">
-            <span>⏱️ Detalle de Saldo Excedido</span>
+    <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #f59e0b; border-radius: 8px; padding: 12px 14px; margin: 18px 0;">
+        <div style="font-size: 12px; font-weight: 700; color: #334155; text-transform: uppercase; margin-bottom: 6px;">
+            Comprobantes pendientes
         </div>
-        <ul style="margin: 0; padding-left: 20px; font-size: 13.5px; color: #78350f; line-height: 1.5;">${listItems}</ul>
-    </div>
-    `;
+        <ul style="margin: 0; padding-left: 18px; font-size: 13px; color: #1e293b; line-height: 1.5;">${listItems}</ul>
+    </div>`;
 }
 
 /**
@@ -1986,22 +2025,19 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
     const finCalcConIva = saldoInfo.financiacionCalculadaConIva !== undefined
         ? saldoInfo.financiacionCalculadaConIva
         : Number(salvavidasInfo?.financiacion_calculada_con_iva ?? salvavidasInfo?.financiacion_total_con_iva ?? 0);
-    const tieneInteresActivo = saldoInfo.tieneFinanciacionActiva;
-    const tieneInteresSombra = saldoInfo.tieneFinanciacionSombra;
+    // Modo Sombra estrictamente interno: jamás exponer montos simulados ni textos de sombra en el PDF del cliente
+    const tieneInteresActivo = saldoInfo.tieneFinanciacionActiva && !esModoSombra;
+    const tieneInteresSombra = false;
     const saldoTotalConIva = saldoInfo.saldoConsolidado;
-    const saldoTotalSimuladoSombra = parseFloat((finalSaldo + finCalcConIva).toFixed(2));
+    const fechaCorteResumenCorta = saldoInfo.fechaCorteCortaAR || formatFechaCortaAR(salvavidasInfo?.fecha_corte_evaluada || new Date());
 
-    let hBalanceRequerida = 62;
-    if (tieneInteresActivo || tieneInteresSombra) {
-        hBalanceRequerida = 88;
-    } else if (detallarBalance && finalSaldo > 0.005 && capas.length > 0 && !tieneSalvavidasHabilitado) {
-        hBalanceRequerida = 46 + 14 + (capas.length * 19) + 6;
-    } else if (tieneSalvavidasHabilitado && finalSaldo > 0.005) {
-        hBalanceRequerida = 72;
+    let hBalanceRequerida = 64;
+    if (tieneInteresActivo) {
+        hBalanceRequerida = 82;
     }
 
     // Altura final del box unificada
-    const boxHeight = Math.max(64, hClienteRequerida, hBalanceRequerida);
+    const boxHeight = Math.max(66, hClienteRequerida, hBalanceRequerida);
 
     // A. Recuadro Datos Cliente
     doc.save();
@@ -2009,11 +2045,11 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
     doc.roundedRect(leftColumn, yPos, clienteBoxWidth, boxHeight, 4).strokeColor('#e2e8f0').lineWidth(0.75).stroke();
     doc.restore();
     
-    doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#8e4785').text('DATOS FORMALES DEL CLIENTE', leftColumn + 10, yPos + 6);
+    doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#8e4785').text('DATOS DEL CLIENTE', leftColumn + 10, yPos + 6);
     
     // Renderizado Columna Izquierda
     let yLeft = yPos + 18;
-    doc.fontSize(7.5).font('Helvetica').fillColor('#1e293b');
+    doc.fontSize(7.8).font('Helvetica').fillColor('#1e293b');
     
     doc.font('Helvetica-Bold').text('Razón Social: ', colLeftX, yLeft, { continued: true, width: colWidthLeft })
        .font('Helvetica').text(razonSocialText);
@@ -2023,7 +2059,7 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
        .font('Helvetica').text(condicionIvaText);
     yLeft += hCondicionIva + 3;
     
-    doc.font('Helvetica-Bold').text('Domicilio Fiscal: ', colLeftX, yLeft, { continued: true, width: colWidthLeft })
+    doc.font('Helvetica-Bold').text('Domicilio: ', colLeftX, yLeft, { continued: true, width: colWidthLeft })
        .font('Helvetica').text(domicilioFiscalText);
        
     // Renderizado Columna Derecha
@@ -2033,408 +2069,144 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
        .font('Helvetica').text(cuitText);
     yRight += hCuit + 3;
     
-    doc.font('Helvetica-Bold').text('Código Histórico: ', colRightX, yRight, { continued: true, width: colWidthRight })
+    doc.font('Helvetica-Bold').text('Cód. Histórico: ', colRightX, yRight, { continued: true, width: colWidthRight })
        .font('Helvetica').text(codigoHistoricoText);
     yRight += hCodigoHistorico + 3;
     
-    doc.font('Helvetica-Bold').text('Código Cliente: ', colRightX, yRight, { continued: true, width: colWidthRight })
+    doc.font('Helvetica-Bold').text('Cód. Cliente: ', colRightX, yRight, { continued: true, width: colWidthRight })
        .font('Helvetica').text(codigoClienteText);
 
-    // B. Recuadro Balance Consolidado (Encabezado)
+    // B. Recuadro Balance Consolidado (Encabezado limpio y legible, sin duplicar el total)
     doc.save();
-    doc.roundedRect(balanceBoxX, yPos, balanceBoxWidth, boxHeight, 4).fillColor(tieneInteresActivo ? '#fff1f2' : (tieneInteresSombra ? '#fffbeb' : '#fdf6fd')).fill();
-    doc.roundedRect(balanceBoxX, yPos, balanceBoxWidth, boxHeight, 4).strokeColor(tieneInteresActivo ? '#e11d48' : (tieneInteresSombra ? '#f59e0b' : '#8e4785')).lineWidth(1).stroke();
+    doc.roundedRect(balanceBoxX, yPos, balanceBoxWidth, boxHeight, 4).fillColor(tieneInteresActivo ? '#fff1f2' : '#fdf6fd').fill();
+    doc.roundedRect(balanceBoxX, yPos, balanceBoxWidth, boxHeight, 4).strokeColor(tieneInteresActivo ? '#e11d48' : '#8e4785').lineWidth(1).stroke();
     doc.restore();
 
-    let labelDeuda = 'Al día / Sin deuda';
     let labelColor = '#047857';
-    if (finalSaldo > 0.005) {
-        labelDeuda = tieneInteresActivo
-            ? 'Salvavidas de Financiación Activo'
-            : (tieneInteresSombra ? 'Modo Sombra Informativo (Sin Cargo)' : 'Saldo Deudor');
-        labelColor = tieneInteresSombra ? '#b45309' : '#b91c1c';
-    } else if (finalSaldo < -0.005) {
-        labelDeuda = 'Saldo a Favor';
-        labelColor = '#047857';
-    }
-
-    doc.fontSize(7).font('Helvetica-Bold').fillColor('#8e4785').text(
-        tieneInteresActivo ? 'SALDO TOTAL CONSOLIDADO (C/IVA)' : 'ESTADO CONSOLIDADO',
-        balanceBoxX + 10,
-        yPos + 6
-    );
-
-    if (tieneSalvavidasHabilitado) {
-        const disp = salvavidasInfo.reglas_aplicadas.cortesias_disponibles_anio ?? 3;
-        const cupo = salvavidasInfo.reglas_aplicadas.cupo_cortesias_anual ?? 3;
-        doc.fontSize(6.5).font('Helvetica-Bold').fillColor('#6b21a8')
-           .text(`Comodines Año: ${disp}/${cupo} disp.`, balanceBoxX + 130, yPos + 6, { width: balanceBoxWidth - 138, align: 'right' });
-    }
-
-    doc.fontSize(7.5).font('Helvetica-Bold').fillColor(labelColor).text(labelDeuda.toUpperCase(), balanceBoxX + 10, yPos + 16);
+    if (finalSaldo > 0.005) labelColor = '#b91c1c';
+    else if (finalSaldo < -0.005) labelColor = '#047857';
 
     if (tieneInteresActivo) {
-        const tasaPct = salvavidasInfo.reglas_aplicadas?.tasa_servicio_financiero || 3;
-        // Monto Total con Salvavidas + IVA destacado en rojo arriba
-        doc.fontSize(12.5).font('Helvetica-Bold').fillColor('#b91c1c')
-           .text(`TOTAL: ${saldoInfo.saldoConsolidadoFmt}`, balanceBoxX + 10, yPos + 26);
+        doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#881337')
+           .text(`SALDO TOTAL AL ${fechaCorteResumenCorta}`, balanceBoxX + 12, yPos + 8, { width: balanceBoxWidth - 24 });
 
-        // Desglose transparente debajo
-        const yBreak = yPos + 42;
-        doc.save();
-        doc.roundedRect(balanceBoxX + 8, yBreak, balanceBoxWidth - 16, 40, 3).fillColor('#ffffff').fill();
-        doc.roundedRect(balanceBoxX + 8, yBreak, balanceBoxWidth - 16, 40, 3).strokeColor('#fecdd3').lineWidth(0.6).stroke();
-        doc.restore();
+        doc.fontSize(8).font('Helvetica').fillColor('#334155')
+           .text('Comprobantes (mercadería):', balanceBoxX + 12, yPos + 24);
+        doc.fontSize(8).font('Helvetica-Bold').fillColor('#1e293b')
+           .text(formatCurrency(finalSaldo), balanceBoxX + 135, yPos + 24, { width: balanceBoxWidth - 147, align: 'right' });
 
-        doc.fontSize(6.5).font('Helvetica').fillColor('#334155')
-           .text('Capital de comprobantes:', balanceBoxX + 13, yBreak + 4);
-        doc.fontSize(6.5).font('Helvetica-Bold').fillColor('#1e293b')
-           .text(formatCurrency(finalSaldo), balanceBoxX + 130, yBreak + 4, { width: balanceBoxWidth - 143, align: 'right' });
+        doc.fontSize(8).font('Helvetica').fillColor('#9a3412')
+           .text('Financiación (c/IVA):', balanceBoxX + 12, yPos + 37);
+        doc.fontSize(8).font('Helvetica-Bold').fillColor('#b45309')
+           .text(`+ ${formatCurrency(salvavidasInfo.financiacion_total_con_iva)}`, balanceBoxX + 135, yPos + 37, { width: balanceBoxWidth - 147, align: 'right' });
 
-        const finNeta = salvavidasInfo.financiacion_total ?? salvavidasInfo.financiacion_neta_total ?? 0;
-        const finIva = salvavidasInfo.financiacion_iva ?? salvavidasInfo.financiacion_iva_total ?? 0;
-        doc.fontSize(6.5).font('Helvetica').fillColor('#9a3412')
-           .text(`+ Salvavidas ${tasaPct}% (${formatCurrency(finNeta)}) + IVA (${formatCurrency(finIva)}):`, balanceBoxX + 13, yBreak + 15);
-        doc.fontSize(6.5).font('Helvetica-Bold').fillColor('#b45309')
-           .text(`+ ${formatCurrency(salvavidasInfo.financiacion_total_con_iva)}`, balanceBoxX + 165, yBreak + 15, { width: balanceBoxWidth - 178, align: 'right' });
+        doc.moveTo(balanceBoxX + 12, yPos + 51).lineTo(balanceBoxX + balanceBoxWidth - 12, yPos + 51).strokeColor('#fecdd3').lineWidth(0.8).stroke();
 
-        doc.moveTo(balanceBoxX + 13, yBreak + 26).lineTo(balanceBoxX + balanceBoxWidth - 13, yBreak + 26).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
-
-        doc.fontSize(7).font('Helvetica-Bold').fillColor('#881337')
-           .text('Total Real a Pagar Hoy (c/IVA):', balanceBoxX + 13, yBreak + 29);
-        doc.fontSize(7).font('Helvetica-Bold').fillColor('#b91c1c')
-           .text(saldoInfo.saldoConsolidadoFmt, balanceBoxX + 145, yBreak + 29, { width: balanceBoxWidth - 158, align: 'right' });
-    } else if (tieneInteresSombra) {
-        const tasaPct = salvavidasInfo.reglas_aplicadas?.tasa_servicio_financiero || 3;
-        doc.fontSize(12).font('Helvetica-Bold').fillColor('#0f172a')
-           .text(`SALDO: ${saldoInfo.saldoConsolidadoFmt}`, balanceBoxX + 10, yPos + 26);
-
-        const yBreak = yPos + 42;
-        doc.save();
-        doc.roundedRect(balanceBoxX + 8, yBreak, balanceBoxWidth - 16, 40, 3).fillColor('#ffffff').fill();
-        doc.roundedRect(balanceBoxX + 8, yBreak, balanceBoxWidth - 16, 40, 3).strokeColor('#fde68a').lineWidth(0.6).stroke();
-        doc.restore();
-
-        doc.fontSize(6.5).font('Helvetica').fillColor('#334155')
-           .text('Capital exigible hoy:', balanceBoxX + 13, yBreak + 4);
-        doc.fontSize(6.5).font('Helvetica-Bold').fillColor('#1e293b')
-           .text(formatCurrency(finalSaldo), balanceBoxX + 130, yBreak + 4, { width: balanceBoxWidth - 143, align: 'right' });
-
-        doc.fontSize(6.3).font('Helvetica').fillColor('#92400e')
-           .text(`Simulación Informativa ${tasaPct}% (${formatCurrency(finCalcNeta)} + IVA ${formatCurrency(finCalcIva)}):`, balanceBoxX + 13, yBreak + 15);
-        doc.fontSize(6.5).font('Helvetica-Bold').fillColor('#b45309')
-           .text(`+ ${formatCurrency(finCalcConIva)}`, balanceBoxX + 165, yBreak + 15, { width: balanceBoxWidth - 178, align: 'right' });
-
-        doc.moveTo(balanceBoxX + 13, yBreak + 26).lineTo(balanceBoxX + balanceBoxWidth - 13, yBreak + 26).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
-
-        doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#92400e')
-           .text('Total Simulado (Informativo):', balanceBoxX + 13, yBreak + 29);
-        doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#b45309')
-           .text(formatCurrency(saldoTotalSimuladoSombra), balanceBoxX + 145, yBreak + 29, { width: balanceBoxWidth - 158, align: 'right' });
+        doc.fontSize(8.2).font('Helvetica-Bold').fillColor('#881337')
+           .text('TOTAL A ABONAR HOY:', balanceBoxX + 12, yPos + 57);
+        doc.fontSize(11.5).font('Helvetica-Bold').fillColor('#b91c1c')
+           .text(saldoInfo.saldoConsolidadoFmt, balanceBoxX + 115, yPos + 55, { width: balanceBoxWidth - 127, align: 'right' });
     } else {
-        doc.fontSize(11).font('Helvetica-Bold').fillColor('#8e4785');
-        doc.text('SALDO TOTAL: ', balanceBoxX + 10, yPos + 27, { continued: true });
-        doc.fillColor(labelColor).text(saldoInfo.saldoConsolidadoConSignoFmt || formatCurrency(finalSaldo));
+        doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#8e4785')
+           .text('ESTADO DE CUENTA', balanceBoxX + 12, yPos + 8);
 
-        if (tieneSalvavidasHabilitado && finalSaldo > 0.005) {
-            const estGral = salvavidasInfo.estado_general || 'EN_TERMINO';
-            let txtEtapa = 'Dentro de Compromiso Habitual (Días 1 a 7) · 0% Financiación';
-            let colEtapa = '#047857';
-            if (estGral === 'ASISTENCIA_CORTESIA') {
-                txtEtapa = 'En Comodín Trimestral (Días 11 a 14) · 0% Financiación Bonificada';
-                colEtapa = '#b45309';
-            } else if (estGral === 'GRACIA_NATURAL') {
-                txtEtapa = 'En +3 Días de Gracia Natural (Días 8 a 10) · 0% Financiación (Sin Comodín)';
-                colEtapa = '#0369a1';
-            }
-            doc.fontSize(6.5).font('Helvetica-Bold').fillColor(colEtapa)
-               .text(txtEtapa, balanceBoxX + 10, yPos + 43, { width: balanceBoxWidth - 20 });
-            doc.fontSize(6.2).font('Helvetica').fillColor('#64748b')
-               .text('Ver debajo el cronograma exacto de fechas y las 4 etapas de financiación.', balanceBoxX + 10, yPos + 53, { width: balanceBoxWidth - 20 });
-        } else if (detallarBalance && finalSaldo > 0.005 && capas.length > 0 && !tieneSalvavidasHabilitado) {
-            const yDiv = yPos + 44;
-            doc.moveTo(balanceBoxX + 8, yDiv).lineTo(balanceBoxX + balanceBoxWidth - 8, yDiv).strokeColor('#e9d5ff').lineWidth(0.75).stroke();
-
-            let yCapa = yDiv + 4;
-            doc.fontSize(6.5).font('Helvetica-Bold').fillColor('#6b21a8')
-               .text(`COMPOSICIÓN DE LA DEUDA (${capas.length} ${capas.length === 1 ? 'comprobante' : 'comprobantes'}):`, balanceBoxX + 10, yCapa);
-            
-            yCapa += 10;
-
-            const colDescX = balanceBoxX + 10;
-            const colDescW = 142;
-            const colMontoX = balanceBoxX + 155;
-            const colMontoW = balanceBoxWidth - 155 - 10;
-
-            for (const c of capas) {
-                let nombreCbte = c.descripcion ? c.descripcion.split('(')[0].trim() : 'Comprobante';
-                if (nombreCbte.length > 25) nombreCbte = nombreCbte.substring(0, 24) + '...';
-
-                const fmtMonto = formatCurrency(c.monto_pendiente);
-                const esParcial = c.porcentaje_impago < 99.9;
-
-                let semaforoColor = '#047857';
-                if (c.antiguedad_dias > 21) semaforoColor = '#b91c1c';
-                else if (c.antiguedad_dias > 7) semaforoColor = '#d97706';
-
-                const fechaObj = new Date(c.punto_cero);
-                const diaMes = `${String(fechaObj.getDate()).padStart(2, '0')}/${String(fechaObj.getMonth() + 1).padStart(2, '0')}`;
-                let antiguedadLabel = c.antiguedad_dias === 0 ? 'Hoy' : c.antiguedad_dias === 1 ? '1 día' : `${c.antiguedad_dias} días`;
-                if (c.antiguedad_dias > 21) {
-                    antiguedadLabel += ' (Vencido)';
-                }
-
-                let canalCorto = 'Reparto';
-                if (c.tipo_punto_cero === 'RETIRO_DEPOSITO') canalCorto = 'Depósito';
-                else if (c.tipo_punto_cero === 'REPARTO_CONFIRMADO' || c.tipo_punto_cero === 'REPARTO_REAL') canalCorto = 'Reparto';
-                else if (c.tipo_punto_cero === 'EMISION_ELECTRONICA') canalCorto = 'Emisión';
-                else if (c.tipo_punto_cero === 'APERTURA') canalCorto = 'Apertura';
-                else canalCorto = 'Admin';
-
-                doc.fontSize(7).font('Helvetica-Bold').fillColor('#1e293b')
-                   .text(`• ${nombreCbte}`, colDescX, yCapa, { width: colDescW, lineBreak: false });
-
-                doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#8e4785')
-                   .text(fmtMonto, colMontoX, yCapa, { width: colMontoW, align: 'right', lineBreak: false });
-
-                yCapa += 9;
-
-                doc.fontSize(6.5).font('Helvetica-Bold').fillColor(semaforoColor)
-                   .text(`  Hace ${antiguedadLabel}`, colDescX, yCapa, { continued: true })
-                   .font('Helvetica').fillColor('#64748b')
-                   .text(` · ${canalCorto} (${diaMes})`, { width: colDescW });
-
-                if (esParcial) {
-                    doc.fontSize(6).font('Helvetica-Oblique').fillColor('#64748b')
-                       .text(`saldo de ${formatCurrency(c.monto_original)}`, colMontoX, yCapa, { width: colMontoW, align: 'right', lineBreak: false });
-                }
-
-                yCapa += 10;
-            }
-        } else if (finalSaldo <= 0.005 && finalSaldo >= -0.005) {
-            doc.fontSize(7).font('Helvetica').fillColor('#047857')
-               .text('Cuenta al día. Sin comprobantes pendientes de cobro.', balanceBoxX + 10, yPos + 44);
+        let tituloSaldo = 'CUENTA AL DÍA ($ 0,00)';
+        let subSaldo = 'Sin comprobantes pendientes.';
+        if (finalSaldo > 0.005) {
+            tituloSaldo = `SALDO ACTUAL: ${saldoInfo.saldoConsolidadoConSignoFmt || formatCurrency(finalSaldo)}`;
+            subSaldo = (tieneSalvavidasHabilitado && !esModoSombra)
+                ? 'Comprobantes dentro de plazos.'
+                : 'Comprobantes pendientes de cobro.';
         } else if (finalSaldo < -0.005) {
-            doc.fontSize(7).font('Helvetica').fillColor('#047857')
-               .text('Saldo a favor del cliente para próximas compras.', balanceBoxX + 10, yPos + 44);
+            tituloSaldo = `SALDO A FAVOR: ${formatCurrency(Math.abs(finalSaldo))}`;
+            subSaldo = 'Saldo a favor para próximas compras.';
         }
+
+        doc.fontSize(12).font('Helvetica-Bold').fillColor(labelColor)
+           .text(tituloSaldo, balanceBoxX + 12, yPos + 25, { width: balanceBoxWidth - 24 });
+        doc.fontSize(8).font('Helvetica').fillColor('#475569')
+           .text(subSaldo, balanceBoxX + 12, yPos + 45, { width: balanceBoxWidth - 24 });
     }
 
     yPos += boxHeight + 10;
 
-    // 2.B. BLOQUE DE DIAGNÓSTICO DE CUENTA Y ESQUEMA DE FINANCIACIÓN LAMDA (4 ETAPAS + FECHAS POR COMPROBANTE)
-    if (tieneSalvavidasHabilitado) {
-        const reglas = salvavidasInfo.reglas_aplicadas;
-        const diasEst = reglas.dias_ventana_estandar || 7;
-        const diasGracia = reglas.dias_gracia_natural || 3;
-        const diasTopeGracia = reglas.dias_tope_sin_comodin || 10;
-        const diasComodin = reglas.dias_total_cortesia || 14;
-        const tasaPct = reglas.tasa_servicio_financiero || 3;
-        const comodinesDisp = reglas.cortesias_disponibles_anio ?? 3;
-        const cupoAnual = reglas.cupo_cortesias_anual ?? 3;
-        const comodinesUsados = reglas.cortesias_usadas_anio ?? 0;
-        const histComodines = Array.isArray(salvavidasInfo.comodines_historial) ? salvavidasInfo.comodines_historial : [];
+    // 2.B. TABLA COMPACTA DE COMPROBANTES PENDIENTES (solo si hay saldo > 0; legible en 8pt, cero reglamento repetido)
+    const listaCapasResumen = (tieneSalvavidasHabilitado && !esModoSombra && capasSim.length > 0)
+        ? capasSim
+        : ((detallarBalance && capas.length > 0) ? capas : []);
 
-        // Preparar texto dinámico del pie según política comercial real del cliente (cero hardcodes)
-        const polInfoDiag = extrasPortal?.politicaInfo || null;
-        const tieneVolDiag = PoliticaComercialTextoHelper.tienePoliticaVolumenActiva(polInfoDiag);
-        const leyendaVolDiag = tieneVolDiag
-            ? PoliticaComercialTextoHelper.formatearLeyendaComercial(polInfoDiag, { modoIva: 'con_iva', formato: 'pdf_corto', incluirCondiciones: false })
-            : null;
-        const textoBeneficiosLista = leyendaVolDiag
-            ? `Podés realizar entregas parciales a tu ritmo (descuentan capital en el acto sobre el comprobante más antiguo y mantienen tu cuenta habilitada). Con Cuenta al Día (Saldo $ 0,00) se activa el beneficio por volumen (${leyendaVolDiag}) y el acceso a ofertas.`
-            : 'Podés realizar entregas parciales a tu ritmo (descuentan capital en el acto sobre el comprobante más antiguo y mantienen tu cuenta habilitada). Con Cuenta al Día (Saldo $ 0,00) mantenés habilitado el acceso a ofertas promocionales de tu Lista de Precios.';
-        doc.fontSize(6.1).font('Helvetica');
-        const benefListaH = doc.heightOfString(`• Pagos Parciales y Beneficios de Lista: ${textoBeneficiosLista}`, { width: contentWidth - 16 });
+    if (finalSaldo > 0.005 && listaCapasResumen.length > 0) {
+        const headerPendH = 16;
+        const rowPendH = 18;
+        const reglasPend = (tieneSalvavidasHabilitado && !esModoSombra) ? (salvavidasInfo?.reglas_aplicadas || {}) : null;
+        const mostrarNotaComodines = Boolean(
+            reglasPend &&
+            (tieneInteresActivo || listaCapasResumen.some(c => c.ventana_codigo === 'ASISTENCIA_CORTESIA'))
+        );
+        const notaH = mostrarNotaComodines ? 15 : 0;
+        const totalPendH = headerPendH + 14 + (listaCapasResumen.length * rowPendH) + notaH + 6;
 
-        // Calcular altura dinámica del panel de Diagnóstico y Política LAMDA
-        const headerDiagH = 16;
-        const stagesGridH = 42;
-        const capasBlockH = capasSim.length > 0 ? (15 + (capasSim.length * 29)) : 0;
-        const histBlockH = histComodines.length > 0 ? 14 : 0;
-        const politicasFooterH = Math.max(26, Math.ceil(benefListaH) + 16);
-        const totalDiagH = headerDiagH + stagesGridH + capasBlockH + histBlockH + politicasFooterH + 8;
-
-        if (yPos + totalDiagH > doc.page.height - 70) {
+        if (yPos + totalPendH > doc.page.height - 70) {
             doc.addPage();
             yPos = 40;
         }
 
-        // Contenedor principal del Diagnóstico
         doc.save();
-        doc.roundedRect(leftColumn, yPos, contentWidth, totalDiagH, 4).fillColor('#f8fafc').fill();
-        doc.roundedRect(leftColumn, yPos, contentWidth, totalDiagH, 4).strokeColor('#cbd5e1').lineWidth(0.8).stroke();
-        // Banda superior de título
-        doc.roundedRect(leftColumn, yPos, contentWidth, headerDiagH, 4).fillColor('#f1f5f9').fill();
+        doc.roundedRect(leftColumn, yPos, contentWidth, totalPendH, 4).fillColor('#f8fafc').fill();
+        doc.roundedRect(leftColumn, yPos, contentWidth, totalPendH, 4).strokeColor('#cbd5e1').lineWidth(0.75).stroke();
+        doc.roundedRect(leftColumn, yPos, contentWidth, headerPendH, 4).fillColor('#f1f5f9').fill();
         doc.restore();
 
-        doc.fontSize(7.2).font('Helvetica-Bold').fillColor('#475569')
-           .text(`DIAGNÓSTICO DE CUENTA Y ESQUEMA DE FINANCIACIÓN LAMDA (4 ETAPAS${esModoSombra ? ' — MODO INFORMATIVO' : ''})`, leftColumn + 8, yPos + 4.5);
+        doc.fontSize(7.8).font('Helvetica-Bold').fillColor('#334155')
+           .text(`COMPROBANTES PENDIENTES (${listaCapasResumen.length})`, leftColumn + 10, yPos + 4.5);
 
-        doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#6b21a8')
-           .text(`Comodines Trimestrales Año: ${comodinesDisp} de ${cupoAnual} disponibles (Usados: ${comodinesUsados})`, leftColumn + 270, yPos + 4.5, { width: contentWidth - 278, align: 'right' });
+        let yP = yPos + headerPendH + 3;
+        doc.fontSize(7.2).font('Helvetica-Bold').fillColor('#64748b');
+        doc.text('Comprobante', leftColumn + 10, yP, { width: 175 });
+        doc.text('Entrega / Días', leftColumn + 190, yP, { width: 78 });
+        doc.text('Importe', leftColumn + 272, yP, { width: 76, align: 'right' });
+        doc.text('Estado', leftColumn + 356, yP, { width: contentWidth - 366, align: 'right' });
+        yP += 11;
+        doc.moveTo(leftColumn + 10, yP - 1).lineTo(leftColumn + contentWidth - 10, yP - 1).strokeColor('#cbd5e1').lineWidth(0.5).stroke();
 
-        let yInner = yPos + headerDiagH + 4;
+        for (const c of listaCapasResumen) {
+            let nomDoc = c.descripcion ? c.descripcion.split('(')[0].trim() : 'Comprobante';
+            nomDoc = nomDoc.replace(/^Fac\s+X(?=\d)/i, 'Fac X ');
+            if (nomDoc.length > 34) nomDoc = nomDoc.substring(0, 33) + '...';
+            const fEnt = formatFechaCortaAR(c.punto_cero);
+            const diasC = c.antiguedad_dias ?? 0;
+            const impPend = c.capital_pendiente ?? c.monto_pendiente ?? 0;
 
-        // Grilla de las 4 Etapas LAMDA (4 columnas de ~123pt)
-        const stageGap = 5;
-        const stageW = (contentWidth - 16 - (stageGap * 3)) / 4; // (515 - 16 - 15) / 4 = 121
-        const estGeneral = salvavidasInfo.estado_general || 'EN_TERMINO';
-
-        const stagesData = [
-            {
-                titulo: `1. Días 1 a ${diasEst}: Compromiso`,
-                desc: `Plazo habitual de pago desde la entrega. 0% financiación y sin usar comodín.`,
-                color: '#047857',
-                bg: '#f0fdf4',
-                active: finalSaldo > 0.005 && capasSim.some(c => c.ventana_codigo === 'MARGEN_ESTANDAR')
-            },
-            {
-                titulo: `2. Días ${diasEst + 1} a ${diasTopeGracia}: +${diasGracia}d Gracia`,
-                desc: `${diasGracia} días naturales extra (bancos / fin de semana). 0% financiación y NO usa comodín.`,
-                color: '#0369a1',
-                bg: '#f0f9ff',
-                active: finalSaldo > 0.005 && capasSim.some(c => c.ventana_codigo === 'GRACIA_NATURAL')
-            },
-            {
-                titulo: `3. Días ${diasTopeGracia + 1} a ${diasComodin}: Comodín`,
-                desc: `1 comodín cada 3 meses (${cupoAnual}/año) hasta el Día ${diasComodin} con 0% financiación.`,
-                color: '#b45309',
-                bg: '#fffbeb',
-                active: finalSaldo > 0.005 && capasSim.some(c => c.ventana_codigo === 'ASISTENCIA_CORTESIA')
-            },
-            {
-                titulo: `4. Día ${diasComodin + 1}+: Financiación ${tasaPct}%`,
-                desc: `${tasaPct}% mensual + IVA (0,1%/día + IVA desde Día 1 sobre saldo impago).`,
-                color: '#b91c1c',
-                bg: '#fff1f2',
-                active: finalSaldo > 0.005 && capasSim.some(c => c.ventana_codigo === 'ASISTENCIA_FORMALIZADA')
+            let estTexto = 'Pendiente';
+            let estColor = '#475569';
+            if (reglasPend) {
+                const estObj = describirEstadoCapaCliente(c, reglasPend);
+                estTexto = estObj.texto;
+                estColor = estObj.color;
             }
-        ];
 
-        stagesData.forEach((st, idx) => {
-            const stX = leftColumn + 8 + (idx * (stageW + stageGap));
-            doc.save();
-            doc.roundedRect(stX, yInner, stageW, 36, 3).fillColor(st.active ? st.bg : '#ffffff').fill();
-            doc.roundedRect(stX, yInner, stageW, 36, 3).strokeColor(st.active ? st.color : '#e2e8f0').lineWidth(st.active ? 1.1 : 0.6).stroke();
-            doc.rect(stX, yInner, stageW, 2.5).fillColor(st.color).fill();
-            doc.restore();
+            doc.fontSize(8).font('Helvetica-Bold').fillColor('#0f172a')
+               .text(nomDoc, leftColumn + 10, yP + 3, { width: 175, lineBreak: false });
+            doc.fontSize(7.8).font('Helvetica').fillColor('#475569')
+               .text(`${fEnt} · ${diasC}d`, leftColumn + 190, yP + 3, { width: 78, lineBreak: false });
+            doc.fontSize(8).font('Helvetica-Bold').fillColor('#1e293b')
+               .text(formatCurrency(impPend), leftColumn + 272, yP + 3, { width: 76, align: 'right', lineBreak: false });
+            doc.fontSize(7.5).font('Helvetica-Bold').fillColor(estColor)
+               .text(estTexto, leftColumn + 356, yP + 3, { width: contentWidth - 366, align: 'right', lineBreak: false });
 
-            doc.fontSize(6.5).font('Helvetica-Bold').fillColor(st.color)
-               .text(st.titulo, stX + 4, yInner + 5, { width: stageW - 8, lineBreak: false });
-            doc.fontSize(5.8).font('Helvetica').fillColor('#334155')
-               .text(st.desc, stX + 4, yInner + 14, { width: stageW - 8 });
-        });
-
-        yInner += stagesGridH;
-
-        // Cronograma detallado de cada comprobante pendiente con sus 4 fechas clave
-        if (capasSim.length > 0) {
-            doc.moveTo(leftColumn + 8, yInner - 2).lineTo(leftColumn + contentWidth - 8, yInner - 2).strokeColor('#cbd5e1').lineWidth(0.5).stroke();
-            doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#1e293b')
-               .text(`CRONOGRAMA Y ESTADO DE COMPROBANTES PENDIENTES (${capasSim.length}):`, leftColumn + 8, yInner + 1);
-            yInner += 12;
-
-            for (const cs of capasSim) {
-                let nomDoc = cs.descripcion ? cs.descripcion.split('(')[0].trim() : 'Comprobante';
-                nomDoc = nomDoc.replace(/^Fac\s+X(?=\d)/i, 'Fac X ');
-                if (nomDoc.length > 42) nomDoc = nomDoc.substring(0, 41) + '...';
-
-                const fEnt = formatFechaCortaAR(cs.punto_cero);
-                const f7d = formatFechaCortaAR(cs.fecha_vto_compromiso);
-                const f10d = formatFechaCortaAR(cs.fecha_vto_gracia_natural);
-                const f14d = formatFechaCortaAR(cs.fecha_vto_comodin);
-
-                let badgeTexto = '';
-                let badgeColor = '#047857';
-                let rowBg = '#f0fdf4';
-                if (cs.ventana_codigo === 'ASISTENCIA_FORMALIZADA') {
-                    badgeTexto = esModoSombra
-                        ? `Día ${cs.antiguedad_dias} · En Sombra Informativo (+ ${formatCurrency(cs.interes_financiacion)} + IVA ${formatCurrency(cs.iva_financiacion)} = + ${formatCurrency(cs.interes_financiacion_con_iva)})`
-                        : `Día ${cs.antiguedad_dias} · Financiación Activa (+ ${formatCurrency(cs.interes_financiacion)} + IVA ${formatCurrency(cs.iva_financiacion)} = + ${formatCurrency(cs.interes_financiacion_con_iva)})`;
-                    badgeColor = esModoSombra ? '#b45309' : '#b91c1c';
-                    rowBg = esModoSombra ? '#fffbeb' : '#fff1f2';
-                } else if (cs.ventana_codigo === 'ASISTENCIA_CORTESIA') {
-                    badgeTexto = `Día ${cs.antiguedad_dias}/${diasComodin} · Comodín Trimestral (0% financiación bonificada)`;
-                    badgeColor = '#b45309';
-                    rowBg = '#fffbeb';
-                } else if (cs.ventana_codigo === 'GRACIA_NATURAL') {
-                    badgeTexto = `Día ${cs.antiguedad_dias}/${diasTopeGracia} · +${diasGracia}d Gracia Natural (0% financiación · Sin usar comodín)`;
-                    badgeColor = '#0369a1';
-                    rowBg = '#f0f9ff';
-                } else {
-                    badgeTexto = `Día ${cs.antiguedad_dias}/${diasEst} · Compromiso Habitual (0% financiación)`;
-                    badgeColor = '#047857';
-                    rowBg = '#f0fdf4';
-                }
-
-                doc.save();
-                doc.roundedRect(leftColumn + 8, yInner, contentWidth - 16, 26, 3).fillColor(rowBg).fill();
-                doc.roundedRect(leftColumn + 8, yInner, contentWidth - 16, 26, 3).strokeColor('#cbd5e1').lineWidth(0.5).stroke();
-                doc.rect(leftColumn + 8, yInner, 3, 26).fillColor(badgeColor).fill();
-                doc.restore();
-
-                // Línea 1 del comprobante: Nombre + Saldo pendiente + Estado/Interés
-                const montoPendienteCapa = cs.capital_pendiente ?? cs.monto_pendiente ?? 0;
-                const porcImpago = cs.porcentaje_impago ?? (cs.monto_original > 0 ? (montoPendienteCapa / cs.monto_original) * 100 : 100);
-                let textoParcial = '';
-                if (porcImpago < 99.9) {
-                    const capPag = parseFloat(cs.capital_pagado) || 0;
-                    const finPag = parseFloat(cs.financiacion_pagada_con_iva) || 0;
-                    if (capPag > 0 && finPag > 0) {
-                        textoParcial = ` (de ${formatCurrency(cs.monto_original)} · Canceló ${formatCurrency(capPag)} cap. + ${formatCurrency(finPag)} financ.)`;
-                    } else {
-                        textoParcial = ` (saldo de ${formatCurrency(cs.monto_original)})`;
-                    }
-                }
-                doc.fontSize(6.6).font('Helvetica-Bold').fillColor('#0f172a')
-                   .text(`• ${nomDoc}: `, leftColumn + 15, yInner + 3.5, { continued: true })
-                   .fillColor('#8e4785').text(`${formatCurrency(montoPendienteCapa)}${textoParcial}`);
-
-                doc.fontSize(6.5).font('Helvetica-Bold').fillColor(badgeColor)
-                   .text(badgeTexto, leftColumn + 215, yInner + 3.5, { width: contentWidth - 227, align: 'right', lineBreak: false });
-
-                // Línea 2 del comprobante: Las 4 Fechas Clave
-                const yFechas = yInner + 14.5;
-                doc.fontSize(6.2).font('Helvetica-Bold').fillColor('#475569')
-                   .text('Fechas clave:  ', leftColumn + 15, yFechas, { continued: true })
-                   .font('Helvetica').fillColor('#334155').text(`Entrega (Día 1): `, { continued: true })
-                   .font('Helvetica-Bold').fillColor('#0f172a').text(`${fEnt}    |    `, { continued: true })
-                   .font('Helvetica').fillColor('#047857').text(`Compromiso (${diasEst}d): `, { continued: true })
-                   .font('Helvetica-Bold').text(`${f7d}    |    `, { continued: true })
-                   .font('Helvetica').fillColor('#0369a1').text(`+${diasGracia}d Gracia (${diasTopeGracia}d): `, { continued: true })
-                   .font('Helvetica-Bold').text(`${f10d}    |    `, { continued: true })
-                   .font('Helvetica').fillColor('#b45309').text(`Tope Comodín (${diasComodin}d): `, { continued: true })
-                   .font('Helvetica-Bold').text(`${f14d}`);
-
-                yInner += 29;
-            }
+            yP += rowPendH;
+            doc.moveTo(leftColumn + 10, yP - 1).lineTo(leftColumn + contentWidth - 10, yP - 1).strokeColor('#e2e8f0').lineWidth(0.4).stroke();
         }
 
-        // Historial de Comodines Trimestrales usados en el año (si existen)
-        if (histComodines.length > 0) {
-            const resumenHist = histComodines.map((h, i) => {
-                const nom = limpiarDocWhatsapp(h.descripcion);
-                return `#${i + 1}: ${nom} (${h.dias_al_cancelar}d · pagada el ${formatFechaCortaAR(h.fecha_cancelacion)})`;
-            }).join('   |   ');
-            doc.fontSize(6.2).font('Helvetica-Bold').fillColor('#92400e')
-               .text(`Comodines usados este año (${histComodines.length}/${cupoAnual}): `, leftColumn + 8, yInner + 2, { continued: true })
-               .font('Helvetica').fillColor('#78350f').text(resumenHist, { width: contentWidth - 16, lineBreak: false });
-            yInner += 14;
+        if (mostrarNotaComodines) {
+            const dispC = reglasPend.cortesias_disponibles_anio ?? 3;
+            const cupoC = reglasPend.cupo_cortesias_anual ?? 3;
+            const anioC = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).slice(0, 4);
+            doc.fontSize(7.1).font('Helvetica').fillColor('#64748b')
+               .text(`Comodines de cortesía ${anioC}: ${dispC} de ${cupoC} disponibles · Los importes con financiación se actualizan por día.`, leftColumn + 10, yP + 3, { width: contentWidth - 20 });
         }
 
-        // Bloque sintético dentro del PDF con Pagos Parciales, Beneficio Real de Lista y Medios de Pago
-        doc.moveTo(leftColumn + 8, yInner).lineTo(leftColumn + contentWidth - 8, yInner).strokeColor('#cbd5e1').lineWidth(0.5).stroke();
-        doc.fontSize(6.1).font('Helvetica-Bold').fillColor('#0f766e')
-           .text('• Pagos Parciales y Beneficios de Lista: ', leftColumn + 8, yInner + 3, { continued: true })
-           .font('Helvetica').fillColor('#334155')
-           .text(textoBeneficiosLista, { width: contentWidth - 16 });
-        doc.fontSize(6.0).font('Helvetica-Bold').fillColor('#475569')
-           .text('• Medios de Pago: ', leftColumn + 8, yInner + 3 + benefListaH + 2.5, { continued: true })
-           .font('Helvetica').fillColor('#334155')
-           .text('1) Transferencia Galicia (Alias: LAMDA.SER.MARTIN | CBU: 0070373230004007844141)   ·   2) Depósito Efectivo 24 hs s/sobre en Cajeros Galicia (CTA Pesos 4007844-1 373-4)   ·   3) Efectivo ensobrado con reparto.', { width: contentWidth - 16, lineBreak: false });
-
-        yPos += totalDiagH + 10;
+        yPos += totalPendH + 10;
     }
     
     // 3. TABLA DE MOVIMIENTOS (Encabezados de grilla)
@@ -2530,33 +2302,13 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
             ? (typeof mov.metadatos === 'string' ? JSON.parse(mov.metadatos) : mov.metadatos)
             : {};
 
-        let desc = mov.descripcion || 'Sin concepto';
-        desc = desc.replace(/\r/g, '').trim();
-        if (mov.tipo_comprobante === 'RECIBO_PAGO') {
-            if (metaMov.es_pago_capital_separado || metaMov.es_pago_financiacion) {
-                desc = mov.descripcion || desc;
-            } else {
-                const medioPago = obtenerMedioPago(mov) || 'Efectivo';
-                desc = metaMov.codigo_sobre
-                    ? `Rec/Pago - ${medioPago} (Sobre #${metaMov.codigo_sobre})`
-                    : `Rec/Pago - ${medioPago}`;
-            }
-        } else if (mov.tipo_comprobante === 'PAGO_A_CLIENTE' || mov.tipo_comprobante === 'DEBITO_BANCARIO') {
-            desc = 'Pago Galicia - Transferencia a terceros';
-        } else {
-            desc = desc.replace(/^Factura Puesto 007 - Nro\s+/, 'Fac ');
-            desc = desc.replace(/^Cobro Banc?[ao]rio?\s+/, 'Bco ');
-            desc = desc.replace(/-\s+Concepto:\s+/i, '- cpto.: ');
-        }
+        const desc = limpiarDescripcionMovimientoClientePdf(mov, metaMov);
 
-        // Cruzar con simulación Salvavidas (comprobantes abiertos, cancelados o pagos con imputación de financiación)
-        const capaSimMatch = (tieneSalvavidasHabilitado && capasSim.length > 0)
+        // Cruzar solo para resaltar suavemente abiertas y mostrar desglose real en pagos separados (sin repetir reglamento ni ruido en pagadas)
+        const capaSimMatch = (tieneSalvavidasHabilitado && !esModoSombra && capasSim.length > 0)
             ? capasSim.find(c => c.mov_id === mov.id || (mov.comprobante_id && c.comprobante_id === mov.comprobante_id))
             : null;
-        const canceladoMatch = (!capaSimMatch && tieneSalvavidasHabilitado && Array.isArray(salvavidasInfo.comprobantes_cancelados))
-            ? salvavidasInfo.comprobantes_cancelados.find(c => c.mov_id === mov.id || (mov.comprobante_id && c.comprobante_id === mov.comprobante_id))
-            : null;
-        const impPagoMatch = (!esDebito && tieneSalvavidasHabilitado && salvavidasInfo.imputaciones_por_movimiento)
+        const impPagoMatch = (!esDebito && tieneSalvavidasHabilitado && !esModoSombra && salvavidasInfo.imputaciones_por_movimiento)
             ? salvavidasInfo.imputaciones_por_movimiento[String(mov.id)]
             : null;
         const capaMatch = (detallarBalance && capas && capas.length > 0)
@@ -2565,56 +2317,21 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
 
         let subLineaMov = '';
         let subLineaColor = '#64748b';
-        if (capaSimMatch) {
-            const capResto = capaSimMatch.capital_pendiente ?? capaSimMatch.monto_pendiente ?? 0;
-            const capPag = parseFloat(capaSimMatch.capital_pagado) || 0;
-            const sufijoParcial = capPag > 0 ? ` · Continúa: ${formatCurrency(capResto)} (Canceló ${formatCurrency(capPag)} cap.)` : '';
-            if (capaSimMatch.ventana_codigo === 'ASISTENCIA_FORMALIZADA') {
-                subLineaMov = `Día ${capaSimMatch.antiguedad_dias} · Financiación (+${formatCurrency(capaSimMatch.interes_financiacion)} + IVA ${formatCurrency(capaSimMatch.iva_financiacion)} = +${formatCurrency(capaSimMatch.interes_financiacion_con_iva)})${sufijoParcial}`;
-                subLineaColor = '#b91c1c';
-            } else if (capaSimMatch.ventana_codigo === 'ASISTENCIA_CORTESIA') {
-                subLineaMov = `Día ${capaSimMatch.antiguedad_dias}/14 · En Comodín Trimestral (0% financiación bonificada)${sufijoParcial}`;
-                subLineaColor = '#b45309';
-            } else if (capaSimMatch.ventana_codigo === 'GRACIA_NATURAL') {
-                subLineaMov = `Día ${capaSimMatch.antiguedad_dias}/10 · En +3d Gracia Natural (0% financiación · Sin usar comodín)${sufijoParcial}`;
-                subLineaColor = '#0369a1';
-            } else {
-                subLineaMov = `Día ${capaSimMatch.antiguedad_dias}/7 · En Compromiso Habitual (0% financiación)${sufijoParcial}`;
-                subLineaColor = '#047857';
-            }
-        } else if (esDebito && metaMov.es_cargo_financiacion) {
-            const refOrigen = metaMov.codigo_sobre
-                ? `Sobre #${metaMov.codigo_sobre}`
-                : (metaMov.movimiento_bancario_id ? `Transf. [Mov: ${metaMov.movimiento_bancario_id}]` : `Pago #${metaMov.pago_origen_id}`);
-            subLineaMov = `100% Cancelado con ${refOrigen} · Financiación (${formatCurrency(metaMov.financiacion_neta)} neto + ${formatCurrency(metaMov.financiacion_iva)} IVA 21%) s/ ${formatCurrency(metaMov.capital_cancelado)} cap.`;
+        if (esDebito && metaMov.es_cargo_financiacion) {
+            subLineaMov = `Cancelado con el pago · ${formatCurrency(metaMov.financiacion_neta)} neto + ${formatCurrency(metaMov.financiacion_iva)} IVA 21%`;
             subLineaColor = '#047857';
         } else if (!esDebito && metaMov.es_pago_capital_separado) {
-            const etiqOrigenCap = metaMov.codigo_sobre
-                ? `Total Sobre #${metaMov.codigo_sobre}`
-                : (metaMov.movimiento_bancario_id ? `Total Transf. [Mov: ${metaMov.movimiento_bancario_id}]` : 'Total Pago');
-            subLineaMov = `Canceló Capital ya facturado (${formatCurrency(mov.monto)}) · ${etiqOrigenCap}: ${formatCurrency(metaMov.monto_total_sobre || mov.monto)}`;
+            subLineaMov = `Imputado a comprobantes · Pago total: ${formatCurrency(metaMov.monto_total_sobre || mov.monto)}`;
             subLineaColor = '#0f766e';
         } else if (!esDebito && metaMov.es_pago_financiacion) {
-            const etiqOrigenInt = metaMov.codigo_sobre ? 'Total Sobre' : 'Total Transf.';
-            subLineaMov = `Canceló Interés Financiación (${formatCurrency(metaMov.financiacion_neta_sobre)} neto + ${formatCurrency(metaMov.financiacion_iva_sobre)} IVA 21%) · ${etiqOrigenInt}: ${formatCurrency(metaMov.monto_total_sobre || mov.monto)}`;
+            subLineaMov = `Imputado a financiación · ${formatCurrency(metaMov.financiacion_neta_sobre)} neto + ${formatCurrency(metaMov.financiacion_iva_sobre)} IVA 21%`;
             subLineaColor = '#b45309';
         } else if (impPagoMatch && impPagoMatch.tiene_financiacion_imputada) {
             const tagFac = impPagoMatch.financiacion_facturada
-                ? (impPagoMatch.modo_facturacion === 'ARCA' ? 'Factura ARCA' : 'Fac. Interna')
-                : 'Pend. Facturar';
-            subLineaMov = `Canceló: ${formatCurrency(impPagoMatch.capital_cancelado_total)} Capital + ${formatCurrency(impPagoMatch.financiacion_con_iva_cancelada)} Financiación c/IVA (${tagFac})`;
+                ? (impPagoMatch.modo_facturacion === 'ARCA' ? 'Factura ARCA' : 'Comp. Interno')
+                : 'En emisión';
+            subLineaMov = `Comprobantes: ${formatCurrency(impPagoMatch.capital_cancelado_total)} + Financiación c/IVA: ${formatCurrency(impPagoMatch.financiacion_con_iva_cancelada)} (${tagFac})`;
             subLineaColor = '#0f766e';
-        } else if (canceladoMatch) {
-            if (canceladoMatch.uso_comodin) {
-                subLineaMov = `Pagada a los ${canceladoMatch.dias_al_cancelar} días · Usó Comodín Trimestral #${canceladoMatch.numero_comodin_anio || 1} (0% financiación)`;
-                subLineaColor = '#b45309';
-            } else if (canceladoMatch.en_gracia_natural) {
-                subLineaMov = `Pagada a los ${canceladoMatch.dias_al_cancelar} días · +3d Gracia Natural (Sin usar comodín)`;
-                subLineaColor = '#0369a1';
-            } else if (canceladoMatch.dias_al_cancelar <= 7) {
-                subLineaMov = `Pagada a los ${canceladoMatch.dias_al_cancelar} días · En Compromiso Habitual (7d)`;
-                subLineaColor = '#047857';
-            }
         }
 
         // Calcular altura dinámica del renglón según el concepto + sub-línea de estado
@@ -2959,46 +2676,60 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
            .stroke();
     }
     
-    // 4. FILA DE SALDO DE APERTURA (Inicio de la cuenta)
+    // 4. FILA DE SALDO DE APERTURA (ocultar si vale $0,00 para limpiar la lectura)
     const saldoApertura = parseFloat(cuentaObj.saldo_apertura) || 0;
-    
-    if (yPos > doc.page.height - 85 - 18) {
+    if (Math.abs(saldoApertura) > 0.005) {
+        if (yPos > doc.page.height - 85 - 18) {
+            doc.addPage();
+            yPos = 40;
+            
+            doc.save();
+            doc.rect(leftColumn, yPos, contentWidth, 14).fillColor('#8e4785').fill();
+            doc.restore();
+            
+            doc.fontSize(8).font('Helvetica-Bold').fillColor('#ffffff');
+            doc.text('Fecha', leftColumn + 8, yPos + 3);
+            doc.text('Concepto / Descripción', leftColumn + 80, yPos + 3);
+            doc.text('Tipo', leftColumn + 270, yPos + 3);
+            doc.text('Débito (+)', leftColumn + 330, yPos + 3, { width: 60, align: 'right' });
+            doc.text('Crédito (-)', leftColumn + 395, yPos + 3, { width: 60, align: 'right' });
+            doc.text('Saldo Acum.', leftColumn + 460, yPos + 3, { width: 50, align: 'right' });
+            yPos += 19;
+        }
+        
+        doc.fontSize(8).font('Helvetica').fillColor('#64748b');
+        doc.text('-', leftColumn + 8, yPos);
+        doc.font('Helvetica-Oblique').text('Saldo de Apertura / Ajuste Inicial', leftColumn + 80, yPos).font('Helvetica');
+        doc.text('Apertura', leftColumn + 270, yPos);
+        doc.text('-', leftColumn + 310, yPos, { width: 80, align: 'right' });
+        doc.text('-', leftColumn + 375, yPos, { width: 80, align: 'right' });
+        doc.text(formatCurrency(saldoApertura), leftColumn + 430, yPos, { width: 80, align: 'right' });
+        
+        yPos += 18;
+        doc.moveTo(leftColumn, yPos - 2)
+           .lineTo(pageWidth - pageMargin, yPos - 2)
+           .strokeColor('#e2e8f0')
+           .lineWidth(0.5)
+           .stroke();
+    }
+
+    yPos += 8;
+
+    // 4a. BANDA LIMPIA DE MEDIOS DE PAGO (al pie, fuera del encabezado)
+    const boxMediosH = 30;
+    if (yPos + boxMediosH + 10 > doc.page.height - 55) {
         doc.addPage();
         yPos = 40;
-        
-        doc.save();
-        doc.rect(leftColumn, yPos, contentWidth, 14).fillColor('#8e4785').fill();
-        doc.restore();
-        
-        doc.fontSize(8).font('Helvetica-Bold').fillColor('#ffffff');
-        doc.text('Fecha', leftColumn + 8, yPos + 3);
-        doc.text('Concepto / Descripción', leftColumn + 80, yPos + 3);
-        doc.text('Tipo', leftColumn + 270, yPos + 3);
-        doc.text('Débito (+)', leftColumn + 330, yPos + 3, { width: 60, align: 'right' });
-        doc.text('Crédito (-)', leftColumn + 395, yPos + 3, { width: 60, align: 'right' });
-        doc.text('Saldo Acum.', leftColumn + 460, yPos + 3, { width: 50, align: 'right' });
-        yPos += 19;
     }
-    
-    doc.fontSize(8).font('Helvetica').fillColor('#64748b');
-    const fechaApertura = '-';
-    doc.text(fechaApertura, leftColumn + 8, yPos);
-    
-    doc.font('Helvetica-Oblique').text('Saldo de Apertura / Ajuste Inicial', leftColumn + 80, yPos).font('Helvetica');
-    doc.text('Apertura', leftColumn + 270, yPos);
-    doc.text('-', leftColumn + 310, yPos, { width: 80, align: 'right' });
-    doc.text('-', leftColumn + 375, yPos, { width: 80, align: 'right' });
-    doc.text(formatCurrency(saldoApertura), leftColumn + 430, yPos, { width: 80, align: 'right' });
-    
-    yPos += 18;
-    
-    doc.moveTo(leftColumn, yPos - 2)
-       .lineTo(pageWidth - pageMargin, yPos - 2)
-       .strokeColor('#e2e8f0')
-       .lineWidth(0.5)
-       .stroke();
-    
-    yPos += 10;
+    doc.save();
+    doc.roundedRect(leftColumn, yPos, contentWidth, boxMediosH, 4).fillColor('#f8fafc').fill();
+    doc.roundedRect(leftColumn, yPos, contentWidth, boxMediosH, 4).strokeColor('#e2e8f0').lineWidth(0.6).stroke();
+    doc.restore();
+    doc.fontSize(7.2).font('Helvetica-Bold').fillColor('#475569')
+       .text('MEDIOS DE PAGO:', leftColumn + 10, yPos + 5);
+    doc.fontSize(7.3).font('Helvetica').fillColor('#334155')
+       .text('Transferencia Banco Galicia (Alias: LAMDA.SER.MARTIN · CBU: 0070373230004007844141) · Depósito 24 hs Caja de Ahorro 4007844-1 373-4 · Efectivo ensobrado', leftColumn + 10, yPos + 15.5, { width: contentWidth - 20 });
+    yPos += boxMediosH + 8;
 
     // 4b. BLOQUE DE ACCESO AL PORTAL DE CLIENTES B2B (QR + Enlace Clickeable + Código de Activación)
     const portalInfo = (extrasPortal && extrasPortal.portalInfo) ? extrasPortal.portalInfo : null;
@@ -3453,47 +3184,47 @@ function dibujarReciboPDF(doc, mov) {
         totalPagoRecibo = totalSobreRecibo;
         const refSobreStr = metaRecibo.codigo_sobre
             ? `Sobre #${metaRecibo.codigo_sobre}`
-            : (metaRecibo.movimiento_bancario_id ? `Transferencia [Mov: ${metaRecibo.movimiento_bancario_id}]` : `Recibo #${mov.id}`);
+            : (metaRecibo.movimiento_bancario_id ? `Transferencia ref. #${metaRecibo.movimiento_bancario_id}` : `Recibo #${mov.id}`);
         const refFacInt = refFacIntLimpia ? ` · ${refFacIntLimpia}` : '';
 
-        // Renglón 1: Cancelación de Capital
-        doc.fontSize(8.2).font('Helvetica-Bold').fillColor('#0f766e').text(
-            `1. Cancelaci\u00f3n de Capital ya facturado (${refSobreStr})`,
+        // Renglón 1: Cancelación de Comprobantes (Mercadería)
+        doc.fontSize(8.4).font('Helvetica-Bold').fillColor('#0f766e').text(
+            `1. Cancelaci\u00f3n de comprobantes (mercader\u00eda)`,
             leftColumn + 10,
-            rowY + 7,
+            rowY + 8,
             { width: contentWidth - 130 }
         );
-        doc.fontSize(9).font('Helvetica-Bold').fillColor('#0f766e').text(
+        doc.fontSize(9.2).font('Helvetica-Bold').fillColor('#0f766e').text(
             formatCurrencyLocal(capCanc),
             pageWidth - leftColumn - 108,
-            rowY + 7,
+            rowY + 8,
             { width: 100, align: 'right' }
         );
 
-        doc.moveTo(leftColumn + 8, rowY + 23).lineTo(leftColumn + contentWidth - 8, rowY + 23).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
+        doc.moveTo(leftColumn + 8, rowY + 24).lineTo(leftColumn + contentWidth - 8, rowY + 24).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
 
-        // Renglón 2: Cancelación de Interés de Financiación
+        // Renglón 2: Servicio de Financiación
         doc.fontSize(8.2).font('Helvetica-Bold').fillColor('#b45309').text(
-            `2. Cancelaci\u00f3n de Inter\u00e9s de Financiaci\u00f3n (${formatCurrencyLocal(intNeto)} neto + ${formatCurrencyLocal(intIva)} IVA 21%)${refFacInt}`,
+            `2. Servicio de Financiaci\u00f3n (${formatCurrencyLocal(intNeto)} neto + ${formatCurrencyLocal(intIva)} IVA 21%)${refFacInt}`,
             leftColumn + 10,
-            rowY + 28,
+            rowY + 29,
             { width: contentWidth - 130 }
         );
-        doc.fontSize(9).font('Helvetica-Bold').fillColor('#b45309').text(
+        doc.fontSize(9.2).font('Helvetica-Bold').fillColor('#b45309').text(
             formatCurrencyLocal(intConIva),
             pageWidth - leftColumn - 108,
-            rowY + 28,
+            rowY + 29,
             { width: 100, align: 'right' }
         );
 
-        // Banda inferior de Total Recibido en el Sobre
+        // Banda inferior de Total Recibido
         doc.save();
         doc.rect(leftColumn + 1, rowY + 50, contentWidth - 2, 27).fillColor('#f0fdf4').fill();
         doc.moveTo(leftColumn, rowY + 50).lineTo(leftColumn + contentWidth, rowY + 50).strokeColor('#cbd5e1').lineWidth(0.6).stroke();
         doc.restore();
 
         doc.fontSize(8.8).font('Helvetica-Bold').fillColor('#1e293b').text(
-            `TOTAL RECIBIDO E IMPUTADO (${refSobreStr} — Capital + Inter\u00e9s):`,
+            `TOTAL RECIBIDO E IMPUTADO (${refSobreStr}):`,
             leftColumn + 10,
             rowY + 59,
             { width: contentWidth - 130 }
@@ -3505,17 +3236,18 @@ function dibujarReciboPDF(doc, mov) {
             { width: 100, align: 'right' }
         );
     } else {
-        doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#1e293b').text(mov.descripcion || 'Cobro o ajuste imputado en cuenta corriente.', leftColumn + 10, rowY + 8, { width: contentWidth - 130 });
+        const descLimpiaRecibo = limpiarDescripcionMovimientoClientePdf(mov, metaRecibo);
+        doc.fontSize(8.8).font('Helvetica-Bold').fillColor('#1e293b').text(descLimpiaRecibo || 'Cobro imputado en cuenta corriente.', leftColumn + 10, rowY + 12, { width: contentWidth - 130 });
         if (esPagoEmitido) {
-            doc.fontSize(10).font('Helvetica-Bold').fillColor('#b91c1c').text(`- ${formatCurrencyLocal(mov.monto)}`, pageWidth - leftColumn - 108, rowY + 12, { width: 100, align: 'right' });
+            doc.fontSize(10.2).font('Helvetica-Bold').fillColor('#b91c1c').text(`- ${formatCurrencyLocal(mov.monto)}`, pageWidth - leftColumn - 108, rowY + 12, { width: 100, align: 'right' });
         } else {
-            doc.fontSize(10).font('Helvetica-Bold').fillColor('#16a34a').text(formatCurrencyLocal(mov.monto), pageWidth - leftColumn - 108, rowY + 12, { width: 100, align: 'right' });
+            doc.fontSize(10.2).font('Helvetica-Bold').fillColor('#16a34a').text(formatCurrencyLocal(mov.monto), pageWidth - leftColumn - 108, rowY + 12, { width: 100, align: 'right' });
         }
     }
 
-    // Metodos de Pago o Metadata Adicional
+    // Datos del Pago
     let metaY = rowY + tableHeight + 10;
-    doc.fontSize(8.5).font('Helvetica-Bold').fillColor(themeColor).text('METADATOS DE TRANSACCIÓN', leftColumn, metaY);
+    doc.fontSize(8.2).font('Helvetica-Bold').fillColor(themeColor).text('DATOS DEL PAGO', leftColumn, metaY);
     
     // Determinar forma de cobro por defecto segun el tipo de comprobante
     let defaultTipo = esPagoEmitido
@@ -3600,19 +3332,20 @@ function dibujarReciboPDF(doc, mov) {
         doc.fontSize(7.2).font('Helvetica').fillColor('#64748b').text(extraMetaText, leftColumn + 8, curMetaY, { width: pageWidth - leftColumn - 245 });
     }
 
-    // Cuadro de Totales y Saldo Consolidado (integrando Salvavidas de Financiación + IVA si aplica)
+    // Cuadro de Totales y Saldo Resultante (ocultando simulaciones en Modo Sombra, sin repetir TOTAL)
     let totalsY = tableTop + tableHeight + 12;
     const saldoCapital = parseFloat((mov.saldo_actual !== undefined && mov.saldo_actual !== null) ? mov.saldo_actual : mov.saldo_resultante) || 0;
     const esSaldoAFavor = saldoCapital < -0.005;
-    const tieneSalvavidasHabilitado = Boolean(salvInfo && salvInfo.reglas_aplicadas && salvInfo.reglas_aplicadas.habilitado);
+    const esModoSombraRecibo = salvInfo?.reglas_aplicadas?.modo_switch === 'SOMBRA';
+    const tieneSalvavidasHabilitado = Boolean(salvInfo && salvInfo.reglas_aplicadas && salvInfo.reglas_aplicadas.habilitado && !esModoSombraRecibo);
     const tieneInteresActivo = Boolean(tieneSalvavidasHabilitado && salvInfo.financiacion_total_con_iva > 0);
     const saldoTotalConIva = tieneInteresActivo ? parseFloat(salvInfo.saldo_total_proyectado_con_iva) : saldoCapital;
 
-    const balBoxW = 235;
+    const balBoxW = 240;
     const balBoxX = pageWidth - leftColumn - balBoxW;
     const balBoxH = tieneInteresActivo
-        ? 88
-        : ((esSaldoAFavor && impMovRecibo && impMovRecibo.tiene_financiacion_bonificada) ? 60 : 54);
+        ? 74
+        : ((esSaldoAFavor && impMovRecibo && impMovRecibo.tiene_financiacion_bonificada) ? 62 : 56);
 
     doc.save();
     doc.roundedRect(balBoxX, totalsY, balBoxW, balBoxH, 4).fillColor(tieneInteresActivo ? '#fff1f2' : '#f8fafc').fill();
@@ -3620,68 +3353,47 @@ function dibujarReciboPDF(doc, mov) {
     doc.restore();
 
     if (tieneInteresActivo) {
-        const tasaPct = salvInfo.reglas_aplicadas?.tasa_servicio_financiero || 3;
-        const disp = salvInfo.reglas_aplicadas?.cortesias_disponibles_anio ?? 3;
-        const cupo = salvInfo.reglas_aplicadas?.cupo_cortesias_anual ?? 3;
-        const finNeta = salvInfo.financiacion_total ?? salvInfo.financiacion_neta_total ?? 0;
-        const finIva = salvInfo.financiacion_iva ?? salvInfo.financiacion_iva_total ?? 0;
+        doc.fontSize(7.4).font('Helvetica-Bold').fillColor('#881337').text('SALDO PENDIENTE HOY', balBoxX + 10, totalsY + 7);
 
-        doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#8e4785').text('SALDO TOTAL CONSOLIDADO (C/IVA)', balBoxX + 8, totalsY + 6);
-        doc.fontSize(6.2).font('Helvetica-Bold').fillColor('#6b21a8').text(
-            `Comodines Año: ${disp}/${cupo} disp.`,
-            balBoxX + 125,
-            totalsY + 6,
-            { width: balBoxW - 133, align: 'right' }
-        );
-        doc.fontSize(7).font('Helvetica-Bold').fillColor('#b91c1c').text('SALVAVIDAS DE FINANCIACIÓN ACTIVO', balBoxX + 8, totalsY + 15);
-        doc.fontSize(12).font('Helvetica-Bold').fillColor('#b91c1c').text(`TOTAL: ${formatCurrencyLocal(saldoTotalConIva)}`, balBoxX + 8, totalsY + 25);
+        doc.fontSize(7.8).font('Helvetica').fillColor('#334155').text('Comprobantes (mercadería):', balBoxX + 10, totalsY + 21);
+        doc.fontSize(7.8).font('Helvetica-Bold').fillColor('#1e293b').text(formatCurrencyLocal(saldoCapital), balBoxX + 130, totalsY + 21, { width: balBoxW - 140, align: 'right' });
 
-        const yBreak = totalsY + 41;
-        doc.save();
-        doc.roundedRect(balBoxX + 6, yBreak, balBoxW - 12, 41, 3).fillColor('#ffffff').fill();
-        doc.roundedRect(balBoxX + 6, yBreak, balBoxW - 12, 41, 3).strokeColor('#fecdd3').lineWidth(0.6).stroke();
-        doc.restore();
+        doc.fontSize(7.8).font('Helvetica').fillColor('#9a3412').text('Financiación (c/IVA):', balBoxX + 10, totalsY + 34);
+        doc.fontSize(7.8).font('Helvetica-Bold').fillColor('#b45309').text(`+ ${formatCurrencyLocal(salvInfo.financiacion_total_con_iva)}`, balBoxX + 130, totalsY + 34, { width: balBoxW - 140, align: 'right' });
 
-        doc.fontSize(6.5).font('Helvetica').fillColor('#334155').text('Capital de comprobantes:', balBoxX + 10, yBreak + 4);
-        doc.fontSize(6.5).font('Helvetica-Bold').fillColor('#1e293b').text(formatCurrencyLocal(saldoCapital), balBoxX + 120, yBreak + 4, { width: balBoxW - 130, align: 'right' });
+        doc.moveTo(balBoxX + 10, totalsY + 47).lineTo(balBoxX + balBoxW - 10, totalsY + 47).strokeColor('#fecdd3').lineWidth(0.7).stroke();
 
-        doc.fontSize(6.2).font('Helvetica').fillColor('#9a3412').text(`+ Salvavidas ${tasaPct}% (${formatCurrencyLocal(finNeta)}) + IVA (${formatCurrencyLocal(finIva)}):`, balBoxX + 10, yBreak + 15);
-        doc.fontSize(6.5).font('Helvetica-Bold').fillColor('#b45309').text(`+ ${formatCurrencyLocal(salvInfo.financiacion_total_con_iva)}`, balBoxX + 150, yBreak + 15, { width: balBoxW - 160, align: 'right' });
-
-        doc.moveTo(balBoxX + 10, yBreak + 26).lineTo(balBoxX + balBoxW - 10, yBreak + 26).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
-
-        doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#881337').text('Total Real a Pagar Hoy (c/IVA):', balBoxX + 10, yBreak + 29);
-        doc.fontSize(7).font('Helvetica-Bold').fillColor('#b91c1c').text(formatCurrencyLocal(saldoTotalConIva), balBoxX + 135, yBreak + 29, { width: balBoxW - 145, align: 'right' });
+        doc.fontSize(8).font('Helvetica-Bold').fillColor('#881337').text('Total hoy (c/IVA):', balBoxX + 10, totalsY + 53);
+        doc.fontSize(10.8).font('Helvetica-Bold').fillColor('#b91c1c').text(formatCurrencyLocal(saldoTotalConIva), balBoxX + 115, totalsY + 51, { width: balBoxW - 125, align: 'right' });
     } else {
         doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#475569').text(esSaldoAFavor ? 'SALDO A FAVOR RESULTANTE' : 'SALDO DE CUENTA RESULTANTE', balBoxX + 10, totalsY + 8);
         doc.fontSize(13).font('Helvetica-Bold').fillColor(saldoCapital <= 0.005 ? '#047857' : '#1e293b').text(formatCurrencyLocal(saldoCapital), balBoxX + 10, totalsY + 21, { width: balBoxW - 20, align: 'left' });
         if (tieneSalvavidasHabilitado && saldoCapital > 0.005) {
-            const disp = salvInfo.reglas_aplicadas?.cortesias_disponibles_anio ?? 3;
-            const cupo = salvInfo.reglas_aplicadas?.cupo_cortesias_anual ?? 3;
-            doc.fontSize(6.2).font('Helvetica-Bold').fillColor('#047857').text(
-                `0% Financiación Bonificada · Comodines: ${disp}/${cupo} disp.`,
+            doc.fontSize(7.1).font('Helvetica-Bold').fillColor('#047857').text(
+                'Comprobantes dentro de plazos (0% financiación)',
                 balBoxX + 10,
-                totalsY + 38
+                totalsY + 39,
+                { width: balBoxW - 18 }
             );
         } else if (esSaldoAFavor) {
             const absFavorFmt = formatCurrencyLocal(Math.abs(saldoCapital));
             const txtFavor = (impMovRecibo && impMovRecibo.tiene_financiacion_bonificada)
-                ? `Saldo a favor del cliente (${absFavorFmt}) · Financiación (${formatCurrencyLocal(impMovRecibo.financiacion_bonificada_con_iva)}) 100% Bonificada`
+                ? `Saldo a favor del cliente (${absFavorFmt}) · Financiación (${formatCurrencyLocal(impMovRecibo.financiacion_bonificada_con_iva)}) bonificada`
                 : `Saldo a favor del cliente (${absFavorFmt})`;
-            doc.fontSize(6.1).font('Helvetica-Bold').fillColor('#047857').text(
+            doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#047857').text(
                 txtFavor,
                 balBoxX + 10,
-                totalsY + 38,
+                totalsY + 39,
                 { width: balBoxW - 18 }
             );
         } else if (saldoCapital <= 0.005) {
             const txtCero = (impMovRecibo && impMovRecibo.tiene_financiacion_bonificada)
-                ? `Cuenta al día ($ 0,00) · Financiación (${formatCurrencyLocal(impMovRecibo.financiacion_bonificada_con_iva)}) 100% Bonificada`
-                : `Cuenta Corriente al día (Sin comprobantes pendientes)`;
-            doc.fontSize(6.1).font('Helvetica-Bold').fillColor('#047857').text(
+                ? `Cuenta al día ($ 0,00) · Financiación (${formatCurrencyLocal(impMovRecibo.financiacion_bonificada_con_iva)}) bonificada`
+                : 'Cuenta al día ($ 0,00)';
+            doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#047857').text(
                 txtCero,
                 balBoxX + 10,
-                totalsY + 38,
+                totalsY + 39,
                 { width: balBoxW - 18 }
             );
         }
@@ -3692,75 +3404,40 @@ function dibujarReciboPDF(doc, mov) {
         ? (Array.isArray(salvInfo.capas_simuladas) ? salvInfo.capas_simuladas : (Array.isArray(salvInfo.comprobantes) ? salvInfo.comprobantes : []))
         : [];
     const tieneBonifEnRecibo = Boolean(impMovRecibo && impMovRecibo.tiene_financiacion_bonificada);
+    const tieneImpEnRecibo = Boolean(impMovRecibo && impMovRecibo.tiene_financiacion_imputada);
 
-    // Bloque explicativo de Imputación del Pago y Continuidad de Deuda
-    if (tieneSalvavidasHabilitado && ((impMovRecibo && (impMovRecibo.tiene_financiacion_imputada || tieneBonifEnRecibo)) || capasAbiertasRec.length > 0)) {
-        const cantCapas = capasAbiertasRec.length;
-        const tieneImp = Boolean(impMovRecibo && impMovRecibo.tiene_financiacion_imputada);
+    // Bloque sobrio RESUMEN DE IMPUTACIÓN (2-4 líneas claras; solo si hay desglose, bonificación o facturas pendientes)
+    if (tieneImpEnRecibo || tieneBonifEnRecibo || capasAbiertasRec.length > 0) {
         const textBlockW = contentWidth - 20;
-
-        let title1Str = '';
-        let body1Str = '';
-        if (tieneImp) {
+        let lineaAplicado = '';
+        if (tieneImpEnRecibo) {
             const dets = (impMovRecibo.detalles_comprobantes || []).filter(d => d.con_financiacion);
             const docsStr = dets.map(d => (d.comprobante_descripcion || 'Comprobante').split('(')[0].trim()).join(' + ');
-            const tagComp = refFacIntLimpia ? ` (${refFacIntLimpia})` : '';
-            title1Str = `1) ¿Qué canceló este pago de ${formatCurrencyLocal(totalPagoRecibo)}?`;
-            body1Str = `Canceló ${formatCurrencyLocal(impMovRecibo.capital_cancelado_total)} de capital sobre ${docsStr || 'comprobantes vencidos'} + ${formatCurrencyLocal(impMovRecibo.financiacion_con_iva_cancelada)} de financiación devengada hasta la fecha del pago (${formatCurrencyLocal(impMovRecibo.financiacion_neta_cancelada)} neto + ${formatCurrencyLocal(impMovRecibo.financiacion_iva_cancelada)} IVA 21%)${tagComp}. Esa porción de capital e interés queda 100% saldada y deja de generar cargos.`;
+            const tagComp = refFacIntLimpia ? ` · ${refFacIntLimpia}` : '';
+            lineaAplicado = `Aplicado a: ${docsStr || 'comprobantes'} — ${formatCurrencyLocal(impMovRecibo.capital_cancelado_total)} comprobantes + ${formatCurrencyLocal(impMovRecibo.financiacion_con_iva_cancelada)} financiación${tagComp}.`;
         } else if (tieneBonifEnRecibo) {
             const detsBonif = (impMovRecibo.detalles_comprobantes || []).filter(d => d.con_financiacion_bonificada);
-            const docsBonifStr = detsBonif.map(d => {
-                const nom = (d.comprobante_descripcion || 'Comprobante').split('(')[0].trim();
-                return `${nom} (${d.dias_al_pago} días)`;
-            }).join(' + ');
-            title1Str = `1) Imputación 100% a Capital con Bonificación del Servicio de Financiación (${formatCurrencyLocal(totalPagoRecibo)}):`;
-            body1Str = `Este pago canceló el 100% del capital de ${docsBonifStr || 'su comprobante pendiente'}. El cargo de Servicio de Financiación devengado de ${formatCurrencyLocal(impMovRecibo.financiacion_bonificada_con_iva)} (${formatCurrencyLocal(impMovRecibo.financiacion_bonificada_neta)} neto + ${formatCurrencyLocal(impMovRecibo.financiacion_bonificada_iva)} IVA 21%) ha sido 100% bonificado por LAMDA en esta oportunidad ($ 0,00 cobrado).`;
-        } else {
-            title1Str = `1) Imputación directa a capital: Este pago de ${formatCurrencyLocal(totalPagoRecibo)} canceló 100% capital sin recargos de financiación.`;
+            const docsBonifStr = detsBonif.map(d => (d.comprobante_descripcion || 'Comprobante').split('(')[0].trim()).join(' + ');
+            lineaAplicado = `Aplicado a: ${docsBonifStr || 'comprobantes'} · Financiación de ${formatCurrencyLocal(impMovRecibo.financiacion_bonificada_con_iva)} bonificada al 100%.`;
         }
 
-        doc.fontSize(7.2).font('Helvetica-Bold');
-        const hTitle1 = doc.heightOfString(title1Str, { width: textBlockW });
-        let hBody1 = 0;
-        if (body1Str) {
-            doc.fontSize(6.9).font('Helvetica');
-            hBody1 = doc.heightOfString(body1Str, { width: textBlockW });
-        }
-        const hSec1 = hTitle1 + (body1Str ? (2 + hBody1 + 5) : 5);
+        const bulletsPend = capasAbiertasRec.map(cs => {
+            const nomDoc = (cs.descripcion || 'Comprobante').split('(')[0].trim();
+            const capPend = cs.capital_pendiente ?? cs.monto_pendiente ?? 0;
+            const finCiva = cs.interes_financiacion_con_iva ?? 0;
+            return finCiva > 0
+                ? `• ${nomDoc}: ${formatCurrencyLocal(capPend)} + financiación ${formatCurrencyLocal(finCiva)} c/IVA`
+                : `• ${nomDoc}: ${formatCurrencyLocal(capPend)} (sin cargo)`;
+        });
 
-        let title2Str = '';
-        const bulletsSec2 = [];
-        let hSec2 = 0;
-        if (cantCapas > 0) {
-            title2Str = `2) ¿Cómo continúa el saldo pendiente hoy? (Capital: ${formatCurrencyLocal(saldoCapital)} + Financiación Activa c/IVA: ${formatCurrencyLocal(salvInfo.financiacion_total_con_iva)} = Total: ${formatCurrencyLocal(saldoTotalConIva)})`;
-            doc.fontSize(7.2).font('Helvetica-Bold');
-            const hT2 = doc.heightOfString(title2Str, { width: textBlockW });
-            hSec2 += hT2 + 3;
-            for (const cs of capasAbiertasRec) {
-                const nomDoc = (cs.descripcion || 'Comprobante').split('(')[0].trim();
-                const capPend = cs.capital_pendiente ?? cs.monto_pendiente ?? 0;
-                const capOrig = cs.monto_original ?? capPend;
-                const finCiva = cs.interes_financiacion_con_iva ?? 0;
-                const totCapa = parseFloat((capPend + finCiva).toFixed(2));
-                const txtOrig = capPend < capOrig - 0.01 ? ` (de ${formatCurrencyLocal(capOrig)} orig.)` : ' (100% impago)';
-                const txtFin = finCiva > 0
-                    ? ` + Financiación ${cs.antiguedad_dias}d c/IVA: + ${formatCurrencyLocal(finCiva)} (${formatCurrencyLocal(cs.interes_financiacion)} + IVA ${formatCurrencyLocal(cs.iva_financiacion)}) = Subtotal hoy: ${formatCurrencyLocal(totCapa)}`
-                    : ` · 0% Financiación (Día ${cs.antiguedad_dias}) = Subtotal hoy: ${formatCurrencyLocal(capPend)}`;
-                const fullBulletStr = `• ${nomDoc}: Capital ${formatCurrencyLocal(capPend)}${txtOrig}${txtFin}`;
-                doc.fontSize(6.8).font('Helvetica-Bold');
-                const hB = Math.max(11, doc.heightOfString(fullBulletStr, { width: contentWidth - 24 }));
-                bulletsSec2.push({ nomDoc, capPend, txtOrig, txtFin, hB });
-                hSec2 += hB + 3;
-            }
-        } else {
-            title2Str = esSaldoAFavor
-                ? `2) Estado posterior al pago: Cuenta corriente sin comprobantes pendientes — Saldo a favor del cliente: ${formatCurrencyLocal(Math.abs(saldoCapital))}.`
-                : '2) Estado posterior al pago: Cuenta corriente saldada en $ 0,00 (sin comprobantes pendientes).';
-            doc.fontSize(7.2).font('Helvetica-Bold');
-            hSec2 = doc.heightOfString(title2Str, { width: textBlockW }) + 4;
+        doc.fontSize(8).font('Helvetica');
+        const hAplicado = lineaAplicado ? doc.heightOfString(lineaAplicado, { width: textBlockW }) + 4 : 0;
+        const hTituloPend = bulletsPend.length > 0 ? 13 : 0;
+        let hBullets = 0;
+        for (const bp of bulletsPend) {
+            hBullets += Math.max(12, doc.heightOfString(bp, { width: textBlockW - 6 }) + 2);
         }
-
-        const boxDetH = 21 + hSec1 + 4 + hSec2 + 6;
+        const boxDetH = 22 + hAplicado + hTituloPend + hBullets + 6;
 
         doc.save();
         doc.roundedRect(leftColumn, nextBlockY, contentWidth, boxDetH, 4).fillColor('#f8fafc').fill();
@@ -3768,62 +3445,32 @@ function dibujarReciboPDF(doc, mov) {
         doc.roundedRect(leftColumn, nextBlockY, contentWidth, 16, 4).fillColor('#f1f5f9').fill();
         doc.restore();
 
-        doc.fontSize(7.4).font('Helvetica-Bold').fillColor('#475569').text(
-            'DETALLE DE IMPUTACIÓN DEL PAGO Y CONTINUIDAD DE COMPROBANTES EN CUENTA CORRIENTE',
+        doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#334155').text(
+            'RESUMEN DE IMPUTACIÓN',
             leftColumn + 10,
             nextBlockY + 4.5
         );
 
         let yDet = nextBlockY + 21;
-        doc.fontSize(7.2).font('Helvetica-Bold').fillColor(tieneImp ? '#0f766e' : (tieneBonifEnRecibo ? '#047857' : '#0f766e')).text(
-            title1Str,
-            leftColumn + 10,
-            yDet,
-            { width: textBlockW }
-        );
-        yDet += hTitle1;
-        if (body1Str) {
-            yDet += 2;
-            doc.fontSize(6.9).font('Helvetica').fillColor('#1e293b').text(
-                body1Str,
-                leftColumn + 10,
-                yDet,
-                { width: textBlockW }
-            );
-            yDet += hBody1 + 5;
-        } else {
-            yDet += 5;
+        if (lineaAplicado) {
+            doc.fontSize(8).font('Helvetica').fillColor('#1e293b').text(lineaAplicado, leftColumn + 10, yDet, { width: textBlockW });
+            yDet += hAplicado;
         }
-
-        doc.moveTo(leftColumn + 10, yDet - 1).lineTo(leftColumn + contentWidth - 10, yDet - 1).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
-        yDet += 3;
-
-        if (cantCapas > 0) {
-            doc.fontSize(7.2).font('Helvetica-Bold').fillColor('#881337').text(
-                title2Str,
+        if (bulletsPend.length > 0) {
+            doc.fontSize(7.8).font('Helvetica-Bold').fillColor('#475569').text(
+                `Comprobantes que continúan pendientes (${bulletsPend.length}):`,
                 leftColumn + 10,
                 yDet,
                 { width: textBlockW }
             );
-            doc.fontSize(7.2).font('Helvetica-Bold');
-            yDet += doc.heightOfString(title2Str, { width: textBlockW }) + 3;
-            for (const b of bulletsSec2) {
-                doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#0f172a')
-                   .text(`• ${b.nomDoc}: `, leftColumn + 14, yDet, { width: contentWidth - 24, continued: true })
-                   .fillColor('#8e4785').text(`Capital ${formatCurrencyLocal(b.capPend)}${b.txtOrig}`, { width: contentWidth - 24, continued: true })
-                   .font('Helvetica').fillColor('#334155').text(b.txtFin, { width: contentWidth - 24 });
-                yDet += b.hB + 3;
+            yDet += hTituloPend;
+            for (const bp of bulletsPend) {
+                doc.fontSize(7.8).font('Helvetica').fillColor('#334155').text(bp, leftColumn + 14, yDet, { width: textBlockW - 6 });
+                yDet += Math.max(12, doc.heightOfString(bp, { width: textBlockW - 6 }) + 2);
             }
-        } else {
-            doc.fontSize(7.2).font('Helvetica-Bold').fillColor('#047857').text(
-                title2Str,
-                leftColumn + 10,
-                yDet,
-                { width: textBlockW }
-            );
         }
 
-        nextBlockY += boxDetH + 14;
+        nextBlockY += boxDetH + 12;
     }
 
     // Leyenda de firmas/validez
@@ -4725,22 +4372,22 @@ function dibujarPoliticasFinanciacionPDF(doc, ctx) {
 
     const titleX = leftColumn + 100;
     const titleW = contentWidth - 100;
-    doc.fontSize(11).font('Helvetica-Bold').fillColor(themeColor).text(
-        'POLÍTICAS Y BENEFICIO DE FINANCIACIÓN DE CUENTA CORRIENTE',
+    doc.fontSize(11.5).font('Helvetica-Bold').fillColor(themeColor).text(
+        'POLÍTICAS DE FINANCIACIÓN DE CUENTA CORRIENTE',
         titleX,
         32,
         { width: titleW, align: 'right' }
     );
-    doc.fontSize(7.8).font('Helvetica-Bold').fillColor('#475569').text(
-        'Plazos bonificados a costo $ 0,00 · Gracia natural · Comodines trimestrales · Operatoria con eCheq y Financiación Activa',
+    doc.fontSize(8.2).font('Helvetica-Bold').fillColor('#475569').text(
+        'Plazos sin cargo · Días de gracia · Comodines de cortesía anuales · eCheq',
         titleX,
-        47,
+        48,
         { width: titleW, align: 'right' }
     );
 
-    let yPos = 72;
+    let yPos = 74;
     doc.moveTo(leftColumn, yPos).lineTo(pageWidth - leftColumn, yPos).strokeColor(themeColor).lineWidth(1.4).stroke();
-    yPos += 7;
+    yPos += 10;
 
     // 2. Banda de Datos del Cliente
     const reglas = salv?.reglas_aplicadas || {};
@@ -4750,168 +4397,105 @@ function dibujarPoliticasFinanciacionPDF(doc, ctx) {
     const subNombre = (cc.cliente_nombre && cc.razon_social && cc.cliente_nombre !== cc.razon_social) ? ` (${cc.cliente_nombre})` : '';
 
     doc.save();
-    doc.roundedRect(leftColumn, yPos, contentWidth, 28, 4).fillColor('#f8fafc').fill();
-    doc.roundedRect(leftColumn, yPos, contentWidth, 28, 4).strokeColor('#cbd5e1').lineWidth(0.7).stroke();
+    doc.roundedRect(leftColumn, yPos, contentWidth, 32, 4).fillColor('#f8fafc').fill();
+    doc.roundedRect(leftColumn, yPos, contentWidth, 32, 4).strokeColor('#cbd5e1').lineWidth(0.7).stroke();
     doc.restore();
 
-    doc.fontSize(7.8).font('Helvetica-Bold').fillColor('#0f172a').text(
-        `CLIENTE: ${nombreMostrar}${subNombre}`,
-        leftColumn + 10,
+    doc.fontSize(8.6).font('Helvetica-Bold').fillColor('#0f172a').text(
+        `${nombreMostrar}${subNombre}`,
+        leftColumn + 12,
         yPos + 6,
-        { width: contentWidth - 190 }
+        { width: contentWidth - 150 }
     );
-    doc.fontSize(7.3).font('Helvetica').fillColor('#475569').text(
-        `Código: ${cc.codigo_bunker_cliente || '-'}   |   CUIT: ${cc.cuit || '-'}   |   Comodines de Cortesía disponibles: ${dispComodines} de ${cupoComodines} en el año`,
-        leftColumn + 10,
-        yPos + 16
+    doc.fontSize(7.8).font('Helvetica').fillColor('#475569').text(
+        `Código: ${cc.codigo_bunker_cliente || '-'}  ·  CUIT: ${cc.cuit || '-'}  ·  Comodines disponibles en el año: ${dispComodines} de ${cupoComodines}`,
+        leftColumn + 12,
+        yPos + 19
     );
-    doc.fontSize(7.3).font('Helvetica-Bold').fillColor(themeColor).text(
-        `Fecha: ${new Date().toLocaleDateString('es-AR')}`,
+    doc.fontSize(8).font('Helvetica-Bold').fillColor(themeColor).text(
+        `Fecha: ${new Date().toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}`,
         pageWidth - leftColumn - 120,
-        yPos + 6,
-        { width: 110, align: 'right' }
+        yPos + 7,
+        { width: 108, align: 'right' }
     );
 
-    yPos += 34;
+    yPos += 42;
 
-    // 3. Introducción de Respaldo Comercial
-    doc.save();
-    doc.roundedRect(leftColumn, yPos, contentWidth, 32, 4).fillColor('#fdf6fd').fill();
-    doc.roundedRect(leftColumn, yPos, contentWidth, 32, 4).strokeColor('#e9d5ff').lineWidth(0.7).stroke();
-    doc.restore();
-
-    doc.fontSize(7.8).font('Helvetica').fillColor('#1e293b').text(
-        'En LAMDA acompañamos el giro comercial de su negocio financiando su cuenta corriente bajo un esquema transparente de 4 etapas: diseñado para otorgar 100% de financiación a costo $ 0,00 dentro de los plazos habituales y garantizar que su cuenta permanezca siempre activa cuando necesite extender sus tiempos de pago o realizar entregas parciales.',
-        leftColumn + 10,
-        yPos + 6,
-        { width: contentWidth - 20, lineGap: 1.2 }
-    );
-
-    yPos += 38;
-
-    // 4. Las 4 Etapas del Esquema de Financiación LAMDA
+    // 3. Las 4 Etapas (legible 8.2–8.6pt, 1–2 líneas por tarjeta)
     const etapas = [
         {
             num: '1',
             color: '#047857',
             bg: '#f0fdf4',
-            titulo: 'ETAPA 1 — PLAZO HABITUAL (DÍA 1 AL 7 DESDE LA ENTREGA): 100% FINANCIADO A COSTO $ 0,00',
-            items: [
-                {
-                    sub: '0% Costo de Financiación',
-                    txt: 'Dentro de los primeros 7 días corridos de entregada la mercadería, LAMDA financia el 100% del pedido sin ningún costo financiero ($ 0,00 de interés).'
-                },
-                {
-                    sub: 'Medios comprendidos',
-                    txt: 'Aplica abonando mediante transferencia bancaria, efectivo ensobrado o emitiendo un eCheq dentro de los 7 días.'
-                }
-            ]
+            titulo: 'DÍAS 1 A 7 — PLAZO HABITUAL (SIN CARGO)',
+            txt: 'Abonando por transferencia, efectivo o eCheq dentro de los 7 días corridos desde la entrega, la financiación es $ 0,00.'
         },
         {
             num: '2',
             color: '#0284c7',
             bg: '#f0f9ff',
-            titulo: 'ETAPA 2 — DÍAS DE GRACIA NATURAL (+3 DÍAS: DÍA 8 AL 10): 100% BONIFICADO ($ 0,00)',
-            items: [
-                {
-                    sub: 'Margen operativo sin cargo',
-                    txt: 'Su cuenta dispone automáticamente de 3 días adicionales de gracia sin costo (hasta el día 10 corrido) para contemplar fines de semana, feriados o cierres administrativos y bancarios, sin consumir comodines.'
-                }
-            ]
+            titulo: 'DÍAS 8 A 10 — DÍAS DE GRACIA (+3 DÍAS, SIN CARGO)',
+            txt: 'Tres días extra automáticos para demoras bancarias o fines de semana. No tiene costo y no consume comodines.'
         },
         {
             num: '3',
             color: '#7c3aed',
             bg: '#f5f3ff',
-            titulo: 'ETAPA 3 — COMODÍN TRIMESTRAL DE CORTESÍA (DÍA 11 AL 14 — 1 CADA 3 MESES): COSTO $ 0,00',
-            items: [
-                {
-                    sub: 'Extensión hasta 14 días a $ 0,00',
-                    txt: `Para situaciones puntuales en las que necesite estirar unos días más el pago, dispone de ${cupoComodines} comodines al año (1 por trimestre) que extienden la ventana hasta los 14 días corridos con 100% de bonificación ($ 0,00 de financiación).`
-                }
-            ]
+            titulo: `DÍAS 11 A 14 — COMODÍN DE CORTESÍA (${cupoComodines} POR AÑO CALENDARIO)`,
+            txt: `Disponés de ${cupoComodines} comodines por año calendario para extender pagos hasta el día 14 corrido a costo $ 0,00.`
         },
         {
             num: '4',
             color: '#b45309',
             bg: '#fffbeb',
-            titulo: 'ETAPA 4 — BENEFICIO DEL SERVICIO DE FINANCIACIÓN ACTIVA Y PAGOS PARCIALES (DÍA 15 EN ADELANTE)',
-            items: [
-                {
-                    sub: 'Cuenta siempre habilitada',
-                    txt: 'Superados los 14 días (o utilizados los comodines disponibles), su cuenta continúa 100% operativa activándose el Servicio de Financiación LAMDA (0,1% diario / 3% mensual + IVA, computado desde el Día 1 de entrega sobre el saldo pendiente).'
-                },
-                {
-                    sub: 'Pagos parciales y Beneficios de Lista',
-                    txt: ctx.leyendaVolFin
-                        ? `Puede realizar pagos parciales en cualquier momento para achicar capital en el acto. Al dejar la cuenta al día en $ 0,00, se reactivan automáticamente la bonificación por volumen (${ctx.leyendaVolFin}) y las ofertas de su Lista de Precios.`
-                        : 'Puede realizar pagos parciales en cualquier momento para achicar capital en el acto. Al dejar la cuenta al día en $ 0,00, se reactivan automáticamente las ofertas promocionales vigentes de su Lista de Precios.'
-                }
-            ]
+            titulo: 'DÍA 15+ (O SIN COMODINES) — SERVICIO DE FINANCIACIÓN',
+            txt: ctx.leyendaVolFin
+                ? `Tu cuenta sigue activa con tasa de 3% mensual + IVA (0,1%/día desde el Día 1 s/ saldo pendiente). Pagos parciales achican capital; al día ($ 0,00) rige ${ctx.leyendaVolFin}.`
+                : 'Tu cuenta sigue activa con tasa de 3% mensual + IVA (0,1%/día desde el Día 1 s/ saldo pendiente). Podés realizar pagos parciales en cualquier momento.'
         }
     ];
 
-    const textWidth = contentWidth - 44;
+    const textWidth = contentWidth - 46;
     for (const et of etapas) {
-        let itemsH = 0;
-        for (const it of et.items) {
-            const lineStr = `• ${it.sub}: ${it.txt}`;
-            doc.fontSize(7.5).font('Helvetica-Bold');
-            itemsH += doc.heightOfString(lineStr, { width: textWidth, lineGap: 1.1 }) + 3;
-        }
-        const cardH = Math.max(40, itemsH + 21);
+        doc.fontSize(8.2).font('Helvetica');
+        const hTxt = doc.heightOfString(et.txt, { width: textWidth, lineGap: 1.5 });
+        const cardH = Math.max(46, hTxt + 28);
 
         doc.save();
         doc.roundedRect(leftColumn, yPos, contentWidth, cardH, 5).fillColor(et.bg).fill();
         doc.roundedRect(leftColumn, yPos, contentWidth, cardH, 5).strokeColor('#cbd5e1').lineWidth(0.6).stroke();
         doc.rect(leftColumn, yPos, 5, cardH).fillColor(et.color).fill();
-        doc.circle(leftColumn + 19, yPos + 13, 8).fillColor(et.color).fill();
-        doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#ffffff').text(et.num, leftColumn + 11, yPos + 9.5, { width: 16, align: 'center' });
+        doc.circle(leftColumn + 20, yPos + (cardH / 2), 9).fillColor(et.color).fill();
+        doc.fontSize(9).font('Helvetica-Bold').fillColor('#ffffff').text(et.num, leftColumn + 11, yPos + (cardH / 2) - 4, { width: 18, align: 'center' });
         doc.restore();
 
-        doc.fontSize(8).font('Helvetica-Bold').fillColor('#0f172a').text(et.titulo, leftColumn + 33, yPos + 7, { width: textWidth });
-
-        let curY = yPos + 19;
-        for (const it of et.items) {
-            const lineStr = `• ${it.sub}: ${it.txt}`;
-            doc.fontSize(7.5).font('Helvetica-Bold');
-            const hIt = doc.heightOfString(lineStr, { width: textWidth, lineGap: 1.1 });
-
-            doc.fontSize(7.5).font('Helvetica-Bold').fillColor(et.color).text(`• ${it.sub}: `, leftColumn + 33, curY, {
-                width: textWidth,
-                lineGap: 1.1,
-                continued: true
-            }).font('Helvetica').fillColor('#1e293b').text(it.txt, {
-                width: textWidth,
-                lineGap: 1.1
-            });
-            curY += hIt + 3;
-        }
-        yPos += cardH + 6;
+        doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#0f172a').text(et.titulo, leftColumn + 36, yPos + 8, { width: textWidth });
+        doc.fontSize(8.2).font('Helvetica').fillColor('#1e293b').text(et.txt, leftColumn + 36, yPos + 21, { width: textWidth, lineGap: 1.5 });
+        yPos += cardH + 8;
     }
 
-    // 5. Recuadro destacado: Alternativa de Pago con eCheq a Costo $ 0,00
+    // 4. eCheq a costo $0,00 (compacto)
     doc.save();
-    doc.roundedRect(leftColumn, yPos, contentWidth, 38, 5).fillColor('#eff6ff').fill();
-    doc.roundedRect(leftColumn, yPos, contentWidth, 38, 5).strokeColor('#93c5fd').lineWidth(0.8).stroke();
-    doc.rect(leftColumn, yPos, 5, 38).fillColor('#1d4ed8').fill();
+    doc.roundedRect(leftColumn, yPos, contentWidth, 44, 5).fillColor('#eff6ff').fill();
+    doc.roundedRect(leftColumn, yPos, contentWidth, 44, 5).strokeColor('#93c5fd').lineWidth(0.8).stroke();
+    doc.rect(leftColumn, yPos, 5, 44).fillColor('#1d4ed8').fill();
     doc.restore();
 
-    doc.fontSize(8).font('Helvetica-Bold').fillColor('#1e3a8a').text(
-        'HERRAMIENTA RECOMENDADA: EMISIÓN DE eCHEQ A COSTO $ 0,00 DE FINANCIACIÓN',
-        leftColumn + 12,
-        yPos + 6
+    doc.fontSize(8.4).font('Helvetica-Bold').fillColor('#1e3a8a').text(
+        'OPCIÓN CON eCHEQ A COSTO $ 0,00',
+        leftColumn + 14,
+        yPos + 8
     );
-    doc.fontSize(7.4).font('Helvetica').fillColor('#1e293b').text(
-        'Si en algún pedido necesita programar su liquidez sin que corra el servicio de financiación, puede emitir un eCheq dentro de los primeros 7 días (+3 días de gracia natural) o utilizando su comodín trimestral dentro de los 14 días corridos. De esta forma fija su fecha de pago manteniendo la operación 100% bonificada ($ 0,00 de costo de financiación).',
-        leftColumn + 12,
-        yPos + 17,
-        { width: contentWidth - 22, lineGap: 1.1 }
+    doc.fontSize(8.1).font('Helvetica').fillColor('#1e293b').text(
+        'Si necesitás programar tu pago sin generar cargos de financiación, podés emitir un eCheq dentro de los plazos bonificados (hasta 10 días, o hasta 14 días usando un comodín).',
+        leftColumn + 14,
+        yPos + 21,
+        { width: contentWidth - 26, lineGap: 1.3 }
     );
 
-    yPos += 44;
+    yPos += 56;
 
-    // 6. Caso Práctico Real de la Cuenta Corriente del Cliente
+    // 5. Caso Práctico: únicamente la operación actual, con motivo real dinámico (sin historial acumulado de meses pasados)
     const pagosBonif = Array.isArray(comp?.pagos_con_financiacion_bonificada) ? comp.pagos_con_financiacion_bonificada : [];
     const capasAbiertas = Array.isArray(salv?.capas_simuladas)
         ? salv.capas_simuladas
@@ -4927,7 +4511,6 @@ function dibujarPoliticasFinanciacionPDF(doc, ctx) {
     const esModoActivo = (salvavidasModoActual === 'ACTIVO' || salvavidasModoActual === 'HABILITADO');
     const saldoActualPost = parseFloat(comp?.saldo_actual ?? cc?.saldo ?? 0) || 0;
 
-    // Determinar la operación actual ejemplificativa (el pago recién asentado o la factura abierta actual)
     let opActualTitulo = '';
     let opActualMonto = 0;
     let opActualCapCancelado = 0;
@@ -4974,62 +4557,34 @@ function dibujarPoliticasFinanciacionPDF(doc, ctx) {
         opActualDias = detU?.dias_al_pago || 17;
     }
 
-    // Calcular financiación histórica bonificada (sumando pagos previos > 14 días + capa abierta si aún no se vinculó y no es cobro con financiación)
-    const finHistPrevios = parseFloat(comp?.financiacion_historica_bonificada_total || 0);
-    const finActivaPendiente = (!esPagoConFinCobrada && !esPagoBonificado && capasAbiertas.length > 0)
-        ? parseFloat(salv?.financiacion_total_con_iva || 0)
-        : 0;
-    const totalFinBonificada = Math.round((finHistPrevios + finActivaPendiente) * 100) / 100;
-    const cantOpsBonif = pagosBonif.length + (finActivaPendiente > 0 ? 1 : 0);
+    const motivoDiasReal = opActualDias <= 14
+        ? `al llevar ${opActualDias} días sin comodines disponibles en el año`
+        : `al superar los 14 días corridos desde la entrega (${opActualDias} días)`;
 
-    // Preparar bullets y recuadro inferior midiendo altura exacta para evitar solapamientos
-    let headerCasoTitulo = 'CASO PRÁCTICO REAL DE SU CUENTA CORRIENTE Y BONIFICACIÓN 100% EN ESTA OPERACIÓN';
-    if (esPagoConFinCobrada) {
-        headerCasoTitulo = 'CASO PRÁCTICO REAL DE SU CUENTA CORRIENTE — FINANCIACIÓN APLICADA';
-    } else if (esPreviewSinMov && esModoActivo) {
-        headerCasoTitulo = 'CASO PRÁCTICO REAL DE SU CUENTA CORRIENTE — SERVICIO DE FINANCIACIÓN ACTIVO';
-    }
+    let headerCasoTitulo = 'EJEMPLO EN SU OPERACIÓN ACTUAL — BONIFICACIÓN 100%';
+    if (esPagoConFinCobrada) headerCasoTitulo = 'EJEMPLO EN SU OPERACIÓN ACTUAL — FINANCIACIÓN APLICADA';
+    else if (esPreviewSinMov && esModoActivo) headerCasoTitulo = 'EJEMPLO EN SU OPERACIÓN ACTUAL — FINANCIACIÓN VIGENTE';
 
     const bulletsCaso = [];
     if (esPagoConFinCobrada && opActualMonto > 0) {
         bulletsCaso.push({
-            titulo: `• Imputación aplicada en su pago de ${fmtArs(opActualMonto)} (${opActualTitulo} — ${opActualDias} días desde la entrega):`,
-            cuerpo: `El pago canceló ${fmtArs(opActualCapCancelado)} de capital + ${fmtArs(opActualFinConIva)} de Servicio de Financiación (${fmtArs(opActualFinNeta)} neto + ${fmtArs(opActualFinIva)} IVA 21%), quedando un saldo de capital remanente de ${fmtArs(opActualCapRemanente)}.`
+            titulo: `• Pago de ${fmtArs(opActualMonto)} (${opActualTitulo} — ${opActualDias} días):`,
+            cuerpo: `Imputó ${fmtArs(opActualCapCancelado)} a comprobantes + ${fmtArs(opActualFinConIva)} de financiación (${fmtArs(opActualFinNeta)} neto + ${fmtArs(opActualFinIva)} IVA 21%). Saldo pendiente de comprobantes: ${fmtArs(opActualCapRemanente)}.`
         });
-        if (finHistPrevios > 1) {
-            bulletsCaso.push({
-                titulo: `• Historial previo de plazos extendidos (> 14 días) bonificados por LAMDA: ${fmtArs(finHistPrevios)}`,
-                cuerpo: `En operaciones anteriores abonadas superando los 14 días, LAMDA absorbió un total acumulado de ${fmtArs(finHistPrevios)} a costo $ 0,00 para acompañar su cuenta.`
-            });
-        }
     } else if (opActualMonto > 0) {
         if (esPreviewSinMov && esModoActivo) {
             bulletsCaso.push({
-                titulo: `• Operación vigente en cuenta (${opActualTitulo} — ${opActualDias} días corridos desde la entrega):`,
-                cuerpo: `Sobre el capital pendiente de ${fmtArs(opActualMonto)}, al llevar ${opActualDias} días (superando los 7 días habituales + 3 de gracia y el tope de 14 días de comodín), la financiación devengada al día de hoy es de ${fmtArs(opActualFinConIva)} (${fmtArs(opActualFinNeta)} neto + ${fmtArs(opActualFinIva)} IVA 21%). Total exigible hoy: ${fmtArs(opActualMonto + opActualFinConIva)}.`
+                titulo: `• Comprobante vigente (${opActualTitulo} — ${fmtArs(opActualMonto)}):`,
+                cuerpo: `${motivoDiasReal.charAt(0).toUpperCase() + motivoDiasReal.slice(1)}, la financiación al día de hoy es ${fmtArs(opActualFinConIva)} (${fmtArs(opActualFinNeta)} neto + ${fmtArs(opActualFinIva)} IVA 21%). Total exigible hoy: ${fmtArs(opActualMonto + opActualFinConIva)}.`
             });
-            if (finHistPrevios > 1) {
-                bulletsCaso.push({
-                    titulo: `• Historial previo de plazos extendidos (> 14 días) absorbidos por LAMDA: ${fmtArs(finHistPrevios)}`,
-                    cuerpo: `En sus operaciones anteriores abonadas superando los 14 días, LAMDA absorbió ${fmtArs(finHistPrevios)} de financiación antes de activar el servicio vigente.`
-                });
-            }
         } else {
             bulletsCaso.push({
-                titulo: `• Ejemplo en su pago actual (${opActualTitulo} — ${opActualDias} días corridos desde la entrega):`,
-                cuerpo: `Sobre el capital de ${fmtArs(opActualMonto)}, al haberse abonado a los ${opActualDias} días (superando los 7 días habituales + 3 días de gracia y el tope de 14 días de comodín), se generó un cargo de Servicio de Financiación de ${fmtArs(opActualFinConIva)} (${fmtArs(opActualFinNeta)} neto + ${fmtArs(opActualFinIva)} IVA 21%).`
+                titulo: `• Pago actual (${opActualTitulo} — ${fmtArs(opActualMonto)}):`,
+                cuerpo: `${motivoDiasReal.charAt(0).toUpperCase() + motivoDiasReal.slice(1)}, se calculó una financiación de ${fmtArs(opActualFinConIva)} (${fmtArs(opActualFinNeta)} neto + ${fmtArs(opActualFinIva)} IVA 21%).`
             });
-            if (cantOpsBonif > 1 && totalFinBonificada > opActualFinConIva + 1) {
-                const finAnteriores = Math.max(0, totalFinBonificada - opActualFinConIva);
-                bulletsCaso.push({
-                    titulo: `• Historial acumulado de plazos extendidos (> 14 días) absorbidos por LAMDA: ${fmtArs(totalFinBonificada)}`,
-                    cuerpo: `Contando las operaciones anteriores abonadas superando los 14 días (${fmtArs(finAnteriores)}) más la operación actual (${fmtArs(opActualFinConIva)}), el financiamiento total brindado por LAMDA en su cuenta asciende a ${fmtArs(totalFinBonificada)}.`
-                });
-            }
         }
     }
 
-    // Configurar recuadro inferior (verde si bonifica, informativo azul/ámbar si cobra o si es preview ACTIVO)
     let bottomBox = null;
     if (esPagoConFinCobrada) {
         bottomBox = {
@@ -5037,8 +4592,8 @@ function dibujarPoliticasFinanciacionPDF(doc, ctx) {
             border: '#0284c7',
             titleColor: '#0369a1',
             bodyColor: '#1e3a8a',
-            titulo: 'RESUMEN DE IMPUTACIÓN APLICADA Y BENEFICIOS A COSTO $ 0,00 EN PRÓXIMAS ÓRDENES:',
-            cuerpo: `Este pago imputó ${fmtArs(opActualCapCancelado)} a capital y ${fmtArs(opActualFinConIva)} a financiación (saldo de capital pendiente: ${fmtArs(opActualCapRemanente)}). Para operar a costo $ 0,00 en sus próximas órdenes, aproveche los plazos de 7 días (+3 de gracia), comodines trimestrales o emisión de eCheq.`
+            titulo: 'RESUMEN DE IMPUTACIÓN APLICADA:',
+            cuerpo: `Se imputaron ${fmtArs(opActualCapCancelado)} a comprobantes y ${fmtArs(opActualFinConIva)} a financiación (saldo pendiente: ${fmtArs(opActualCapRemanente)}). En próximas órdenes podés operar a costo $ 0,00 dentro de los plazos bonificados o con eCheq.`
         };
     } else if (esPreviewSinMov && esModoActivo) {
         const finVigHoy = parseFloat(salv?.financiacion_total_con_iva ?? opActualFinConIva ?? 0);
@@ -5048,103 +4603,101 @@ function dibujarPoliticasFinanciacionPDF(doc, ctx) {
             border: '#d97706',
             titleColor: '#92400e',
             bodyColor: '#78350f',
-            titulo: `SERVICIO DE FINANCIACIÓN VIGENTE HOY (${fmtArs(finVigHoy)} C/IVA · TOTAL EXIGIBLE: ${fmtArs(totExigHoy)}):`,
-            cuerpo: 'La cuenta opera con Servicio de Financiación Activo al superar los 14 días. Puede cancelar o reducir capital mediante pagos parciales en cualquier momento y aprovechar en próximas órdenes los plazos de 7 días (+3 de gracia), comodines y eCheq a costo $ 0,00.'
+            titulo: `FINANCIACIÓN VIGENTE HOY (${fmtArs(finVigHoy)} C/IVA · TOTAL: ${fmtArs(totExigHoy)}):`,
+            cuerpo: 'Podés reducir capital con pagos parciales en cualquier momento. En próximas órdenes operás a $ 0,00 abonando dentro de plazo, usando tus comodines anuales o emitiendo eCheq.'
         };
     } else {
-        const montoBonifHoy = opActualFinConIva > 0 ? opActualFinConIva : totalFinBonificada;
+        const montoBonifHoy = opActualFinConIva;
         const estadoResultanteBadge = saldoActualPost < -0.01
             ? `SALDO A FAVOR ${fmtArs(Math.abs(saldoActualPost))}`
             : 'CUENTA EN $ 0,00';
         const textoCierreSaldo = saldoActualPost < -0.01
-            ? `dejando un saldo a favor de ${fmtArs(Math.abs(saldoActualPost))} en su Cuenta Corriente`
-            : 'dejando su Cuenta Corriente en $ 0,00';
+            ? `dejando un saldo a favor de ${fmtArs(Math.abs(saldoActualPost))}`
+            : 'dejando su cuenta corriente en $ 0,00';
         bottomBox = {
             bg: '#dcfce7',
             border: '#16a34a',
             titleColor: '#166534',
             bodyColor: '#14532d',
-            titulo: `BONIFICACIÓN 100% APLICADA HOY (${fmtArs(montoBonifHoy)} BONIFICADOS → ${estadoResultanteBadge}) Y VIGENCIA FUTURA:`,
-            cuerpo: `En esta oportunidad LAMDA bonifica el 100% de la financiación detallada, imputando su pago íntegramente al capital y ${textoCierreSaldo}. Compartimos este detalle para que a partir de las próximas órdenes pueda aprovechar los plazos de 7 días (+3 de gracia), comodines y eCheq a costo $ 0,00.`
+            titulo: `BONIFICACIÓN 100% APLICADA HOY (${fmtArs(montoBonifHoy)} BONIFICADOS → ${estadoResultanteBadge}):`,
+            cuerpo: `En esta oportunidad LAMDA bonifica el 100% de la financiación, imputando todo el pago a capital y ${textoCierreSaldo}. En próximas órdenes podés aprovechar los plazos sin cargo, comodines anuales y eCheq.`
         };
     }
 
-    // Medir alturas exactas antes de trazar cajas
-    const bulletTitleW = contentWidth - 20;
-    const bulletBodyW = contentWidth - 26;
+    const bulletTitleW = contentWidth - 24;
+    const bulletBodyW = contentWidth - 30;
     let bulletsTotalH = 0;
     for (const b of bulletsCaso) {
-        doc.fontSize(7.3).font('Helvetica-Bold');
+        doc.fontSize(8.2).font('Helvetica-Bold');
         b.hTitulo = doc.heightOfString(b.titulo, { width: bulletTitleW });
-        doc.fontSize(7.1).font('Helvetica');
-        b.hCuerpo = doc.heightOfString(b.cuerpo, { width: bulletBodyW });
-        bulletsTotalH += b.hTitulo + 2 + b.hCuerpo + 5;
+        doc.fontSize(8.0).font('Helvetica');
+        b.hCuerpo = doc.heightOfString(b.cuerpo, { width: bulletBodyW, lineGap: 1.3 });
+        bulletsTotalH += b.hTitulo + 3 + b.hCuerpo + 7;
     }
 
-    const boxInW = contentWidth - 30;
-    doc.fontSize(7.3).font('Helvetica-Bold');
+    const boxInW = contentWidth - 34;
+    doc.fontSize(8.0).font('Helvetica-Bold');
     const hBottomTitle = doc.heightOfString(bottomBox.titulo, { width: boxInW });
-    doc.fontSize(7.0).font('Helvetica');
-    const hBottomBody = doc.heightOfString(bottomBox.cuerpo, { width: boxInW });
-    const bottomBoxH = Math.max(30, 5 + hBottomTitle + 2 + hBottomBody + 5);
+    doc.fontSize(7.9).font('Helvetica');
+    const hBottomBody = doc.heightOfString(bottomBox.cuerpo, { width: boxInW, lineGap: 1.3 });
+    const bottomBoxH = Math.max(36, 7 + hBottomTitle + 3 + hBottomBody + 7);
 
-    const caseBoxH = 17 + 5 + bulletsTotalH + 2 + bottomBoxH + 7;
+    const caseBoxH = 20 + 8 + bulletsTotalH + 4 + bottomBoxH + 10;
 
     doc.save();
     doc.roundedRect(leftColumn, yPos, contentWidth, caseBoxH, 5).fillColor('#f8fafc').fill();
     doc.roundedRect(leftColumn, yPos, contentWidth, caseBoxH, 5).strokeColor('#94a3b8').lineWidth(0.8).stroke();
-    doc.roundedRect(leftColumn, yPos, contentWidth, 17, 5).fillColor('#1e293b').fill();
+    doc.roundedRect(leftColumn, yPos, contentWidth, 20, 5).fillColor('#1e293b').fill();
     doc.restore();
 
-    doc.fontSize(7.8).font('Helvetica-Bold').fillColor('#ffffff').text(
+    doc.fontSize(8.2).font('Helvetica-Bold').fillColor('#ffffff').text(
         headerCasoTitulo,
-        leftColumn + 10,
-        yPos + 5,
-        { width: contentWidth - 20 }
+        leftColumn + 12,
+        yPos + 6,
+        { width: contentWidth - 24 }
     );
 
-    let yCase = yPos + 22;
+    let yCase = yPos + 28;
     for (const b of bulletsCaso) {
-        doc.fontSize(7.3).font('Helvetica-Bold').fillColor('#0f172a').text(
+        doc.fontSize(8.2).font('Helvetica-Bold').fillColor('#0f172a').text(
             b.titulo,
-            leftColumn + 10,
+            leftColumn + 12,
             yCase,
             { width: bulletTitleW }
         );
-        yCase += b.hTitulo + 2;
-        doc.fontSize(7.1).font('Helvetica').fillColor('#334155').text(
+        yCase += b.hTitulo + 3;
+        doc.fontSize(8.0).font('Helvetica').fillColor('#334155').text(
             b.cuerpo,
-            leftColumn + 16,
+            leftColumn + 18,
             yCase,
-            { width: bulletBodyW }
+            { width: bulletBodyW, lineGap: 1.3 }
         );
-        yCase += b.hCuerpo + 5;
+        yCase += b.hCuerpo + 7;
     }
 
-    // Recuadro inferior sin solapamiento
-    const bottomY = yCase + 2;
+    const bottomY = yCase + 4;
     doc.save();
-    doc.roundedRect(leftColumn + 8, bottomY, contentWidth - 16, bottomBoxH, 4).fillColor(bottomBox.bg).fill();
-    doc.roundedRect(leftColumn + 8, bottomY, contentWidth - 16, bottomBoxH, 4).strokeColor(bottomBox.border).lineWidth(0.9).stroke();
+    doc.roundedRect(leftColumn + 10, bottomY, contentWidth - 20, bottomBoxH, 4).fillColor(bottomBox.bg).fill();
+    doc.roundedRect(leftColumn + 10, bottomY, contentWidth - 20, bottomBoxH, 4).strokeColor(bottomBox.border).lineWidth(0.9).stroke();
     doc.restore();
 
-    doc.fontSize(7.3).font('Helvetica-Bold').fillColor(bottomBox.titleColor).text(
+    doc.fontSize(8.0).font('Helvetica-Bold').fillColor(bottomBox.titleColor).text(
         bottomBox.titulo,
-        leftColumn + 15,
-        bottomY + 5,
+        leftColumn + 17,
+        bottomY + 7,
         { width: boxInW }
     );
-    doc.fontSize(7.0).font('Helvetica').fillColor(bottomBox.bodyColor).text(
+    doc.fontSize(7.9).font('Helvetica').fillColor(bottomBox.bodyColor).text(
         bottomBox.cuerpo,
-        leftColumn + 15,
-        bottomY + 5 + hBottomTitle + 2,
-        { width: boxInW }
+        leftColumn + 17,
+        bottomY + 7 + hBottomTitle + 3,
+        { width: boxInW, lineGap: 1.3 }
     );
 
-    yPos += caseBoxH + 8;
+    yPos += caseBoxH + 14;
 
     // Pie institucional
-    doc.fontSize(7.2).font('Helvetica-Oblique').fillColor('#64748b').text(
+    doc.fontSize(7.6).font('Helvetica-Oblique').fillColor('#64748b').text(
         `Administración y Finanzas LAMDA — Portal de Clientes B2B (${resolverUrlPortalB2BOficial()}) · Tel/WA: 221-6615746`,
         leftColumn,
         yPos,

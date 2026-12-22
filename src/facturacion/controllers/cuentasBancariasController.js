@@ -883,9 +883,14 @@ async function vincularCliente(req, res, next) {
                         metaSimple.motivo_anti_cascada = simImputacion.motivo_anti_cascada;
                         metaSimple.financiacion_omitida_anti_cascada = simImputacion.financiacion_omitida_anti_cascada_con_iva || 0;
                     }
-                    if (!esDebito && modoFinNorm === 'BONIFICAR' && simImputacion && simImputacion.financiacion_con_iva_cancelada > 0.005) {
+                    const finBonifNeta = Number(simImputacion?.financiacion_activa_neta || simImputacion?.financiacion_neta_cancelada || 0);
+                    const finBonifIva = Number(simImputacion?.financiacion_activa_iva || simImputacion?.financiacion_iva_cancelada || 0);
+                    const finBonifConIva = Number(simImputacion?.financiacion_activa_con_iva || simImputacion?.financiacion_con_iva_cancelada || 0);
+                    if (!esDebito && modoFinNorm === 'BONIFICAR' && simImputacion && finBonifConIva > 0.005) {
                         metaSimple.financiacion_bonificada = true;
-                        metaSimple.financiacion_bonificada_con_iva = simImputacion.financiacion_con_iva_cancelada;
+                        metaSimple.financiacion_bonificada_neta = Math.round(finBonifNeta * 100) / 100;
+                        metaSimple.financiacion_bonificada_iva = Math.round(finBonifIva * 100) / 100;
+                        metaSimple.financiacion_bonificada_con_iva = Math.round(finBonifConIva * 100) / 100;
                     }
 
                     // Insertar el movimiento único en la Cuenta Corriente
@@ -919,8 +924,15 @@ async function vincularCliente(req, res, next) {
                     }
                 }
 
-                // 4b. Si se solicitó ajuste automático de saldo para netear la cuenta a cero
-                if (aplicarAjuste) {
+                // 4b. Si se solicitó ajuste automático de saldo para netear la cuenta a cero (blindado: solo redondeos <= $100 y jamás sobre excedente a favor por bonificación)
+                const bloquearAjustePorBonif = Boolean(
+                    !esDebito &&
+                    modoFinNorm === 'BONIFICAR' &&
+                    simImputacion &&
+                    Number(simImputacion.financiacion_activa_con_iva || simImputacion.financiacion_con_iva_cancelada || 0) > 0.005 &&
+                    saldoPostPago < -0.005
+                );
+                if (aplicarAjuste && !bloquearAjustePorBonif && Math.abs(saldoPostPago) <= 100.00) {
                     if (Math.abs(saldoPostPago) > 0.001) {
                         const tipoMovAjuste = saldoPostPago > 0 ? 'CREDITO' : 'DEBITO';
                         const valAjuste = parseFloat(Math.abs(saldoPostPago).toFixed(2));

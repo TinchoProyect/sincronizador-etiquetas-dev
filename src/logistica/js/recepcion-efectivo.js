@@ -799,45 +799,68 @@ async function abrirModalAuditoria(codigoSobre) {
 
                     if (totalInteresCancelado > 0.01) {
                         const d0 = detallesComp[0] || {};
+                        const cupoComSobre = reglas.cupo_cortesias_anual ?? 3;
+                        const dispComSobre = reglas.cortesias_disponibles_anio ?? cupoComSobre;
+                        const esCobroAutoSobre = Boolean(polFinSobre?.debe_cobrar_financiacion);
+                        const saldoCapActualSobre = Number(salvavidasSimCliente?.saldo_contable_real ?? totalCapitalCancelado);
+                        const totalExigSobre = Math.round((saldoCapActualSobre + totalInteresCancelado) * 100) / 100;
+                        let diagSobre = '';
+                        if (Math.abs(montoSim - totalExigSobre) <= 5) diagSobre = '<span style="font-size:0.71rem;font-weight:800;color:#065f46;background:#d1fae5;border:1px solid #6ee7b7;padding:1px 7px;border-radius:999px;">✓ Incluye financiación exacta</span>';
+                        else if (Math.abs(montoSim - saldoCapActualSobre) <= 5) diagSobre = '<span style="font-size:0.71rem;font-weight:800;color:#0369a1;background:#e0f2fe;border:1px solid #7dd3fc;padding:1px 7px;border-radius:999px;">Solo capital</span>';
+                        else if (montoSim < saldoCapActualSobre - 5) diagSobre = '<span style="font-size:0.71rem;font-weight:800;color:#92400e;background:#fef3c7;border:1px solid #fcd34d;padding:1px 7px;border-radius:999px;">Pago parcial</span>';
+                        else diagSobre = '<span style="font-size:0.71rem;font-weight:800;color:#6b21a8;background:#f3e8ff;border:1px solid #d8b4fe;padding:1px 7px;border-radius:999px;">Excede total exigible</span>';
+
+                        const calcSaldoProySobre = (modoVal) => {
+                            const sr = modoVal === 'BONIFICAR'
+                                ? Math.round((saldoCapActualSobre - montoSim) * 100) / 100
+                                : Math.round((saldoCapActualSobre - totalCapitalCancelado) * 100) / 100;
+                            if (sr > 0.005) return `Debe ${formatCurrency(sr)}`;
+                            if (sr < -0.005) return `A favor ${formatCurrency(Math.abs(sr))}`;
+                            return '$ 0,00 (Al Día)';
+                        };
+
                         boxImputacion.innerHTML = `
                             <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #7c3aed; border-radius: 8px; padding: 10px 12px; font-size: 0.81rem;">
-                                <div style="font-weight: 800; color: #4c1d95; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
-                                    <span>⚖️ Desglose de Imputación en Cuenta Corriente (Capital vs. Interés)</span>
-                                    <span style="background: #ede9fe; color: #5b21b6; padding: 2px 7px; border-radius: 4px; font-size: 0.72rem;">Total Sobre: ${formatCurrency(montoSim)}</span>
+                                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+                                    <span style="font-weight: 800; color: #0f172a;">Imputación del sobre (${formatCurrency(montoSim)})</span>
+                                    <span style="font-size:0.72rem;font-weight:700;color:${esCobroAutoSobre ? '#0369a1' : '#475569'};background:${esCobroAutoSobre ? '#e0f2fe' : '#e2e8f0'};padding:2px 7px;border-radius:999px;">
+                                        Cobro automático: ${esCobroAutoSobre ? 'ACTIVO' : 'NO ACTIVO'} · Comodines: ${dispComSobre}/${cupoComSobre}
+                                    </span>
                                 </div>
-                                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px;">
-                                    <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 7px 9px;">
-                                        <div style="font-size: 0.71rem; font-weight: 700; color: #475569; text-transform: uppercase;">1. Parte Capital (Ya Facturado)</div>
-                                        <div style="font-size: 0.98rem; font-weight: 800; color: #0f172a; margin-top: 2px;">${formatCurrency(totalCapitalCancelado)}</div>
-                                        <div style="font-size: 0.71rem; color: #64748b; margin-top: 2px;">Cancela ${d0.comprobante || 'Factura'} (resta capital: ${formatCurrency(d0.capRemRestante || 0)})</div>
-                                    </div>
-                                    <div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 7px 9px;">
-                                        <div style="font-size: 0.71rem; font-weight: 700; color: #b45309; text-transform: uppercase;">2. Parte Interés (${d0.dias_mora || 0}d · ${d0.pct_mora || '0'}% + IVA)</div>
-                                        <div style="font-size: 0.98rem; font-weight: 800; color: #b45309; margin-top: 2px;">${formatCurrency(totalInteresCancelado)}</div>
-                                        <div style="font-size: 0.71rem; color: #92400e; margin-top: 2px;">Neto: ${formatCurrency(totalInteresNeto)} + IVA 21%: ${formatCurrency(totalInteresIva)} <strong style="color:#b91c1c;">(Sin Facturar)</strong></div>
-                                    </div>
+                                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:0.76rem;color:#334155;margin-bottom:8px;">
+                                    <span>Capital: <strong>${formatCurrency(totalCapitalCancelado)}</strong> + Financiación: <strong style="color:#b45309;">${formatCurrency(totalInteresCancelado)}</strong></span>
+                                    ${diagSobre}
                                 </div>
-                                <div style="background: #f5f3ff; border: 1px solid #ddd6fe; border-radius: 6px; padding: 8px 10px;">
-                                    ${polFinSobre?.debe_cobrar_financiacion ? `
-                                    <div style="margin-bottom: 6px; padding: 4px 8px; background: #e0f2fe; border: 1px solid #38bdf8; border-radius: 5px; font-size: 0.74rem; font-weight: 800; color: #0369a1;">
-                                        ⚡ Salvavidas ACTIVO: se cobrará financiación (${polFinSobre.destino_fiscal === 'ARCA' ? 'ARCA Pto. Vta. 32' : 'Interna Pto. Vta. 90'})
-                                    </div>` : ''}
-                                    <label style="display: block; font-size: 0.77rem; font-weight: 800; color: #4c1d95; margin-bottom: 5px;">
-                                        🧾 ¿Cómo aplicar / facturar el Interés de Financiación (${formatCurrency(totalInteresCancelado)})?
+                                <div style="background: #ffffff; border: 1px solid #ddd6fe; border-radius: 6px; padding: 8px 10px;">
+                                    <label style="display: block; font-size: 0.76rem; font-weight: 800; color: #4c1d95; margin-bottom: 4px;">
+                                        ¿Cómo aplicar la financiación (${formatCurrency(totalInteresCancelado)})?
                                     </label>
-                                    <select id="swal-modo-facturacion-interes" style="width: 100%; padding: 6px 8px; border: 1px solid #8b5cf6; border-radius: 6px; font-size: 0.8rem; font-weight: 700; color: #1e293b; background: #ffffff;">
-                                        <option value="APROBACION_INTERNA" ${modoElegidoPrevio === 'APROBACION_INTERNA' ? 'selected' : ''}>🏢 Enviar a Aprobación de Comprobantes (Circuito Interno — Pto. Vta. 90 sin ARCA)</option>
-                                        <option value="APROBACION_ARCA" ${modoElegidoPrevio === 'APROBACION_ARCA' ? 'selected' : ''}>🏛️ Enviar a Bandeja de Facturación Oficial ARCA (Pto. Vta. 32 — Pendiente de CAE)</option>
-                                        <option value="INTERNA" ${modoElegidoPrevio === 'INTERNA' ? 'selected' : ''}>⚡ Aprobar Comprobante Interno Directo (Emitir Fac X0090 ahora sin ARCA)</option>
-                                        <option value="ARCA" ${modoElegidoPrevio === 'ARCA' ? 'selected' : ''}>🚀 Emitir Factura Oficial en ARCA Directo (Obtener CAE ahora)</option>
-                                        <option value="BONIFICAR" ${modoElegidoPrevio === 'BONIFICAR' ? 'selected' : ''}>🎁 Bonificar 100% la financiación hoy e imputar todo a Capital (Adjunta PDF de Políticas)</option>
+                                    <select id="swal-modo-facturacion-interes" style="width: 100%; padding: 6px 8px; border: 1px solid #8b5cf6; border-radius: 6px; font-size: 0.79rem; font-weight: 700; color: #1e293b; background: #ffffff;">
+                                        <option value="APROBACION_ARCA" ${modoElegidoPrevio === 'APROBACION_ARCA' ? 'selected' : ''}>Borrador Facturación ARCA (Pto. 32 — Pendiente de CAE)</option>
+                                        <option value="APROBACION_INTERNA" ${modoElegidoPrevio === 'APROBACION_INTERNA' ? 'selected' : ''}>Aprobación Interna (Pto. 90 — Sin ARCA)</option>
+                                        <option value="ARCA" ${modoElegidoPrevio === 'ARCA' ? 'selected' : ''}>Emitir Factura ARCA directo (CAE ahora)</option>
+                                        <option value="INTERNA" ${modoElegidoPrevio === 'INTERNA' ? 'selected' : ''}>Emitir Comprobante Interno X0090 directo</option>
+                                        <option value="BONIFICAR" ${modoElegidoPrevio === 'BONIFICAR' ? 'selected' : ''}>Bonificar 100% la financiación (todo a capital)</option>
                                     </select>
-                                    <div style="font-size: 0.71rem; color: #5b21b6; margin-top: 4px;">
-                                        📌 Si cobra la financiación, en la Cuenta Corriente se asentarán por separado el <strong>Crédito de Capital (-${formatCurrency(totalCapitalCancelado)})</strong>, el <strong>Débito de Interés (+${formatCurrency(totalInteresCancelado)})</strong> y el <strong>Crédito de Interés (-${formatCurrency(totalInteresCancelado)})</strong>. Si la bonifica, el 100% (${formatCurrency(montoSim)}) cancela capital.
+                                    <div id="swal-sobre-saldo-proy" style="font-size:0.75rem;font-weight:700;color:#0f766e;margin-top:5px;">
+                                        Saldo resultante proyectado: <strong>${calcSaldoProySobre(modoElegidoPrevio)}</strong>
                                     </div>
                                 </div>
+                                <details style="margin-top:7px;font-size:0.72rem;color:#475569;">
+                                    <summary style="cursor:pointer;font-weight:700;">▸ Ver detalle técnico (${d0.comprobante || 'Comprobante'} · ${d0.dias_mora || 0}d)</summary>
+                                    <div style="margin-top:4px;line-height:1.35;">
+                                        Neto: ${formatCurrency(totalInteresNeto)} + IVA 21%: ${formatCurrency(totalInteresIva)} (${d0.pct_mora || '0'}%). Si cobra financiación, se registran por separado el crédito de capital (-${formatCurrency(totalCapitalCancelado)}), el débito de financiación (+${formatCurrency(totalInteresCancelado)}) y su cancelación (-${formatCurrency(totalInteresCancelado)}).
+                                    </div>
+                                </details>
                             </div>
                         `;
+                        const selModoSobre = document.getElementById('swal-modo-facturacion-interes');
+                        const proyElSobre = document.getElementById('swal-sobre-saldo-proy');
+                        if (selModoSobre && proyElSobre) {
+                            selModoSobre.onchange = () => {
+                                proyElSobre.innerHTML = `Saldo resultante proyectado: <strong>${calcSaldoProySobre(selModoSobre.value)}</strong>`;
+                            };
+                        }
                     } else if (montoSim > 0) {
                         const antiSobreBanner = salvavidasSimCliente?.anti_cascada_activa ? `
                             <div style="background: #ecfdf5; border: 1px solid #6ee7b7; border-radius: 6px; padding: 7px 10px; font-size: 0.77rem; color: #065f46; margin-bottom: 6px;">

@@ -692,9 +692,14 @@ class PagosEfectivoService {
                 };
             } else {
                 // Sin interés de financiación o con financiación 100% bonificada: el 100% del sobre cancela capital
-                if (modoInteres === 'BONIFICAR' && simImputacion && simImputacion.financiacion_con_iva_cancelada > 0.005) {
+                const finBonifSobreNeta = Number(simImputacion?.financiacion_activa_neta || simImputacion?.financiacion_neta_cancelada || 0);
+                const finBonifSobreIva = Number(simImputacion?.financiacion_activa_iva || simImputacion?.financiacion_iva_cancelada || 0);
+                const finBonifSobreConIva = Number(simImputacion?.financiacion_activa_con_iva || simImputacion?.financiacion_con_iva_cancelada || 0);
+                if (modoInteres === 'BONIFICAR' && simImputacion && finBonifSobreConIva > 0.005) {
                     baseMetadatosArqueo.financiacion_bonificada = true;
-                    baseMetadatosArqueo.financiacion_bonificada_con_iva = simImputacion.financiacion_con_iva_cancelada;
+                    baseMetadatosArqueo.financiacion_bonificada_neta = Math.round(finBonifSobreNeta * 100) / 100;
+                    baseMetadatosArqueo.financiacion_bonificada_iva = Math.round(finBonifSobreIva * 100) / 100;
+                    baseMetadatosArqueo.financiacion_bonificada_con_iva = Math.round(finBonifSobreConIva * 100) / 100;
                 }
                 const descBaseSobre = `Pago en efectivo ensobrado - Sobre #${sobre.codigo_sobre}`;
                 const descMovimiento = destCuentaSobre.unificada

@@ -1780,6 +1780,26 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": "NULL::character varying"
+      },
+      "salvavidas_cortesias_override_valor": {
+        "ordinal_position": 35,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "salvavidas_cortesias_override_anio": {
+        "ordinal_position": 36,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "bunker_clientes_historial_fiscal": {
@@ -2800,6 +2820,16 @@
         "numeric_scale": 0,
         "is_nullable": "YES",
         "column_default": "3"
+      },
+      "fecha_vigencia_comodines": {
+        "ordinal_position": 17,
+        "data_type": "date",
+        "udt_name": "date",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": "'2026-09-27'::date"
       }
     },
     "bunker_historial_cambios_precios": {

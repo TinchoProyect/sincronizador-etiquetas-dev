@@ -174,6 +174,11 @@ async function run() {
     // =========================================================================
     // TEST 1B: 5 Escenarios Fuente Única de Verdad (saldoInfo -> WhatsApp + variantes)
     // =========================================================================
+    const fechaCortaHoyAR = new Date().toLocaleDateString('es-AR', {
+        timeZone: 'America/Argentina/Buenos_Aires',
+        day: '2-digit',
+        month: '2-digit'
+    });
     const escenariosSaldo = [
         {
             nombre: '1) Deudor simple',
@@ -199,7 +204,7 @@ async function run() {
                 capas_simuladas: []
             },
             esperadoSaldoConsolidado: 103630,
-            esperadoLineaSaldo: 'Saldo total: $ 103.630,00',
+            esperadoLineaSaldo: `Saldo total: $ 103.630,00 (al ${fechaCortaHoyAR} · Comprobantes $ 100.000,00 + Financiación $ 3.630,00)`,
             esperadoPdfHeader: '$ 103.630,00'
         },
         {
@@ -235,7 +240,7 @@ async function run() {
             salvavidas: null,
             esperadoSaldoConsolidado: -5000,
             esperadoLineaSaldo: 'Saldo total: $ 5.000,00 a favor',
-            esperadoPdfHeader: '-$ 5.000,00'
+            esperadoPdfHeader: 'SALDO A FAVOR: $ 5.000,00'
         }
     ];
 
@@ -394,9 +399,9 @@ async function run() {
                 politicaInfo: null
             }
         );
-        const pdfTxt = await extraerTextoPlanoPdfPage0(pdfEscBuf);
+        const pdfTxt = (await extraerTextoPlanoPdfPage0(pdfEscBuf)).replace(/\u00a0/g, ' ');
         assert.ok(
-            pdfTxt.includes(esc.esperadoPdfHeader),
+            pdfTxt.includes(esc.esperadoPdfHeader.replace(/\u00a0/g, ' ')),
             `${esc.nombre}: el encabezado del PDF debe contener "${esc.esperadoPdfHeader}"`
         );
         if (esc.nombre.startsWith('4)')) {
@@ -496,7 +501,7 @@ async function run() {
 
     assert.ok(/cuentas-bancarias\.js\?v=/.test(fs.readFileSync('src/facturacion/pages/cuentas-bancarias.html', 'utf8')));
     assert.ok(/recepcion-efectivo\.js\?v=/.test(fs.readFileSync('src/logistica/pages/recepcion-efectivo.html', 'utf8')));
-    assert.ok(fs.readFileSync('src/logistica/pages/cuenta-corriente.html', 'utf8').includes('cuenta-corriente.js?v=20261214_saldo_wa_v1'));
+    assert.ok(/cuenta-corriente\.js\?v=/.test(fs.readFileSync('src/logistica/pages/cuenta-corriente.html', 'utf8')));
     assert.ok(/listado-clientes\.js\?v=/.test(fs.readFileSync('src/logistica/pages/listado-clientes.html', 'utf8')));
     assert.ok(fs.readFileSync('src/logistica/public/mobile/clientes.html', 'utf8').includes('ClientesMobileController.js?v=20261214_saldo_wa_v1'));
     assert.ok(fs.readFileSync('src/logistica/public/mobile/crear-cliente-movil.html', 'utf8').includes('ClientesMobileController.js?v=20261214_saldo_wa_v1'));

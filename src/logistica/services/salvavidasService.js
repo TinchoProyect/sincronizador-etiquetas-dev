@@ -22,14 +22,26 @@ const composicionSaldoService = require('./composicionSaldoService');
  * @param {Object} db - Pool o cliente de base de datos
  */
 async function obtenerConfiguracionGlobal(db = pool) {
-    const res = await db.query(
-        `SELECT id, nombre, dias_ventana_estandar, dias_gracia_estandar, dias_ventana_cortesia,
-                cupo_cortesias_anual, tasa_servicio_financiero, tasa_efectiva_mensual_base, tasa_nominal_anual_referencia,
-                modo_calculo, modo_sistema, descripcion_servicio, descripcion_facturacion, activo
-         FROM public.bunker_financiacion_config
-         WHERE activo = TRUE
-         ORDER BY id ASC LIMIT 1`
-    );
+    let res;
+    try {
+        res = await db.query(
+            `SELECT id, nombre, dias_ventana_estandar, dias_gracia_estandar, dias_ventana_cortesia,
+                    cupo_cortesias_anual, fecha_vigencia_comodines, tasa_servicio_financiero, tasa_efectiva_mensual_base, tasa_nominal_anual_referencia,
+                    modo_calculo, modo_sistema, descripcion_servicio, descripcion_facturacion, activo
+             FROM public.bunker_financiacion_config
+             WHERE activo = TRUE
+             ORDER BY id ASC LIMIT 1`
+        );
+    } catch (_errCol) {
+        res = await db.query(
+            `SELECT id, nombre, dias_ventana_estandar, dias_gracia_estandar, dias_ventana_cortesia,
+                    cupo_cortesias_anual, tasa_servicio_financiero, tasa_efectiva_mensual_base, tasa_nominal_anual_referencia,
+                    modo_calculo, modo_sistema, descripcion_servicio, descripcion_facturacion, activo
+             FROM public.bunker_financiacion_config
+             WHERE activo = TRUE
+             ORDER BY id ASC LIMIT 1`
+        );
+    }
 
     if (res.rows.length === 0) {
         return {
@@ -40,14 +52,15 @@ async function obtenerConfiguracionGlobal(db = pool) {
             dias_tope_sin_comodin: 10,
             dias_ventana_cortesia: 7,
             cupo_cortesias_anual: 3,
+            fecha_vigencia_comodines: composicionSaldoService.FECHA_VIGENCIA_COMODINES_DEFAULT,
             tasa_servicio_financiero: 3.000,
             tasa_efectiva_mensual_base: 3.000,
             tasa_nominal_anual_referencia: 36.500,
             iva_porcentaje: 21.0,
             modo_calculo: 'LINEAL',
             modo_sistema: 'SOMBRA',
-            descripcion_servicio: 'Servicio de Asistencia Financiera LAMDA - Contención y Acompañamiento',
-            descripcion_facturacion: 'Servicio de Asistencia Financiera - Prórroga Asistida',
+            descripcion_servicio: 'Servicio de Financiación LAMDA',
+            descripcion_facturacion: 'Servicio de Financiación LAMDA',
             activo: true
         };
     }
@@ -64,6 +77,7 @@ async function obtenerConfiguracionGlobal(db = pool) {
         dias_tope_sin_comodin: diasEst + diasGraciaNat,
         dias_ventana_cortesia: diasCort,
         cupo_cortesias_anual: parseInt(r.cupo_cortesias_anual) || 3,
+        fecha_vigencia_comodines: composicionSaldoService.normalizarFechaVigenciaYmd(r.fecha_vigencia_comodines),
         tasa_servicio_financiero: tasaFinanciera,
         tasa_efectiva_mensual_base: tasaFinanciera,
         tasa_nominal_anual_referencia: parseFloat(r.tasa_nominal_anual_referencia) || 36.5,
@@ -90,6 +104,8 @@ async function resolverReglasFinanciacion(codigoBunkerCliente, db = pool) {
                COALESCE(c.salvavidas_cupo_cortesias_anual, 3) as cupo_cortesias_anual,
                COALESCE(c.salvavidas_cortesias_usadas_anio, 0) as cortesias_usadas_anio,
                COALESCE(c.salvavidas_cortesias_anio, EXTRACT(YEAR FROM CURRENT_DATE)::INT) as cortesias_anio,
+               c.salvavidas_cortesias_override_valor,
+               c.salvavidas_cortesias_override_anio,
                lp.id as lista_precio_id, lp.nombre as lista_nombre,
                lp.salvavidas_habilitado as lista_salvavidas_habilitado,
                lp.salvavidas_tasa_tem as lista_salvavidas_tasa_tem,
@@ -101,7 +117,29 @@ async function resolverReglasFinanciacion(codigoBunkerCliente, db = pool) {
         WHERE c.codigo_bunker_cliente = $1
         LIMIT 1
     `;
-    const resCli = await db.query(queryCliente, [codigoBunkerCliente]);
+    let resCli;
+    try {
+        resCli = await db.query(queryCliente, [codigoBunkerCliente]);
+    } catch (_errCol) {
+        resCli = await db.query(`
+            SELECT c.id as cliente_id, c.codigo_bunker_cliente, c.cliente_nombre, c.razon_social,
+                   c.salvavidas_modo, c.salvavidas_tasa_tem, c.salvavidas_dias_estandar, c.salvavidas_dias_cortesia,
+                   c.salvavidas_dias_gracia, c.salvavidas_motivo_excepcion,
+                   COALESCE(c.salvavidas_cupo_cortesias_anual, 3) as cupo_cortesias_anual,
+                   COALESCE(c.salvavidas_cortesias_usadas_anio, 0) as cortesias_usadas_anio,
+                   COALESCE(c.salvavidas_cortesias_anio, EXTRACT(YEAR FROM CURRENT_DATE)::INT) as cortesias_anio,
+                   lp.id as lista_precio_id, lp.nombre as lista_nombre,
+                   lp.salvavidas_habilitado as lista_salvavidas_habilitado,
+                   lp.salvavidas_tasa_tem as lista_salvavidas_tasa_tem,
+                   lp.salvavidas_dias_estandar as lista_salvavidas_dias_estandar,
+                   lp.salvavidas_dias_cortesia as lista_salvavidas_dias_cortesia
+            FROM public.bunker_clientes c
+            LEFT JOIN public.bunker_cliente_listas_precios clp ON clp.bunker_cliente_id = c.id
+            LEFT JOIN public.bunker_listas_precios lp ON lp.id = clp.bunker_lista_precio_id
+            WHERE c.codigo_bunker_cliente = $1
+            LIMIT 1
+        `, [codigoBunkerCliente]);
+    }
 
     if (resCli.rows.length === 0) {
         const tasa = configGlobal.tasa_servicio_financiero;
@@ -119,6 +157,10 @@ async function resolverReglasFinanciacion(codigoBunkerCliente, db = pool) {
             cupo_cortesias_anual: 3,
             cortesias_usadas_anio: 0,
             cortesias_disponibles_anio: 3,
+            cortesias_override_valor: null,
+            cortesias_override_anio: null,
+            cortesias_origen: 'FIFO',
+            fecha_vigencia_comodines: configGlobal.fecha_vigencia_comodines,
             tasa_servicio_financiero: tasa,
             tasa_tem: tasa,
             tasa_diaria: parseFloat((tasa / 30 / 100).toFixed(6)),
@@ -132,10 +174,23 @@ async function resolverReglasFinanciacion(codigoBunkerCliente, db = pool) {
     }
 
     const c = resCli.rows[0];
-    const anioActual = new Date().getFullYear();
+    const anioActual = composicionSaldoService.anioCalendarioAR(new Date());
     const cupoAnual = parseInt(c.cupo_cortesias_anual ?? 3);
-    const usadasAnio = (parseInt(c.cortesias_anio) === anioActual) ? parseInt(c.cortesias_usadas_anio || 0) : 0;
-    const disponiblesAnio = Math.max(0, cupoAnual - usadasAnio);
+    const overrideVal = (c.salvavidas_cortesias_override_valor !== undefined && c.salvavidas_cortesias_override_valor !== null)
+        ? parseInt(c.salvavidas_cortesias_override_valor, 10)
+        : null;
+    const overrideAnio = (c.salvavidas_cortesias_override_anio !== undefined && c.salvavidas_cortesias_override_anio !== null)
+        ? parseInt(c.salvavidas_cortesias_override_anio, 10)
+        : null;
+    const estComIni = composicionSaldoService.resolverEstadoComodinesAnio({
+        cupoAnual,
+        usadasFifo: 0,
+        overrideValor: overrideVal,
+        overrideAnio,
+        anioRef: anioActual
+    });
+    const usadasAnio = estComIni.usadas;
+    const disponiblesAnio = estComIni.disponibles;
     const vGraciaNatFinal = (c.salvavidas_dias_gracia !== null && !isNaN(parseInt(c.salvavidas_dias_gracia)))
         ? parseInt(c.salvavidas_dias_gracia)
         : (configGlobal.dias_gracia_natural || 3);
@@ -156,6 +211,10 @@ async function resolverReglasFinanciacion(codigoBunkerCliente, db = pool) {
             cupo_cortesias_anual: cupoAnual,
             cortesias_usadas_anio: usadasAnio,
             cortesias_disponibles_anio: disponiblesAnio,
+            cortesias_override_valor: overrideVal,
+            cortesias_override_anio: overrideAnio,
+            cortesias_origen: estComIni.origen,
+            fecha_vigencia_comodines: configGlobal.fecha_vigencia_comodines,
             tasa_servicio_financiero: 0,
             tasa_tem: 0,
             tasa_diaria: 0,
@@ -185,6 +244,10 @@ async function resolverReglasFinanciacion(codigoBunkerCliente, db = pool) {
             cupo_cortesias_anual: cupoAnual,
             cortesias_usadas_anio: usadasAnio,
             cortesias_disponibles_anio: disponiblesAnio,
+            cortesias_override_valor: overrideVal,
+            cortesias_override_anio: overrideAnio,
+            cortesias_origen: estComIni.origen,
+            fecha_vigencia_comodines: configGlobal.fecha_vigencia_comodines,
             tasa_servicio_financiero: 0,
             tasa_tem: 0,
             tasa_diaria: 0,
@@ -256,6 +319,10 @@ async function resolverReglasFinanciacion(codigoBunkerCliente, db = pool) {
         cupo_cortesias_anual: cupoAnual,
         cortesias_usadas_anio: usadasAnio,
         cortesias_disponibles_anio: disponiblesAnio,
+        cortesias_override_valor: overrideVal,
+        cortesias_override_anio: overrideAnio,
+        cortesias_origen: estComIni.origen,
+        fecha_vigencia_comodines: configGlobal.fecha_vigencia_comodines,
         tasa_servicio_financiero: tasaFinal,
         tasa_tem: tasaFinal,
         tasa_diaria: tasaDiaria,
@@ -293,17 +360,25 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
     const reglas = await resolverReglasFinanciacion(comp.codigo, db);
     const comprobantesCancelados = comp.comprobantes_cancelados || [];
 
-    // Cruzar historial de comodines usados en el año calendario desde el motor FIFO (días 11 a 14)
+    // Cruzar historial de comodines usados en el año calendario desde el motor FIFO (post-vigencia, tope <= cupo)
     const anioActual = composicionSaldoService.anioCalendarioAR(fechaRef);
     const comodinesHistorial = comprobantesCancelados.filter(cc => {
         if (!cc.uso_comodin) return false;
         return !cc.fecha_cancelacion || composicionSaldoService.anioCalendarioAR(cc.fecha_cancelacion) === anioActual;
     });
 
+    const estadoComEfectivo = composicionSaldoService.resolverEstadoComodinesAnio({
+        cupoAnual: reglas.cupo_cortesias_anual ?? 3,
+        usadasFifo: comodinesHistorial.length,
+        overrideValor: reglas.cortesias_override_valor,
+        overrideAnio: reglas.cortesias_override_anio,
+        anioRef: anioActual
+    });
     if (reglas.habilitado) {
-        const usadasEfectivas = Math.max(reglas.cortesias_usadas_anio || 0, comodinesHistorial.length);
-        reglas.cortesias_usadas_anio = usadasEfectivas;
-        reglas.cortesias_disponibles_anio = Math.max(0, (reglas.cupo_cortesias_anual || 3) - usadasEfectivas);
+        reglas.cortesias_usadas_anio = estadoComEfectivo.usadas;
+        reglas.cortesias_disponibles_anio = estadoComEfectivo.disponibles;
+        reglas.cortesias_origen = estadoComEfectivo.origen;
+        reglas.fecha_vigencia_comodines = comp.fecha_vigencia_comodines || reglas.fecha_vigencia_comodines;
         reglas.comodines_historial = comodinesHistorial;
     }
 
@@ -457,6 +532,7 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
         let diasAsistenciaEfectiva = 0;
         let interesDevengado = 0;
         let interesProyectadoCortesia = 0;
+        let motivoFinanciacion = null;
 
         if (exentaCierre) {
             ventanaCodigo = 'CIERRE_REMANENTE_EXENTO';
@@ -467,28 +543,29 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
             tieneExentaCierre = true;
         } else if (esRemPost && (c.dias_financiables_efectivos || 0) > 0) {
             ventanaCodigo = 'ASISTENCIA_FORMALIZADA';
-            ventanaNombre = `Salvavidas de Financiación Activo s/ Remanente (+${diasRelojDesdeDia1}d adicionales)`;
+            ventanaNombre = `Servicio de Financiación Activo s/ Remanente (+${diasRelojDesdeDia1}d adicionales)`;
             diasAsistenciaEfectiva = diasRelojDesdeDia1;
+            motivoFinanciacion = 'REMANENTE_POST_DESGLOSE';
             ventanaDescripcion = `Remanente post-desglose vencido hace ${diasAsistenciaEfectiva} días adicionales desde el último desglose (al ${reglas.tasa_servicio_financiero}% mensual + IVA, sin doble cobro previo).`;
             iconoVentana = '🛡️';
             countFormalizada++;
             interesDevengado = interesAcumuladoDesdeDia1;
             financiacionTotalDevengada += interesDevengado;
         } else if (diasTotales <= diasEst) {
-            // --- ETAPA 1: DÍAS 1 A 7 (Compromiso Habitual del Cliente — 0% Financiación, Sin Comodín) ---
+            // --- ETAPA 1: DÍAS 1 A 7 (Plazo habitual — 0% Financiación, Sin Comodín) ---
             ventanaCodigo = 'MARGEN_ESTANDAR';
-            ventanaNombre = `Compromiso Habitual (Días 1 a ${diasEst})`;
-            ventanaDescripcion = `Día ${diasTotales} de ${diasEst} (Compromiso habitual). 0% de financiación y sin uso de comodín.`;
+            ventanaNombre = `Plazo habitual (Días 1 a ${diasEst})`;
+            ventanaDescripcion = `Día ${diasTotales} de ${diasEst} (plazo habitual). 0% de financiación y sin uso de comodín.`;
             iconoVentana = '🟢';
             countEstandar++;
             interesProyectadoCortesia = interesAcumuladoDesdeDia1;
             financiacionCortesiaProyectada += interesProyectadoCortesia;
 
         } else if (diasTotales <= diasTopeSinComodin) {
-            // --- ETAPA 2: DÍAS 8 A 10 (+3 Días de Gracia Naturales — 0% Financiación y SIN Usar Comodín) ---
+            // --- ETAPA 2: DÍAS 8 A 10 (+3 Días de Gracia — 0% Financiación y SIN Usar Comodín) ---
             ventanaCodigo = 'GRACIA_NATURAL';
-            ventanaNombre = `+${diasGraciaNat} Días de Gracia Naturales (Días ${diasEst + 1} a ${diasTopeSinComodin})`;
-            ventanaDescripcion = `Día ${diasTotales} de ${diasTopeSinComodin}. Dentro de los +${diasGraciaNat} días de gracia naturales (demoras bancarias / viernes a lunes): 0% de financiación y NO consume comodín trimestral.`;
+            ventanaNombre = `Días de gracia (+${diasGraciaNat}d: días ${diasEst + 1} a ${diasTopeSinComodin})`;
+            ventanaDescripcion = `Día ${diasTotales} de ${diasTopeSinComodin}. Dentro de los +${diasGraciaNat} días de gracia (demoras bancarias / fines de semana): 0% de financiación y no consume comodín.`;
             iconoVentana = '⏳';
             countGraciaNatural++;
             countEstandar++;
@@ -496,12 +573,12 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
             financiacionCortesiaProyectada += interesProyectadoCortesia;
 
         } else if (diasTotales <= diasTopeComodin && (reglas.cortesias_disponibles_anio === undefined || reglas.cortesias_disponibles_anio > 0)) {
-            // --- ETAPA 3: DÍAS 11 A 14 (Uso de Comodín Trimestral: 1 cada 3 meses / 3 al año — 0% Financiación) ---
+            // --- ETAPA 3: DÍAS 11 A 14 (Comodín de cortesía: 3 por año calendario — 0% Financiación) ---
             ventanaCodigo = 'ASISTENCIA_CORTESIA';
-            ventanaNombre = `Comodín Trimestral (Días ${diasTopeSinComodin + 1} a ${diasTopeComodin})`;
+            ventanaNombre = `Comodín de cortesía (Días ${diasTopeSinComodin + 1} a ${diasTopeComodin})`;
             const comodinesRest = reglas.cortesias_disponibles_anio ?? 3;
             const cupoTotal = reglas.cupo_cortesias_anual ?? 3;
-            ventanaDescripcion = `Día ${diasTotales} de ${diasTopeComodin}. Cubierto por Comodín Trimestral (${comodinesRest}/${cupoTotal} disponibles en el año): 0% de financiación abonando hasta el día ${diasTopeComodin}.`;
+            ventanaDescripcion = `Día ${diasTotales} de ${diasTopeComodin}. Cubierto por comodín de cortesía (${comodinesRest}/${cupoTotal} disponibles en el año): 0% de financiación abonando hasta el día ${diasTopeComodin}.`;
             iconoVentana = '🎟️';
             countCortesia++;
 
@@ -509,14 +586,16 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
             financiacionCortesiaProyectada += interesProyectadoCortesia;
 
         } else {
-            // --- ETAPA 4: DÍA 15 EN ADELANTE (o Día 11+ si ya usó el Comodín del trimestre / agotó cupo) ---
+            // --- ETAPA 4: DÍA 15 EN ADELANTE (o Día 11+ si agotó el cupo anual de comodines) ---
             ventanaCodigo = 'ASISTENCIA_FORMALIZADA';
-            ventanaNombre = `Salvavidas de Financiación Activo (${reglas.tasa_servicio_financiero}% + IVA)`;
-            diasAsistenciaEfectiva = diasRelojDesdeDia1; // Computado desde el Día 1 de entrega sobre saldo pendiente
-            const motivoActivacion = (diasTotales <= diasTopeComodin && reglas.cortesias_disponibles_anio <= 0)
-                ? `Sin comodines trimestrales disponibles (0/${reglas.cupo_cortesias_anual || 3})`
-                : `Plazo de ${diasTopeComodin} días superado (7d compromiso + 3d gracia natural + 4d comodín)`;
-            ventanaDescripcion = `${motivoActivacion}. Salvavidas activo computado desde el Día 1 de entrega (${diasAsistenciaEfectiva} días al ${reglas.tasa_servicio_financiero}% mensual + IVA sobre saldo pendiente).`;
+            ventanaNombre = `Servicio de Financiación Activo (${reglas.tasa_servicio_financiero}% + IVA)`;
+            diasAsistenciaEfectiva = diasRelojDesdeDia1;
+            const sinComodinesEn11a14 = diasTotales <= diasTopeComodin && reglas.cortesias_disponibles_anio <= 0;
+            motivoFinanciacion = sinComodinesEn11a14 ? 'SIN_COMODINES_11_14D' : 'SUPERADO_14D';
+            const motivoActivacion = sinComodinesEn11a14
+                ? `Sin comodines de cortesía disponibles (0/${reglas.cupo_cortesias_anual || 3} en el año)`
+                : `Superó los ${diasTopeComodin} días desde la entrega`;
+            ventanaDescripcion = `${motivoActivacion}. Servicio de financiación computado desde el Día 1 (${diasAsistenciaEfectiva} días al ${reglas.tasa_servicio_financiero}% mensual + IVA sobre saldo pendiente).`;
             iconoVentana = '🛡️';
             countFormalizada++;
 
@@ -563,6 +642,7 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
             ventana_codigo: ventanaCodigo,
             ventana_nombre: ventanaNombre,
             ventana_descripcion: ventanaDescripcion,
+            motivo_financiacion: motivoFinanciacion,
             icono: iconoVentana,
             dias_asistencia_efectiva: diasAsistenciaEfectiva,
             dias_reloj_desde_dia_1: diasRelojDesdeDia1,
@@ -993,13 +1073,20 @@ async function actualizarConfiguracionCliente(codigoCliente, datos, db = pool) {
         salvavidas_dias_cortesia,
         salvavidas_motivo_excepcion,
         salvavidas_cupo_cortesias_anual,
-        salvavidas_cortesias_usadas_anio
+        salvavidas_cortesias_usadas_anio,
+        salvavidas_cortesias_reset_override
     } = datos || {};
 
     const hasTasa = Object.prototype.hasOwnProperty.call(datos || {}, 'salvavidas_tasa_tem');
     const hasDiasEst = Object.prototype.hasOwnProperty.call(datos || {}, 'salvavidas_dias_estandar');
     const hasDiasCort = Object.prototype.hasOwnProperty.call(datos || {}, 'salvavidas_dias_cortesia');
     const hasMotivo = Object.prototype.hasOwnProperty.call(datos || {}, 'salvavidas_motivo_excepcion');
+    const hasOverrideComodines = Object.prototype.hasOwnProperty.call(datos || {}, 'salvavidas_cortesias_usadas_anio') || salvavidas_cortesias_reset_override === true;
+    const limpiarOverride = salvavidas_cortesias_reset_override === true || salvavidas_cortesias_usadas_anio === '' || salvavidas_cortesias_usadas_anio === null;
+    const overrideNum = (!limpiarOverride && hasOverrideComodines && !isNaN(parseInt(salvavidas_cortesias_usadas_anio, 10)))
+        ? Math.max(0, parseInt(salvavidas_cortesias_usadas_anio, 10))
+        : null;
+    const anioActualAR = composicionSaldoService.anioCalendarioAR(new Date());
 
     const query = `
         UPDATE public.bunker_clientes
@@ -1010,12 +1097,15 @@ async function actualizarConfiguracionCliente(codigoCliente, datos, db = pool) {
             salvavidas_motivo_excepcion = CASE WHEN $12::boolean THEN $5 ELSE salvavidas_motivo_excepcion END,
             salvavidas_cupo_cortesias_anual = COALESCE($6, salvavidas_cupo_cortesias_anual, 3),
             salvavidas_cortesias_usadas_anio = COALESCE($7, salvavidas_cortesias_usadas_anio, 0),
-            salvavidas_cortesias_anio = EXTRACT(YEAR FROM CURRENT_DATE)::INT,
+            salvavidas_cortesias_anio = $14::int,
+            salvavidas_cortesias_override_valor = CASE WHEN $13::boolean THEN $7::int ELSE salvavidas_cortesias_override_valor END,
+            salvavidas_cortesias_override_anio = CASE WHEN $13::boolean THEN (CASE WHEN $7::int IS NULL THEN NULL ELSE $14::int END) ELSE salvavidas_cortesias_override_anio END,
             updated_at = CURRENT_TIMESTAMP
         WHERE codigo_bunker_cliente = $8
         RETURNING id, codigo_bunker_cliente, cliente_nombre, salvavidas_modo, salvavidas_tasa_tem,
                   salvavidas_dias_estandar, salvavidas_dias_cortesia, salvavidas_motivo_excepcion,
-                  salvavidas_cupo_cortesias_anual, salvavidas_cortesias_usadas_anio
+                  salvavidas_cupo_cortesias_anual, salvavidas_cortesias_usadas_anio,
+                  salvavidas_cortesias_override_valor, salvavidas_cortesias_override_anio
     `;
     const res = await db.query(query, [
         salvavidas_modo || null,
@@ -1024,12 +1114,14 @@ async function actualizarConfiguracionCliente(codigoCliente, datos, db = pool) {
         salvavidas_dias_cortesia !== undefined && salvavidas_dias_cortesia !== '' ? parseInt(salvavidas_dias_cortesia) : null,
         salvavidas_motivo_excepcion || null,
         salvavidas_cupo_cortesias_anual !== undefined && salvavidas_cupo_cortesias_anual !== '' ? parseInt(salvavidas_cupo_cortesias_anual) : null,
-        salvavidas_cortesias_usadas_anio !== undefined && salvavidas_cortesias_usadas_anio !== '' ? parseInt(salvavidas_cortesias_usadas_anio) : null,
+        overrideNum,
         codigoCliente,
         hasTasa,
         hasDiasEst,
         hasDiasCort,
-        hasMotivo
+        hasMotivo,
+        hasOverrideComodines,
+        anioActualAR
     ]);
     _cacheDashboardSombra = null;
     return res.rows[0] || null;
@@ -1039,7 +1131,10 @@ async function actualizarConfiguracionCliente(codigoCliente, datos, db = pool) {
  * Actualiza los parámetros globales de las ventanas de asistencia
  */
 async function actualizarConfiguracionGlobal(datos, db = pool) {
-    const { dias_ventana_estandar, dias_ventana_cortesia, tasa_servicio_financiero, modo_calculo, modo_sistema, descripcion_servicio } = datos;
+    const { dias_ventana_estandar, dias_ventana_cortesia, tasa_servicio_financiero, modo_calculo, modo_sistema, descripcion_servicio, fecha_vigencia_comodines } = datos;
+    const fechaVigNorm = (fecha_vigencia_comodines !== undefined && fecha_vigencia_comodines !== null && String(fecha_vigencia_comodines).trim() !== '')
+        ? composicionSaldoService.normalizarFechaVigenciaYmd(fecha_vigencia_comodines)
+        : null;
 
     const query = `
         UPDATE public.bunker_financiacion_config
@@ -1050,6 +1145,7 @@ async function actualizarConfiguracionGlobal(datos, db = pool) {
             modo_calculo = COALESCE($4, modo_calculo),
             modo_sistema = COALESCE($5, modo_sistema),
             descripcion_servicio = COALESCE($6, descripcion_servicio),
+            fecha_vigencia_comodines = COALESCE($7::date, fecha_vigencia_comodines),
             updated_at = CURRENT_TIMESTAMP
         WHERE id = 1
         RETURNING *
@@ -1060,7 +1156,8 @@ async function actualizarConfiguracionGlobal(datos, db = pool) {
         tasa_servicio_financiero !== undefined ? parseFloat(tasa_servicio_financiero) : null,
         modo_calculo,
         modo_sistema,
-        descripcion_servicio
+        descripcion_servicio,
+        fechaVigNorm
     ]);
     _cacheDashboardSombra = null;
     return res.rows[0] || null;
@@ -1087,25 +1184,30 @@ function construirTextoWhatsappAsistencia(capas, reglas, totalDevengado, totalIv
     const lineas = [];
 
     if (formalizadas.length > 0) {
+        const tieneSinComodin = formalizadas.some(c => c.motivo_financiacion === 'SIN_COMODINES_11_14D');
+        const tieneMayor14 = formalizadas.some(c => c.motivo_financiacion !== 'SIN_COMODINES_11_14D');
+        const motivoTexto = (tieneSinComodin && !tieneMayor14)
+            ? `Sin comodines de cortesía disponibles en el año (${reglas.cortesias_usadas_anio ?? 0}/${reglas.cupo_cortesias_anual ?? 3})`
+            : (tieneSinComodin && tieneMayor14
+                ? `Comprobantes fuera de plazo o sin comodines disponibles en el año`
+                : `Superados los ${reglas.dias_total_cortesia || 14} días desde la entrega`);
         lineas.push('> 🛡️ *Servicio de Financiación LAMDA (ACTIVO):*');
-        lineas.push(`> Superados los 7 días de compromiso + 3 días de gracia naturales + ventana de comodín (14 días), tu cuenta sigue activa y habilitada con financiación al *${reglas.tasa_servicio_financiero}% mensual + IVA*:`);
+        lineas.push(`> ${motivoTexto} — tasa *${reglas.tasa_servicio_financiero}% mensual + IVA*:`);
         formalizadas.forEach(c => {
             const doc = c.descripcion ? c.descripcion.replace(/\[.*?\]/g, '').trim() : 'Comprobante';
-            lineas.push(`> • *${doc}*: ${c.dias_asistencia_efectiva} días financiados (+${formatMoneda(c.interes_financiacion)} + IVA ${formatMoneda(c.iva_financiacion)} = *${formatMoneda(c.interes_financiacion_con_iva)}*)`);
+            lineas.push(`> • *${doc}*: ${c.dias_asistencia_efectiva} días (+${formatMoneda(c.interes_financiacion)} + IVA ${formatMoneda(c.iva_financiacion)} = *${formatMoneda(c.interes_financiacion_con_iva)}*)`);
         });
         lineas.push(`> Financiación acumulada: *${formatMoneda(totalDevengado)} + IVA (${formatMoneda(totalIva)}) = ${formatMoneda(totalConIva)}*.`);
-        lineas.push(`> _Cada pago parcial que realices descuenta capital en el acto y reduce la financiación diaria futura._`);
     } else if (cortesias.length > 0) {
-        lineas.push('> 🎟️ *Uso de Comodín Trimestral (Días 11 a 14):*');
-        lineas.push(`> Tenés *${cortesias.length} comprobante(s)* dentro de la ventana de comodín trimestral (1 cada 3 meses / 3 al año).`);
-        lineas.push(`> _Política LAMDA:_ Abonando hasta el día 14 desde la entrega, la financiación queda *100% bonificada (0%)*.`);
+        lineas.push('> 🎟️ *Comodín de cortesía (3 por año calendario):*');
+        lineas.push(`> Tenés *${cortesias.length} comprobante(s)* cubiertos por comodín de cortesía.`);
+        lineas.push(`> Abonando hasta el día ${reglas.dias_total_cortesia || 14} desde la entrega, la financiación queda bonificada (0%).`);
     } else if (graciaNatural.length > 0) {
-        lineas.push('> ⏳ *+3 Días de Gracia Naturales (Días 8 a 10):*');
-        lineas.push(`> Tenés *${graciaNatural.length} comprobante(s)* dentro de los +3 días de gracia naturales posteriores al plazo habitual de 7 días.`);
-        lineas.push(`> _Política LAMDA:_ *0% de financiación y SIN consumir tu comodín trimestral* (contemplando acreditaciones bancarias de viernes a lunes).`);
+        lineas.push(`> ⏳ *+${reglas.dias_gracia_natural || 3} días de gracia:*`);
+        lineas.push(`> Tenés *${graciaNatural.length} comprobante(s)* en días de gracia: *0% de financiación y sin usar comodín*.`);
     }
 
-    lineas.push('> Tu cuenta permanece plenamente *habilitada* para solicitar y recibir mercadería.');
+    lineas.push('> Tu cuenta permanece *habilitada* para solicitar y recibir mercadería.');
 
     return '\n\n' + lineas.join('\n');
 }
@@ -1121,12 +1223,12 @@ function construirTextoPdfAsistencia(capas, reglas, totalDevengado, totalIva = 0
     if (formalizadas.length === 0 && cortesias.length === 0 && graciaNatural.length === 0) return '';
 
     if (formalizadas.length > 0) {
-        return `Servicio de Financiación LAMDA (ACTIVO): ${formalizadas.length} comprobante(s) financiados (${reglas.tasa_servicio_financiero}% mensual + IVA). Financiación: ${formatMoneda(totalDevengado)} + IVA ${formatMoneda(totalIva)} = ${formatMoneda(totalConIva)}.`;
+        return `Servicio de Financiación LAMDA: ${formalizadas.length} comprobante(s) financiados (${reglas.tasa_servicio_financiero}% mensual + IVA). Financiación: ${formatMoneda(totalDevengado)} + IVA ${formatMoneda(totalIva)} = ${formatMoneda(totalConIva)}.`;
     }
     if (cortesias.length > 0) {
-        return `Ventana de Comodín Trimestral LAMDA (Días 11 a 14): Comprobantes bonificados al 100% (0% financiación).`;
+        return `Comodín de cortesía (3 por año calendario): Comprobantes sin cargo de financiación (0%).`;
     }
-    return `+3 Días de Gracia Naturales LAMDA (Días 8 a 10): 0% financiación y sin consumo de comodín trimestral.`;
+    return `Días de gracia (días ${(reglas.dias_ventana_estandar || 7) + 1} a ${reglas.dias_tope_sin_comodin || 10}): 0% financiación y sin uso de comodín.`;
 }
 
 /**

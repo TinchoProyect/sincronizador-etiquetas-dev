@@ -13,6 +13,58 @@ const { pool } = require('../config/database');
 
 const UMBRAL_MINIMO_FACTURACION_FINANCIACION = 500.00;
 const VENTANA_CIERRE_REMANENTE_DIAS = 4;
+const FECHA_VIGENCIA_COMODINES_DEFAULT = '2026-09-27';
+
+/**
+ * Normaliza una fecha de vigencia de comodines a string YYYY-MM-DD (huso Argentina).
+ */
+function normalizarFechaVigenciaYmd(val) {
+  if (!val) return FECHA_VIGENCIA_COMODINES_DEFAULT;
+  if (typeof val === 'string') {
+    const s = val.trim();
+    const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (m) return m[1];
+  }
+  const dt = val instanceof Date ? val : new Date(val);
+  if (isNaN(dt.getTime())) return FECHA_VIGENCIA_COMODINES_DEFAULT;
+  return dt.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+}
+
+/**
+ * Fuente única de verdad para el estado de comodines de cortesía en el año calendario.
+ * Garantiza 0 <= usadas <= cupo y soporta override manual explícito por año (incluyendo 0).
+ */
+function resolverEstadoComodinesAnio({
+  cupoAnual = 3,
+  usadasFifo = 0,
+  overrideValor = null,
+  overrideAnio = null,
+  anioRef = null
+} = {}) {
+  const cupo = Math.max(0, Number.isFinite(parseInt(cupoAnual, 10)) ? parseInt(cupoAnual, 10) : 3);
+  const tieneOverride = (
+    overrideValor !== null &&
+    overrideValor !== undefined &&
+    overrideValor !== '' &&
+    Number.isFinite(parseInt(overrideValor, 10)) &&
+    overrideAnio !== null &&
+    overrideAnio !== undefined &&
+    anioRef !== null &&
+    anioRef !== undefined &&
+    Number(overrideAnio) === Number(anioRef)
+  );
+  const usadasRaw = tieneOverride
+    ? parseInt(overrideValor, 10)
+    : (parseInt(usadasFifo, 10) || 0);
+  const usadas = Math.min(cupo, Math.max(0, usadasRaw));
+  const disponibles = Math.max(0, cupo - usadas);
+  return {
+    cupo_anual: cupo,
+    usadas,
+    disponibles,
+    origen: tieneOverride ? 'MANUAL' : 'FIFO'
+  };
+}
 
 /**
  * Convierte una fecha a medianoche UTC del día calendario en huso horario Argentina (UTC-3).
@@ -399,7 +451,8 @@ async function obtenerReglasFinanciacionFIFO(codigoBunkerCliente, db = pool) {
     tasa_servicio_financiero: 3.0,
     iva_porcentaje: 21.0,
     umbral_minimo_facturacion_financiacion: UMBRAL_MINIMO_FACTURACION_FINANCIACION,
-    ventana_cierre_remanente_dias: VENTANA_CIERRE_REMANENTE_DIAS
+    ventana_cierre_remanente_dias: VENTANA_CIERRE_REMANENTE_DIAS,
+    fecha_vigencia_comodines: FECHA_VIGENCIA_COMODINES_DEFAULT
   };
   try {
     const resCfg = await db.query(
@@ -420,28 +473,58 @@ async function obtenerReglasFinanciacionFIFO(codigoBunkerCliente, db = pool) {
       if (r.ventana_cierre_remanente_dias !== undefined && r.ventana_cierre_remanente_dias !== null && !isNaN(parseInt(r.ventana_cierre_remanente_dias, 10))) {
         cfg.ventana_cierre_remanente_dias = parseInt(r.ventana_cierre_remanente_dias, 10);
       }
+      if (r.fecha_vigencia_comodines !== undefined && r.fecha_vigencia_comodines !== null) {
+        cfg.fecha_vigencia_comodines = normalizarFechaVigenciaYmd(r.fecha_vigencia_comodines);
+      }
     }
 
-    const resCli = await db.query(
-      `SELECT c.salvavidas_modo, c.preferencia_facturacion, c.salvavidas_tasa_tem, c.salvavidas_dias_estandar,
-              c.salvavidas_dias_cortesia, c.salvavidas_dias_gracia,
-              COALESCE(c.salvavidas_cupo_cortesias_anual, $2) as cupo_cortesias_anual,
-              lp.salvavidas_habilitado as lista_salvavidas_habilitado,
-              lp.salvavidas_tasa_tem as lista_salvavidas_tasa_tem,
-              lp.salvavidas_dias_estandar as lista_salvavidas_dias_estandar,
-              lp.salvavidas_dias_cortesia as lista_salvavidas_dias_cortesia
-       FROM public.bunker_clientes c
-       LEFT JOIN public.bunker_cliente_listas_precios clp ON clp.bunker_cliente_id = c.id
-       LEFT JOIN public.bunker_listas_precios lp ON lp.id = clp.bunker_lista_precio_id
-       WHERE c.codigo_bunker_cliente = $1
-       LIMIT 1`,
-      [codigoBunkerCliente, cfg.cupo_cortesias_anual]
-    );
+    let resCli;
+    try {
+      resCli = await db.query(
+        `SELECT c.salvavidas_modo, c.preferencia_facturacion, c.salvavidas_tasa_tem, c.salvavidas_dias_estandar,
+                c.salvavidas_dias_cortesia, c.salvavidas_dias_gracia,
+                COALESCE(c.salvavidas_cupo_cortesias_anual, $2) as cupo_cortesias_anual,
+                c.salvavidas_cortesias_override_valor,
+                c.salvavidas_cortesias_override_anio,
+                lp.salvavidas_habilitado as lista_salvavidas_habilitado,
+                lp.salvavidas_tasa_tem as lista_salvavidas_tasa_tem,
+                lp.salvavidas_dias_estandar as lista_salvavidas_dias_estandar,
+                lp.salvavidas_dias_cortesia as lista_salvavidas_dias_cortesia
+         FROM public.bunker_clientes c
+         LEFT JOIN public.bunker_cliente_listas_precios clp ON clp.bunker_cliente_id = c.id
+         LEFT JOIN public.bunker_listas_precios lp ON lp.id = clp.bunker_lista_precio_id
+         WHERE c.codigo_bunker_cliente = $1
+         LIMIT 1`,
+        [codigoBunkerCliente, cfg.cupo_cortesias_anual]
+      );
+    } catch (_errCol) {
+      resCli = await db.query(
+        `SELECT c.salvavidas_modo, c.preferencia_facturacion, c.salvavidas_tasa_tem, c.salvavidas_dias_estandar,
+                c.salvavidas_dias_cortesia, c.salvavidas_dias_gracia,
+                COALESCE(c.salvavidas_cupo_cortesias_anual, $2) as cupo_cortesias_anual,
+                lp.salvavidas_habilitado as lista_salvavidas_habilitado,
+                lp.salvavidas_tasa_tem as lista_salvavidas_tasa_tem,
+                lp.salvavidas_dias_estandar as lista_salvavidas_dias_estandar,
+                lp.salvavidas_dias_cortesia as lista_salvavidas_dias_cortesia
+         FROM public.bunker_clientes c
+         LEFT JOIN public.bunker_cliente_listas_precios clp ON clp.bunker_cliente_id = c.id
+         LEFT JOIN public.bunker_listas_precios lp ON lp.id = clp.bunker_lista_precio_id
+         WHERE c.codigo_bunker_cliente = $1
+         LIMIT 1`,
+        [codigoBunkerCliente, cfg.cupo_cortesias_anual]
+      );
+    }
 
     if (resCli.rows.length > 0) {
       const c = resCli.rows[0];
       const salvavidasModo = c.salvavidas_modo || 'HEREDAR_LISTA';
       const preferenciaFacturacion = c.preferencia_facturacion || 'PREGUNTAR';
+      const overrideVal = (c.salvavidas_cortesias_override_valor !== undefined && c.salvavidas_cortesias_override_valor !== null)
+        ? parseInt(c.salvavidas_cortesias_override_valor, 10)
+        : null;
+      const overrideAnio = (c.salvavidas_cortesias_override_anio !== undefined && c.salvavidas_cortesias_override_anio !== null)
+        ? parseInt(c.salvavidas_cortesias_override_anio, 10)
+        : null;
       if (c.salvavidas_modo === 'EXCLUIDO' || (c.salvavidas_modo === 'HEREDAR_LISTA' && c.lista_salvavidas_habilitado === false)) {
         return {
           habilitado: false,
@@ -452,6 +535,9 @@ async function obtenerReglasFinanciacionFIFO(codigoBunkerCliente, db = pool) {
           dias_tope_sin_comodin: cfg.dias_ventana_estandar + cfg.dias_gracia_natural,
           dias_total_cortesia: cfg.dias_ventana_estandar + cfg.dias_ventana_cortesia,
           cupo_cortesias_anual: parseInt(c.cupo_cortesias_anual) || 3,
+          cortesias_override_valor: overrideVal,
+          cortesias_override_anio: overrideAnio,
+          fecha_vigencia_comodines: cfg.fecha_vigencia_comodines,
           tasa_servicio_financiero: 0,
           tasa_diaria: 0,
           iva_porcentaje: 21.0,
@@ -487,6 +573,9 @@ async function obtenerReglasFinanciacionFIFO(codigoBunkerCliente, db = pool) {
         dias_tope_sin_comodin: vEst + vGracia,
         dias_total_cortesia: vEst + vCort,
         cupo_cortesias_anual: parseInt(c.cupo_cortesias_anual) || 3,
+        cortesias_override_valor: overrideVal,
+        cortesias_override_anio: overrideAnio,
+        fecha_vigencia_comodines: cfg.fecha_vigencia_comodines,
         tasa_servicio_financiero: tasa,
         tasa_diaria: parseFloat((tasa / 30 / 100).toFixed(6)),
         iva_porcentaje: 21.0,
@@ -506,6 +595,9 @@ async function obtenerReglasFinanciacionFIFO(codigoBunkerCliente, db = pool) {
     dias_tope_sin_comodin: cfg.dias_ventana_estandar + cfg.dias_gracia_natural,
     dias_total_cortesia: cfg.dias_ventana_estandar + cfg.dias_ventana_cortesia,
     cupo_cortesias_anual: cfg.cupo_cortesias_anual,
+    cortesias_override_valor: null,
+    cortesias_override_anio: null,
+    fecha_vigencia_comodines: cfg.fecha_vigencia_comodines,
     tasa_servicio_financiero: cfg.tasa_servicio_financiero,
     tasa_diaria: parseFloat((cfg.tasa_servicio_financiero / 30 / 100).toFixed(6)),
     iva_porcentaje: 21.0,
@@ -623,6 +715,9 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
   const diasEst = reglasFin.dias_ventana_estandar || 7;
   const diasTopeSinComodin = reglasFin.dias_tope_sin_comodin || 10;
   const diasTopeComodin = reglasFin.dias_total_cortesia || 14;
+  const cupoCortesiasAnual = reglasFin.cupo_cortesias_anual ?? 3;
+  const fechaVigenciaComodines = normalizarFechaVigenciaYmd(reglasFin.fecha_vigencia_comodines);
+  const fechaVigenciaMs = aFechaCalendarioAR(`${fechaVigenciaComodines}T12:00:00-03:00`);
 
   for (const m of movs) {
     const monto = parseFloat(m.monto) || 0;
@@ -674,7 +769,9 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
         tiene_cae: Boolean(puntoCeroInfo.tiene_cae),
         comprobante_id: m.comprobante_id,
         fecha_cancelacion: fechaCancelacion,
-        fecha_ultimo_desglose_financiacion: null
+        fecha_ultimo_desglose_financiacion: null,
+        uso_comodin_efectivo: false,
+        numero_comodin_anio: null
       });
 
     } else if (m.tipo_movimiento === 'CREDITO') {
@@ -879,17 +976,25 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
 
         const diasAlPago = Math.max(0, Math.round((aFechaCalendarioAR(fechaCred) - aFechaCalendarioAR(d.punto_cero)) / (1000 * 60 * 60 * 24)));
         const anioPago = anioCalendarioAR(fechaCred);
+        const esPostVigencia = aFechaCalendarioAR(fechaCred) >= fechaVigenciaMs;
         const usadosEnAnio = comodinesUsadosPorAnio[anioPago] || 0;
-        const comodinesDispAlPago = Math.max(0, (reglasFin.cupo_cortesias_anual || 3) - usadosEnAnio);
+        const estadoComAlPago = resolverEstadoComodinesAnio({
+          cupoAnual: cupoCortesiasAnual,
+          usadasFifo: usadosEnAnio,
+          overrideValor: anioPago === anioRef ? reglasFin.cortesias_override_valor : null,
+          overrideAnio: anioPago === anioRef ? reglasFin.cortesias_override_anio : null,
+          anioRef: anioPago
+        });
+        const comodinesDispAlPago = estadoComAlPago.disponibles;
         const esFacturaComercial = ['FACTURA', 'FACTURA_A', 'FACTURA_B', 'FACTURA_C', 'PENDIENTE_FACTURACION'].includes(d.tipo_comprobante);
 
-        // Si el pago ocurre en Etapa 4 (superados los 14 días, o >10 días sin comodines disponibles),
+        // Si el pago ocurre en Etapa 4 (superados los 14 días, o >10 días post-vigencia sin comodines disponibles),
         // se evalúa la financiación devengada durante esos días.
         const aplicaFinanciacion = Boolean(
           !esNotaCreditoOAjuste &&
           reglasFin.habilitado &&
           esFacturaComercial &&
-          (diasAlPago > diasTopeComodin || (diasAlPago > diasTopeSinComodin && comodinesDispAlPago <= 0))
+          (diasAlPago > diasTopeComodin || (esPostVigencia && diasAlPago > diasTopeSinComodin && comodinesDispAlPago <= 0))
         );
 
         if (!aplicaFinanciacion || !tieneCargoFinanciacionExplicito) {
@@ -903,8 +1008,10 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
           if (d.monto_pendiente <= 0.005) {
             d.monto_pendiente = 0;
             d.fecha_cancelacion = fechaCred;
-            if (esFacturaComercial && diasAlPago > diasTopeSinComodin && diasAlPago <= diasTopeComodin) {
+            if (esFacturaComercial && esPostVigencia && diasAlPago > diasTopeSinComodin && diasAlPago <= diasTopeComodin && usadosEnAnio < cupoCortesiasAnual) {
               comodinesUsadosPorAnio[anioPago] = usadosEnAnio + 1;
+              d.uso_comodin_efectivo = true;
+              d.numero_comodin_anio = usadosEnAnio + 1;
             }
           }
 
@@ -1045,17 +1152,20 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
     }
   }
 
-  // Construir traza histórica de comprobantes ya cancelados (para diagnóstico de uso de comodines y gracia natural)
+  // Construir traza histórica de comprobantes ya cancelados (respetando vigencia formal de comodines y tope anual)
   const comprobantesCancelados = debitosAbiertos
     .filter(d => d.monto_pendiente <= 0.005 && d.tipo_comprobante === 'FACTURA')
     .map(d => {
       const fCan = d.fecha_cancelacion || new Date();
       const diasCalendario = Math.max(0, Math.round((aFechaCalendarioAR(fCan) - aFechaCalendarioAR(d.punto_cero)) / (1000 * 60 * 60 * 24)));
+      const esPostVigCan = aFechaCalendarioAR(fCan) >= fechaVigenciaMs;
       let tramoCancelacion = 'PLAZO_HABITUAL'; // 1 a 7 días
-      if (diasCalendario > diasTopeComodin) {
+      if (d.uso_comodin_efectivo === true) {
+        tramoCancelacion = 'COMODIN_USADO';
+      } else if (diasCalendario > diasTopeComodin) {
         tramoCancelacion = 'SALVAVIDAS_FINANCIADO';
       } else if (diasCalendario > diasTopeSinComodin) {
-        tramoCancelacion = 'COMODIN_USADO'; // 11 a 14 días
+        tramoCancelacion = esPostVigCan ? 'FINANCIACION_SIN_COMODIN' : 'HISTORICO_PREVIO_VIGENCIA';
       } else if (diasCalendario > diasEst) {
         tramoCancelacion = 'GRACIA_NATURAL'; // 8 a 10 días (+3 días de gracia naturales sin comodín)
       }
@@ -1081,9 +1191,19 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
         dias_al_cancelar: diasCalendario,
         tramo_cancelacion: tramoCancelacion,
         uso_comodin: tramoCancelacion === 'COMODIN_USADO',
+        numero_comodin_anio: d.uso_comodin_efectivo ? (d.numero_comodin_anio || null) : null,
         en_gracia_natural: tramoCancelacion === 'GRACIA_NATURAL'
       };
     });
+
+  // Estado efectivo de comodines en el año de referencia (fuente única de verdad)
+  const estadoComodinesRef = resolverEstadoComodinesAnio({
+    cupoAnual: cupoCortesiasAnual,
+    usadasFifo: comodinesUsadosPorAnio[anioRef] || 0,
+    overrideValor: reglasFin.cortesias_override_valor,
+    overrideAnio: reglasFin.cortesias_override_anio,
+    anioRef
+  });
 
   // Filtrar capas efectivamente impagas evaluadas contra la fecha de corte (Real del Pago o Ahora)
   const ahora = fechaRef;
@@ -1132,6 +1252,18 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
         estadoSemaforo = 'ALERTA';
       }
 
+      const esFacturaComercialCapa = ['FACTURA', 'FACTURA_A', 'FACTURA_B', 'FACTURA_C', 'PENDIENTE_FACTURACION'].includes(d.tipo_comprobante);
+      let motivoFinanciacion = null;
+      if (reglasFin.habilitado && esFacturaComercialCapa && !exentaPorCierreRemanente) {
+        if (esRemanentePostDesglose && (diasFinanciablesEfectivos || 0) > 0) {
+          motivoFinanciacion = 'REMANENTE_POST_DESGLOSE';
+        } else if (dias > diasTopeComodin) {
+          motivoFinanciacion = 'SUPERADO_14D';
+        } else if (dias > diasTopeSinComodin && estadoComodinesRef.disponibles <= 0) {
+          motivoFinanciacion = 'SIN_COMODINES_11_14D';
+        }
+      }
+
       return {
         mov_id: d.mov_id,
         comprobante_id: d.comprobante_id,
@@ -1161,6 +1293,7 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
         antiguedad_horas: horas,
         antiguedad_texto: antiguedadTexto,
         estado_semaforo: estadoSemaforo,
+        motivo_financiacion: motivoFinanciacion,
         fecha_ultimo_desglose_financiacion: d.fecha_ultimo_desglose_financiacion ? d.fecha_ultimo_desglose_financiacion.toISOString() : null,
         es_remanente_post_desglose: esRemanentePostDesglose,
         dias_desde_ultimo_desglose: diasDesdeUltimoDesglose,
@@ -1201,6 +1334,11 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
       es_corte_personalizado: esCortePersonalizado,
       umbral_minimo_financiacion: reglasFin.umbral_minimo_facturacion_financiacion ?? UMBRAL_MINIMO_FACTURACION_FINANCIACION,
       ventana_cierre_remanente_dias: ventanaCierreRem,
+      fecha_vigencia_comodines: fechaVigenciaComodines,
+      comodines_cupo_anual: estadoComodinesRef.cupo_anual,
+      comodines_usados_anio: estadoComodinesRef.usadas,
+      comodines_disponibles_anio: estadoComodinesRef.disponibles,
+      comodines_origen: estadoComodinesRef.origen,
       politica_imputacion_default: resolverModoFinanciacionDefault({
         salvavidasModo: reglasFin.salvavidas_modo,
         financiacionConIva: 0,
@@ -1287,7 +1425,7 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
     }
     const sup = cp.es_remanente_post_desglose
       ? Boolean(reglasFin.habilitado && esFact && (cp.dias_financiables_efectivos || 0) > 0)
-      : Boolean(reglasFin.habilitado && esFact && (cp.antiguedad_dias > diasTopeComodin || (cp.antiguedad_dias > diasTopeSinComodin && (reglasFin.cupo_cortesias_anual - (comodinesUsadosPorAnio[anioRef] || 0)) <= 0)));
+      : Boolean(reglasFin.habilitado && esFact && (cp.antiguedad_dias > diasTopeComodin || (cp.antiguedad_dias > diasTopeSinComodin && estadoComodinesRef.disponibles <= 0)));
     if (sup) {
       const diasCalcFin = cp.es_remanente_post_desglose
         ? Math.max(1, cp.dias_financiables_efectivos || 1)
@@ -1313,6 +1451,11 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
     es_corte_personalizado: esCortePersonalizado,
     umbral_minimo_financiacion: umbralMinComp,
     ventana_cierre_remanente_dias: ventanaCierreRem,
+    fecha_vigencia_comodines: fechaVigenciaComodines,
+    comodines_cupo_anual: estadoComodinesRef.cupo_anual,
+    comodines_usados_anio: estadoComodinesRef.usadas,
+    comodines_disponibles_anio: estadoComodinesRef.disponibles,
+    comodines_origen: estadoComodinesRef.origen,
     politica_imputacion_default: resolverModoFinanciacionDefault({
       salvavidasModo: reglasFin.salvavidas_modo,
       financiacionConIva: finActivaProyectadaConIva,
@@ -1357,8 +1500,16 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool, opciones = 
   const diasTopeComodin = reglasFin.dias_total_cortesia || 14;
   const fechaRef = fechaCorteOpt ? normalizarFechaCorteAR(fechaCorteOpt) : new Date();
   const anioActual = anioCalendarioAR(fechaRef);
-  const comodinesUsados = (comp.comprobantes_cancelados || []).filter(cc => cc.uso_comodin && (!cc.fecha_cancelacion || anioCalendarioAR(cc.fecha_cancelacion) === anioActual)).length;
-  const comodinesDisp = Math.max(0, (reglasFin.cupo_cortesias_anual || 3) - comodinesUsados);
+  const fechaVigenciaSim = normalizarFechaVigenciaYmd(reglasFin.fecha_vigencia_comodines);
+  const comodinesUsadosFifo = (comp.comprobantes_cancelados || []).filter(cc => cc.uso_comodin && (!cc.fecha_cancelacion || anioCalendarioAR(cc.fecha_cancelacion) === anioActual)).length;
+  const estadoComodinesSim = resolverEstadoComodinesAnio({
+    cupoAnual: reglasFin.cupo_cortesias_anual ?? 3,
+    usadasFifo: comodinesUsadosFifo,
+    overrideValor: reglasFin.cortesias_override_valor,
+    overrideAnio: reglasFin.cortesias_override_anio,
+    anioRef: anioActual
+  });
+  const comodinesDisp = estadoComodinesSim.disponibles;
 
   let creditoRestante = Math.round((parseFloat(montoPago) || 0) * 100) / 100;
   let capitalCanceladoTotal = 0;
@@ -1382,6 +1533,7 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool, opciones = 
 
     let aplicaFinanciacion = false;
     let diasFinAplicables = Math.max(1, diasAlPago);
+    let motivoFinCapa = null;
 
     if (exentaCierre) {
       aplicaFinanciacion = false;
@@ -1393,12 +1545,16 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool, opciones = 
     } else if (esRemPost) {
       diasFinAplicables = Math.max(1, parseInt(capa.dias_financiables_efectivos, 10) || 1);
       aplicaFinanciacion = Boolean(reglasFin.habilitado && esFacturaComercial && (capa.dias_financiables_efectivos || 0) > 0);
+      if (aplicaFinanciacion) motivoFinCapa = 'REMANENTE_POST_DESGLOSE';
     } else {
       aplicaFinanciacion = Boolean(
         reglasFin.habilitado &&
         esFacturaComercial &&
         (diasAlPago > diasTopeComodin || (diasAlPago > diasTopeSinComodin && comodinesDisp <= 0))
       );
+      if (aplicaFinanciacion) {
+        motivoFinCapa = diasAlPago > diasTopeComodin ? 'SUPERADO_14D' : 'SIN_COMODINES_11_14D';
+      }
     }
 
     if (aplicaFinanciacion) {
@@ -1428,6 +1584,7 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool, opciones = 
         exenta_por_cierre_remanente: exentaCierre,
         dias_desde_ultimo_desglose: capa.dias_desde_ultimo_desglose ?? null,
         con_financiacion: false,
+        motivo_financiacion: null,
         monto_total_aplicado: Math.round(aplicar * 100) / 100,
         capital_cancelado: Math.round(aplicar * 100) / 100,
         financiacion_neta_cancelada: 0,
@@ -1487,6 +1644,7 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool, opciones = 
         tasa_tem: reglasFin.tasa_servicio_financiero,
         tasa_neta_pct: Math.round(tasaNeta * 10000) / 100,
         con_financiacion: true,
+        motivo_financiacion: motivoFinCapa,
         monto_total_aplicado: montoAplicado,
         capital_cancelado: capitalCancelado,
         financiacion_neta_cancelada: intNetoCancelado,
@@ -1597,6 +1755,11 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool, opciones = 
     es_corte_personalizado: Boolean(fechaCorteOpt),
     umbral_minimo_financiacion: umbralMin,
     ventana_cierre_remanente_dias: ventanaCierreRem,
+    fecha_vigencia_comodines: fechaVigenciaSim,
+    comodines_cupo_anual: estadoComodinesSim.cupo_anual,
+    comodines_usados_anio: estadoComodinesSim.usadas,
+    comodines_disponibles_anio: estadoComodinesSim.disponibles,
+    comodines_origen: estadoComodinesSim.origen,
     anti_cascada_activa: antiCascadaActiva,
     motivo_anti_cascada: motivoAntiCascada,
     financiacion_bajo_umbral: bajoUmbralMinimo,
@@ -1626,8 +1789,11 @@ module.exports = {
   clasificarOrigenFiscalCapa,
   resolverModoFinanciacionDefault,
   normalizarFechaCorteAR,
+  normalizarFechaVigenciaYmd,
+  resolverEstadoComodinesAnio,
   aFechaCalendarioAR,
   anioCalendarioAR,
   UMBRAL_MINIMO_FACTURACION_FINANCIACION,
-  VENTANA_CIERRE_REMANENTE_DIAS
+  VENTANA_CIERRE_REMANENTE_DIAS,
+  FECHA_VIGENCIA_COMODINES_DEFAULT
 };

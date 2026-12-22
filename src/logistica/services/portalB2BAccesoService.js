@@ -378,6 +378,16 @@ function formatMontoARConSigno(val) {
     return norm < 0 ? `-${absFmt}` : absFmt;
 }
 
+function formatFechaCortaSaldoAR(val) {
+    const dt = val ? new Date(val) : new Date();
+    if (isNaN(dt.getTime())) return '';
+    return dt.toLocaleDateString('es-AR', {
+        timeZone: 'America/Argentina/Buenos_Aires',
+        day: '2-digit',
+        month: '2-digit'
+    });
+}
+
 /**
  * Formatea el texto de saldo consolidado para el cuerpo sobrio de WhatsApp.
  */
@@ -392,7 +402,16 @@ function formatearSaldoResumenWhatsapp(saldoInfo) {
         if (val <= 0.005) {
             return '$ 0,00';
         }
-        return formatMontoAR(val);
+        const totalFmt = formatMontoAR(val);
+        const finVal = normalizarMonto2Dec(saldoInfo.financiacionActivaConIva || 0);
+        if (saldoInfo.tieneFinanciacionActiva && finVal > 0.005) {
+            const capFmt = saldoInfo.saldoCapitalFmt || formatMontoAR(saldoInfo.saldoCapital || 0);
+            const finFmt = saldoInfo.financiacionActivaFmt || formatMontoAR(finVal);
+            const fechaCorta = saldoInfo.fechaCorteCortaAR || formatFechaCortaSaldoAR(new Date());
+            const sufFecha = fechaCorta ? `al ${fechaCorta} · ` : '';
+            return `${totalFmt} (${sufFecha}Comprobantes ${capFmt} + Financiación ${finFmt})`;
+        }
+        return totalFmt;
     }
 
     if (saldoInfo.estado === 'AL_DIA') {
@@ -445,8 +464,15 @@ function calcularResumenSaldoConsolidado(cuentaObj, salvavidasInfo = null, detal
 
     const saldoConsolidadoFmt = formatMontoAR(saldoConsolidado);
     const saldoConsolidadoConSignoFmt = formatMontoARConSigno(saldoConsolidado);
+    const fechaCorteCortaAR = formatFechaCortaSaldoAR(salvavidasInfo?.fecha_corte_evaluada || new Date());
     const saldoWhatsappTexto = formatearSaldoResumenWhatsapp({
         saldoConsolidado,
+        saldoCapital,
+        saldoCapitalFmt: formatMontoAR(saldoCapital),
+        financiacionActivaConIva,
+        financiacionActivaFmt: formatMontoAR(financiacionActivaConIva),
+        tieneFinanciacionActiva,
+        fechaCorteCortaAR,
         estado,
         saldoConsolidadoFmt
     });
@@ -463,6 +489,7 @@ function calcularResumenSaldoConsolidado(cuentaObj, salvavidasInfo = null, detal
         modoSwitch,
         esModoSombra,
         estado,
+        fechaCorteCortaAR,
         saldoCapitalFmt: formatMontoAR(saldoCapital),
         saldoConsolidadoFmt,
         saldoConsolidadoConSignoFmt,

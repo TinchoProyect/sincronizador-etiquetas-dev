@@ -2491,7 +2491,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         <button type="button" class="financiacion-3way-btn ${modoSwitch === 'EXCLUIDO' ? 'active-excluido' : ''}" data-codigo="${cliente.codigo_bunker_cliente}" data-modo="EXCLUIDO" title="Apagado / Excluido: No aplica financiación ni intereses (0%)">
                             ⚪ Apagado
                         </button>
-                        <button type="button" class="financiacion-3way-btn ${modoSwitch === 'SOMBRA' ? 'active-sombra' : ''}" data-codigo="${cliente.codigo_bunker_cliente}" data-modo="SOMBRA" title="Modo Sombra: Activo de forma informativa/educativa para que el cliente comprenda el esquema, sin implementación efectiva">
+                        <button type="button" class="financiacion-3way-btn ${modoSwitch === 'SOMBRA' ? 'active-sombra' : ''}" data-codigo="${cliente.codigo_bunker_cliente}" data-modo="SOMBRA" title="Modo Sombra: Solo lectura interna en LAMDA, sin mostrar al cliente">
                             🌓 Sombra
                         </button>
                         <button type="button" class="financiacion-3way-btn ${modoSwitch === 'ACTIVO' ? 'active-activo' : ''}" data-codigo="${cliente.codigo_bunker_cliente}" data-modo="ACTIVO" title="Financiación Activa: Implementación efectiva vigente en cuenta corriente y portal">
