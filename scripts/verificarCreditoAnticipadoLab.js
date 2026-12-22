@@ -205,7 +205,7 @@ async function main() {
         assertMensajeClienteSobrio(wa0475, 'WA 0475 corte cupo');
         assert.strictEqual(
             wa0475,
-            'Presupuesto Nº 8234985 ($ 375.455,49). Saldo al 22/12: $ 306.423,48 · Proyectado: $ 681.878,97 (cupo $ 550.000,00).\nPara confirmar entrega, transferí a LAMDA.SER.MARTIN: desde $ 131.878,97 (a cuenta) o $ 375.455,49 (pago anticipado).\nMuchas gracias.'
+            'Presupuesto Nº 8234985 ($ 375.455,49). Pendiente hoy (22/12): $ 306.423,48 · Total con este pedido: $ 681.878,97 (cupo $ 550.000,00).\nPara confirmar entrega, transferí a LAMDA.SER.MARTIN: desde $ 131.878,97 (a cuenta) o $ 375.455,49 (pago anticipado).\nMuchas gracias.'
         );
 
         // 1b. Caso >30d (Pago anticipado primero)
@@ -226,7 +226,7 @@ async function main() {
         assertMensajeClienteSobrio(waVenc, 'WA corte >30d');
         assert.strictEqual(
             waVenc,
-            'Presupuesto Nº 9001 ($ 180.000,00). Saldo al 22/12: $ 520.352,48 (comprobantes >30 días · cupo $ 500.000,00).\nPara confirmar entrega, transferí a LAMDA.SER.MARTIN: $ 180.000,00 (pago anticipado) o $ 332.126,18 (regularizar cuenta).\nMuchas gracias.'
+            'Presupuesto Nº 9001 ($ 180.000,00). Pendiente hoy (22/12): $ 520.352,48 (comprobantes >30 días · cupo $ 500.000,00).\nPara confirmar entrega, transferí a LAMDA.SER.MARTIN: $ 180.000,00 (pago anticipado) o $ 332.126,18 (regularizar cuenta).\nMuchas gracias.'
         );
 
         // 1c. Sin deuda previa que excede cupo

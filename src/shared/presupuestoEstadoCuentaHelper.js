@@ -311,7 +311,7 @@
                     filasProyeccion.push({ label: 'Comprobantes pendientes al ' + fechaCorta + ':', value: formatMontoAR(saldoCapital), cls: '' });
                     filasProyeccion.push({ label: 'Financiación vigente (c/IVA):', value: '+ ' + formatMontoAR(financiacionConIva), cls: 'val-fin' });
                     metricas.push({
-                        etiqueta: 'Saldo aparte en Cta. Cte.',
+                        etiqueta: 'Pendiente aparte en Cta. Cte.',
                         valor: saldoActualFmt,
                         subtitulo: formatMontoAR(saldoCapital) + ' comp. + ' + formatMontoAR(financiacionConIva) + ' fin. c/IVA',
                         tipo: 'referencia',
@@ -319,17 +319,17 @@
                     });
                 } else {
                     metricas.push({
-                        etiqueta: 'Saldo aparte en Cta. Cte.',
+                        etiqueta: 'Pendiente aparte en Cta. Cte.',
                         valor: saldoActualFmt,
                         subtitulo: cantCapas > 0 ? labelCantComp('en cuenta') : ('Al ' + fechaCorta),
                         tipo: 'referencia',
                         tono: 'neutro'
                     });
                 }
-                filaFinal = { label: 'SALDO EN CTA. CTE. AL ' + fechaCorta + ':', value: saldoActualFmt, sub: 'Este pedido ya quedó saldado por anticipado', cls: 'final-ok' };
+                filaFinal = { label: 'PENDIENTE EN CTA. CTE. AL ' + fechaCorta + ':', value: saldoActualFmt, sub: 'Este pedido ya quedó saldado por anticipado', cls: 'final-ok' };
             } else if (saldoActual < -0.005) {
                 metricas.push({
-                    etiqueta: 'Saldo a favor en Cta. Cte.',
+                    etiqueta: 'Saldo a tu favor en Cta. Cte.',
                     valor: saldoActualFmt + ' a favor',
                     subtitulo: 'Disponible para próximos pedidos',
                     tipo: 'referencia',
@@ -338,13 +338,13 @@
                 filaFinal = { label: 'SALDO A FAVOR AL ' + fechaCorta + ':', value: saldoActualFmt + ' a favor', sub: 'Este pedido ya quedó saldado por anticipado', cls: 'final-ok' };
             } else {
                 metricas.push({
-                    etiqueta: 'Cuenta Corriente al ' + fechaCorta,
+                    etiqueta: 'Pendiente aparte en Cta. Cte.',
                     valor: '$ 0,00',
                     subtitulo: 'Cuenta al día',
                     tipo: 'referencia',
                     tono: 'ok'
                 });
-                filaFinal = { label: 'SALDO EN CTA. CTE. AL ' + fechaCorta + ':', value: '$ 0,00', sub: 'Este pedido ya quedó saldado por anticipado', cls: 'final-ok' };
+                filaFinal = { label: 'PENDIENTE EN CTA. CTE. AL ' + fechaCorta + ':', value: '$ 0,00', sub: 'Este pedido ya quedó saldado por anticipado', cls: 'final-ok' };
             }
             pieNota = notaEstado;
         } else if (motivoNoSuma) {
@@ -386,32 +386,32 @@
                     filasProyeccion.push({ label: 'Comprobantes pendientes al ' + fechaCorta + ':', value: formatMontoAR(saldoCapital), cls: '' });
                     filasProyeccion.push({ label: 'Financiación vigente (c/IVA):', value: '+ ' + formatMontoAR(financiacionConIva), cls: 'val-fin' });
                     metricas.push({
-                        etiqueta: 'Saldo actual en Cta. Cte. al ' + fechaCorta,
+                        etiqueta: 'Pendiente de pago al ' + fechaCorta,
                         valor: saldoActualFmt,
                         subtitulo: formatMontoAR(saldoCapital) + ' comp. + ' + formatMontoAR(financiacionConIva) + ' fin. c/IVA',
                         tipo: 'principal',
                         tono: 'financiacion'
                     });
-                    filaFinal = { label: 'SALDO ACTUAL AL ' + fechaCorta + ':', value: saldoActualFmt, sub: '', cls: 'final-fin' };
+                    filaFinal = { label: 'PENDIENTE ACTUAL AL ' + fechaCorta + ':', value: saldoActualFmt, sub: '', cls: 'final-fin' };
                 } else {
                     tono = 'neutro';
                     badgeTexto = motivoNoSuma === 'YA_EN_CC'
                         ? 'Ya incluido en tu cuenta'
                         : (motivoNoSuma === 'ORDEN_RETIRO' ? 'Orden de retiro' : 'Comprobante anulado');
                     metricas.push({
-                        etiqueta: 'Saldo actual en Cta. Cte. al ' + fechaCorta,
+                        etiqueta: 'Pendiente de pago al ' + fechaCorta,
                         valor: saldoActualFmt,
                         subtitulo: cantCapas > 0 ? labelCantComp('en cuenta') : 'Sin sumar este documento',
                         tipo: 'principal',
                         tono: 'neutro'
                     });
-                    filaFinal = { label: 'SALDO ACTUAL AL ' + fechaCorta + ':', value: saldoActualFmt, sub: '', cls: 'final-neutro' };
+                    filaFinal = { label: 'PENDIENTE ACTUAL AL ' + fechaCorta + ':', value: saldoActualFmt, sub: '', cls: 'final-neutro' };
                 }
             } else if (saldoActual < -0.005) {
                 tono = 'ok';
-                badgeTexto = motivoNoSuma === 'YA_EN_CC' ? 'Ya incluido · Saldo a favor' : 'Saldo a favor';
+                badgeTexto = motivoNoSuma === 'YA_EN_CC' ? 'Ya incluido · Saldo a favor' : 'Saldo a tu favor';
                 metricas.push({
-                    etiqueta: 'Saldo a favor al ' + fechaCorta,
+                    etiqueta: 'Saldo a tu favor al ' + fechaCorta,
                     valor: saldoActualFmt + ' a favor',
                     subtitulo: 'Disponible para próximos pedidos',
                     tipo: 'principal',
@@ -422,13 +422,13 @@
                 tono = 'ok';
                 badgeTexto = motivoNoSuma === 'YA_EN_CC' ? 'Ya incluido · Cuenta al día' : 'Cuenta al día';
                 metricas.push({
-                    etiqueta: 'Saldo actual en Cta. Cte. al ' + fechaCorta,
+                    etiqueta: 'Pendiente de pago al ' + fechaCorta,
                     valor: '$ 0,00',
                     subtitulo: 'Cuenta al día',
                     tipo: 'principal',
                     tono: 'ok'
                 });
-                filaFinal = { label: 'SALDO ACTUAL AL ' + fechaCorta + ':', value: '$ 0,00', sub: '', cls: 'final-ok' };
+                filaFinal = { label: 'PENDIENTE ACTUAL AL ' + fechaCorta + ':', value: '$ 0,00', sub: '', cls: 'final-ok' };
             }
             pieNota = notaEstado;
         } else if (enCorte) {
@@ -465,21 +465,21 @@
                     : labelCantComp('en cuenta'));
 
             metricas.push({
-                etiqueta: 'Saldo en cuenta hoy',
+                etiqueta: 'Pendiente de pago hoy',
                 valor: saldoActualFmt,
                 subtitulo: subSaldoHoyCorte,
                 tipo: 'principal',
-                tono: mostrarFinanciacion ? 'financiacion' : 'neutro'
+                tono: saldoActual <= 0.005 ? 'ok' : (mostrarFinanciacion ? 'financiacion' : 'neutro')
             });
             metricas.push({
-                etiqueta: 'Este presupuesto',
+                etiqueta: 'Este pedido',
                 valor: montoPresuFmt,
                 subtitulo: 'A confirmar entrega',
                 tipo: 'principal',
                 tono: 'neutro'
             });
             metricas.push({
-                etiqueta: 'Proyectado vs. cupo',
+                etiqueta: 'Pendiente total vs. cupo',
                 valor: saldoProyFmt,
                 subtitulo: 'Cupo operativo: ' + formatMontoAR(liberacion.cupoVigente),
                 tipo: 'alerta',
@@ -489,23 +489,23 @@
             if (saldoActual > 0.005 && mostrarFinanciacion) {
                 filasProyeccion.push({ label: 'Comprobantes pendientes al ' + fechaCorta + ':', value: formatMontoAR(saldoCapital), cls: '' });
                 filasProyeccion.push({ label: 'Financiación vigente (c/IVA):', value: '+ ' + formatMontoAR(financiacionConIva), cls: 'val-fin' });
-                filasProyeccion.push({ label: 'Saldo actual al ' + fechaCorta + ':', value: saldoActualFmt, cls: 'row-subtotal' });
+                filasProyeccion.push({ label: 'Pendiente de pago hoy al ' + fechaCorta + ':', value: saldoActualFmt, cls: 'row-subtotal' });
             } else {
-                filasProyeccion.push({ label: 'Saldo actual al ' + fechaCorta + ':', value: saldoActualFmt, cls: '' });
+                filasProyeccion.push({ label: 'Pendiente de pago hoy al ' + fechaCorta + ':', value: saldoActualFmt, cls: '' });
             }
             if (sumaPresupuesto) {
                 filasProyeccion.push({ label: etiquetaPresu, value: '+ ' + montoPresuFmt, cls: '' });
-                filaFinal = { label: 'REFERENCIA PROYECTADA EN CTA. CTE.:', value: saldoProyFmt, sub: '', cls: mostrarFinanciacion ? 'final-fin' : 'final-neutro' };
+                filaFinal = { label: 'PENDIENTE TOTAL CON ESTE PEDIDO:', value: saldoProyFmt, sub: '', cls: mostrarFinanciacion ? 'final-fin' : 'final-neutro' };
             } else {
-                filaFinal = { label: 'SALDO ACTUAL AL ' + fechaCorta + ':', value: saldoActualFmt, sub: '', cls: mostrarFinanciacion ? 'final-fin' : 'final-neutro' };
+                filaFinal = { label: 'PENDIENTE DE PAGO AL ' + fechaCorta + ':', value: saldoActualFmt, sub: '', cls: mostrarFinanciacion ? 'final-fin' : 'final-neutro' };
             }
         } else if (saldoActual < -0.005) {
             // ESCENARIO 7: Saldo a favor disponible
             tono = 'ok';
-            badgeTexto = 'Saldo a favor disponible';
-            filasProyeccion.push({ label: 'Saldo actual a favor al ' + fechaCorta + ':', value: '- ' + saldoActualFmt, cls: 'val-ok' });
+            badgeTexto = 'Saldo a tu favor';
+            filasProyeccion.push({ label: 'Saldo a tu favor al ' + fechaCorta + ':', value: '- ' + saldoActualFmt, cls: 'val-ok' });
             metricas.push({
-                etiqueta: 'Saldo a favor hoy',
+                etiqueta: 'Saldo a tu favor hoy',
                 valor: saldoActualFmt + ' a favor',
                 subtitulo: 'Crédito disponible',
                 tipo: 'principal',
@@ -514,9 +514,9 @@
             if (sumaPresupuesto) {
                 filasProyeccion.push({ label: etiquetaPresu, value: montoPresuFmt, cls: '' });
                 metricas.push({
-                    etiqueta: 'Este presupuesto',
+                    etiqueta: 'Este pedido',
                     valor: montoPresuFmt,
-                    subtitulo: 'Descuenta saldo a favor',
+                    subtitulo: saldoProyectado > 0.005 ? 'Descuenta tu saldo a favor' : 'Cubierto con tu saldo a favor',
                     tipo: 'principal',
                     tono: 'neutro'
                 });
@@ -526,18 +526,18 @@
                     conclusion = {
                         icono: '✓',
                         titulo: 'Tu saldo a favor (' + saldoActualFmt + ') se descuenta de este pedido.',
-                        detalle: 'El neto restante (' + saldoProyFmt + ') ingresa directo en tu Cuenta Corriente'
+                        detalle: 'El pendiente restante (' + saldoProyFmt + ') ingresa directo en tu Cuenta Corriente'
                             + (finHabilitadaVisible ? ' (plazo habitual de ' + diasEst + ' días desde la entrega, sin cargo).' : '.'),
                         tono: 'ok'
                     };
                     metricas.push({
-                        etiqueta: 'Neto tras crédito',
+                        etiqueta: 'Pendiente tras descontar crédito',
                         valor: saldoProyFmt,
                         subtitulo: 'Ingresa en Cta. Cte.',
                         tipo: 'referencia',
                         tono: 'neutro'
                     });
-                    filaFinal = { label: 'NETO A ABONAR TRAS DESCONTAR CRÉDITO:', value: saldoProyFmt, sub: '', cls: 'final-neutro' };
+                    filaFinal = { label: 'PENDIENTE TRAS DESCONTAR CRÉDITO:', value: saldoProyFmt, sub: '', cls: 'final-neutro' };
                 } else if (saldoProyectado < -0.005) {
                     escenario = 'A_FAVOR_REMANENTE';
                     subestado = 'A_FAVOR_CUBIERTO';
@@ -548,30 +548,30 @@
                         tono: 'ok'
                     };
                     metricas.push({
-                        etiqueta: 'Remanente a favor',
+                        etiqueta: 'Te queda a tu favor',
                         valor: saldoProyFmt + ' a favor',
-                        subtitulo: 'A abonar: $ 0,00',
+                        subtitulo: 'A abonar hoy: $ 0,00',
                         tipo: 'referencia',
                         tono: 'ok'
                     });
-                    filaFinal = { label: 'SALDO REMANENTE A FAVOR TRAS ESTE PEDIDO:', value: saldoProyFmt + ' a favor', sub: 'A abonar: $ 0,00', cls: 'final-ok' };
+                    filaFinal = { label: 'TE QUEDA A TU FAVOR TRAS ESTE PEDIDO:', value: saldoProyFmt + ' a favor', sub: 'A abonar hoy: $ 0,00', cls: 'final-ok' };
                 } else {
                     escenario = 'A_FAVOR_EXACTO';
                     subestado = 'A_FAVOR_CUBIERTO';
                     conclusion = {
                         icono: '✓',
                         titulo: 'Este pedido (' + montoPresuFmt + ') queda 100% cubierto con tu saldo a favor.',
-                        detalle: 'No tenés que abonar nada hoy; tu cuenta queda en $ 0,00.',
+                        detalle: 'No tenés que abonar nada hoy; tu cuenta queda al día ($ 0,00).',
                         tono: 'ok'
                     };
                     metricas.push({
-                        etiqueta: 'Saldo resultante',
+                        etiqueta: 'Pendiente tras descontar crédito',
                         valor: '$ 0,00',
                         subtitulo: 'Cubierto con tu saldo a favor',
                         tipo: 'referencia',
                         tono: 'ok'
                     });
-                    filaFinal = { label: 'SALDO PROYECTADO TRAS ESTE PEDIDO:', value: '$ 0,00', sub: 'Cubierto con su saldo a favor', cls: 'final-ok' };
+                    filaFinal = { label: 'PENDIENTE TRAS ESTE PEDIDO:', value: '$ 0,00', sub: 'Cubierto con su saldo a favor', cls: 'final-ok' };
                 }
                 pieNota = 'El saldo a favor disponible al ' + fechaCorta + ' se descuenta del total de este presupuesto.';
             } else {
@@ -579,11 +579,11 @@
                 subestado = 'A_FAVOR_CUBIERTO';
                 conclusion = {
                     icono: '✓',
-                    titulo: 'Tenés un saldo a favor de ' + saldoActualFmt + '.',
+                    titulo: 'Tenés un saldo a tu favor de ' + saldoActualFmt + '.',
                     detalle: 'Disponible para descontar de tu próximo pedido.',
                     tono: 'ok'
                 };
-                filaFinal = { label: 'SALDO A FAVOR AL ' + fechaCorta + ':', value: saldoActualFmt + ' a favor', sub: '', cls: 'final-ok' };
+                filaFinal = { label: 'SALDO A TU FAVOR AL ' + fechaCorta + ':', value: saldoActualFmt + ' a favor', sub: '', cls: 'final-ok' };
             }
         } else if (saldoActual > 0.005 && mostrarFinanciacion) {
             // ESCENARIO 4: Financiación vigente dentro del cupo (< 30 días), o con Alerta preventiva
@@ -607,7 +607,7 @@
             };
 
             metricas.push({
-                etiqueta: 'Saldo en cuenta hoy',
+                etiqueta: 'Pendiente de pago hoy',
                 valor: saldoActualFmt,
                 subtitulo: formatMontoAR(saldoCapital) + ' comp. + ' + formatMontoAR(financiacionConIva) + ' fin. c/IVA',
                 tipo: 'principal',
@@ -615,35 +615,35 @@
             });
             if (sumaPresupuesto) {
                 metricas.push({
-                    etiqueta: 'Este presupuesto',
+                    etiqueta: 'Este pedido',
                     valor: montoPresuFmt,
                     subtitulo: 'Ingresa en Cta. Cte.',
                     tipo: 'principal',
                     tono: 'neutro'
                 });
                 metricas.push({
-                    etiqueta: esAlertaPreventiva ? 'Referencia vs. cupo' : 'Referencia en Cta. Cte.',
+                    etiqueta: esAlertaPreventiva ? 'Pendiente total vs. cupo' : 'Pendiente total con este pedido',
                     valor: saldoProyFmt,
                     subtitulo: esAlertaPreventiva
                         ? (pctUsoCupoAlerta + '% del cupo de ' + formatMontoAR(cupoVigenteEv))
-                        : 'Suma estimada · dentro de tu cupo',
+                        : 'Al sumarlo · dentro de tu cupo',
                     tipo: 'referencia',
-                    tono: 'neutro'
+                    tono: esAlertaPreventiva ? 'alerta' : 'neutro'
                 });
             }
 
             filasProyeccion.push({ label: 'Comprobantes pendientes al ' + fechaCorta + ':', value: formatMontoAR(saldoCapital), cls: '' });
             filasProyeccion.push({ label: 'Financiación vigente (c/IVA):', value: '+ ' + formatMontoAR(financiacionConIva), cls: 'val-fin' });
-            filasProyeccion.push({ label: 'Saldo actual al ' + fechaCorta + ':', value: saldoActualFmt, cls: 'row-subtotal' });
+            filasProyeccion.push({ label: 'Pendiente de pago hoy al ' + fechaCorta + ':', value: saldoActualFmt, cls: 'row-subtotal' });
             if (sumaPresupuesto) {
                 filasProyeccion.push({ label: etiquetaPresu, value: '+ ' + montoPresuFmt, cls: '' });
-                filaFinal = { label: 'REFERENCIA PROYECTADA EN CTA. CTE.:', value: saldoProyFmt, sub: '', cls: 'final-fin' };
+                filaFinal = { label: 'PENDIENTE TOTAL CON ESTE PEDIDO:', value: saldoProyFmt, sub: '', cls: 'final-fin' };
                 pieNota = 'Este nuevo pedido no genera financiación dentro de los plazos habituales desde su entrega. Podés realizar pagos parciales en cualquier momento.';
             } else {
-                filaFinal = { label: 'SALDO ACTUAL AL ' + fechaCorta + ':', value: saldoActualFmt, sub: '', cls: 'final-fin' };
+                filaFinal = { label: 'PENDIENTE DE PAGO AL ' + fechaCorta + ':', value: saldoActualFmt, sub: '', cls: 'final-fin' };
             }
         } else if (saldoActual > 0.005) {
-            // ESCENARIOS 2, 3 y 5 (con saldo en cuenta, sin financiación devengada)
+            // ESCENARIOS 2, 3 y 5 (con saldo pendiente en cuenta, sin financiación devengada)
             escenario = 'DEUDOR_SIN_FINANCIACION';
             const tieneCortesia = capasCortesia.length > 0;
             const tieneGracia = !tieneCortesia && capasGracia.length > 0;
@@ -664,7 +664,7 @@
                     tono: 'alerta'
                 };
                 metricas.push({
-                    etiqueta: 'Saldo en cuenta hoy',
+                    etiqueta: 'Pendiente de pago hoy',
                     valor: saldoActualFmt,
                     subtitulo: finHabilitadaVisible ? labelCantComp('sin cargos hoy') : labelCantComp('en cuenta'),
                     tipo: 'principal',
@@ -672,14 +672,14 @@
                 });
                 if (sumaPresupuesto) {
                     metricas.push({
-                        etiqueta: 'Este presupuesto',
+                        etiqueta: 'Este pedido',
                         valor: montoPresuFmt,
                         subtitulo: 'Ingresa en Cta. Cte.',
                         tipo: 'principal',
                         tono: 'neutro'
                     });
                     metricas.push({
-                        etiqueta: 'Referencia vs. cupo',
+                        etiqueta: 'Pendiente total vs. cupo',
                         valor: saldoProyFmt,
                         subtitulo: pctUsoCupoAlerta + '% del cupo de ' + formatMontoAR(cupoVigenteEv),
                         tipo: 'referencia',
@@ -688,7 +688,7 @@
                 }
             } else if (tieneCortesia || tieneGracia) {
                 subestado = 'CORTESIA';
-                tono = tieneCortesia ? 'cortesia' : 'gracia';
+                tono = 'cortesia';
                 badgeTexto = tieneCortesia ? 'Comodín activo · Sin cargos' : 'Días de gracia · Sin cargos';
                 const nombreEtapa = tieneCortesia ? 'comodín de cortesía' : 'días de gracia';
                 conclusion = {
@@ -697,63 +697,66 @@
                     detalle: 'No necesitás abonar nada hoy. Tenés comprobantes en ' + nombreEtapa
                         + (fechaTope ? ' sin cargo hasta el ' + fechaTope : ' sin cargo')
                         + '; regularizándolos antes evitás cargos de financiación.',
-                    tono: tono
+                    tono: 'cortesia'
                 };
                 metricas.push({
-                    etiqueta: 'Saldo en cuenta hoy',
+                    etiqueta: 'Pendiente de pago hoy',
                     valor: saldoActualFmt,
                     subtitulo: labelCantComp('sin cargos hoy'),
                     tipo: 'principal',
-                    tono: tono
+                    tono: 'neutro'
                 });
                 if (sumaPresupuesto) {
                     metricas.push({
-                        etiqueta: 'Este presupuesto',
+                        etiqueta: 'Este pedido',
                         valor: montoPresuFmt,
                         subtitulo: 'Ingresa en Cta. Cte.',
                         tipo: 'principal',
                         tono: 'neutro'
                     });
                     metricas.push({
-                        etiqueta: 'Referencia en Cta. Cte.',
+                        etiqueta: 'Pendiente total con este pedido',
                         valor: saldoProyFmt,
-                        subtitulo: 'Suma estimada · dentro de tu cupo',
+                        subtitulo: 'Al sumarlo · dentro de tu cupo',
                         tipo: 'referencia',
                         tono: 'neutro'
                     });
                 }
             } else {
-                // ESCENARIO 2: Cuenta en regla (caso real #8234989)
+                // ESCENARIO 2: Pendientes en plazo con cupo habilitado (caso real #8234989)
                 subestado = 'EN_REGLA';
-                tono = 'ok';
-                badgeTexto = 'Cuenta en regla';
+                tono = 'en-plazo';
+                badgeTexto = 'En plazo · Cupo habilitado';
+                const fraseCompPend = cantCapas === 1
+                    ? 'Tenés 1 comprobante pendiente'
+                    : (cantCapas > 1 ? ('Tenés ' + cantCapas + ' comprobantes pendientes') : 'Tenés saldo pendiente');
                 conclusion = {
                     icono: '✓',
                     titulo: 'Este pedido (' + montoPresuFmt + ') ingresa directo en tu Cuenta Corriente.',
                     detalle: finHabilitadaVisible
-                        ? ('Tu cuenta está al día y dentro de tu cupo operativo: no necesitás abonar nada hoy para recibirlo (plazo habitual de ' + diasEst + ' días desde la entrega, sin cargo).')
-                        : 'Tu cuenta está en regla y dentro de tu cupo operativo: no necesitás abonar nada hoy para recibirlo.',
-                    tono: 'ok'
+                        ? (fraseCompPend + ' dentro del plazo habitual y tu cupo está habilitado: no necesitás abonar nada hoy para recibirlo (plazo habitual de ' + diasEst + ' días desde la entrega, sin cargo).')
+                        : (fraseCompPend + ' y tu cupo está habilitado: no necesitás abonar nada hoy para recibirlo.'),
+                    tono: 'en-plazo'
                 };
                 metricas.push({
-                    etiqueta: 'Saldo en cuenta hoy',
+                    etiqueta: 'Pendiente de pago hoy',
                     valor: saldoActualFmt,
                     subtitulo: finHabilitadaVisible ? labelCantComp('en plazo') : labelCantComp('en cuenta'),
                     tipo: 'principal',
-                    tono: 'ok'
+                    tono: 'neutro'
                 });
                 if (sumaPresupuesto) {
                     metricas.push({
-                        etiqueta: 'Este presupuesto',
+                        etiqueta: 'Este pedido',
                         valor: montoPresuFmt,
                         subtitulo: 'Ingresa en Cta. Cte.',
                         tipo: 'principal',
                         tono: 'neutro'
                     });
                     metricas.push({
-                        etiqueta: 'Referencia en Cta. Cte.',
+                        etiqueta: 'Pendiente total con este pedido',
                         valor: saldoProyFmt,
-                        subtitulo: 'Suma estimada · dentro de tu cupo',
+                        subtitulo: 'Al sumarlo · dentro de tu cupo',
                         tipo: 'referencia',
                         tono: 'neutro'
                     });
@@ -761,13 +764,13 @@
             }
 
             // Filas clásicas limpias (sin "Financiación actual: $ 0,00")
-            filasProyeccion.push({ label: 'Saldo actual al ' + fechaCorta + ':', value: saldoActualFmt, cls: '' });
+            filasProyeccion.push({ label: 'Pendiente de pago hoy al ' + fechaCorta + ':', value: saldoActualFmt, cls: '' });
             if (sumaPresupuesto) {
                 filasProyeccion.push({ label: etiquetaPresu, value: '+ ' + montoPresuFmt, cls: '' });
-                filaFinal = { label: 'REFERENCIA PROYECTADA EN CTA. CTE.:', value: saldoProyFmt, sub: '', cls: 'final-neutro' };
-                pieNota = 'La referencia contempla los comprobantes registrados en cuenta corriente al ' + fechaCorta + ' más este presupuesto.';
+                filaFinal = { label: 'PENDIENTE TOTAL CON ESTE PEDIDO:', value: saldoProyFmt, sub: '', cls: 'final-neutro' };
+                pieNota = 'La suma contempla los comprobantes pendientes registrados al ' + fechaCorta + ' más este presupuesto.';
             } else {
-                filaFinal = { label: 'SALDO ACTUAL AL ' + fechaCorta + ':', value: saldoActualFmt, sub: '', cls: 'final-neutro' };
+                filaFinal = { label: 'PENDIENTE DE PAGO AL ' + fechaCorta + ':', value: saldoActualFmt, sub: '', cls: 'final-neutro' };
             }
         } else {
             // ESCENARIOS 1 y 5 (con saldo $ 0,00)
@@ -785,14 +788,14 @@
                     tono: 'alerta'
                 };
                 metricas.push({
-                    etiqueta: 'Saldo en cuenta hoy',
+                    etiqueta: 'Pendiente de pago hoy',
                     valor: '$ 0,00',
                     subtitulo: 'Sin comprobantes pendientes',
                     tipo: 'principal',
                     tono: 'ok'
                 });
                 metricas.push({
-                    etiqueta: 'Este presupuesto',
+                    etiqueta: 'Este pedido',
                     valor: montoPresuFmt,
                     subtitulo: pctUsoCupoAlerta + '% del cupo de ' + formatMontoAR(cupoVigenteEv),
                     tipo: 'referencia',
@@ -813,7 +816,7 @@
                     tono: 'ok'
                 };
                 metricas.push({
-                    etiqueta: 'Saldo en cuenta hoy',
+                    etiqueta: 'Pendiente de pago hoy',
                     valor: '$ 0,00',
                     subtitulo: 'Sin comprobantes pendientes',
                     tipo: 'principal',
@@ -821,7 +824,7 @@
                 });
                 if (sumaPresupuesto) {
                     metricas.push({
-                        etiqueta: 'Este presupuesto',
+                        etiqueta: 'Este pedido',
                         valor: montoPresuFmt,
                         subtitulo: 'Ingresa en Cta. Cte.',
                         tipo: 'principal',
@@ -829,13 +832,13 @@
                     });
                 }
             }
-            filasProyeccion.push({ label: 'Saldo actual al ' + fechaCorta + ':', value: '$ 0,00', cls: 'val-ok' });
+            filasProyeccion.push({ label: 'Pendiente de pago hoy al ' + fechaCorta + ':', value: '$ 0,00', cls: 'val-ok' });
             if (sumaPresupuesto) {
                 filasProyeccion.push({ label: etiquetaPresu, value: montoPresuFmt, cls: '' });
-                filaFinal = { label: 'REFERENCIA PROYECTADA EN CTA. CTE.:', value: saldoProyFmt, sub: '', cls: 'final-ok' };
+                filaFinal = { label: 'PENDIENTE TOTAL CON ESTE PEDIDO:', value: saldoProyFmt, sub: '', cls: 'final-ok' };
                 pieNota = 'Cuenta sin comprobantes pendientes al ' + fechaCorta + '.';
             } else {
-                filaFinal = { label: 'SALDO ACTUAL AL ' + fechaCorta + ':', value: '$ 0,00', sub: '', cls: 'final-ok' };
+                filaFinal = { label: 'PENDIENTE DE PAGO AL ' + fechaCorta + ':', value: '$ 0,00', sub: '', cls: 'final-ok' };
             }
         }
 
@@ -1177,6 +1180,7 @@
         const benOpcTag = proy.beneficioAnticipadoOpcional
             ? (' · Anticipado: ' + proy.beneficioAnticipadoOpcional.totalConDescuentoTexto + ' (' + proy.beneficioAnticipadoOpcional.badge + ')')
             : '';
+        const finVisWa = Boolean(!proy.esModoSombra && !proy.esExcluido && ec.tiene_financiacion_habilitada);
 
         if (proy.esLiberadoAnticipado) {
             linea1 = montoFmt
@@ -1198,13 +1202,13 @@
                 const detMot = lib.motivoCorte === 'ANTIGUEDAD' || lib.motivoCorte === 'MONTO_Y_ANTIGUEDAD'
                     ? (' (comprobantes >' + lib.diasCorte + ' días · cupo ' + cupoFmt + ')')
                     : (' (cupo ' + cupoFmt + ')');
-                linea1 = headBase + ' (' + montoFmt + '). Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual) + detMot + '.';
+                linea1 = headBase + ' (' + montoFmt + '). Pendiente hoy (' + f + '): ' + formatMontoAR(proy.saldoActual) + detMot + '.';
                 linea2 = 'Para confirmar entrega, transferí a LAMDA.SER.MARTIN: '
                     + formatMontoAR(lib.opciones[0].monto) + tagAnt + ' o '
                     + formatMontoAR(lib.opciones[1].monto) + ' (regularizar cuenta).';
             } else {
-                linea1 = headBase + ' (' + montoFmt + '). Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual)
-                    + ' · Proyectado: ' + formatMontoAR(proy.saldoProyectado) + ' (cupo ' + cupoFmt + ').';
+                linea1 = headBase + ' (' + montoFmt + '). Pendiente hoy (' + f + '): ' + formatMontoAR(proy.saldoActual)
+                    + ' · Total con este pedido: ' + formatMontoAR(proy.saldoProyectado) + ' (cupo ' + cupoFmt + ').';
                 linea2 = 'Para confirmar entrega, transferí a LAMDA.SER.MARTIN: desde '
                     + formatMontoAR(lib.opciones[0].monto) + ' (a cuenta) o '
                     + formatMontoAR(lib.opciones[1].monto) + tagAnt + '.';
@@ -1214,43 +1218,43 @@
                 ? (headBase + ' (' + montoFmt + ', incluido en cuenta).')
                 : (headBase + ' (incluido en cuenta).');
             if (proy.mostrarFinanciacion) {
-                linea2 = 'Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual)
+                linea2 = 'Pendiente al ' + f + ': ' + formatMontoAR(proy.saldoActual)
                     + ' (Comp. ' + formatMontoAR(proy.saldoCapital)
                     + ' + Fin. ' + formatMontoAR(proy.financiacionConIva) + ').';
             } else if (proy.saldoActual > 0.005) {
-                linea2 = 'Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual) + '.';
+                linea2 = 'Pendiente al ' + f + ': ' + formatMontoAR(proy.saldoActual) + '.';
             } else if (proy.saldoActual < -0.005) {
-                linea2 = 'Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual) + ' a favor.';
+                linea2 = 'Tenés ' + formatMontoAR(proy.saldoActual) + ' a favor al ' + f + '.';
             } else {
-                linea2 = 'Cuenta al día al ' + f + ' ($ 0,00).';
+                linea2 = 'Cuenta al día al ' + f + ' ($ 0,00 pendiente).';
             }
         } else if (proy.motivoNoSuma === 'ORDEN_RETIRO' || proy.motivoNoSuma === 'ANULADO') {
             linea1 = headBase + '.';
             if (proy.mostrarFinanciacion) {
-                linea2 = 'Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual)
+                linea2 = 'Pendiente al ' + f + ': ' + formatMontoAR(proy.saldoActual)
                     + ' (Comp. ' + formatMontoAR(proy.saldoCapital)
                     + ' + Fin. ' + formatMontoAR(proy.financiacionConIva) + ').';
             } else if (proy.saldoActual < -0.005) {
-                linea2 = 'Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual) + ' a favor.';
+                linea2 = 'Tenés ' + formatMontoAR(proy.saldoActual) + ' a favor al ' + f + '.';
             } else if (Math.abs(proy.saldoActual) <= 0.005) {
-                linea2 = 'Cuenta al día al ' + f + ' ($ 0,00).';
+                linea2 = 'Cuenta al día al ' + f + ' ($ 0,00 pendiente).';
             } else {
-                linea2 = 'Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual) + '.';
+                linea2 = 'Pendiente al ' + f + ': ' + formatMontoAR(proy.saldoActual) + '.';
             }
         } else {
             switch (proy.subestado) {
                 case 'AL_DIA':
                     linea1 = montoFmt ? (headBase + ' (' + montoFmt + ' · ingresa en Cta. Cte.).') : (headBase + '.');
-                    linea2 = 'Cuenta al día al ' + f + ' ($ 0,00)' + benOpcTag + '.';
+                    linea2 = 'Cuenta al día al ' + f + ' ($ 0,00 pendiente)' + benOpcTag + '.';
                     break;
                 case 'EN_REGLA':
                     linea1 = montoFmt ? (headBase + ' (' + montoFmt + ' · ingresa en Cta. Cte.).') : (headBase + '.');
                     linea2 = benOpcTag
-                        ? ('Cuenta en regla al ' + f + ': ' + formatMontoAR(proy.saldoActual)
-                            + (proy.sumaPresupuesto ? (' (ref.: ' + formatMontoAR(proy.saldoProyectado) + ')') : '')
+                        ? ('Pendiente hoy (' + f + '): ' + formatMontoAR(proy.saldoActual)
+                            + (proy.sumaPresupuesto ? (' · Total con este pedido: ' + formatMontoAR(proy.saldoProyectado)) : '')
                             + benOpcTag + '.')
-                        : ('Cuenta en regla al ' + f + ': ' + formatMontoAR(proy.saldoActual)
-                            + (proy.sumaPresupuesto ? (' (ref. en Cta. Cte.: ' + formatMontoAR(proy.saldoProyectado) + ')') : '')
+                        : ('Pendiente hoy (' + f + '): ' + formatMontoAR(proy.saldoActual) + (finVisWa ? ' en plazo' : '')
+                            + (proy.sumaPresupuesto ? (' · Total con este pedido: ' + formatMontoAR(proy.saldoProyectado)) : '')
                             + '.');
                     break;
                 case 'CORTESIA': {
@@ -1258,51 +1262,51 @@
                     const capasAll = Array.isArray(ec.capas_abiertas) ? ec.capas_abiertas : [];
                     const fTope = capasAll.map(c => c.fecha_vto_comodin_corta || c.fecha_vto_gracia_corta).filter(Boolean)[0] || '';
                     const notaPlazo = fTope ? (' (sin cargo hasta ' + fTope + ')') : ' (sin cargo hoy)';
-                    linea2 = 'Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual) + notaPlazo
-                        + (proy.sumaPresupuesto ? (' · Ref.: ' + formatMontoAR(proy.saldoProyectado)) : '')
+                    linea2 = 'Pendiente hoy (' + f + '): ' + formatMontoAR(proy.saldoActual) + notaPlazo
+                        + (proy.sumaPresupuesto ? (' · Total con este pedido: ' + formatMontoAR(proy.saldoProyectado)) : '')
                         + benOpcTag + '.';
                     break;
                 }
                 case 'ALERTA_CUPO':
                     linea1 = montoFmt ? (headBase + ' (' + montoFmt + ' · ingresa en Cta. Cte.).') : (headBase + '.');
                     if (proy.saldoActual <= 0.005) {
-                        linea2 = 'Cuenta al día al ' + f + ' · Cupo operativo: ' + formatMontoAR(proy.cupoVigenteAlerta) + benOpcTag + '.';
+                        linea2 = 'Cuenta al día al ' + f + ' ($ 0,00 pendiente) · Cupo operativo: ' + formatMontoAR(proy.cupoVigenteAlerta) + benOpcTag + '.';
                     } else {
-                        linea2 = 'Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual)
-                            + (proy.sumaPresupuesto ? (' · Ref.: ' + formatMontoAR(proy.saldoProyectado)) : '')
+                        linea2 = 'Pendiente hoy (' + f + '): ' + formatMontoAR(proy.saldoActual)
+                            + (proy.sumaPresupuesto ? (' · Total con este pedido: ' + formatMontoAR(proy.saldoProyectado)) : '')
                             + ' (cupo ' + formatMontoAR(proy.cupoVigenteAlerta) + ')' + benOpcTag + '.';
                     }
                     break;
                 case 'FINANCIACION':
                     linea1 = montoFmt ? (headBase + ' (' + montoFmt + ' · ingresa en Cta. Cte.).') : (headBase + '.');
-                    linea2 = 'Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual)
+                    linea2 = 'Pendiente hoy (' + f + '): ' + formatMontoAR(proy.saldoActual)
                         + ' (Comp. ' + formatMontoAR(proy.saldoCapital)
                         + ' + Fin. ' + formatMontoAR(proy.financiacionConIva) + ')'
-                        + (proy.sumaPresupuesto ? (' · Ref.: ' + formatMontoAR(proy.saldoProyectado)) : '')
+                        + (proy.sumaPresupuesto ? (' · Total con este pedido: ' + formatMontoAR(proy.saldoProyectado)) : '')
                         + benOpcTag + '.';
                     break;
                 case 'A_FAVOR_PARCIAL':
                     linea1 = montoFmt ? (headBase + ' (' + montoFmt + ' · descuenta saldo a favor).') : (headBase + '.');
-                    linea2 = 'Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual)
-                        + ' a favor · Neto en Cta. Cte.: ' + formatMontoAR(proy.saldoProyectado) + '.';
+                    linea2 = 'Tenés ' + formatMontoAR(proy.saldoActual)
+                        + ' a favor al ' + f + ' · Pendiente tras descuento: ' + formatMontoAR(proy.saldoProyectado) + '.';
                     break;
                 case 'A_FAVOR_CUBIERTO':
                     if (proy.escenario === 'A_FAVOR_REMANENTE') {
                         linea1 = montoFmt ? (headBase + ' (' + montoFmt + ' · cubierto con saldo a favor).') : (headBase + '.');
-                        linea2 = 'Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual)
-                            + ' a favor · Remanente a favor: ' + formatMontoAR(proy.saldoProyectado) + '.';
+                        linea2 = 'Tenés ' + formatMontoAR(proy.saldoActual)
+                            + ' a favor al ' + f + ' · Te quedan ' + formatMontoAR(proy.saldoProyectado) + ' a favor.';
                     } else if (proy.escenario === 'A_FAVOR_EXACTO') {
                         linea1 = montoFmt ? (headBase + ' (' + montoFmt + ' · cubierto con saldo a favor).') : (headBase + '.');
-                        linea2 = 'Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual)
-                            + ' a favor · Saldo resultante: $ 0,00.';
+                        linea2 = 'Tenés ' + formatMontoAR(proy.saldoActual)
+                            + ' a favor al ' + f + ' · Pendiente resultante: $ 0,00.';
                     } else {
                         linea1 = headBase + '.';
-                        linea2 = 'Saldo a favor al ' + f + ': ' + formatMontoAR(proy.saldoActual) + ' a favor.';
+                        linea2 = 'Tenés ' + formatMontoAR(proy.saldoActual) + ' a favor al ' + f + '.';
                     }
                     break;
                 default:
                     linea1 = montoFmt ? (headBase + ' (' + montoFmt + ').') : (headBase + '.');
-                    linea2 = 'Saldo al ' + f + ': ' + proy.saldoActualTextoSimple + '.';
+                    linea2 = 'Pendiente al ' + f + ': ' + proy.saldoActualTextoSimple + '.';
             }
         }
 
@@ -1332,13 +1336,13 @@
         } else if (proy.subestado === 'CORTE') {
             condicionTxt = 'Requiere confirmación para habilitar la entrega';
         } else if (proy.subestado === 'A_FAVOR_CUBIERTO') {
-            condicionTxt = 'Cubierto 100% con su saldo a favor (no requiere pago)';
+            condicionTxt = 'Cubierto 100% con tu saldo a favor (no requiere pago)';
         } else if (proy.subestado === 'A_FAVOR_PARCIAL') {
-            condicionTxt = 'Descuenta su saldo a favor; el neto ingresa en Cuenta Corriente';
+            condicionTxt = 'Descuenta tu saldo a favor; el pendiente restante ingresa en Cuenta Corriente';
         } else if (proy.subestado === 'EN_REGLA') {
-            condicionTxt = 'Ingresa directo en Cuenta Corriente (cuenta en regla)';
+            condicionTxt = 'Ingresa directo en Cuenta Corriente (comprobantes previos en plazo, sin pago requerido hoy)';
         } else if (proy.subestado === 'AL_DIA') {
-            condicionTxt = 'Ingresa directo en Cuenta Corriente (cuenta al día)';
+            condicionTxt = 'Ingresa directo en Cuenta Corriente (cuenta al día, sin pendientes)';
         } else if (proy.subestado === 'CORTESIA') {
             condicionTxt = 'Ingresa en Cuenta Corriente (' + proy.badgeTexto + ')';
         } else if (proy.subestado === 'ALERTA_CUPO') {
@@ -1353,26 +1357,26 @@
         if (proy.mostrarFinanciacion) {
             filas.push({ label: 'Comprobantes pendientes al ' + f, value: formatMontoAR(proy.saldoCapital) });
             filas.push({ label: 'Financiación vigente (c/IVA)', value: '+ ' + formatMontoAR(proy.financiacionConIva) });
-            filas.push({ label: 'Saldo actual al ' + f, value: formatMontoAR(proy.saldoActual) });
+            filas.push({ label: 'Pendiente de pago hoy al ' + f, value: formatMontoAR(proy.saldoActual) });
         } else if (proy.saldoActual < -0.005) {
-            filas.push({ label: 'Saldo actual a favor al ' + f, value: formatMontoAR(proy.saldoActual) + ' a favor' });
+            filas.push({ label: 'Saldo a tu favor hoy al ' + f, value: formatMontoAR(proy.saldoActual) + ' a favor' });
         } else if (Math.abs(proy.saldoActual) <= 0.005) {
-            filas.push({ label: 'Saldo actual al ' + f, value: '$ 0,00 (Al día)' });
+            filas.push({ label: 'Pendiente de pago hoy al ' + f, value: '$ 0,00 (Cuenta al día)' });
         } else {
-            filas.push({ label: 'Saldo actual al ' + f, value: formatMontoAR(proy.saldoActual) });
+            filas.push({ label: 'Pendiente de pago hoy al ' + f, value: formatMontoAR(proy.saldoActual) });
         }
 
         if (!proy.esLiberadoAnticipado && !proy.motivoNoSuma && proy.sumaPresupuesto) {
             const esAlDiaSimple = Math.abs(proy.saldoActual) <= 0.005 && !proy.esAlertaPreventiva && proy.subestado !== 'CORTE';
             filas.push({ label: 'Importe de este presupuesto', value: formatMontoAR(proy.montoPresupuesto) });
             if (proy.escenario === 'A_FAVOR_PARCIAL') {
-                filas.push({ label: 'Neto tras descontar saldo a favor', value: formatMontoAR(proy.saldoProyectado) });
+                filas.push({ label: 'Pendiente tras descontar saldo a favor', value: formatMontoAR(proy.saldoProyectado) });
             } else if (proy.escenario === 'A_FAVOR_REMANENTE') {
-                filas.push({ label: 'Saldo remanente a favor', value: formatMontoAR(proy.saldoProyectado) + ' a favor (A abonar: $ 0,00)' });
+                filas.push({ label: 'Saldo remanente a tu favor', value: formatMontoAR(proy.saldoProyectado) + ' a favor (A abonar hoy: $ 0,00)' });
             } else if (proy.escenario === 'A_FAVOR_EXACTO') {
-                filas.push({ label: 'Saldo resultante', value: '$ 0,00 (Cubierto con saldo a favor)' });
+                filas.push({ label: 'Pendiente resultante', value: '$ 0,00 (Cubierto con saldo a favor)' });
             } else if (!esAlDiaSimple) {
-                filas.push({ label: 'Referencia proyectada en Cta. Cte.', value: formatMontoAR(proy.saldoProyectado) });
+                filas.push({ label: 'Pendiente total con este pedido', value: formatMontoAR(proy.saldoProyectado) });
             }
         }
 

@@ -362,21 +362,19 @@ body {
     border-left-color: #059669;
     background: #f8fcfa;
 }
-.estado-cuenta-section.ec-tono-gracia {
-    border-left-color: #0284c7;
+.estado-cuenta-section.ec-tono-en-plazo {
+    border-left-color: #1d4ed8;
     background: #f8fbff;
 }
-.estado-cuenta-section.ec-tono-cortesia {
-    border-left-color: #d97706;
-    background: #fffdf7;
-}
+.estado-cuenta-section.ec-tono-gracia,
+.estado-cuenta-section.ec-tono-cortesia,
 .estado-cuenta-section.ec-tono-alerta {
     border-left-color: #d97706;
     background: #fffdf7;
 }
 .estado-cuenta-section.ec-tono-corte {
-    border-left-color: #b45309;
-    background: #fffaf5;
+    border-left-color: #9f1239;
+    background: #fdfafb;
 }
 .estado-cuenta-section.ec-tono-neutro {
     border-left-color: #334155;
@@ -422,11 +420,12 @@ body {
     color: #166534;
     border: 1px solid #86efac;
 }
-.ec-badge-gracia {
-    background: #e0f2fe;
-    color: #075985;
-    border: 1px solid #7dd3fc;
+.ec-badge-en-plazo {
+    background: #dbeafe;
+    color: #1e40af;
+    border: 1px solid #93c5fd;
 }
+.ec-badge-gracia,
 .ec-badge-cortesia,
 .ec-badge-alerta {
     background: #fef3c7;
@@ -434,9 +433,9 @@ body {
     border: 1px solid #fcd34d;
 }
 .ec-badge-corte {
-    background: #ffedd5;
-    color: #9a3412;
-    border: 1px solid #fdba74;
+    background: #ffe4e6;
+    color: #9f1239;
+    border: 1px solid #fecdd3;
 }
 .ec-badge-neutro {
     background: #e2e8f0;
@@ -465,11 +464,12 @@ body {
     border-color: #a7f3d0;
     color: #065f46;
 }
-.ec-conclusion.ec-conc-gracia {
-    background: #f0f9ff;
-    border-color: #bae6fd;
-    color: #0c4a6e;
+.ec-conclusion.ec-conc-en-plazo {
+    background: #eff6ff;
+    border-color: #bfdbfe;
+    color: #1e3a8a;
 }
+.ec-conclusion.ec-conc-gracia,
 .ec-conclusion.ec-conc-cortesia,
 .ec-conclusion.ec-conc-alerta {
     background: #fffbeb;
@@ -477,9 +477,9 @@ body {
     color: #92400e;
 }
 .ec-conclusion.ec-conc-corte {
-    background: #fff7ed;
-    border-color: #fed7aa;
-    color: #9a3412;
+    background: #fff1f2;
+    border-color: #fecdd3;
+    color: #881337;
 }
 .ec-conclusion.ec-conc-financiacion {
     background: #fff1f2;
@@ -506,10 +506,11 @@ body {
     color: currentColor;
 }
 .ec-conc-ok .ec-conc-icon { background: #059669; color: #ffffff; }
-.ec-conc-gracia .ec-conc-icon { background: #0284c7; color: #ffffff; }
+.ec-conc-en-plazo .ec-conc-icon { background: #1d4ed8; color: #ffffff; }
+.ec-conc-gracia .ec-conc-icon,
 .ec-conc-cortesia .ec-conc-icon,
 .ec-conc-alerta .ec-conc-icon { background: #d97706; color: #ffffff; }
-.ec-conc-corte .ec-conc-icon { background: #c2410c; color: #ffffff; }
+.ec-conc-corte .ec-conc-icon { background: #9f1239; color: #ffffff; }
 .ec-conc-financiacion .ec-conc-icon { background: #9f1239; color: #ffffff; }
 .ec-conc-neutro .ec-conc-icon { background: #475569; color: #ffffff; }
 .ec-conc-body {
@@ -537,7 +538,7 @@ body {
 }
 .ec-metricas-cols-1 { grid-template-columns: 1fr; }
 .ec-metricas-cols-2 { grid-template-columns: 1fr 1fr; }
-.ec-metricas-cols-3 { grid-template-columns: 1fr 1fr 1.12fr; }
+.ec-metricas-cols-3 { grid-template-columns: 1fr 0.92fr 1.25fr; }
 .ec-metrica-card {
     background: #ffffff;
     border: 1px solid #cbd5e1;
@@ -588,7 +589,7 @@ body {
 .ec-metrica-card.ec-metrica-tono-ok .ec-metrica-val { color: #047857; }
 .ec-metrica-card.ec-metrica-tono-financiacion .ec-metrica-val { color: #9f1239; }
 .ec-metrica-card.ec-metrica-tono-alerta .ec-metrica-val { color: #b45309; }
-.ec-metrica-card.ec-metrica-tono-corte .ec-metrica-val { color: #9a3412; }
+.ec-metrica-card.ec-metrica-tono-corte .ec-metrica-val { color: #9f1239; }
 .ec-metrica-sub {
     font-size: 7.3px;
     color: #64748b;
@@ -675,8 +676,8 @@ body {
     color: #64748b !important;
     background: #f8fafc;
 }
-.ec-capas-table td.ec-est-ok, .ec-est-ok { color: #047857; font-weight: 700; }
-.ec-capas-table td.ec-est-gracia, .ec-est-gracia { color: #0369a1; font-weight: 700; }
+.ec-capas-table td.ec-est-ok, .ec-est-ok { color: #1d4ed8; font-weight: 700; }
+.ec-capas-table td.ec-est-gracia, .ec-est-gracia { color: #b45309; font-weight: 700; }
 .ec-capas-table td.ec-est-cortesia, .ec-est-cortesia { color: #b45309; font-weight: 700; }
 .ec-capas-table td.ec-est-financiacion, .ec-est-financiacion { color: #9f1239; font-weight: 700; }
 .ec-capas-table td.ec-est-neutro, .ec-est-neutro { color: #475569; font-weight: 600; }

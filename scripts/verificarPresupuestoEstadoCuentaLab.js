@@ -109,11 +109,18 @@ async function renderMuestraPdfYScreenshot(browser, { id, query = '', pdfName, p
         }
     });
 
-    const visibleText = await page.evaluate(() => {
+    const domAudit = await page.evaluate(() => {
         const cont = document.getElementById('presupuesto-content');
-        return cont ? cont.innerText : '';
+        const ec = document.getElementById('estado-cuenta-section');
+        const firstVal = ec ? ec.querySelector('.ec-metrica-card:first-child .ec-metrica-val') : null;
+        return {
+            visibleText: cont ? cont.innerText : '',
+            ecText: ec ? ec.innerText : '',
+            firstMetricValColor: firstVal ? window.getComputedStyle(firstVal).color : null
+        };
     });
-    const visibleNorm = visibleText.replace(/\u00a0/g, ' ');
+    const visibleNorm = domAudit.visibleText.replace(/\u00a0/g, ' ');
+    const ecNorm = domAudit.ecText.replace(/\u00a0/g, ' ');
 
     if (forbidRegex) {
         const m = visibleNorm.match(forbidRegex);
@@ -141,7 +148,7 @@ async function renderMuestraPdfYScreenshot(browser, { id, query = '', pdfName, p
     const fullPdfPath = path.join(MUESTRAS_DIR, pdfName);
     fs.writeFileSync(fullPdfPath, pdfBuf);
     const pages = (await PDFDocument.load(pdfBuf)).getPageCount();
-    return { pages, bytes: pdfBuf.length, visibleNorm, path: fullPdfPath };
+    return { pages, bytes: pdfBuf.length, visibleNorm, ecNorm, firstMetricValColor: domAudit.firstMetricValColor, path: fullPdfPath };
 }
 
 async function main() {
@@ -224,13 +231,15 @@ async function main() {
         };
         const pPlazo = helper.calcularProyeccionEstadoCuenta(ecPlazo, 190543.49);
         assert.strictEqual(pPlazo.subestado, 'EN_REGLA');
-        assert.strictEqual(pPlazo.badgeTexto, 'Cuenta en regla');
+        assert.strictEqual(pPlazo.tono, 'en-plazo');
+        assert.strictEqual(pPlazo.badgeTexto, 'En plazo · Cupo habilitado');
         assert.strictEqual(pPlazo.beneficioAnticipadoOpcional, null);
         assert.ok(pPlazo.conclusion.titulo.includes('ingresa directo en tu Cuenta Corriente'));
+        assert.ok(!/al día/i.test(pPlazo.conclusion.detalle), 'EN_REGLA jamás debe decir "al día"');
         assert.ok(!pPlazo.conclusion.detalle.includes('800.000'), 'Estado normal no debe exponer cifra del cupo');
         const waPlazo = whatsappMensajesService.construirMensajePresupuesto({ numero: 8234989, incluirEstadoCuenta: true, estadoCuenta: ecPlazo, totalPresupuesto: 190543.49 });
-        assertMensajeEconomiaExtrema(waPlazo, 'WA Cuenta en regla');
-        assert.strictEqual(waPlazo, 'Presupuesto Nº 8234989 ($ 190.543,49 · ingresa en Cta. Cte.).\nCuenta en regla al 22/12: $ 341.623,64 (ref. en Cta. Cte.: $ 532.167,13).\nMuchas gracias.');
+        assertMensajeEconomiaExtrema(waPlazo, 'WA Pendiente en plazo');
+        assert.strictEqual(waPlazo, 'Presupuesto Nº 8234989 ($ 190.543,49 · ingresa en Cta. Cte.).\nPendiente hoy (22/12): $ 341.623,64 en plazo · Total con este pedido: $ 532.167,13.\nMuchas gracias.');
 
         // 1b-bis. Cuenta en regla con beneficio opcional 5% OFF por Pago Anticipado
         const ecPlazoBen = {
@@ -317,26 +326,26 @@ async function main() {
         assert.strictEqual(pCero.saldoProyectado, 150000);
         const waCero = whatsappMensajesService.construirMensajePresupuesto({ numero: 102, incluirEstadoCuenta: true, estadoCuenta: ecCero, totalPresupuesto: 150000 });
         assertMensajeEconomiaExtrema(waCero, 'WA Al día');
-        assert.strictEqual(waCero, 'Presupuesto Nº 102 ($ 150.000,00 · ingresa en Cta. Cte.).\nCuenta al día al 22/12 ($ 0,00).\nMuchas gracias.');
+        assert.strictEqual(waCero, 'Presupuesto Nº 102 ($ 150.000,00 · ingresa en Cta. Cte.).\nCuenta al día al 22/12 ($ 0,00 pendiente).\nMuchas gracias.');
 
         // 1f. Saldo a favor (3 variantes)
         const ecFavP = { ...baseEc, estado_saldo: 'A_FAVOR', saldo_capital: -80000, financiacion_con_iva: 0, saldo_consolidado: -80000, mostrar_financiacion: false };
         assert.strictEqual(helper.calcularProyeccionEstadoCuenta(ecFavP, 150000).escenario, 'A_FAVOR_PARCIAL');
         const waFavP = whatsappMensajesService.construirMensajePresupuesto({ numero: 103, incluirEstadoCuenta: true, estadoCuenta: ecFavP, totalPresupuesto: 150000 });
         assertMensajeEconomiaExtrema(waFavP, 'WA A favor parcial');
-        assert.strictEqual(waFavP, 'Presupuesto Nº 103 ($ 150.000,00 · descuenta saldo a favor).\nSaldo al 22/12: $ 80.000,00 a favor · Neto en Cta. Cte.: $ 70.000,00.\nMuchas gracias.');
+        assert.strictEqual(waFavP, 'Presupuesto Nº 103 ($ 150.000,00 · descuenta saldo a favor).\nTenés $ 80.000,00 a favor al 22/12 · Pendiente tras descuento: $ 70.000,00.\nMuchas gracias.');
 
         const ecFavR = { ...baseEc, estado_saldo: 'A_FAVOR', saldo_capital: -200000, financiacion_con_iva: 0, saldo_consolidado: -200000, mostrar_financiacion: false };
         assert.strictEqual(helper.calcularProyeccionEstadoCuenta(ecFavR, 150000).escenario, 'A_FAVOR_REMANENTE');
         const waFavR = whatsappMensajesService.construirMensajePresupuesto({ numero: 104, incluirEstadoCuenta: true, estadoCuenta: ecFavR, totalPresupuesto: 150000 });
         assertMensajeEconomiaExtrema(waFavR, 'WA A favor remanente');
-        assert.strictEqual(waFavR, 'Presupuesto Nº 104 ($ 150.000,00 · cubierto con saldo a favor).\nSaldo al 22/12: $ 200.000,00 a favor · Remanente a favor: $ 50.000,00.\nMuchas gracias.');
+        assert.strictEqual(waFavR, 'Presupuesto Nº 104 ($ 150.000,00 · cubierto con saldo a favor).\nTenés $ 200.000,00 a favor al 22/12 · Te quedan $ 50.000,00 a favor.\nMuchas gracias.');
 
         const ecFavE = { ...baseEc, estado_saldo: 'A_FAVOR', saldo_capital: -150000, financiacion_con_iva: 0, saldo_consolidado: -150000, mostrar_financiacion: false };
         assert.strictEqual(helper.calcularProyeccionEstadoCuenta(ecFavE, 150000).escenario, 'A_FAVOR_EXACTO');
         const waFavE = whatsappMensajesService.construirMensajePresupuesto({ numero: 105, incluirEstadoCuenta: true, estadoCuenta: ecFavE, totalPresupuesto: 150000 });
         assertMensajeEconomiaExtrema(waFavE, 'WA A favor exacto');
-        assert.strictEqual(waFavE, 'Presupuesto Nº 105 ($ 150.000,00 · cubierto con saldo a favor).\nSaldo al 22/12: $ 150.000,00 a favor · Saldo resultante: $ 0,00.\nMuchas gracias.');
+        assert.strictEqual(waFavE, 'Presupuesto Nº 105 ($ 150.000,00 · cubierto con saldo a favor).\nTenés $ 150.000,00 a favor al 22/12 · Pendiente resultante: $ 0,00.\nMuchas gracias.');
 
         // 1g. Ya impactado / Base sin CC / Orden retiro / Anulado
         const waYaEnCc = whatsappMensajesService.construirMensajePresupuesto({ numero: 8234932, incluirEstadoCuenta: true, estadoCuenta: { ...ecFin, ya_impactado_en_cc: true, comprobante_cc_ref: 'Factura A 0032-00000201' }, totalPresupuesto: 299958.62 });
@@ -353,7 +362,7 @@ async function main() {
 
         const waRetiro = whatsappMensajesService.construirMensajePresupuesto({ numero: 99, esOrdenRetiro: true, incluirEstadoCuenta: true, estadoCuenta: { ...ecCero, no_suma_proyeccion_motivo: 'ORDEN_RETIRO' }, totalPresupuesto: 10000 });
         assertMensajeEconomiaExtrema(waRetiro, 'WA Orden Retiro');
-        assert.strictEqual(waRetiro, 'Orden de Retiro Nº 99.\nCuenta al día al 22/12 ($ 0,00).\nMuchas gracias.');
+        assert.strictEqual(waRetiro, 'Orden de Retiro Nº 99.\nCuenta al día al 22/12 ($ 0,00 pendiente).\nMuchas gracias.');
 
         console.log('✅ Test 1 PASS — Matriz completa helper SSOT (10 escenarios) + Economía Extrema en 14 variantes WA');
 
@@ -430,7 +439,7 @@ async function main() {
             { mensajeTexto: waFin, estadoCuentaDetalle: detEm }
         );
         assert.strictEqual(resEmSim.simulated, true, 'Email en Laboratorio debe ser simulado');
-        assert.ok(resEmSim.htmlBody.includes('Condición de este pedido') && resEmSim.htmlBody.includes('Saldo actual al') && resEmSim.htmlBody.includes('Referencia proyectada en Cta. Cte.'), 'Email debe incluir condición y filas de proyección');
+        assert.ok(resEmSim.htmlBody.includes('Condición de este pedido') && resEmSim.htmlBody.includes('Pendiente de pago hoy al') && resEmSim.htmlBody.includes('Pendiente total con este pedido'), 'Email debe incluir condición y filas de pendiente total');
         assert.ok(!REGEX_PROHIBIDAS_CLIENTE.test(resEmSim.htmlBody.replace(/<[^>]+>/g, ' ').replace(/inter[eé]s/gi, '')), 'Email sin jerga prohibida');
         console.log('✅ Test 4 PASS — Email simulado en Laboratorio con condición y filas de proyección OK');
 
@@ -592,7 +601,7 @@ async function main() {
             pdfName: 'Muestra_4_Modo_Sombra_Limpio.pdf',
             pngName: 'Muestra_4_Modo_Sombra_Limpio.png',
             forbidRegex: /\b(salvavidas|sombra|trimestre|trimestral|comodin(?:es)?|financiaci[oó]n)\b|0d\b/i,
-            requireTexts: ['ESTADO DE CUENTA CORRIENTE', 'Cuenta en regla', '180.000,00', '301.000,00']
+            requireTexts: ['ESTADO DE CUENTA CORRIENTE', 'En plazo · Cupo habilitado', '180.000,00', '301.000,00']
         });
 
         const m5 = await renderMuestraPdfYScreenshot(browser, {
@@ -600,23 +609,25 @@ async function main() {
             query: 'saldo=true',
             pdfName: 'Muestra_5_Cuenta_Al_Dia.pdf',
             pngName: 'Muestra_5_Cuenta_Al_Dia.png',
-            forbidRegex: /Referencia en Cta\. Cte\.|500\.000/i,
-            requireTexts: ['Cuenta al día', '$ 0,00', '150.000,00', 'ingresa directo en tu Cuenta Corriente']
+            forbidRegex: /PENDIENTE TOTAL CON ESTE PEDIDO|Referencia en Cta\. Cte\.|500\.000/i,
+            requireTexts: ['Cuenta al día', 'PENDIENTE DE PAGO HOY', '$ 0,00', '150.000,00', 'ingresa directo en tu Cuenta Corriente']
         });
+        assert.strictEqual(m5.firstMetricValColor, 'rgb(4, 120, 87)', 'Muestra 5 ($ 0,00): el valor debe ir en verde');
 
         const m6 = await renderMuestraPdfYScreenshot(browser, {
             id: idFavParcial,
             query: 'saldo=true',
             pdfName: 'Muestra_6_Saldo_A_Favor_Neto_A_Abonar.pdf',
             pngName: 'Muestra_6_Saldo_A_Favor_Neto_A_Abonar.png',
-            requireTexts: ['Saldo a favor disponible', '80.000,00', 'NETO TRAS CRÉDITO', '70.000,00']
+            requireTexts: ['Saldo a tu favor', 'SALDO A TU FAVOR HOY', '80.000,00', 'PENDIENTE TRAS DESCONTAR CRÉDITO', '70.000,00']
         });
+        assert.strictEqual(m6.firstMetricValColor, 'rgb(4, 120, 87)', 'Muestra 6 (saldo a favor): el valor debe ir en verde');
 
         const m7 = await renderMuestraPdfYScreenshot(browser, {
             id: idFavRem,
             query: 'saldo=true',
             pdfName: 'Muestra_7_Saldo_A_Favor_Remanente.pdf',
-            requireTexts: ['Saldo a favor disponible', '200.000,00', '50.000,00 a favor', 'A abonar: $ 0,00']
+            requireTexts: ['Saldo a tu favor', 'SALDO A TU FAVOR HOY', '200.000,00', 'TE QUEDA A TU FAVOR', '50.000,00 a favor', 'A abonar hoy: $ 0,00']
         });
 
         const m8 = await renderMuestraPdfYScreenshot(browser, {
@@ -624,11 +635,15 @@ async function main() {
             query: 'formato=IVA_INCLUIDO&saldo=true&pagos=true&intereses=true',
             pdfName: 'Muestra_8_Replica_8234989_Gastronomicos_3Bloques.pdf',
             pngName: 'Muestra_8_Replica_8234989_Gastronomicos_3Bloques.png',
-            forbidRegex: /\b0d\b|ENTREGA \/ DÍAS|Financiación actual|Opción con ahorro|5% OFF|800\.000|SALDO PROYECTADO CON ESTE PEDIDO|\b(salvavidas|sombra|trimestre|trimestral|deuda|atraso|mora|inter[eé]s(?:es)?)\b/i,
+            forbidRegex: /\b0d\b|ENTREGA \/ DÍAS|Financiación actual|Opción con ahorro|5% OFF|800\.000|SALDO PROYECTADO CON ESTE PEDIDO|SALDO EN CUENTA HOY|REFERENCIA EN CTA\. CTE\.|\b(salvavidas|sombra|trimestre|trimestral|deuda|atraso|mora|inter[eé]s(?:es)?)\b/i,
             requireTexts: [
                 'ESTADO DE CUENTA CORRIENTE',
-                'Cuenta en regla',
+                'En plazo · Cupo habilitado',
+                'PENDIENTE DE PAGO HOY',
+                'ESTE PEDIDO',
+                'PENDIENTE TOTAL CON ESTE PEDIDO',
                 'ingresa directo en tu Cuenta Corriente',
+                'Tenés 1 comprobante pendiente dentro del plazo habitual',
                 'Emitida hoy',
                 'En plazo habitual · sin cargo',
                 '341.623,64',
@@ -636,14 +651,16 @@ async function main() {
                 '532.167,13'
             ]
         });
+        assert.ok(!/al d[ií]a/i.test(m8.ecNorm), 'Muestra 8 (#8234989): el bloque Estado de Cuenta NO debe decir "al día" cuando hay pendiente');
+        assert.notStrictEqual(m8.firstMetricValColor, 'rgb(4, 120, 87)', 'Muestra 8 (#8234989): el importe pendiente NO debe pintarse en verde');
 
         const m9 = await renderMuestraPdfYScreenshot(browser, {
             id: idDieteticaBen,
             query: 'saldo=true',
             pdfName: 'Muestra_9_Dietetica_En_Regla_5OFF_Opcional.pdf',
             pngName: 'Muestra_9_Dietetica_En_Regla_5OFF_Opcional.png',
-            forbidRegex: /\b0d\b|ENTREGA \/ DÍAS|Financiación actual|800\.000/i,
-            requireTexts: ['Cuenta en regla', 'Opción con ahorro (opcional):', '5% OFF', '356.345,00', '18.755,00']
+            forbidRegex: /\b0d\b|ENTREGA \/ DÍAS|Financiación actual|800\.000|SALDO EN CUENTA HOY|REFERENCIA EN CTA\. CTE\.|al d[ií]a/i,
+            requireTexts: ['En plazo · Cupo habilitado', 'PENDIENTE DE PAGO HOY', 'Opción con ahorro (opcional):', '5% OFF', '356.345,00', '18.755,00']
         });
 
         const m10 = await renderMuestraPdfYScreenshot(browser, {
@@ -651,8 +668,8 @@ async function main() {
             query: 'saldo=true',
             pdfName: 'Muestra_10_Comodin_Activo_Sin_Cargos.pdf',
             pngName: 'Muestra_10_Comodin_Activo_Sin_Cargos.png',
-            forbidRegex: /600\.000|ENTREGA \/ DÍAS/i,
-            requireTexts: ['Comodín activo · Sin cargos', 'Comodín hasta', 'sin cargo']
+            forbidRegex: /600\.000|ENTREGA \/ DÍAS|SALDO EN CUENTA HOY|REFERENCIA EN CTA\. CTE\./i,
+            requireTexts: ['Comodín activo · Sin cargos', 'PENDIENTE DE PAGO HOY', 'PENDIENTE TOTAL CON ESTE PEDIDO', 'Comodín hasta', 'sin cargo']
         });
 
         const m11 = await renderMuestraPdfYScreenshot(browser, {
@@ -660,7 +677,7 @@ async function main() {
             query: 'saldo=true',
             pdfName: 'Muestra_11_Alerta_Preventiva_Cupo.pdf',
             pngName: 'Muestra_11_Alerta_Preventiva_Cupo.png',
-            requireTexts: ['Cerca de tu cupo', '550.000,00', 'REFERENCIA VS. CUPO']
+            requireTexts: ['Cerca de tu cupo', '550.000,00', 'PENDIENTE TOTAL VS. CUPO']
         });
 
         // Verificar sololista=true&saldo=true (bloque oculto)
