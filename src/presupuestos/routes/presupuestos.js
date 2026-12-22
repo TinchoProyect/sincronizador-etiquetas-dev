@@ -1261,6 +1261,47 @@ router.get('/:id/impresion-extras', validatePermissions('presupuestos.read'), va
 });
 
 /**
+ * @route POST /api/presupuestos/:id/liberacion-credito
+ * @desc Gestiona el estado de liberación de crédito (ACTIVAR_ESPERA | EXCEPCION_DIRECCION | QUITAR_ESPERA)
+ * @access Privado
+ */
+router.post('/:id/liberacion-credito', validatePermissions('presupuestos.update'), validarIdPresupuesto, async (req, res) => {
+    const pid = parseInt(req.params.id, 10);
+    const { accion, motivo, responsable } = req.body || {};
+    const accionNorm = String(accion || '').trim().toUpperCase();
+    try {
+        const creditoAnticipadoService = require('../../shared/creditoAnticipadoService');
+        const estadoCuentaPresupuestoService = require('../services/estadoCuentaPresupuestoService');
+        let resultado;
+        if (accionNorm === 'ACTIVAR_ESPERA') {
+            resultado = await creditoAnticipadoService.activarEsperaLiberacion(pid, { responsable: responsable || 'Operador LAMDA', nota: motivo || null }, req.db);
+        } else if (accionNorm === 'EXCEPCION_DIRECCION') {
+            resultado = await creditoAnticipadoService.autorizarExcepcionDireccion(pid, { responsable: responsable || 'Dirección LAMDA', motivo: motivo || null }, req.db);
+        } else if (accionNorm === 'QUITAR_ESPERA') {
+            resultado = await creditoAnticipadoService.quitarEsperaLiberacion(pid, { responsable: responsable || 'Operador LAMDA' }, req.db);
+        } else {
+            return res.status(400).json({ success: false, error: 'Acción inválida. Usá ACTIVAR_ESPERA, EXCEPCION_DIRECCION o QUITAR_ESPERA.' });
+        }
+        const estadoCuenta = await estadoCuentaPresupuestoService.obtenerEstadoCuentaParaPresupuesto(pid, req.db);
+        res.json({
+            success: true,
+            data: {
+                presupuesto: resultado,
+                estado_cuenta: estadoCuenta
+            }
+        });
+    } catch (error) {
+        const status = error.statusCode || 500;
+        console.error(`❌ [PRESUPUESTOS] Error en POST /${pid}/liberacion-credito:`, error.message);
+        res.status(status).json({
+            success: false,
+            code: error.code || undefined,
+            error: error.message
+        });
+    }
+});
+
+/**
  * @route GET /api/presupuestos/:id
  * @desc Obtener presupuesto por ID específico
  * @access Privado

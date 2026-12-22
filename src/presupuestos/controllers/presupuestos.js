@@ -3909,6 +3909,27 @@ const actualizarEstadoPresupuesto = async (req, res) => {
             }
         }
 
+        // Bloqueo por Doble Candado Adaptativo al intentar liberar estado fuera de Standby/Anulado
+        if (!['Standby', 'ANULADO', 'Anulado', 'Anulado por el Cliente', 'CANCELADO', 'Cancelado'].includes(nuevoEstado)) {
+            const { asegurarEsquemaCreditoAnticipado } = require('../../shared/creditoAnticipadoSchemaHelper');
+            await asegurarEsquemaCreditoAnticipado(req.db);
+            const chkCredLock = await req.db.query(
+                `SELECT id, estado_liberacion_credito, secuencia
+                 FROM public.presupuestos
+                 WHERE id = $1::int
+                   AND estado_liberacion_credito = 'PENDIENTE_LIBERACION'
+                 LIMIT 1`,
+                [parseInt(id)]
+            );
+            if (chkCredLock.rows.length > 0 && req.body?.secuencia && ['Armar_Pedido', 'Pedido_Listo', 'Retira_Deposito'].includes(String(req.body.secuencia).trim())) {
+                return res.status(409).json({
+                    success: false,
+                    code: 'CREDITO_PENDIENTE_LIBERACION',
+                    error: `El presupuesto #${id} espera acreditación de transferencia o autorización de Dirección antes de pasar a "${req.body.secuencia}".`
+                });
+            }
+        }
+
         // Micro-Etapa 5 (Flujo 3B): Si el cambio de estado es a 'Anulado', ejecutar baja lógica unificada e integral
         if (['ANULADO', 'ANULADO POR EL CLIENTE', 'CANCELADO'].includes(nuevoEstado.toUpperCase())) {
             const { anularPresupuestoIntegral } = require('./presupuestosWrite');

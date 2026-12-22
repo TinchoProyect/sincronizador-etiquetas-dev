@@ -16,6 +16,7 @@ router.get('/', cuentasBancariasController.listarCuentas);
 router.get('/ia-status', cuentasBancariasController.verificarEstadoIA);
 router.get('/bunker-clientes', cuentasBancariasController.listarClientesBunker);
 router.get('/nodos-opciones', cuentasBancariasController.listarOpcionesNodos);
+router.get('/pedidos-pendientes-liberacion', cuentasBancariasController.listarPedidosPendientesLiberacion);
 
 // Rutas de Cheques (deben ir antes de /:id para evitar colisiones)
 router.get('/cheques', cuentasBancariasController.listarCheques);
@@ -27,5 +28,7 @@ router.post('/:id/ingesta', upload.single('archivo'), cuentasBancariasController
 router.put('/movimientos/:id/vincular-cliente', cuentasBancariasController.vincularCliente);
 router.post('/movimientos/:id/vincular-nodo', cuentasBancariasController.vincularMovimientoANodo);
 router.delete('/movimientos/:id/vincular-nodo', cuentasBancariasController.desvincularMovimientoDeNodo);
+router.post('/movimientos/:id/vincular-pedido-anticipado', cuentasBancariasController.vincularMovimientoAPedidoAnticipado);
+router.delete('/movimientos/:id/vincular-pedido-anticipado', cuentasBancariasController.desvincularMovimientoDePedidoAnticipado);
 
 module.exports = router;

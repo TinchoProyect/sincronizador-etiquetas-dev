@@ -390,7 +390,20 @@ function renderMovimientos(movimientos, totalCount) {
         
         // Columna de vinculación de cliente (Human-in-the-Loop) + canal Tiendas Nodos
         let clientHtml = '';
-        if (mov.cliente_id) {
+        if (mov.cobro_anticipado) {
+            const ca = mov.cobro_anticipado;
+            const estBadge = ca.estado_liberacion_credito === 'LIBERADO_ANTICIPADO' ? 'Liberado' : 'Anticipo parcial';
+            clientHtml = `
+                <div style="display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                    <span class="btn-link-action linked" style="background: rgba(14, 165, 233, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.45);" title="Pago anticipado aislado de Cuenta Corriente (${estBadge})">
+                        <i class="fa-solid fa-lock-open"></i> Pago Anticipado #${ca.presupuesto_id} (${estBadge}) · ${mov.cliente_razon_social || ''}
+                    </span>
+                    <button class="btn-link-action" onclick="desvincularAnticipadoConfirmado(${mov.id}, ${ca.presupuesto_id})" title="${ca.puede_desvincular === false ? 'No puede desvincularse porque ya fue facturado o entregado' : 'Desvincular cobro anticipado'}" style="background: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.3); padding: 5px 8px;">
+                        <i class="fa-solid fa-unlink"></i> Desvincular
+                    </button>
+                </div>
+            `;
+        } else if (mov.cliente_id) {
             // Ya está vinculado B2B - Mostrar badge verde, botón de reenvío de Recibo/Políticas y botón de desvinculación
             const safeRazonLink = (mov.cliente_razon_social || '').replace(/'/g, "\\'");
             clientHtml = `
@@ -2234,8 +2247,46 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                     `}
                     </div>
                     <div id="swal-univ-financiacion-slot"></div>
+                    <div id="swal-univ-anticipado-slot"></div>
                 `;
                 detailsCard.style.display = 'block';
+
+                if (!esDebito && client.codigo_bunker && montoP > 0) {
+                    fetch(`${API_BASE_URL}/pedidos-pendientes-liberacion`).then(r => r.json()).then(jsonPend => {
+                        const slotAnt = document.getElementById('swal-univ-anticipado-slot');
+                        if (!slotAnt || !jsonPend?.success || !Array.isArray(jsonPend.data)) return;
+                        const pedidosCli = jsonPend.data.filter(p => String(p.codigo_bunker_cliente || '') === String(client.codigo_bunker || '') || String(p.bunker_cliente_id || '') === String(client.id || ''));
+                        if (pedidosCli.length === 0) {
+                            slotAnt.innerHTML = '';
+                            return;
+                        }
+                        const sugeridoExacto = pedidosCli.find(p => Math.abs(montoP - Number(p.faltante_anticipado || p.total_presupuesto || 0)) <= 500) || null;
+                        const optsHtml = pedidosCli.map(p => {
+                            const selAttr = (sugeridoExacto && sugeridoExacto.presupuesto_id === p.presupuesto_id) ? 'selected' : '';
+                            return `<option value="${p.presupuesto_id}" ${selAttr}>#${p.presupuesto_id} · Total ${currencyFormatter.format(p.total_presupuesto)} · Resta ${currencyFormatter.format(p.faltante_anticipado)} (Mín. CC: ${currencyFormatter.format(p.minimo_encuadre_cc || 0)})</option>`;
+                        }).join('');
+                        slotAnt.innerHTML = `
+                            <div style="margin-top:10px; padding:10px 12px; background:rgba(14,165,233,0.1); border:1px solid rgba(56,189,248,0.4); border-radius:8px; font-size:12px;">
+                                <div style="font-weight:700; color:#38bdf8; margin-bottom:6px;">🔐 Este cliente tiene ${pedidosCli.length} pedido(s) esperando liberación</div>
+                                <label style="display:flex; align-items:center; gap:7px; cursor:pointer; margin-bottom:5px; color:#e2e8f0;">
+                                    <input type="radio" name="swal-destino-b2b" value="CTA_CTE" ${sugeridoExacto ? '' : 'checked'}>
+                                    <span><strong>Imputar a Cuenta Corriente</strong> (re-evalúa y libera si cubre el mínimo)</span>
+                                </label>
+                                <label style="display:flex; align-items:center; gap:7px; cursor:pointer; color:#e2e8f0;">
+                                    <input type="radio" name="swal-destino-b2b" value="PAGO_ANTICIPADO" ${sugeridoExacto ? 'checked' : ''}>
+                                    <span><strong>Aplicar como Pago Anticipado</strong> (aislado del FIFO de Cta. Cte.)</span>
+                                </label>
+                                <select id="swal-sel-pedido-anticipado" class="swal2-select" style="width:100%; margin:6px 0 0 0; background:#0f172a; color:#f8fafc; border:1px solid #38bdf8; border-radius:6px; padding:6px 8px; height:36px; font-size:11.5px; display:${sugeridoExacto ? 'block' : 'none'};">${optsHtml}</select>
+                            </div>
+                        `;
+                        slotAnt.querySelectorAll('input[name="swal-destino-b2b"]').forEach(rd => {
+                            rd.addEventListener('change', () => {
+                                const selEl = document.getElementById('swal-sel-pedido-anticipado');
+                                if (selEl) selEl.style.display = rd.value === 'PAGO_ANTICIPADO' && rd.checked ? 'block' : 'none';
+                            });
+                        });
+                    }).catch(() => {});
+                }
 
                 window.__lastUnivInfoFin = null;
                 if (!esDebito && client.codigo_bunker && montoP > 0) {
@@ -2628,6 +2679,20 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                 ...listaCompU.filter(m => Number(m.pendiente_actual ?? m.pendiente ?? 1) > 0.01).map(m => parseInt(m.antiguedad_dias ?? m.dias_antiguedad ?? 0, 10))
             );
 
+            const destinoB2b = document.querySelector('input[name="swal-destino-b2b"]:checked')?.value || 'CTA_CTE';
+            if (!esDebito && destinoB2b === 'PAGO_ANTICIPADO') {
+                const pidAnt = document.getElementById('swal-sel-pedido-anticipado')?.value;
+                if (!pidAnt) {
+                    Swal.showValidationMessage('Seleccioná el presupuesto al que querés aplicar el Pago Anticipado.');
+                    return false;
+                }
+                return {
+                    __esAnticipado: true,
+                    presupuesto_id: parseInt(pidAnt, 10),
+                    clienteId: selectVal
+                };
+            }
+
             return {
                 clienteId: selectVal,
                 aplicarAjuste: proyFinalU.permitirAjusteAuto && Boolean(chk && chk.checked),
@@ -2641,6 +2706,34 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
             };
         }
     });
+
+    if (resObj && resObj.__esAnticipado) {
+        try {
+            mostrarLoading(true, 'Aplicando Pago Anticipado...');
+            const respA = await fetch(`${API_BASE_URL}/movimientos/${movimientoId}/vincular-pedido-anticipado`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ presupuesto_id: resObj.presupuesto_id })
+            });
+            const jsonA = await respA.json();
+            mostrarLoading(false);
+            if (!respA.ok || !jsonA.success) {
+                Swal.fire({ icon: 'error', title: 'No se pudo aplicar', text: jsonA.error || 'Error aplicando Pago Anticipado.' });
+                return;
+            }
+            await cargarMovimientos();
+            Swal.fire({
+                icon: 'success',
+                title: jsonA.data?.liberado ? 'Pedido Liberado por Pago Anticipado' : 'Anticipo Parcial Aplicado',
+                text: jsonA.message,
+                confirmButtonColor: '#0284c7'
+            });
+        } catch (errA) {
+            mostrarLoading(false);
+            Swal.fire({ icon: 'error', title: 'Error de Red', text: errA.message });
+        }
+        return;
+    }
 
     if (resObj && resObj.__esNodo && onConfirmNodo) {
         await onConfirmNodo(resObj);
@@ -2793,6 +2886,16 @@ async function ejecutarVinculacion(movimientoId, clienteId, opcionesAjuste = {})
 
             // 2. Si se vinculó a un cliente y se generó un comprobante en Cuenta Corriente,
             // abrir en el acto el modal oficial de despacho por WhatsApp
+            if (clienteId && Array.isArray(result.data?.pedidos_liberados_auto) && result.data.pedidos_liberados_auto.length > 0) {
+                const idsLib = result.data.pedidos_liberados_auto.map(p => '#' + p.presupuesto_id).join(', ');
+                await Swal.fire({
+                    icon: 'success',
+                    title: 'Pedido liberado automáticamente',
+                    text: `El cobro encuadró la cuenta corriente y liberó ${idsLib} para entrega.`,
+                    confirmButtonColor: '#10b981',
+                    timer: 3200
+                });
+            }
             if (clienteId && result.data && result.data.movimiento_cc) {
                 await abrirModalEnvioComprobanteBancario({
                     movCC: result.data.movimiento_cc,
@@ -3457,6 +3560,34 @@ async function abrirModalEnvioComprobanteBancario({ movCC, cliente, saldoActual,
 }
 
 // Exponer funciones al contexto global de window para eventos inline HTML (onclick)
+window.desvincularAnticipadoConfirmado = async function(movimientoId, presupuestoId) {
+    const conf = await Swal.fire({
+        icon: 'warning',
+        title: `¿Desvincular Pago Anticipado #${presupuestoId}?`,
+        text: 'El movimiento bancario volverá a quedar libre y el presupuesto regresará a espera si no cubre el total.',
+        showCancelButton: true,
+        confirmButtonColor: '#ef4444',
+        confirmButtonText: 'Sí, desvincular',
+        cancelButtonText: 'Cancelar'
+    });
+    if (!conf.isConfirmed) return;
+    try {
+        mostrarLoading(true, 'Desvinculando cobro anticipado...');
+        const resp = await fetch(`${API_BASE_URL}/movimientos/${movimientoId}/vincular-pedido-anticipado`, { method: 'DELETE' });
+        const json = await resp.json();
+        mostrarLoading(false);
+        if (!resp.ok || !json.success) {
+            Swal.fire({ icon: 'error', title: 'No se pudo desvincular', text: json.error || 'Error al desvincular.' });
+            return;
+        }
+        await cargarMovimientos();
+        Swal.fire({ icon: 'success', title: 'Desvinculado', text: json.message, timer: 1800, showConfirmButton: false });
+    } catch (err) {
+        mostrarLoading(false);
+        Swal.fire({ icon: 'error', title: 'Error de Red', text: err.message });
+    }
+};
+
 window.vincularClienteConfirmado = vincularClienteConfirmado;
 window.desvincularClienteConfirmado = desvincularClienteConfirmado;
 window.desvincularNodoConfirmado = desvincularNodoConfirmado;

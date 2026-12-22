@@ -75,6 +75,39 @@ const registrarFactura = async (factura, dbClient) => {
         const tipoMovimiento = esNotaCredito ? 'CREDITO' : 'DEBITO';
         const monto = parseFloat(factura.imp_total);
 
+        // Aislamiento estricto del FIFO: si el presupuesto fue abonado por Pago Anticipado y ya conciliado,
+        // la factura AFIP/interna se emite normalmente pero NO suma débito en Cuenta Principal.
+        if (!esNotaCredito && factura.presupuesto_id) {
+            try {
+                const { asegurarEsquemaCreditoAnticipado } = require('../../shared/creditoAnticipadoSchemaHelper');
+                await asegurarEsquemaCreditoAnticipado(dbClient);
+                const chkAnt = await dbClient.query(
+                    `SELECT id, modalidad_cobro, estado_liberacion_credito, liberacion_credito_meta
+                     FROM public.presupuestos
+                     WHERE id = $1
+                     LIMIT 1`,
+                    [parseInt(factura.presupuesto_id, 10)]
+                );
+                const prAnt = chkAnt.rows[0];
+                if (prAnt && (String(prAnt.modalidad_cobro || '').toUpperCase() === 'PAGO_ANTICIPADO' || String(prAnt.estado_liberacion_credito || '').toUpperCase() === 'LIBERADO_ANTICIPADO')) {
+                    const metaPrev = prAnt.liberacion_credito_meta && typeof prAnt.liberacion_credito_meta === 'object' ? prAnt.liberacion_credito_meta : {};
+                    const metaNew = {
+                        ...metaPrev,
+                        factura_id_saldada_anticipada: factura.id,
+                        factura_aislada_cc_en: new Date().toISOString()
+                    };
+                    await dbClient.query(
+                        `UPDATE public.presupuestos SET liberacion_credito_meta = $2::jsonb WHERE id = $1`,
+                        [prAnt.id, JSON.stringify(metaNew)]
+                    );
+                    console.log(`🔒 [CC-VINCULACION] Factura ID ${factura.id} (Presupuesto #${prAnt.id}) corresponde a PAGO_ANTICIPADO conciliado -> NO impacta deuda en Cuenta Principal (FIFO aislado).`);
+                    return;
+                }
+            } catch (errChkAnt) {
+                console.warn('⚠️ [CC-VINCULACION] Advertencia verificando Pago Anticipado:', errChkAnt.message);
+            }
+        }
+
         // Control de IDEMPOTENCIA / ACTUALIZACIÓN: Verificar si ya existe movimiento para esta factura
         const queryMovExistente = `
             SELECT id, tipo_comprobante, fecha_movimiento, metadatos FROM public.factura_cuenta_corriente_movimientos 
@@ -239,6 +272,28 @@ const registrarEntregaDiferida = async (factura, dbClient) => {
             crearSiNoExiste: true
         });
         const ccId = ccRow.id;
+
+        // Aislamiento estricto del FIFO en entrega diferida para pedidos de Pago Anticipado
+        if (factura.presupuesto_id) {
+            try {
+                const { asegurarEsquemaCreditoAnticipado } = require('../../shared/creditoAnticipadoSchemaHelper');
+                await asegurarEsquemaCreditoAnticipado(dbClient);
+                const chkAntD = await dbClient.query(
+                    `SELECT id, modalidad_cobro, estado_liberacion_credito
+                     FROM public.presupuestos
+                     WHERE id = $1
+                     LIMIT 1`,
+                    [parseInt(factura.presupuesto_id, 10)]
+                );
+                const prAntD = chkAntD.rows[0];
+                if (prAntD && (String(prAntD.modalidad_cobro || '').toUpperCase() === 'PAGO_ANTICIPADO' || String(prAntD.estado_liberacion_credito || '').toUpperCase() === 'LIBERADO_ANTICIPADO')) {
+                    console.log(`🔒 [CC-VINCULACION] Entrega diferida Factura ID ${factura.id} (Presupuesto #${prAntD.id}) es PAGO_ANTICIPADO -> omitido débito provisorio en CC.`);
+                    return;
+                }
+            } catch (errChkAntD) {
+                console.warn('⚠️ [CC-VINCULACION] Advertencia verificando Pago Anticipado (diferida):', errChkAntD.message);
+            }
+        }
 
         // Control de idempotencia
         const resMovExistente = await dbClient.query(`

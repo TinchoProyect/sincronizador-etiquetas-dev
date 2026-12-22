@@ -158,7 +158,10 @@
         const montoPresupuesto = normalizarMonto2Dec(totalPresupuesto);
         const yaImpactado = Boolean(ec.ya_impactado_en_cc);
         const motivoNoSuma = ec.no_suma_proyeccion_motivo || (yaImpactado ? 'YA_EN_CC' : null);
-        const sumaPresupuesto = !motivoNoSuma && montoPresupuesto > 0.005;
+        const estadoLiberacion = ec.estado_liberacion_credito || null;
+        const esLiberadoAnticipado = estadoLiberacion === 'LIBERADO_ANTICIPADO' || String(ec.modalidad_cobro || '').toUpperCase() === 'PAGO_ANTICIPADO';
+        const cobroAnticipadoAplicado = normalizarMonto2Dec(ec.cobro_anticipado_aplicado || 0);
+        const sumaPresupuesto = !motivoNoSuma && !esLiberadoAnticipado && montoPresupuesto > 0.005;
         const saldoProyectado = sumaPresupuesto
             ? normalizarMonto2Dec(saldoActual + montoPresupuesto)
             : saldoActual;
@@ -190,7 +193,32 @@
         let pieNota = '';
         let etiquetaPresu = 'Este presupuesto' + (refPresu ? ' (' + refPresu + ')' : '') + ':';
 
-        if (motivoNoSuma) {
+        if (esLiberadoAnticipado) {
+            escenario = 'LIBERADO_ANTICIPADO';
+            notaEstado = 'Pago anticipado acreditado (' + formatMontoAR(cobroAnticipadoAplicado > 0 ? cobroAnticipadoAplicado : montoPresupuesto) + '). Pedido liberado para entrega sin sumar a cuenta corriente.';
+            if (saldoActual > 0.005) {
+                if (mostrarFinanciacion) {
+                    tono = 'financiacion';
+                    badgeTexto = 'Pedido liberado · Pago anticipado';
+                    filasProyeccion.push({ label: 'Comprobantes pendientes al ' + fechaCorta + ':', value: formatMontoAR(saldoCapital), cls: '' });
+                    filasProyeccion.push({ label: 'Financiación vigente (c/IVA):', value: '+ ' + formatMontoAR(financiacionConIva), cls: 'val-fin' });
+                    filaFinal = { label: 'SALDO EN CTA. CTE. AL ' + fechaCorta + ':', value: formatMontoAR(saldoActual), sub: 'Este pedido ya quedó saldado por anticipado', cls: 'final-ok' };
+                } else {
+                    tono = 'ok';
+                    badgeTexto = 'Pedido liberado · Pago anticipado';
+                    filaFinal = { label: 'SALDO EN CTA. CTE. AL ' + fechaCorta + ':', value: formatMontoAR(saldoActual), sub: 'Este pedido ya quedó saldado por anticipado', cls: 'final-ok' };
+                }
+            } else if (saldoActual < -0.005) {
+                tono = 'ok';
+                badgeTexto = 'Pedido liberado · Pago anticipado';
+                filaFinal = { label: 'SALDO A FAVOR AL ' + fechaCorta + ':', value: formatMontoAR(saldoActual) + ' a favor', sub: 'Este pedido ya quedó saldado por anticipado', cls: 'final-ok' };
+            } else {
+                tono = 'ok';
+                badgeTexto = 'Pedido liberado · Pago anticipado';
+                filaFinal = { label: 'SALDO EN CTA. CTE. AL ' + fechaCorta + ':', value: '$ 0,00', sub: 'Este pedido ya quedó saldado por anticipado', cls: 'final-ok' };
+            }
+            pieNota = notaEstado;
+        } else if (motivoNoSuma) {
             escenario = 'NO_SUMA';
             if (motivoNoSuma === 'YA_EN_CC') {
                 const detalleRef = compRef ? ' (' + compRef + ')' : '';
@@ -293,6 +321,19 @@
         if (saldoActual > 0.005) saldoActualTextoSimple = formatMontoAR(saldoActual);
         else if (saldoActual < -0.005) saldoActualTextoSimple = formatMontoAR(saldoActual) + ' a favor';
 
+        // Bloque de Doble Candado Adaptativo: Fundamentals del cupo + 2 opciones ordenadas por menor desembolso
+        const liberacion = construirBloqueLiberacionCredito(ec, {
+            saldoActual,
+            montoPresupuesto,
+            saldoProyectado,
+            sumaPresupuesto,
+            motivoNoSuma,
+            esLiberadoAnticipado,
+            esModoSombra,
+            esExcluido,
+            cobroAnticipadoAplicado
+        });
+
         return {
             tieneCuenta: true,
             escenario: escenario,
@@ -318,7 +359,205 @@
             notaEstado: notaEstado,
             filasProyeccion: filasProyeccion,
             filaFinal: filaFinal,
-            pieNota: pieNota
+            pieNota: pieNota,
+            estadoLiberacion: estadoLiberacion,
+            esLiberadoAnticipado: esLiberadoAnticipado,
+            cobroAnticipadoAplicado: cobroAnticipadoAplicado,
+            liberacion: liberacion
+        };
+    }
+
+    /**
+     * Construye los fundamentals del cupo y las 2 alternativas comerciales de liberación
+     * priorizando SIEMPRE la opción de menor desembolso inmediato.
+     * Lenguaje 100% orientado al cliente ("liberar el pedido", "habilitar la entrega"; cero "armado").
+     */
+    function construirBloqueLiberacionCredito(ec, ctx) {
+        const ev = ec && ec.evaluacion_credito;
+        if (!ev || typeof ev !== 'object') return null;
+        if (ctx.motivoNoSuma) return null;
+
+        const estadoLib = ec.estado_liberacion_credito || null;
+        if (ctx.esLiberadoAnticipado) {
+            return {
+                mostrar: false,
+                mostrarEnCliente: false,
+                esLiberadoAnticipado: true,
+                cupoVigente: normalizarMonto2Dec(ev.cupo_vigente || 250000),
+                cupoOrigen: ev.cupo_origen || 'PISO_ESTANDAR'
+            };
+        }
+
+        const cupoVigente = normalizarMonto2Dec(ev.cupo_vigente || 250000);
+        const cupoOrigen = String(ev.cupo_origen || 'PISO_ESTANDAR');
+        const diasCorte = parseInt(ev.dias_corte_antiguedad, 10) || 30;
+        const montoVenc30 = normalizarMonto2Dec(ev.monto_vencido_30d || 0);
+        const excedeAntiguedad = Boolean(ev.cant_capas_venc30 > 0 || montoVenc30 > 0.005);
+        const saldoProy = normalizarMonto2Dec(ctx.saldoProyectado);
+        const excesoCupo = saldoProy > cupoVigente + 0.005
+            ? normalizarMonto2Dec(saldoProy - cupoVigente)
+            : 0;
+        const excedeMonto = excesoCupo > 0.005;
+        const minEncuadreCc = normalizarMonto2Dec(Math.max(excesoCupo, montoVenc30));
+        const exento = Boolean(ev.exento_corte_credito) || estadoLib === 'EXCEPCION_DIRECCION';
+        const pendienteManual = estadoLib === 'PENDIENTE_LIBERACION';
+
+        let motivoCorte = null;
+        if (excedeMonto && excedeAntiguedad) motivoCorte = 'MONTO_Y_ANTIGUEDAD';
+        else if (excedeAntiguedad) motivoCorte = 'ANTIGUEDAD';
+        else if (excedeMonto) motivoCorte = 'MONTO';
+
+        const enCorte = !exento && (excedeMonto || excedeAntiguedad);
+        const requiereLiberacion = pendienteManual || enCorte;
+
+        if (!requiereLiberacion) {
+            return {
+                mostrar: false,
+                mostrarEnCliente: false,
+                requiereLiberacion: false,
+                exento: exento,
+                nivelRiesgo: exento ? 'EXENTO' : (ev.nivel_riesgo || 'NORMAL'),
+                cupoVigente: cupoVigente,
+                cupoOrigen: cupoOrigen,
+                motivoCorte: null,
+                excesoCupo: 0,
+                montoVencido30d: 0,
+                minimoEncuadreCc: 0,
+                saldoProyectado: saldoProy,
+                opciones: []
+            };
+        }
+
+        let origenLabel = 'cupo base estándar';
+        if (cupoOrigen === 'AUTOMATICO') {
+            origenLabel = '1,5× promedio mensual de compras';
+        } else if (cupoOrigen === 'MANUAL') {
+            origenLabel = 'acordado para su cuenta';
+        }
+
+        let detalleMotivo = '';
+        if (motivoCorte === 'MONTO_Y_ANTIGUEDAD') {
+            detalleMotivo = 'Excedente proyectado: ' + formatMontoAR(excesoCupo) + ' · Comprobantes > ' + diasCorte + ' días: ' + formatMontoAR(montoVenc30) + '.';
+        } else if (motivoCorte === 'ANTIGUEDAD') {
+            detalleMotivo = 'Comprobantes con más de ' + diasCorte + ' días: ' + formatMontoAR(montoVenc30) + '.';
+        } else if (motivoCorte === 'MONTO') {
+            detalleMotivo = 'Excedente proyectado: ' + formatMontoAR(excesoCupo) + '.';
+        }
+
+        const fundamentalsTexto = 'Cupo operativo en Cta. Cte.: ' + formatMontoAR(cupoVigente)
+            + ' (' + origenLabel + ' · plazo máx. ' + diasCorte + ' días)'
+            + (detalleMotivo ? ' · ' + detalleMotivo : '.');
+
+        const montoPedido = normalizarMonto2Dec(ctx.montoPresupuesto);
+        const saldoActual = normalizarMonto2Dec(ctx.saldoActual);
+        const cobAntAplicado = normalizarMonto2Dec(ctx.cobroAnticipadoAplicado || 0);
+        const faltanteAnticipado = Math.max(0, normalizarMonto2Dec(montoPedido - cobAntAplicado));
+        const sinFinTexto = (!ctx.esModoSombra && !ctx.esExcluido) ? ' ni generar financiación' : '';
+
+        const opciones = [];
+        let ordenEscenario = 'CC_PRIMERO';
+
+        if (saldoActual <= 0.005 && excedeMonto && montoPedido > 0.005) {
+            // Cliente sin saldo pendiente cuyo pedido único supera el cupo
+            ordenEscenario = 'ANTICIPO_PARCIAL_PRIMERO';
+            const remanenteCc = normalizarMonto2Dec(Math.max(0, montoPedido - excesoCupo));
+            opciones.push({
+                orden: 1,
+                tipo: 'ANTICIPO_PARCIAL',
+                titulo: 'Anticipo parcial del pedido',
+                monto: excesoCupo,
+                montoTexto: formatMontoAR(excesoCupo),
+                detalle: 'El saldo restante (' + formatMontoAR(remanenteCc) + ') queda en Cuenta Corriente dentro del cupo.',
+                destacada: true
+            });
+            opciones.push({
+                orden: 2,
+                tipo: 'PAGO_ANTICIPADO',
+                titulo: 'Pago Anticipado total',
+                monto: faltanteAnticipado,
+                montoTexto: formatMontoAR(faltanteAnticipado),
+                detalle: 'El pedido queda cancelado en su totalidad antes de la entrega' + sinFinTexto + '.',
+                destacada: false
+            });
+        } else if (minEncuadreCc > 0.005 && minEncuadreCc >= montoPedido - 0.005) {
+            // Corte por antigüedad o exceso grande: Pago Anticipado exige MENOS efectivo hoy
+            ordenEscenario = 'ANTICIPADO_PRIMERO';
+            opciones.push({
+                orden: 1,
+                tipo: 'PAGO_ANTICIPADO',
+                titulo: 'Pago Anticipado de este pedido',
+                monto: faltanteAnticipado,
+                montoTexto: formatMontoAR(faltanteAnticipado),
+                detalle: (cobAntAplicado > 0.005
+                    ? ('Resta cubrir ' + formatMontoAR(faltanteAnticipado) + ' (acreditado ' + formatMontoAR(cobAntAplicado) + '). ')
+                    : '') + 'Sale saldado sin sumar a Cuenta Corriente' + sinFinTexto + '; el saldo anterior sigue su curso habitual.',
+                destacada: true
+            });
+            const etiquetaCc = 'Regularizar Cuenta Corriente';
+            const refCc = (excedeAntiguedad && saldoActual > minEncuadreCc + 0.005)
+                ? (' (comprobantes > ' + diasCorte + ' días)')
+                : '';
+            opciones.push({
+                orden: 2,
+                tipo: 'ENCUADRE_CC',
+                titulo: etiquetaCc,
+                monto: minEncuadreCc,
+                montoTexto: 'Desde ' + formatMontoAR(minEncuadreCc),
+                detalle: 'Rehabilita la Cuenta Corriente para este pedido' + refCc + '.',
+                destacada: false
+            });
+        } else {
+            // Corte por cupo (o antigüedad chica) donde Encuadrar Cta. Cte. requiere menos desembolso hoy
+            ordenEscenario = 'CC_PRIMERO';
+            const montoOptCc = minEncuadreCc > 0.005 ? minEncuadreCc : montoPedido;
+            const extraSaldoAnt = (saldoActual > montoOptCc + 0.005)
+                ? (' (o ' + formatMontoAR(saldoActual) + ' para cancelar el saldo anterior)')
+                : '';
+            opciones.push({
+                orden: 1,
+                tipo: 'ENCUADRE_CC',
+                titulo: 'Encuadrar Cuenta Corriente',
+                monto: montoOptCc,
+                montoTexto: 'Desde ' + formatMontoAR(montoOptCc),
+                detalle: 'Reduce su saldo en cuenta' + extraSaldoAnt + ' y este pedido ingresa normalmente en Cuenta Corriente.',
+                destacada: true
+            });
+            opciones.push({
+                orden: 2,
+                tipo: 'PAGO_ANTICIPADO',
+                titulo: 'Pago Anticipado de este pedido',
+                monto: faltanteAnticipado,
+                montoTexto: formatMontoAR(faltanteAnticipado),
+                detalle: (cobAntAplicado > 0.005
+                    ? ('Resta cubrir ' + formatMontoAR(faltanteAnticipado) + ' (acreditado ' + formatMontoAR(cobAntAplicado) + '). ')
+                    : '') + 'Queda saldado sin sumar a Cuenta Corriente' + sinFinTexto + '; el saldo anterior continúa su curso habitual.',
+                destacada: false
+            });
+        }
+
+        return {
+            mostrar: true,
+            mostrarEnCliente: true,
+            requiereLiberacion: true,
+            esLiberadoAnticipado: false,
+            pendienteManual: pendienteManual,
+            exento: false,
+            nivelRiesgo: 'CORTE',
+            ordenEscenario: ordenEscenario,
+            motivoCorte: motivoCorte,
+            cupoVigente: cupoVigente,
+            cupoOrigen: cupoOrigen,
+            origenLabel: origenLabel,
+            diasCorte: diasCorte,
+            excesoCupo: excesoCupo,
+            montoVencido30d: montoVenc30,
+            minimoEncuadreCc: minEncuadreCc,
+            saldoProyectado: saldoProy,
+            cobroAnticipadoAplicado: cobAntAplicado,
+            faltanteAnticipado: faltanteAnticipado,
+            fundamentalsTexto: fundamentalsTexto,
+            opciones: opciones,
+            pieTexto: 'Banco Galicia · Alias: LAMDA.SER.MARTIN. La entrega se habilita al acreditarse cualquiera de las dos opciones.'
         };
     }
 
@@ -349,7 +588,35 @@
         let linea1 = '';
         let linea2 = '';
 
-        if (proy.motivoNoSuma === 'YA_EN_CC') {
+        if (proy.esLiberadoAnticipado) {
+            linea1 = montoFmt
+                ? (headBase + ' (' + montoFmt + ' · Pago anticipado acreditado).')
+                : (headBase + ' (Pago anticipado acreditado).');
+            linea2 = 'Pedido liberado para entrega.';
+        } else if (proy.liberacion && proy.liberacion.mostrarEnCliente && !proy.motivoNoSuma) {
+            const lib = proy.liberacion;
+            const cupoFmt = formatMontoAR(lib.cupoVigente);
+            if (lib.ordenEscenario === 'ANTICIPO_PARCIAL_PRIMERO') {
+                linea1 = headBase + ' (' + montoFmt + ' · cupo ' + cupoFmt + ').';
+                linea2 = 'Para liberar el pedido, transferí a LAMDA.SER.MARTIN: '
+                    + formatMontoAR(lib.opciones[0].monto) + ' (anticipo parcial) o '
+                    + formatMontoAR(lib.opciones[1].monto) + ' (pago anticipado).';
+            } else if (lib.ordenEscenario === 'ANTICIPADO_PRIMERO') {
+                const detMot = lib.motivoCorte === 'ANTIGUEDAD' || lib.motivoCorte === 'MONTO_Y_ANTIGUEDAD'
+                    ? (' (comprobantes >' + lib.diasCorte + ' días · cupo ' + cupoFmt + ')')
+                    : (' (cupo ' + cupoFmt + ')');
+                linea1 = headBase + ' (' + montoFmt + '). Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual) + detMot + '.';
+                linea2 = 'Para liberar el pedido, transferí a LAMDA.SER.MARTIN: '
+                    + formatMontoAR(lib.opciones[0].monto) + ' (pago anticipado) o '
+                    + formatMontoAR(lib.opciones[1].monto) + ' (regularizar cuenta).';
+            } else {
+                linea1 = headBase + ' (' + montoFmt + '). Saldo al ' + f + ': ' + formatMontoAR(proy.saldoActual)
+                    + ' · Proyectado: ' + formatMontoAR(proy.saldoProyectado) + ' (cupo ' + cupoFmt + ').';
+                linea2 = 'Para liberar el pedido, transferí a LAMDA.SER.MARTIN: desde '
+                    + formatMontoAR(lib.opciones[0].monto) + ' (a cuenta) o '
+                    + formatMontoAR(lib.opciones[1].monto) + ' (pago anticipado).';
+            }
+        } else if (proy.motivoNoSuma === 'YA_EN_CC') {
             linea1 = montoFmt
                 ? (headBase + ' (' + montoFmt + ', incluido en cuenta).')
                 : (headBase + ' (incluido en cuenta).');
@@ -436,7 +703,9 @@
             filas.push({ label: 'Saldo actual al ' + f, value: formatMontoAR(proy.saldoActual) });
         }
 
-        if (proy.motivoNoSuma === 'YA_EN_CC') {
+        if (proy.esLiberadoAnticipado) {
+            // Se informa debajo en 'Situación de este pedido'
+        } else if (proy.motivoNoSuma === 'YA_EN_CC') {
             filas.push({
                 label: 'Situación de este comprobante',
                 value: 'Ya incluido en su saldo actual' + (proy.comprobanteCcRef ? ' (' + proy.comprobanteCcRef + ')' : '')
@@ -455,6 +724,16 @@
                 filas.push({ label: 'Saldo proyectado', value: '$ 0,00 (Cubierto con saldo a favor)' });
             } else {
                 filas.push({ label: 'Saldo proyectado con este pedido', value: formatMontoAR(proy.saldoProyectado) });
+            }
+        }
+
+        if (proy.esLiberadoAnticipado) {
+            filas.push({ label: 'Situación de este pedido', value: 'Pago anticipado acreditado — Liberado para entrega' });
+        } else if (proy.liberacion && proy.liberacion.mostrarEnCliente && !proy.motivoNoSuma) {
+            const lib = proy.liberacion;
+            filas.push({ label: 'Cupo operativo en Cta. Cte.', value: formatMontoAR(lib.cupoVigente) + ' (' + lib.origenLabel + ' · máx. ' + lib.diasCorte + ' días)' });
+            for (const op of lib.opciones) {
+                filas.push({ label: 'Opción ' + op.orden + ' — ' + op.titulo, value: op.montoTexto });
             }
         }
 

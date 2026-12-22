@@ -1074,8 +1074,14 @@ async function actualizarConfiguracionCliente(codigoCliente, datos, db = pool) {
         salvavidas_motivo_excepcion,
         salvavidas_cupo_cortesias_anual,
         salvavidas_cortesias_usadas_anio,
-        salvavidas_cortesias_reset_override
+        salvavidas_cortesias_reset_override,
+        limite_credito_manual,
+        excepcion_corte_credito,
+        motivo_excepcion_credito
     } = datos || {};
+
+    const { asegurarEsquemaCreditoAnticipado } = require('../../shared/creditoAnticipadoSchemaHelper');
+    await asegurarEsquemaCreditoAnticipado(db);
 
     const hasTasa = Object.prototype.hasOwnProperty.call(datos || {}, 'salvavidas_tasa_tem');
     const hasDiasEst = Object.prototype.hasOwnProperty.call(datos || {}, 'salvavidas_dias_estandar');
@@ -1086,6 +1092,12 @@ async function actualizarConfiguracionCliente(codigoCliente, datos, db = pool) {
     const overrideNum = (!limpiarOverride && hasOverrideComodines && !isNaN(parseInt(salvavidas_cortesias_usadas_anio, 10)))
         ? Math.max(0, parseInt(salvavidas_cortesias_usadas_anio, 10))
         : null;
+    const hasLimiteManual = Object.prototype.hasOwnProperty.call(datos || {}, 'limite_credito_manual');
+    const limiteManualNum = (hasLimiteManual && limite_credito_manual !== '' && limite_credito_manual !== null && limite_credito_manual !== undefined && Number.isFinite(Number(limite_credito_manual)) && Number(limite_credito_manual) > 0)
+        ? parseFloat(Number(limite_credito_manual).toFixed(2))
+        : null;
+    const hasExcepcionCorte = Object.prototype.hasOwnProperty.call(datos || {}, 'excepcion_corte_credito');
+    const hasMotivoCredito = Object.prototype.hasOwnProperty.call(datos || {}, 'motivo_excepcion_credito');
     const anioActualAR = composicionSaldoService.anioCalendarioAR(new Date());
 
     const query = `
@@ -1100,12 +1112,16 @@ async function actualizarConfiguracionCliente(codigoCliente, datos, db = pool) {
             salvavidas_cortesias_anio = $14::int,
             salvavidas_cortesias_override_valor = CASE WHEN $13::boolean THEN $7::int ELSE salvavidas_cortesias_override_valor END,
             salvavidas_cortesias_override_anio = CASE WHEN $13::boolean THEN (CASE WHEN $7::int IS NULL THEN NULL ELSE $14::int END) ELSE salvavidas_cortesias_override_anio END,
+            limite_credito_manual = CASE WHEN $15::boolean THEN $16::numeric(14,2) ELSE limite_credito_manual END,
+            excepcion_corte_credito = CASE WHEN $17::boolean THEN $18::boolean ELSE excepcion_corte_credito END,
+            motivo_excepcion_credito = CASE WHEN $19::boolean THEN $20::text ELSE motivo_excepcion_credito END,
             updated_at = CURRENT_TIMESTAMP
         WHERE codigo_bunker_cliente = $8
         RETURNING id, codigo_bunker_cliente, cliente_nombre, salvavidas_modo, salvavidas_tasa_tem,
                   salvavidas_dias_estandar, salvavidas_dias_cortesia, salvavidas_motivo_excepcion,
                   salvavidas_cupo_cortesias_anual, salvavidas_cortesias_usadas_anio,
-                  salvavidas_cortesias_override_valor, salvavidas_cortesias_override_anio
+                  salvavidas_cortesias_override_valor, salvavidas_cortesias_override_anio,
+                  limite_credito_manual, excepcion_corte_credito, motivo_excepcion_credito
     `;
     const res = await db.query(query, [
         salvavidas_modo || null,
@@ -1121,7 +1137,13 @@ async function actualizarConfiguracionCliente(codigoCliente, datos, db = pool) {
         hasDiasCort,
         hasMotivo,
         hasOverrideComodines,
-        anioActualAR
+        anioActualAR,
+        hasLimiteManual,
+        limiteManualNum,
+        hasExcepcionCorte,
+        Boolean(excepcion_corte_credito),
+        hasMotivoCredito,
+        motivo_excepcion_credito ? String(motivo_excepcion_credito).trim() : null
     ]);
     _cacheDashboardSombra = null;
     return res.rows[0] || null;

@@ -287,6 +287,39 @@ async function listarMovimientos(req, res, next) {
                 row.sugerencia_nodo = null;
             }
         }
+
+        // Enriquecer con vínculos de Pago Anticipado de Presupuestos
+        try {
+            const { asegurarEsquemaCreditoAnticipado } = require('../../shared/creditoAnticipadoSchemaHelper');
+            await asegurarEsquemaCreditoAnticipado(pool);
+            const movIds = resultado.rows.map(r => parseInt(r.id, 10)).filter(n => Number.isInteger(n) && n > 0);
+            const mapaAnt = new Map();
+            if (movIds.length > 0) {
+                const resAnt = await pool.query(
+                    `SELECT ca.movimiento_bancario_id, ca.presupuesto_id, ca.monto_aplicado,
+                            p.estado_liberacion_credito, p.factura_id, p.estado AS presupuesto_estado
+                     FROM public.presupuestos_cobros_anticipados ca
+                     JOIN public.presupuestos p ON p.id = ca.presupuesto_id
+                     WHERE ca.estado = 'APLICADO'
+                       AND ca.movimiento_bancario_id = ANY($1::int[])`,
+                    [movIds]
+                );
+                for (const a of resAnt.rows) {
+                    mapaAnt.set(Number(a.movimiento_bancario_id), {
+                        presupuesto_id: a.presupuesto_id,
+                        monto_aplicado: parseFloat(a.monto_aplicado || 0),
+                        estado_liberacion_credito: a.estado_liberacion_credito,
+                        puede_desvincular: !a.factura_id && String(a.presupuesto_estado || '').trim() !== 'Entregado'
+                    });
+                }
+            }
+            for (const row of resultado.rows) {
+                row.cobro_anticipado = mapaAnt.get(Number(row.id)) || null;
+            }
+        } catch (errAntMov) {
+            console.warn('⚠️ [BANCARIO-CONTROLLER] No se pudo enriquecer cobros anticipados:', errAntMov.message);
+            for (const row of resultado.rows) row.cobro_anticipado = null;
+        }
         
         // Obtener el total general de movimientos sin filtrar para esta cuenta
         const totalCountRes = await pool.query('SELECT COUNT(*) FROM public.fin_movimientos_bancarios WHERE cuenta_id = $1', [cuentaId]);
@@ -490,6 +523,25 @@ async function vincularCliente(req, res, next) {
                 success: false,
                 code: 'MOVIMIENTO_YA_VINCULADO_NODO',
                 error: `Este movimiento bancario ya fue conciliado en Tienda Nodo (${refDet}). Desvinculalo primero desde su vínculo de Nodo si necesitás reasignarlo.`
+            });
+        }
+
+        // Guardia mutua anti-doble-acreditación con Pago Anticipado de Presupuestos
+        const { asegurarEsquemaCreditoAnticipado } = require('../../shared/creditoAnticipadoSchemaHelper');
+        await asegurarEsquemaCreditoAnticipado(dbClient);
+        const chkCobroAnt = await dbClient.query(
+            `SELECT id, presupuesto_id, monto_aplicado
+             FROM public.presupuestos_cobros_anticipados
+             WHERE movimiento_bancario_id = $1::int AND estado = 'APLICADO'
+             LIMIT 1`,
+            [movimientoId]
+        );
+        if (chkCobroAnt.rows.length > 0) {
+            await dbClient.query('ROLLBACK');
+            return res.status(409).json({
+                success: false,
+                code: 'MOVIMIENTO_YA_VINCULADO_ANTICIPADO',
+                error: `Este movimiento bancario ya está aplicado al Pago Anticipado del Presupuesto #${chkCobroAnt.rows[0].presupuesto_id}. Desvinculalo primero desde esa fila si necesitás imputarlo a Cuenta Corriente.`
             });
         }
         
@@ -1004,17 +1056,37 @@ async function vincularCliente(req, res, next) {
         `, [clienteId]);
         const clienteCompleto = resClienteDetalle.rows[0];
         
-        await dbClient.query('COMMIT');
-        console.log(`✅ [BANCARIO-CONTROLLER] Movimiento ID ${movimientoId} vinculado con éxito al cliente ${clienteNuevo.codigo_bunker_cliente}.`);
-        
         // Determinar sentido
         const creditoFin = parseFloat(movimiento.credito || 0);
         const debitoFin = parseFloat(movimiento.debito || 0);
         const esCobro = creditoFin > 0 || debitoFin === 0;
 
+        // Vía A: Si ingresó un cobro en Cuenta Principal, re-evaluar pedidos PENDIENTE_LIBERACION del cliente
+        let pedidosLiberadosAuto = [];
+        let pedidosAunPendientes = [];
+        if (esCobro && clienteId && clienteNuevo?.codigo_bunker_cliente) {
+            try {
+                const creditoAnticipadoService = require('../../shared/creditoAnticipadoService');
+                const evalRes = await creditoAnticipadoService.reevaluarYDestrabarPedidosPendientesPorCliente(
+                    clienteNuevo.codigo_bunker_cliente,
+                    dbClient,
+                    { motivoOrigen: 'COBRO_BANCARIO_CC', movimientoCcId: movCC?.id || null }
+                );
+                pedidosLiberadosAuto = evalRes.destrabados || [];
+                pedidosAunPendientes = evalRes.aun_pendientes || [];
+            } catch (errReeval) {
+                console.warn('⚠️ [BANCARIO-CONTROLLER] Advertencia re-evaluando liberación automática:', errReeval.message);
+            }
+        }
+
+        await dbClient.query('COMMIT');
+        console.log(`✅ [BANCARIO-CONTROLLER] Movimiento ID ${movimientoId} vinculado con éxito al cliente ${clienteNuevo.codigo_bunker_cliente}.`);
+
         res.json({
             success: true,
-            message: 'Movimiento vinculado con éxito',
+            message: pedidosLiberadosAuto.length > 0
+                ? `Movimiento vinculado. Se liberó automáticamente ${pedidosLiberadosAuto.map(p => '#' + p.presupuesto_id).join(', ')}.`
+                : 'Movimiento vinculado con éxito',
             data: {
                 cliente_id: clienteId,
                 cliente_razon_social: clienteNuevo.razon_social,
@@ -1024,7 +1096,9 @@ async function vincularCliente(req, res, next) {
                 movimiento_debito_interes_cc: movDebitoInteresCC,
                 desglose_financiacion: desgloseFinanciacionInfo,
                 saldo_cuenta_corriente: saldoPostPago,
-                es_cobro: esCobro
+                es_cobro: esCobro,
+                pedidos_liberados_auto: pedidosLiberadosAuto,
+                pedidos_aun_pendientes: pedidosAunPendientes
             }
         });
         
@@ -1733,6 +1807,84 @@ async function desvincularMovimientoDeNodo(req, res, next) {
     }
 }
 
+async function listarPedidosPendientesLiberacion(req, res, next) {
+    try {
+        const creditoAnticipadoService = require('../../shared/creditoAnticipadoService');
+        const data = await creditoAnticipadoService.listarPedidosPendientesLiberacionParaBanco(pool);
+        res.json({ success: true, data });
+    } catch (error) {
+        console.error('❌ [BANCARIO-CONTROLLER] Error listando pedidos pendientes de liberación:', error.message);
+        next(error);
+    }
+}
+
+async function vincularMovimientoAPedidoAnticipado(req, res) {
+    const dbClient = await pool.connect();
+    try {
+        const movimientoId = parseInt(req.params.id, 10);
+        const { presupuesto_id, monto_aplicado, observaciones, responsable } = req.body || {};
+        const creditoAnticipadoService = require('../../shared/creditoAnticipadoService');
+
+        await dbClient.query('BEGIN');
+        const data = await creditoAnticipadoService.vincularMovimientoBancarioAPedidoAnticipado({
+            movimientoBancarioId: movimientoId,
+            presupuestoId: presupuesto_id,
+            montoAplicado: monto_aplicado,
+            observaciones,
+            responsable: responsable || 'Cuentas Bancarias LAMDA'
+        }, dbClient);
+        await dbClient.query('COMMIT');
+
+        res.json({
+            success: true,
+            message: data.liberado
+                ? `Pago anticipado acreditado. Presupuesto #${data.presupuesto_id} liberado para entrega (sin tocar Cuenta Corriente).`
+                : `Transferencia aplicada como anticipo parcial a #${data.presupuesto_id}. Resta cubrir $${data.faltante_anticipado.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`,
+            data
+        });
+    } catch (error) {
+        await dbClient.query('ROLLBACK').catch(() => {});
+        const status = error.statusCode || 400;
+        console.error('❌ [BANCARIO-CONTROLLER] Error vinculando Pago Anticipado:', error.message);
+        res.status(status).json({
+            success: false,
+            code: error.code || undefined,
+            error: error.message
+        });
+    } finally {
+        dbClient.release();
+    }
+}
+
+async function desvincularMovimientoDePedidoAnticipado(req, res) {
+    const dbClient = await pool.connect();
+    try {
+        const movimientoId = parseInt(req.params.id, 10);
+        const creditoAnticipadoService = require('../../shared/creditoAnticipadoService');
+
+        await dbClient.query('BEGIN');
+        const data = await creditoAnticipadoService.desvincularMovimientoBancarioDePedidoAnticipado(movimientoId, dbClient);
+        await dbClient.query('COMMIT');
+
+        res.json({
+            success: true,
+            message: `Cobro anticipado desvinculado del Presupuesto #${data.presupuesto_id}.`,
+            data
+        });
+    } catch (error) {
+        await dbClient.query('ROLLBACK').catch(() => {});
+        const status = error.statusCode || 400;
+        console.error('❌ [BANCARIO-CONTROLLER] Error desvinculando Pago Anticipado:', error.message);
+        res.status(status).json({
+            success: false,
+            code: error.code || undefined,
+            error: error.message
+        });
+    } finally {
+        dbClient.release();
+    }
+}
+
 module.exports = {
     listarCuentas,
     listarMovimientos,
@@ -1745,5 +1897,8 @@ module.exports = {
     verificarEstadoIA,
     listarOpcionesNodos,
     vincularMovimientoANodo,
-    desvincularMovimientoDeNodo
+    desvincularMovimientoDeNodo,
+    listarPedidosPendientesLiberacion,
+    vincularMovimientoAPedidoAnticipado,
+    desvincularMovimientoDePedidoAnticipado
 };

@@ -2061,6 +2061,29 @@ const actualizarSecuenciaPresupuestos = async (req, res) => {
             });
         }
         
+        // Bloqueo por Doble Candado Adaptativo: impedir pasar a Armar_Pedido / Pedido_Listo / Retira_Deposito si espera liberación de crédito
+        if (['Armar_Pedido', 'Pedido_Listo', 'Retira_Deposito'].includes(nueva_secuencia)) {
+            const { asegurarEsquemaCreditoAnticipado } = require('../../shared/creditoAnticipadoSchemaHelper');
+            await asegurarEsquemaCreditoAnticipado(pool);
+            const credLockRes = await pool.query(
+                `SELECT p.id, p.id_presupuesto_ext, p.estado_liberacion_credito
+                 FROM public.presupuestos p
+                 WHERE (p.id_presupuesto_ext = ANY($1::text[]) OR p.id::text = ANY($1::text[]))
+                   AND p.activo = true
+                   AND p.estado_liberacion_credito = 'PENDIENTE_LIBERACION'`,
+                [presupuestos_ids.map(x => String(x))]
+            );
+            if (credLockRes.rows.length > 0) {
+                const cl = credLockRes.rows[0];
+                return res.status(409).json({
+                    success: false,
+                    code: 'CREDITO_PENDIENTE_LIBERACION',
+                    error: `Bloqueado: el presupuesto #${cl.id} espera acreditación de transferencia (encuadre de Cuenta Corriente o Pago Anticipado) o autorización de Dirección antes de pasar a "${nueva_secuencia}".`,
+                    timestamp: new Date().toISOString()
+                });
+            }
+        }
+
         const idsAsStr = presupuestos_ids.map(x => String(x));
         const esCierreVerificacion = ['verificacion_continua', 'verificacion_manual', 'modal_armar_pedido']
             .includes(String(origen_cierre || '').trim().toLowerCase());

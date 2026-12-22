@@ -1177,6 +1177,23 @@ document.addEventListener('DOMContentLoaded', () => {
                         <label style="font-weight: 700; color: #1e293b; display: block; margin-bottom: 4px;">Motivo de Excepción o Justificación:</label>
                         <textarea id="swal-salvavidas-motivo" class="swal2-textarea" style="width: 100%; margin: 0; box-sizing: border-box; height: 60px; font-size: 0.9em;" placeholder="Ej: Acuerdo de pago quincenal directo">${cliente.salvavidas_motivo_excepcion || ''}</textarea>
                     </div>
+                    <details style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px;">
+                        <summary style="cursor: pointer; font-weight: 700; color: #334155; font-size: 0.9em; user-select: none;">▸ Cupo y Límite de Crédito (Doble Candado)</summary>
+                        <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;">
+                            <div>
+                                <label style="font-weight: 700; color: #1e293b; display: block; margin-bottom: 3px; font-size: 0.85em;">Cupo manual en ARS (vacío = automático 1,5× vol. 180d, piso $250.000):</label>
+                                <input id="swal-limite-credito-manual" type="number" min="0" step="1000" class="swal2-input" style="width: 100%; margin: 0; box-sizing: border-box; height: 36px; background: #fff;" placeholder="Automático" value="${cliente.limite_credito_manual !== undefined && cliente.limite_credito_manual !== null ? cliente.limite_credito_manual : ''}">
+                            </div>
+                            <label style="display: flex; align-items: center; gap: 7px; font-size: 0.86em; color: #1e293b; cursor: pointer;">
+                                <input id="swal-excepcion-corte-credito" type="checkbox" ${cliente.excepcion_corte_credito ? 'checked' : ''} style="width: 16px; height: 16px;">
+                                <span>Eximir de corte automático por Doble Candado (acuerdo Dirección)</span>
+                            </label>
+                            <div>
+                                <label style="font-weight: 600; color: #475569; display: block; margin-bottom: 3px; font-size: 0.82em;">Motivo de override / exención de cupo:</label>
+                                <input id="swal-motivo-excepcion-credito" type="text" class="swal2-input" style="width: 100%; margin: 0; box-sizing: border-box; height: 34px; background: #fff; font-size: 0.86em;" placeholder="Opcional" value="${cliente.motivo_excepcion_credito || ''}">
+                            </div>
+                        </div>
+                    </details>
                 </div>
             `,
             showCancelButton: true,
@@ -1192,7 +1209,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     salvavidas_tasa_tem: document.getElementById('swal-salvavidas-tem').value,
                     salvavidas_cupo_cortesias_anual: document.getElementById('swal-salvavidas-cupo-comodines').value,
                     salvavidas_cortesias_usadas_anio: document.getElementById('swal-salvavidas-usados-comodines').value.trim(),
-                    salvavidas_motivo_excepcion: document.getElementById('swal-salvavidas-motivo').value
+                    salvavidas_motivo_excepcion: document.getElementById('swal-salvavidas-motivo').value,
+                    limite_credito_manual: (document.getElementById('swal-limite-credito-manual')?.value || '').trim(),
+                    excepcion_corte_credito: Boolean(document.getElementById('swal-excepcion-corte-credito')?.checked),
+                    motivo_excepcion_credito: (document.getElementById('swal-motivo-excepcion-credito')?.value || '').trim()
                 };
             }
         });
@@ -1213,6 +1233,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 cliente.salvavidas_dias_cortesia = formValues.salvavidas_dias_cortesia;
                 cliente.salvavidas_tasa_tem = formValues.salvavidas_tasa_tem;
                 cliente.salvavidas_motivo_excepcion = formValues.salvavidas_motivo_excepcion;
+                cliente.limite_credito_manual = formValues.limite_credito_manual === '' ? null : parseFloat(formValues.limite_credito_manual);
+                cliente.excepcion_corte_credito = formValues.excepcion_corte_credito;
+                cliente.motivo_excepcion_credito = formValues.motivo_excepcion_credito;
 
                 await Swal.fire({
                     icon: 'success',

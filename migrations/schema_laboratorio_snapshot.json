@@ -1,6 +1,6 @@
 {
-  "tableCount": 229,
-  "uniqueIndexCount": 363,
+  "tableCount": 230,
+  "uniqueIndexCount": 365,
   "tables": {
     "abrir_caja_aprendizaje": {
       "codigo_caja": {
@@ -1798,6 +1798,36 @@
         "character_maximum_length": null,
         "numeric_precision": 32,
         "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "limite_credito_manual": {
+        "ordinal_position": 37,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "excepcion_corte_credito": {
+        "ordinal_position": 38,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "motivo_excepcion_credito": {
+        "ordinal_position": 39,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
       }
@@ -30872,6 +30902,36 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "modalidad_cobro": {
+        "ordinal_position": 44,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 30,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'CUENTA_CORRIENTE'::character varying"
+      },
+      "estado_liberacion_credito": {
+        "ordinal_position": 45,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 30,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "liberacion_credito_meta": {
+        "ordinal_position": 46,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "presupuestos_articulos_sin_stock": {
@@ -30984,6 +31044,108 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
+      }
+    },
+    "presupuestos_cobros_anticipados": {
+      "id": {
+        "ordinal_position": 1,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "nextval('presupuestos_cobros_anticipados_id_seq'::regclass)"
+      },
+      "presupuesto_id": {
+        "ordinal_position": 2,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "bunker_cliente_id": {
+        "ordinal_position": 3,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "movimiento_bancario_id": {
+        "ordinal_position": 4,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "monto_aplicado": {
+        "ordinal_position": 5,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "estado": {
+        "ordinal_position": 6,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 20,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'APLICADO'::character varying"
+      },
+      "observaciones": {
+        "ordinal_position": 7,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "responsable": {
+        "ordinal_position": 8,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 120,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "creado_en": {
+        "ordinal_position": 9,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      },
+      "actualizado_en": {
+        "ordinal_position": 10,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
       }
     },
     "presupuestos_config": {
@@ -39328,6 +39490,32 @@
       ],
       "has_expression_key": false,
       "sig": "presupuestos_articulos_sin_stock::(id)[pred=]"
+    },
+    {
+      "table_name": "presupuestos_cobros_anticipados",
+      "index_name": "presupuestos_cobros_anticipados_pkey",
+      "is_primary": true,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX presupuestos_cobros_anticipados_pkey ON public.presupuestos_cobros_anticipados USING btree (id)",
+      "index_predicate": "",
+      "key_columns": [
+        "id"
+      ],
+      "has_expression_key": false,
+      "sig": "presupuestos_cobros_anticipados::(id)[pred=]"
+    },
+    {
+      "table_name": "presupuestos_cobros_anticipados",
+      "index_name": "uq_presu_cobro_ant_mov_activo",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX uq_presu_cobro_ant_mov_activo ON public.presupuestos_cobros_anticipados USING btree (movimiento_bancario_id) WHERE ((estado)::text = 'APLICADO'::text)",
+      "index_predicate": "((estado)::text = 'APLICADO'::text)",
+      "key_columns": [
+        "movimiento_bancario_id"
+      ],
+      "has_expression_key": false,
+      "sig": "presupuestos_cobros_anticipados::(movimiento_bancario_id)[pred=((estado)::text = 'aplicado'::text)]"
     },
     {
       "table_name": "presupuestos_config",

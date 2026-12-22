@@ -619,8 +619,157 @@ function actualizarIndicadorBotonSaldo() {
         btn.title = `Saldo actual al ${ec.fecha_corte_corta_ar}: ${saldoFmt}. Clic para incluir en el documento.`;
     }
     hint.style.display = 'inline-block';
+    renderizarBarraLiberacionCredito();
 }
 window.actualizarIndicadorBotonSaldo = actualizarIndicadorBotonSaldo;
+
+/**
+ * Barra discreta (.no-print) para operar el Doble Candado Adaptativo desde la impresión.
+ * Permanece 100% oculta para clientes en situación normal, Consulta de Precios y Nodos B2C.
+ */
+function renderizarBarraLiberacionCredito() {
+    const bar = document.getElementById('credito-liberacion-bar');
+    const helper = window.PresupuestoEstadoCuentaHelper;
+    if (!bar) return;
+
+    const ec = extrasData?.estado_cuenta || null;
+    const isSoloLista = Boolean(document.getElementById('chk-solo-lista')?.checked);
+    if (!ec || !ec.tiene_cuenta || !helper || isSoloLista || vistaActual === 'nodo_vecino_b2c' || vistaActual === 'consolidado_nodo') {
+        bar.style.display = 'none';
+        bar.innerHTML = '';
+        return;
+    }
+
+    const totalBase = (Number.isFinite(ultimoTotalFinalCalculado) && ultimoTotalFinalCalculado > 0)
+        ? ultimoTotalFinalCalculado
+        : (parseFloat(ec.total_presupuesto_calculado) || 0);
+    const proy = helper.calcularProyeccionEstadoCuenta(ec, totalBase);
+    const ev = ec.evaluacion_credito || {};
+    const lib = proy.liberacion;
+    const estLib = ec.estado_liberacion_credito || null;
+
+    if (proy.esLiberadoAnticipado) {
+        bar.className = 'credito-liberacion-bar no-print cred-bar-ok';
+        bar.innerHTML = `
+            <div class="credito-liberacion-bar-row">
+                <span>✅ <strong>Pago anticipado acreditado</strong> (${escapeHtml(helper.formatMontoAR(proy.cobroAnticipadoAplicado || totalBase))}) · Pedido liberado para entrega (aislado de Cta. Cte.).</span>
+            </div>
+        `;
+        bar.style.display = 'flex';
+        return;
+    }
+
+    if (estLib === 'EXCEPCION_DIRECCION') {
+        bar.className = 'credito-liberacion-bar no-print cred-bar-ok';
+        bar.innerHTML = `
+            <div class="credito-liberacion-bar-row">
+                <span>✓ <strong>Autorizado en Cta. Cte. por Dirección</strong> (excepción puntual para este pedido).</span>
+            </div>
+        `;
+        bar.style.display = 'flex';
+        return;
+    }
+
+    if (!lib || !lib.requiereLiberacion) {
+        bar.style.display = 'none';
+        bar.innerHTML = '';
+        return;
+    }
+
+    const esPendiente = estLib === 'PENDIENTE_LIBERACION';
+    bar.className = `credito-liberacion-bar no-print ${esPendiente ? 'cred-bar-pendiente' : ''}`;
+
+    const resumenMotivo = esPendiente
+        ? `⏳ <strong>En espera de liberación</strong> (frenado antes de Armar_Pedido) · Cupo ${escapeHtml(helper.formatMontoAR(lib.cupoVigente))} · Mín. CC ${escapeHtml(helper.formatMontoAR(lib.minimoEncuadreCc))}`
+        : `⚠️ <strong>Supera Doble Candado</strong> · Proyectado ${escapeHtml(helper.formatMontoAR(proy.saldoProyectado))} vs. cupo ${escapeHtml(helper.formatMontoAR(lib.cupoVigente))}${lib.excedeAntiguedad || (lib.montoVencido30d > 0) ? ` · Comprobantes >${lib.diasCorte}d` : ''}`;
+
+    const btnsHtml = esPendiente
+        ? `
+            <button type="button" class="btn-cred-action btn-cred-excepcion" onclick="ejecutarAccionLiberacionCredito('EXCEPCION_DIRECCION')">✓ Autorizar en Cta. Cte.</button>
+            <button type="button" class="btn-cred-action btn-cred-quitar" onclick="ejecutarAccionLiberacionCredito('QUITAR_ESPERA')">Quitar espera</button>
+          `
+        : `
+            <button type="button" class="btn-cred-action btn-cred-activar" onclick="ejecutarAccionLiberacionCredito('ACTIVAR_ESPERA')">🔒 Activar espera de liberación</button>
+            <button type="button" class="btn-cred-action btn-cred-excepcion" onclick="ejecutarAccionLiberacionCredito('EXCEPCION_DIRECCION')">✓ Autorizar en Cta. Cte.</button>
+          `;
+
+    bar.innerHTML = `
+        <div class="credito-liberacion-bar-row">
+            <span>${resumenMotivo}</span>
+            <div class="credito-liberacion-actions">${btnsHtml}</div>
+        </div>
+        <details class="credito-liberacion-details">
+            <summary>▸ Ver cálculo del cupo</summary>
+            <div class="credito-liberacion-details-body">
+                Compras últimos 180d: <strong>${ev.cnt_compras_180d || 0}</strong> comprobantes (${escapeHtml(helper.formatMontoAR(ev.deb_180d || 0))} en ${ev.meses_historial || 1} mes/es · prom. mensual <strong>${escapeHtml(helper.formatMontoAR(ev.volumen_mensual_180d || 0))}</strong>).<br>
+                Cupo vigente: <strong>${escapeHtml(helper.formatMontoAR(lib.cupoVigente))}</strong> (${escapeHtml(lib.origenLabel || 'estándar')}) · Antigüedad máx. capas ≥ $ 15.000: <strong>${ev.max_dias_significativo || 0}d</strong> (corte ${lib.diasCorte}d).<br>
+                Opción 1: ${escapeHtml(lib.opciones?.[0]?.titulo || '-')} (${escapeHtml(lib.opciones?.[0]?.montoTexto || '-')}) · Opción 2: ${escapeHtml(lib.opciones?.[1]?.titulo || '-')} (${escapeHtml(lib.opciones?.[1]?.montoTexto || '-')}).
+            </div>
+        </details>
+    `;
+    bar.style.display = 'flex';
+}
+window.renderizarBarraLiberacionCredito = renderizarBarraLiberacionCredito;
+
+window.ejecutarAccionLiberacionCredito = async function(accion) {
+    const pid = presupuestoData?.id || presupuestoData?.id_presupuesto;
+    if (!pid) return;
+    let motivo = '';
+    if (accion === 'EXCEPCION_DIRECCION' && typeof Swal !== 'undefined') {
+        const resSw = await Swal.fire({
+            icon: 'question',
+            title: 'Autorizar pedido en Cuenta Corriente',
+            input: 'text',
+            inputLabel: 'Motivo opcional (auditoría interna):',
+            inputPlaceholder: 'Ej: Acuerdo telefónico con el cliente',
+            showCancelButton: true,
+            confirmButtonText: 'Autorizar',
+            cancelButtonText: 'Cancelar',
+            confirmButtonColor: '#059669'
+        });
+        if (!resSw.isConfirmed) return;
+        motivo = resSw.value || '';
+    }
+    try {
+        const resp = await fetch(`${CONFIG.API_BASE_URL}/${pid}/liberacion-credito`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accion, motivo })
+        });
+        const json = await resp.json();
+        if (!resp.ok || !json.success) {
+            throw new Error(json.error || 'No se pudo actualizar el estado de liberación.');
+        }
+        if (extrasData && json.data?.estado_cuenta) {
+            extrasData.estado_cuenta = json.data.estado_cuenta;
+        }
+        if (accion === 'ACTIVAR_ESPERA') {
+            window.toggleEstadoCuenta(true);
+        } else if (document.getElementById('chk-saldo')?.checked) {
+            renderizarEstadoCuenta();
+        }
+        actualizarIndicadorBotonSaldo();
+        if (typeof Swal !== 'undefined') {
+            Swal.fire({
+                icon: 'success',
+                title: accion === 'ACTIVAR_ESPERA'
+                    ? 'Espera de liberación activada'
+                    : (accion === 'EXCEPCION_DIRECCION' ? 'Pedido autorizado en Cta. Cte.' : 'Espera quitada'),
+                text: accion === 'ACTIVAR_ESPERA'
+                    ? 'Se frenó el paso a Armar_Pedido y se incluyó el bloque de opciones en el documento.'
+                    : 'Estado actualizado correctamente.',
+                timer: 2200,
+                showConfirmButton: false
+            });
+        }
+    } catch (err) {
+        if (typeof Swal !== 'undefined') {
+            Swal.fire({ icon: 'error', title: 'No se pudo actualizar', text: err.message });
+        } else {
+            alert(err.message);
+        }
+    }
+};
 
 /**
  * Renderiza el bloque integrado #estado-cuenta-section usando el Helper SSOT.
@@ -714,6 +863,28 @@ function renderizarEstadoCuenta() {
         ? `<div class="ec-pie-nota">${escapeHtml(proy.pieNota)}</div>`
         : '';
 
+    let liberacionHtml = '';
+    if (proy.liberacion && proy.liberacion.mostrarEnCliente && Array.isArray(proy.liberacion.opciones) && proy.liberacion.opciones.length > 0) {
+        const lib = proy.liberacion;
+        const cardsHtml = lib.opciones.map(op => `
+            <div class="ec-opcion-card ${op.destacada ? 'ec-opcion-destacada' : ''}">
+                <div class="ec-opcion-head">
+                    <span class="ec-opcion-lbl">Opción ${op.orden} · ${escapeHtml(op.titulo)}</span>
+                    <span class="ec-opcion-monto">${escapeHtml(op.montoTexto)}</span>
+                </div>
+                <div class="ec-opcion-det">${escapeHtml(op.detalle)}</div>
+            </div>
+        `).join('');
+        liberacionHtml = `
+            <div class="ec-liberacion-wrap">
+                <div class="ec-cupo-fundamentals">${escapeHtml(lib.fundamentalsTexto)}</div>
+                <div class="ec-opciones-titulo">Opciones para liberar este pedido</div>
+                <div class="ec-opciones-grid">${cardsHtml}</div>
+                <div class="ec-opciones-pie">${escapeHtml(lib.pieTexto)}</div>
+            </div>
+        `;
+    }
+
     sec.innerHTML = `
         <div class="ec-header">
             <span class="ec-title">Estado de Cuenta y Proyección <span class="ec-title-date">· Al ${escapeHtml(proy.fechaCorteAR)}</span></span>
@@ -728,6 +899,7 @@ function renderizarEstadoCuenta() {
             </div>
             ${pieTxtHtml}
         </div>
+        ${liberacionHtml}
     `;
 }
 window.renderizarEstadoCuenta = renderizarEstadoCuenta;

@@ -26,6 +26,10 @@ const {
     formatFechaAR,
     formatFechaCortaAR
 } = require('../../shared/presupuestoEstadoCuentaHelper');
+const {
+    asegurarEsquemaCreditoAnticipado
+} = require('../../shared/creditoAnticipadoSchemaHelper');
+const creditoAnticipadoService = require('../../shared/creditoAnticipadoService');
 
 function limpiarDescripcionComprobanteCliente(descRaw = '') {
     let desc = String(descRaw || 'Comprobante').replace(/\r/g, '').trim();
@@ -128,6 +132,7 @@ function calcularTotalFinalPresupuesto(presupuesto, detalles = []) {
  * Estrictamente solo lectura (jamás crea cuentas ni persiste simulaciones).
  */
 async function obtenerEstadoCuentaParaPresupuesto(presupuestoId, db = pool, opciones = {}) {
+    await asegurarEsquemaCreditoAnticipado(db);
     const pid = parseInt(presupuestoId, 10);
     if (!Number.isFinite(pid) || pid <= 0) {
         return {
@@ -140,10 +145,14 @@ async function obtenerEstadoCuentaParaPresupuesto(presupuestoId, db = pool, opci
         SELECT p.id, p.id_presupuesto_ext, p.id_cliente, p.estado, p.tipo_comprobante,
                p.descuento, p.factura_id, p.origen_facturacion, p.origen_punto_venta,
                p.origen_numero_factura, p.comprobante_lomasoft,
+               p.modalidad_cobro, p.estado_liberacion_credito, p.liberacion_credito_meta, p.bloqueo_entrega,
                bc.id AS bunker_cliente_id,
                bc.codigo_bunker_cliente,
                bc.cliente_nombre,
                bc.razon_social,
+               bc.limite_credito_manual,
+               bc.excepcion_corte_credito,
+               bc.motivo_excepcion_credito,
                npv.id AS nodo_pedido_id
         FROM public.presupuestos p
         LEFT JOIN public.clientes c ON (
@@ -309,6 +318,36 @@ async function obtenerEstadoCuentaParaPresupuesto(presupuestoId, db = pool, opci
     const fechaCorteCortaAR = saldoInfo.fechaCorteCortaAR || formatFechaCortaAR(fechaEvalIso);
     const fechaCorteAR = formatFechaAR(fechaEvalIso);
 
+    // Evaluar Doble Candado Adaptativo + cobros anticipados ya aplicados a este presupuesto
+    const evaluacionCredito = await creditoAnticipadoService.evaluarCupoYEstadoCreditoCliente({
+        db,
+        ccId: cc.id,
+        bunkerCliente: {
+            limite_credito_manual: p.limite_credito_manual,
+            excepcion_corte_credito: p.excepcion_corte_credito,
+            motivo_excepcion_credito: p.motivo_excepcion_credito
+        },
+        saldoCapital: saldoInfo.saldoCapital,
+        financiacionConIva: mostrarFinanciacion ? saldoInfo.financiacionActivaConIva : 0,
+        saldoConsolidado: saldoInfo.saldoConsolidado,
+        mostrarFinanciacion,
+        esModoSombra,
+        esExcluido,
+        capasRaw,
+        montoPresupuesto: totalesCalc.final_total,
+        fechaCorte: fechaCorteOpt
+    });
+
+    const cobAntRes = await db.query(
+        `SELECT COALESCE(SUM(monto_aplicado), 0)::numeric(14,2) AS total_aplicado,
+                COUNT(*)::int AS cant_cobros
+         FROM public.presupuestos_cobros_anticipados
+         WHERE presupuesto_id = $1 AND estado = 'APLICADO'`,
+        [pid]
+    );
+    const cobroAnticipadoAplicado = normalizarMonto2Dec(cobAntRes.rows[0]?.total_aplicado || 0);
+    const cobroAnticipadoCant = parseInt(cobAntRes.rows[0]?.cant_cobros, 10) || 0;
+
     return {
         tiene_cuenta: true,
         presupuesto_id: p.id,
@@ -335,6 +374,13 @@ async function obtenerEstadoCuentaParaPresupuesto(presupuestoId, db = pool, opci
         comprobante_cc_ref: comprobanteCcRef,
         no_suma_proyeccion_motivo: noSumaMotivo,
         capas_abiertas: capasAbiertas,
+        modalidad_cobro: p.modalidad_cobro || 'CUENTA_CORRIENTE',
+        estado_liberacion_credito: p.estado_liberacion_credito || null,
+        liberacion_credito_meta: p.liberacion_credito_meta || null,
+        bloqueo_entrega: Boolean(p.bloqueo_entrega),
+        cobro_anticipado_aplicado: cobroAnticipadoAplicado,
+        cobro_anticipado_cant: cobroAnticipadoCant,
+        evaluacion_credito: evaluacionCredito,
         comodines: {
             mostrar: mostrarNotaComodines,
             anio: anioCorte,

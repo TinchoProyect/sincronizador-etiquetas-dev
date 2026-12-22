@@ -1086,6 +1086,164 @@ body {
 }
 
 
+/* ===== BARRA DISCRETA DE LIBERACIÓN DE CRÉDITO (.no-print) ===== */
+.credito-liberacion-bar {
+    margin-top: 8px;
+    padding: 7px 12px;
+    border-radius: 7px;
+    border: 1px solid #fecdd3;
+    background: #fff1f2;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+    color: #881337;
+}
+.credito-liberacion-bar.cred-bar-pendiente {
+    border-color: #fdba74;
+    background: #fff7ed;
+    color: #9a3412;
+}
+.credito-liberacion-bar.cred-bar-ok {
+    border-color: #86efac;
+    background: #f0fdf4;
+    color: #166534;
+}
+.credito-liberacion-bar-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+.credito-liberacion-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.btn-cred-action {
+    height: 27px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    border: 1px solid transparent;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+.btn-cred-activar {
+    background: #9f1239;
+    color: #ffffff;
+}
+.btn-cred-activar:hover { background: #881337; }
+.btn-cred-excepcion {
+    background: #ffffff;
+    color: #047857;
+    border-color: #86efac;
+}
+.btn-cred-excepcion:hover { background: #ecfdf5; }
+.btn-cred-quitar {
+    background: #ffffff;
+    color: #475569;
+    border-color: #cbd5e1;
+}
+.credito-liberacion-details summary {
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 600;
+    color: inherit;
+    opacity: 0.85;
+    user-select: none;
+}
+.credito-liberacion-details-body {
+    margin-top: 4px;
+    padding: 6px 8px;
+    background: rgba(255,255,255,0.75);
+    border: 1px solid rgba(15,23,42,0.1);
+    border-radius: 5px;
+    font-size: 11px;
+    color: #334155;
+    line-height: 1.4;
+}
+
+/* ===== BLOQUE DE FUNDAMENTALS + 2 OPCIONES DE LIBERACIÓN (PDF/PANTALLA) ===== */
+.ec-liberacion-wrap {
+    margin-top: 7px;
+    padding-top: 7px;
+    border-top: 1px dashed #cbd5e1;
+}
+.ec-cupo-fundamentals {
+    font-size: 8px;
+    color: #334155;
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    padding: 4px 8px;
+    margin-bottom: 6px;
+    line-height: 1.3;
+    font-weight: 600;
+}
+.ec-opciones-titulo {
+    font-size: 7.9px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    color: #0f172a;
+    margin-bottom: 4px;
+}
+.ec-opciones-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+}
+.ec-opcion-card {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-left: 3px solid #64748b;
+    border-radius: 4px;
+    padding: 5px 8px;
+}
+.ec-opcion-card.ec-opcion-destacada {
+    border-color: #93c5fd;
+    border-left: 3px solid #1d4ed8;
+    background: #f8fbff;
+}
+.ec-opcion-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 6px;
+    margin-bottom: 2px;
+}
+.ec-opcion-lbl {
+    font-size: 7.9px;
+    font-weight: 800;
+    color: #0f172a;
+}
+.ec-opcion-monto {
+    font-size: 8.8px;
+    font-weight: 800;
+    color: #1d4ed8;
+    white-space: nowrap;
+}
+.ec-opcion-card:not(.ec-opcion-destacada) .ec-opcion-monto {
+    color: #334155;
+}
+.ec-opcion-det {
+    font-size: 7.4px;
+    color: #475569;
+    line-height: 1.3;
+}
+.ec-opciones-pie {
+    margin-top: 4px;
+    font-size: 7.4px;
+    color: #64748b;
+    line-height: 1.25;
+}
+
 /* ===== ESTILOS PARA IMPRESIÓN ===== */
 
 @media print {
@@ -1112,13 +1270,13 @@ body {
     }
 
     .presupuesto-content {
-        padding: 10mm 15mm;
+        padding: 0;
     }
 
-    /* Configuración de página */
+    /* Configuración de página (margen único — elimina doble margen vertical) */
     @page {
         size: A4 portrait;
-        margin: 10mm 15mm;
+        margin: 8mm 12mm;
     }
 
     /* Evitar saltos de página en elementos críticos */
@@ -1143,6 +1301,8 @@ body {
     .ec-badge,
     .ec-proy-box,
     .ec-nota-aviso,
+    .ec-cupo-fundamentals,
+    .ec-opcion-card,
     .politica-intereses-section,
     .pol-fin-card,
     .pol-fin-num,
@@ -1150,6 +1310,80 @@ body {
     .pol-fin-echeq {
         -webkit-print-color-adjust: exact !important;
         print-color-adjust: exact !important;
+    }
+    .estado-cuenta-section {
+        margin-top: 6px;
+        padding: 6px 10px;
+    }
+    .ec-proy-row {
+        padding: 1.5px 0 !important;
+    }
+    .ec-liberacion-wrap {
+        margin-top: 5px;
+        padding-top: 5px;
+    }
+    .ec-cupo-fundamentals {
+        padding: 3px 7px;
+        margin-bottom: 4px;
+    }
+    .ec-header {
+        padding-bottom: 4px;
+        margin-bottom: 5px;
+    }
+    .ec-capas-wrap {
+        margin-bottom: 5px;
+    }
+    .ec-proy-box {
+        padding: 5px 8px;
+    }
+    .politica-intereses-section {
+        margin-top: 6px;
+        padding: 6px 10px;
+    }
+    .pol-fin-header {
+        padding-bottom: 3px;
+        margin-bottom: 5px;
+    }
+    .pol-fin-grid {
+        gap: 5px;
+    }
+    .pol-fin-card {
+        padding: 4px 7px;
+    }
+    .pol-fin-card-body {
+        line-height: 1.25;
+    }
+    .pol-fin-echeq {
+        margin-top: 5px;
+        padding: 4px 8px;
+    }
+    .totales-barcode-container {
+        margin-top: 8px !important;
+    }
+    .articulos-section {
+        margin-bottom: 6px !important;
+    }
+    .articulos-table {
+        margin-bottom: 6px !important;
+    }
+    .documento-titulo {
+        margin-bottom: 6px !important;
+        padding: 5px 9px !important;
+    }
+    .info-cliente {
+        margin-bottom: 8px !important;
+        padding: 4px 8px !important;
+    }
+    .empresa-header {
+        margin-bottom: 6px !important;
+        padding-bottom: 6px !important;
+    }
+    .footer-info {
+        margin-top: 6px !important;
+        padding-top: 5px !important;
+    }
+    .footer-date {
+        margin-bottom: 2px !important;
     }
     
     /* Asegurar que el código de barras se imprima correctamente */
@@ -1401,6 +1635,10 @@ body {
     }
 
     .pol-fin-grid {
+        grid-template-columns: 1fr !important;
+    }
+
+    .ec-opciones-grid {
         grid-template-columns: 1fr !important;
     }
 

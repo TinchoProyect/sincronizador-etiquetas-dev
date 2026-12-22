@@ -816,6 +816,29 @@ const editarPresupuesto = async (req, res) => {
             }
         }
 
+        // Bloqueo por Doble Candado Adaptativo si desde edición se intenta avanzar secuencia antes de liberar crédito
+        if (secuencia !== undefined && ['Armar_Pedido', 'Pedido_Listo', 'Retira_Deposito'].includes(String(secuencia).trim())) {
+            const { asegurarEsquemaCreditoAnticipado } = require('../../shared/creditoAnticipadoSchemaHelper');
+            await asegurarEsquemaCreditoAnticipado(req.db);
+            const chkCredW = await req.db.query(
+                `SELECT id, estado_liberacion_credito
+                 FROM public.presupuestos
+                 WHERE id = $1::int
+                   AND estado_liberacion_credito = 'PENDIENTE_LIBERACION'
+                 LIMIT 1`,
+                [parseInt(id)]
+            );
+            if (chkCredW.rows.length > 0) {
+                markWriteEnd();
+                return res.status(409).json({
+                    success: false,
+                    code: 'CREDITO_PENDIENTE_LIBERACION',
+                    error: `El presupuesto #${id} espera acreditación de transferencia o autorización de Dirección antes de pasar a "${String(secuencia).trim()}".`,
+                    requestId
+                });
+            }
+        }
+
         // Helpers numéricos locales para cálculos (copiados del POST)
         function round2(valor) {
             const n = Number(valor);
