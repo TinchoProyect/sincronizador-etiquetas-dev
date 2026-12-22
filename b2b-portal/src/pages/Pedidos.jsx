@@ -6,6 +6,13 @@ import { registrarAccesoTelemetria } from '../utils/telemetria';
 import { fetchPoolB2B } from '../utils/poolApi';
 import { esOrdenActivaPool, ordenRequiereAccionCliente } from '../utils/poolUiHelper';
 import PoolTrackingStepper from '../components/PoolTrackingStepper';
+import {
+  esPedidoArchivadoPortal,
+  esPedidoStandbyPortal,
+  getStepIndexPedido,
+  esPedidoEditableEnPortal,
+  obtenerMotivoBloqueoEdicionPedido
+} from '../utils/pedidoEditabilidad';
 import { 
   ClipboardList, 
   Clock, 
@@ -112,6 +119,15 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
       fetchPoliticaB2B(profile).then(pol => setPoliticaComercial(pol));
     }
   }, [profile]);
+
+  // Si un pedido en modo edición dejó de ser editable (ej. entró a preparación o se facturó), limpiar el vínculo automáticamente
+  useEffect(() => {
+    if (loading || !editingOrderInfo?.id || esModoSinSupabaseLab) return;
+    const match = pedidos.find(p => p.id === editingOrderInfo.id);
+    if (!match || !esPedidoEditableEnPortal(match)) {
+      updateEditingOrderInfo(null);
+    }
+  }, [loading, pedidos, editingOrderInfo?.id, esModoSinSupabaseLab]);
 
   const politicaEval = useMemo(() => {
     return evaluarPoliticaB2B(politicaComercial, cart, profile);
@@ -493,24 +509,96 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
     }).format(val);
   };
 
-  const getStepIndex = (estado) => {
-    const est = (estado || '').toLowerCase().trim();
-    if (est === 'borrador' || est === 'pendiente' || est === 'en preparacion') {
-      return 1;
+  const getStepIndex = (estado) => getStepIndexPedido(estado);
+
+  const esErrorRpcInexistente = (err) => {
+    const code = String(err?.code || '').trim();
+    const msg = String(err?.message || '').toLowerCase();
+    return (
+      code === 'PGRST202' ||
+      code === '42883' ||
+      msg.includes('could not find the function') ||
+      msg.includes('does not exist')
+    );
+  };
+
+  const esErrorPedidoBloqueado = (err) => {
+    const msg = String(err?.message || '');
+    return msg.includes('PEDIDO_BLOQUEADO_INMUTABLE') || msg.includes('PEDIDO_NO_ENCONTRADO');
+  };
+
+  const verificarEditabilidadEnVivo = async (pedidoId) => {
+    if (!pedidoId || esModoSinSupabaseLab) {
+      return { editable: false, pedido: null, motivo: 'Pedido no disponible' };
     }
-    if (est === 'en proceso') {
-      return 2;
+    let res = await supabase
+      .from('clientes_b2b_pedidos_cabecera')
+      .select('id, estado, facturado, bloqueado_edicion')
+      .eq('id', pedidoId)
+      .maybeSingle();
+
+    if (res.error && String(res.error.message || '').includes('bloqueado_edicion')) {
+      res = await supabase
+        .from('clientes_b2b_pedidos_cabecera')
+        .select('id, estado, facturado')
+        .eq('id', pedidoId)
+        .maybeSingle();
     }
-    if (est === 'listo para entregar') {
-      return 3;
+
+    if (res.error || !res.data) {
+      return {
+        editable: false,
+        pedido: null,
+        motivo: 'No se encontró el pedido o ya no está disponible para modificar'
+      };
     }
-    if (est === 'en ruta' || est === 'listo para retirar') {
-      return 4;
+
+    const editable = esPedidoEditableEnPortal(res.data);
+    return {
+      editable,
+      pedido: res.data,
+      motivo: editable ? '' : obtenerMotivoBloqueoEdicionPedido(res.data)
+    };
+  };
+
+  const handleNuevoPedidoComplementario = (pedidoOrigen = null) => {
+    updateEditingOrderInfo(null);
+    const codCorto = pedidoOrigen?.id ? String(pedidoOrigen.id).substring(0, 8).toUpperCase() : null;
+    if (typeof setCurrentTab === 'function') {
+      setCurrentTab('articulos');
     }
-    if (est === 'entregado' || est === 'reclamado') {
-      return 5;
+    Swal.fire({
+      toast: true,
+      position: 'top-end',
+      icon: 'info',
+      title: codCorto
+        ? `Nuevo pedido complementario — el pedido #${codCorto} queda intacto`
+        : 'Armando un pedido complementario independiente',
+      showConfirmButton: false,
+      timer: 3200,
+      background: 'hsl(222, 47%, 11%)',
+      color: '#f8fafc'
+    });
+  };
+
+  const mostrarAvisoPedidoBloqueado = async (pedido, motivoCustom = '') => {
+    const codCorto = pedido?.id ? String(pedido.id).substring(0, 8).toUpperCase() : '';
+    const motivo = motivoCustom || obtenerMotivoBloqueoEdicionPedido(pedido);
+    const res = await Swal.fire({
+      title: 'Este pedido ya no puede modificarse',
+      html: `El pedido${codCorto ? ` <b>#${codCorto}</b>` : ''} se encuentra en estado <b>${motivo}</b>.<br/><br/>Para sumar mercadería sin alterar lo que ya está preparado o aprobado, podés generar un <b>pedido complementario</b>.`,
+      icon: 'info',
+      showCancelButton: true,
+      confirmButtonText: '➕ Hacer pedido complementario',
+      cancelButtonText: 'Cerrar',
+      confirmButtonColor: '#059669',
+      cancelButtonColor: 'rgba(255,255,255,0.08)',
+      background: 'hsl(222, 47%, 11%)',
+      color: '#f8fafc'
+    });
+    if (res.isConfirmed) {
+      handleNuevoPedidoComplementario(pedido);
     }
-    return 1; // Default
   };
 
   const toggleExpand = (id) => {
@@ -583,20 +671,6 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
 
   const cartTotal = cart.reduce((acc, item) => acc + item.subtotal, 0);
 
-  const esPedidoArchivadoPortal = (pedido) => {
-    const est = String(pedido?.estado || '').toLowerCase().trim();
-    const syncMsg = String(pedido?.sync_mensaje || '').toUpperCase();
-    const obs = String(pedido?.observaciones || '');
-    return est === 'archivado' || syncMsg.includes('[ARCHIVADO_PORTAL]') || obs.includes('[Archivado por cliente]');
-  };
-
-  const esPedidoStandbyPortal = (pedido) => {
-    if (esPedidoArchivadoPortal(pedido)) return false;
-    const est = String(pedido?.estado || '').toLowerCase().trim();
-    const syncMsg = String(pedido?.sync_mensaje || '').toUpperCase();
-    return est === 'standby' || est === 'sin confirmar' || syncMsg.includes('[STANDBY_PORTAL]');
-  };
-
   const limpiarObservacionesVisibles = (obsRaw) => {
     if (!obsRaw) return '';
     return String(obsRaw)
@@ -605,8 +679,9 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
       .trim();
   };
 
-  const handleGuardarOrden = async (modo = 'CONFIRMAR') => {
+  const handleGuardarOrden = async (modo = 'CONFIRMAR', opciones = {}) => {
     if (cart.length === 0) return;
+    const forzarNuevo = Boolean(opciones?.forzarNuevo);
     setSubmitting(true);
     setSubmittingMode(modo);
     
@@ -614,7 +689,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
       const subtotal = cartTotal;
       const montoDescuento = politicaEval.aplica ? politicaEval.montoDescuento : 0.00;
       const total = cartTotal - montoDescuento;
-      const prevOrderId = editingOrderInfo?.id || localStorage.getItem('B2B_EDITANDO_PEDIDO_ID') || null;
+      const prevOrderId = forzarNuevo ? null : (editingOrderInfo?.id || localStorage.getItem('B2B_EDITANDO_PEDIDO_ID') || null);
       const isEdition = Boolean(prevOrderId);
 
       let obs = limpiarObservacionesVisibles(nota);
@@ -627,48 +702,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
         ? '[STANDBY_PORTAL] Guardado a confirmar'
         : (modo === 'ARCHIVADO' ? '[ARCHIVADO_PORTAL] Guardado archivado' : null);
 
-      // 1. Insertar cabecera del pedido (siempre inicia en 'Borrador' para respetar RLS al insertar ítems)
-      let header;
-      let headerErr;
-
-      const cabeceraPayload = {
-        cliente_id: profile.cliente_id,
-        subtotal: subtotal,
-        descuento: montoDescuento,
-        total: total,
-        observaciones: obs || null,
-        estado: 'Borrador',
-        sync_estado: 'Pendiente',
-        sync_mensaje: syncMensajeInicial,
-        es_edicion: isEdition
-      };
-
-      const resSupa = await supabase
-        .from('clientes_b2b_pedidos_cabecera')
-        .insert(cabeceraPayload)
-        .select()
-        .single();
-
-      header = resSupa.data;
-      headerErr = resSupa.error;
-
-      if (headerErr && headerErr.message && headerErr.message.includes('es_edicion')) {
-        console.warn('⚠️ La columna es_edicion no existe en la base remota. Reintentando sin esa columna...');
-        delete cabeceraPayload.es_edicion;
-        const fallbackRes = await supabase
-          .from('clientes_b2b_pedidos_cabecera')
-          .insert(cabeceraPayload)
-          .select()
-          .single();
-        header = fallbackRes.data;
-        headerErr = fallbackRes.error;
-      }
-
-      if (headerErr) throw headerErr;
-
-      // 2. Insertar ítems del pedido
-      const itemsPayload = cart.map(item => ({
-        pedido_id: header.id,
+      const itemsPayloadBase = cart.map(item => ({
         producto_codigo: item.producto_codigo,
         producto_descripcion: item.producto_descripcion,
         cantidad: item.cantidad,
@@ -676,21 +710,132 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
         subtotal: item.subtotal
       }));
 
-      const { error: itemsErr } = await supabase
-        .from('clientes_b2b_pedidos_items')
-        .insert(itemsPayload);
+      let header = null;
+      let reemplazoViaRpc = false;
 
-      if (itemsErr) throw itemsErr;
+      const ofrecerEnvioComplementario = async (motivoTxt) => {
+        updateEditingOrderInfo(null);
+        await fetchPedidos();
+        setSubmitting(false);
+        setSubmittingMode(null);
+        const confComp = await Swal.fire({
+          title: 'El pedido original ya no puede editarse',
+          html: `El pedido que estabas modificando cambió de estado (<b>${motivoTxt}</b>) y no fue alterado.<br/><br/>¿Querés enviar los artículos de tu carrito como un <b>pedido complementario independiente</b>?`,
+          icon: 'warning',
+          showCancelButton: true,
+          confirmButtonText: '➕ Enviar como pedido complementario',
+          cancelButtonText: 'Cancelar',
+          confirmButtonColor: '#059669',
+          cancelButtonColor: 'rgba(255,255,255,0.08)',
+          background: 'hsl(222, 47%, 11%)',
+          color: '#f8fafc'
+        });
+        if (confComp.isConfirmed) {
+          await handleGuardarOrden(modo, { forzarNuevo: true });
+        }
+      };
 
-      // 3. Recién cuando el nuevo pedido y sus ítems quedaron guardados con éxito, dar de baja la versión previa editada
-      if (prevOrderId && prevOrderId !== header.id) {
-        try {
-          await supabase
+      // Si es edición de un pedido previo, intentar primero el RPC atómico en Supabase
+      if (isEdition && prevOrderId) {
+        const rpcRes = await supabase.rpc('b2b_reemplazar_pedido_portal', {
+          p_pedido_anterior_id: prevOrderId,
+          p_subtotal: subtotal,
+          p_descuento: montoDescuento,
+          p_total: total,
+          p_observaciones: obs || null,
+          p_sync_mensaje: syncMensajeInicial,
+          p_items: itemsPayloadBase
+        });
+
+        if (!rpcRes.error && rpcRes.data) {
+          header = Array.isArray(rpcRes.data) ? rpcRes.data[0] : rpcRes.data;
+          reemplazoViaRpc = true;
+        } else if (rpcRes.error && esErrorPedidoBloqueado(rpcRes.error)) {
+          await ofrecerEnvioComplementario(rpcRes.error.message || 'en preparación / aprobado');
+          return;
+        } else if (rpcRes.error && !esErrorRpcInexistente(rpcRes.error)) {
+          throw rpcRes.error;
+        } else {
+          // Convivencia temporal si el RPC aún no fue desplegado en Supabase:
+          // re-validar editabilidad en vivo antes de insertar
+          const liveCheck = await verificarEditabilidadEnVivo(prevOrderId);
+          if (!liveCheck.editable) {
+            await ofrecerEnvioComplementario(liveCheck.motivo || 'en preparación / aprobado');
+            return;
+          }
+        }
+      }
+
+      if (!reemplazoViaRpc) {
+        // 1. Insertar cabecera del pedido (siempre inicia en 'Borrador' para respetar RLS al insertar ítems)
+        const cabeceraPayload = {
+          cliente_id: profile.cliente_id,
+          subtotal: subtotal,
+          descuento: montoDescuento,
+          total: total,
+          observaciones: obs || null,
+          estado: 'Borrador',
+          sync_estado: 'Pendiente',
+          sync_mensaje: syncMensajeInicial,
+          es_edicion: isEdition,
+          reemplaza_pedido_id: isEdition ? prevOrderId : null
+        };
+
+        let resSupa = await supabase
+          .from('clientes_b2b_pedidos_cabecera')
+          .insert(cabeceraPayload)
+          .select()
+          .single();
+
+        if (resSupa.error && resSupa.error.message && (resSupa.error.message.includes('es_edicion') || resSupa.error.message.includes('reemplaza_pedido_id'))) {
+          console.warn('⚠️ Columnas opcionales no disponibles aún en la base remota. Reintentando inserción compatible...');
+          if (resSupa.error.message.includes('reemplaza_pedido_id')) delete cabeceraPayload.reemplaza_pedido_id;
+          if (resSupa.error.message.includes('es_edicion')) delete cabeceraPayload.es_edicion;
+          resSupa = await supabase
             .from('clientes_b2b_pedidos_cabecera')
-            .update({ estado: 'CANCELLED' })
-            .eq('id', prevOrderId);
-        } catch (cancelPrevErr) {
-          console.warn('Advertencia al reemplazar versión previa del pedido:', cancelPrevErr);
+            .insert(cabeceraPayload)
+            .select()
+            .single();
+          if (resSupa.error && resSupa.error.message && (resSupa.error.message.includes('es_edicion') || resSupa.error.message.includes('reemplaza_pedido_id'))) {
+            delete cabeceraPayload.reemplaza_pedido_id;
+            delete cabeceraPayload.es_edicion;
+            resSupa = await supabase
+              .from('clientes_b2b_pedidos_cabecera')
+              .insert(cabeceraPayload)
+              .select()
+              .single();
+          }
+        }
+
+        if (resSupa.error) throw resSupa.error;
+        header = resSupa.data;
+
+        // 2. Insertar ítems del pedido
+        const itemsPayload = itemsPayloadBase.map(item => ({
+          pedido_id: header.id,
+          ...item
+        }));
+
+        const { error: itemsErr } = await supabase
+          .from('clientes_b2b_pedidos_items')
+          .insert(itemsPayload);
+
+        if (itemsErr) throw itemsErr;
+
+        // 3. Fallback legacy: dar de baja la versión previa únicamente si sigue siendo editable
+        if (prevOrderId && prevOrderId !== header.id) {
+          try {
+            const { data: prevUpd, error: prevErr } = await supabase
+              .from('clientes_b2b_pedidos_cabecera')
+              .update({ estado: 'CANCELLED' })
+              .eq('id', prevOrderId)
+              .select('id, estado');
+            if (prevErr || !prevUpd || prevUpd.length === 0) {
+              console.warn('Advertencia al reemplazar versión previa del pedido:', prevErr?.message || 'sin filas afectadas');
+            }
+          } catch (cancelPrevErr) {
+            console.warn('Advertencia al reemplazar versión previa del pedido:', cancelPrevErr);
+          }
         }
       }
       updateEditingOrderInfo(null);
@@ -807,6 +952,12 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
   };
 
   const handleCambiarModoStandby = async (pedido, nuevoModo) => {
+    if (!esPedidoEditableEnPortal(pedido)) {
+      await fetchPedidos();
+      await mostrarAvisoPedidoBloqueado(pedido);
+      return;
+    }
+
     const eraActivoConfirmado = !esPedidoStandbyPortal(pedido) && !esPedidoArchivadoPortal(pedido);
     if (eraActivoConfirmado && nuevoModo === 'STANDBY') {
       const res = await Swal.fire({
@@ -825,17 +976,37 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
     }
 
     try {
+      const liveCheck = await verificarEditabilidadEnVivo(pedido.id);
+      if (!liveCheck.editable) {
+        await fetchPedidos();
+        await mostrarAvisoPedidoBloqueado(pedido, liveCheck.motivo);
+        return;
+      }
+
       const nuevoSyncMensaje = nuevoModo === 'ARCHIVADO' ? '[ARCHIVADO_PORTAL]' : '[STANDBY_PORTAL]';
-      const { error: upErr } = await supabase
+      const { data: upData, error: upErr } = await supabase
         .from('clientes_b2b_pedidos_cabecera')
         .update({
           estado: 'Pendiente',
           sync_estado: 'Pendiente',
           sync_mensaje: nuevoSyncMensaje
         })
-        .eq('id', pedido.id);
+        .eq('id', pedido.id)
+        .select('id, estado');
 
-      if (upErr) throw upErr;
+      if (upErr) {
+        if (esErrorPedidoBloqueado(upErr)) {
+          await fetchPedidos();
+          await mostrarAvisoPedidoBloqueado(pedido);
+          return;
+        }
+        throw upErr;
+      }
+      if (!upData || upData.length === 0) {
+        await fetchPedidos();
+        await mostrarAvisoPedidoBloqueado(pedido);
+        return;
+      }
 
       if (nuevoModo === 'ARCHIVADO') {
         setIsArchivedOpen(true);
@@ -913,6 +1084,13 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
   };
 
   const handleAnularPedido = async (pedidoId) => {
+    const pedidoLocal = pedidos.find(p => p.id === pedidoId);
+    if (pedidoLocal && !esPedidoEditableEnPortal(pedidoLocal)) {
+      await fetchPedidos();
+      await mostrarAvisoPedidoBloqueado(pedidoLocal);
+      return;
+    }
+
     Swal.fire({
       title: '¿Eliminar / Anular este pedido?',
       text: 'Se dará de baja este pedido en el portal y en la distribuidora. Esta acción no se puede revertir.',
@@ -928,12 +1106,33 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
     }).then(async (result) => {
       if (result.isConfirmed) {
         try {
-          const { error: patchError } = await supabase
+          const liveCheck = await verificarEditabilidadEnVivo(pedidoId);
+          if (!liveCheck.editable) {
+            await fetchPedidos();
+            await mostrarAvisoPedidoBloqueado(pedidoLocal || { id: pedidoId }, liveCheck.motivo);
+            return;
+          }
+
+          const { data: patchData, error: patchError } = await supabase
             .from('clientes_b2b_pedidos_cabecera')
             .update({ estado: 'CANCELLED' })
-            .eq('id', pedidoId);
+            .eq('id', pedidoId)
+            .select('id, estado');
 
-          if (patchError) throw patchError;
+          if (patchError) {
+            if (esErrorPedidoBloqueado(patchError)) {
+              await fetchPedidos();
+              await mostrarAvisoPedidoBloqueado(pedidoLocal || { id: pedidoId });
+              return;
+            }
+            throw patchError;
+          }
+
+          if (!patchData || patchData.length === 0) {
+            await fetchPedidos();
+            await mostrarAvisoPedidoBloqueado(pedidoLocal || { id: pedidoId });
+            return;
+          }
 
           if (editingOrderInfo?.id === pedidoId) {
             updateEditingOrderInfo(null);
@@ -966,6 +1165,12 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
   };
 
   const handleEditarPedido = async (pedido) => {
+    if (!esPedidoEditableEnPortal(pedido)) {
+      await fetchPedidos();
+      await mostrarAvisoPedidoBloqueado(pedido);
+      return;
+    }
+
     const avisoCarrito = cart.length > 0
       ? ' Tené en cuenta que se reemplazará el borrador que tenés actualmente en el carrito.'
       : '';
@@ -986,6 +1191,13 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
         try {
           if (!profile?.cliente_id) {
             throw new Error("No se pudo identificar el perfil del cliente.");
+          }
+
+          const liveCheck = await verificarEditabilidadEnVivo(pedido.id);
+          if (!liveCheck.editable) {
+            await fetchPedidos();
+            await mostrarAvisoPedidoBloqueado(pedido, liveCheck.motivo);
+            return;
           }
 
           // 1. Obtener listas de precios asignadas al cliente
@@ -1777,7 +1989,9 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
       )}
 
       {/* BANNER DE ALERTA: PEDIDOS ACTIVOS EN TRÁMITE */}
-      {pedidosActivos.length > 0 && (
+      {pedidosActivos.length > 0 && (() => {
+        const hayEditables = pedidosActivos.some(p => esPedidoEditableEnPortal(p));
+        return (
         <div className="b2b-pedidos-activos-banner">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', marginBottom: '0.85rem' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
@@ -1801,7 +2015,9 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
                   Tenés {pedidosActivos.length} pedido{pedidosActivos.length > 1 ? 's' : ''} activo{pedidosActivos.length > 1 ? 's' : ''} en trámite
                 </h3>
                 <p style={{ margin: '0.15rem 0 0 0', fontSize: '0.78rem', color: '#cbd5e1' }}>
-                  Revisá si deseás mantenerlos, modificarlos o anularlos para evitar duplicaciones de mercadería.
+                  {hayEditables
+                    ? 'Revisá su estado antes de confirmar otro pedido. Los que ya están en preparación o aprobados no pueden modificarse: podés sumar un pedido complementario.'
+                    : 'Estos pedidos ya avanzaron en depósito o están aprobados y no admiten cambios. Si necesitás agregar mercadería, cargá un pedido complementario.'}
                 </p>
               </div>
             </div>
@@ -1818,6 +2034,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
               const items = ped.clientes_b2b_pedidos_items || [];
               const itemsCount = items.length;
               const isExpanded = expandedPedidoId === ped.id;
+              const puedeEditar = esPedidoEditableEnPortal(ped);
 
               return (
                 <div
@@ -1837,7 +2054,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
                     gap: '0.75rem'
                   }}>
                     <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.2rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.2rem', flexWrap: 'wrap' }}>
                         <span style={{
                           background: 'rgba(245, 158, 11, 0.15)',
                           color: '#fbbf24',
@@ -1858,6 +2075,19 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
                         }}>
                           {ped.estado || 'Recibido'}
                         </span>
+                        {!puedeEditar && (
+                          <span style={{
+                            background: 'rgba(148, 163, 184, 0.16)',
+                            color: '#e2e8f0',
+                            border: '1px solid rgba(148, 163, 184, 0.3)',
+                            padding: '0.15rem 0.5rem',
+                            borderRadius: '6px',
+                            fontSize: '0.7rem',
+                            fontWeight: 700
+                          }}>
+                            🔒 {obtenerMotivoBloqueoEdicionPedido(ped)}
+                          </span>
+                        )}
                         <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
                           {new Date(ped.fecha_pedido).toLocaleDateString('es-AR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })} hs
                         </span>
@@ -1887,64 +2117,88 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
                         <Eye size={14} /> {isExpanded ? 'Ocultar Detalle' : 'Ver Detalle'}
                       </button>
 
-                      {getStepIndex(ped.estado) === 1 && !ped.facturado && (
+                      {puedeEditar ? (
+                        <>
+                          {getStepIndex(ped.estado) === 1 && (
+                            <button
+                              onClick={() => handleCambiarModoStandby(ped, 'STANDBY')}
+                              style={{
+                                background: 'rgba(245, 158, 11, 0.16)',
+                                color: '#fbbf24',
+                                border: '1px solid rgba(245, 158, 11, 0.38)',
+                                padding: '0.45rem 0.75rem',
+                                borderRadius: '8px',
+                                fontSize: '0.78rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                              title="Pausar este pedido y dejarlo A Confirmar (Standby)"
+                            >
+                              ⏳ Pasar a Standby
+                            </button>
+                          )}
+
+                          <button
+                            onClick={() => handleEditarPedido(ped)}
+                            style={{
+                              background: 'rgba(124, 58, 237, 0.2)',
+                              color: '#c084fc',
+                              border: '1px solid rgba(124, 58, 237, 0.4)',
+                              padding: '0.45rem 0.75rem',
+                              borderRadius: '8px',
+                              fontSize: '0.78rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '0.3rem'
+                            }}
+                            title="Cargar artículos en el carrito para modificar este pedido"
+                          >
+                            ✏️ Modificar
+                          </button>
+
+                          <button
+                            onClick={() => handleAnularPedido(ped.id)}
+                            style={{
+                              background: 'rgba(239, 68, 68, 0.15)',
+                              color: '#f87171',
+                              border: '1px solid rgba(239, 68, 68, 0.3)',
+                              padding: '0.45rem 0.75rem',
+                              borderRadius: '8px',
+                              fontSize: '0.78rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '0.3rem'
+                            }}
+                            title="Cancelar este pedido para que no se despache"
+                          >
+                            🗑️ Anular
+                          </button>
+                        </>
+                      ) : (
                         <button
-                          onClick={() => handleCambiarModoStandby(ped, 'STANDBY')}
+                          onClick={() => handleNuevoPedidoComplementario(ped)}
                           style={{
-                            background: 'rgba(245, 158, 11, 0.16)',
-                            color: '#fbbf24',
-                            border: '1px solid rgba(245, 158, 11, 0.38)',
-                            padding: '0.45rem 0.75rem',
+                            background: 'rgba(16, 185, 129, 0.18)',
+                            color: '#6ee7b7',
+                            border: '1px solid rgba(16, 185, 129, 0.4)',
+                            padding: '0.45rem 0.8rem',
                             borderRadius: '8px',
                             fontSize: '0.78rem',
                             fontWeight: 700,
-                            cursor: 'pointer'
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.3rem'
                           }}
-                          title="Pausar este pedido y dejarlo A Confirmar (Standby)"
+                          title="Crear un nuevo pedido independiente sin alterar el que ya está preparado o aprobado"
                         >
-                          ⏳ Pasar a Standby
+                          ➕ Pedido complementario
                         </button>
                       )}
-
-                      <button
-                        onClick={() => handleEditarPedido(ped)}
-                        style={{
-                          background: 'rgba(124, 58, 237, 0.2)',
-                          color: '#c084fc',
-                          border: '1px solid rgba(124, 58, 237, 0.4)',
-                          padding: '0.45rem 0.75rem',
-                          borderRadius: '8px',
-                          fontSize: '0.78rem',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '0.3rem'
-                        }}
-                        title="Cargar artículos en el carrito para modificar este pedido"
-                      >
-                        ✏️ Modificar
-                      </button>
-
-                      <button
-                        onClick={() => handleAnularPedido(ped.id)}
-                        style={{
-                          background: 'rgba(239, 68, 68, 0.15)',
-                          color: '#f87171',
-                          border: '1px solid rgba(239, 68, 68, 0.3)',
-                          padding: '0.45rem 0.75rem',
-                          borderRadius: '8px',
-                          fontSize: '0.78rem',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '0.3rem'
-                        }}
-                        title="Cancelar este pedido para que no se despache"
-                      >
-                        🗑️ Anular
-                      </button>
                     </div>
                   </div>
 
@@ -1958,7 +2212,8 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
             })}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {cart.length > 0 ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem', animation: 'fadeInUp 0.3s ease-out' }}>
@@ -2552,7 +2807,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
                         </div>
 
                         {/* Acciones y Detalle */}
-                        <div className="pedido-action-bar" style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+                        <div className="pedido-action-bar" style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
                           <button 
                             onClick={() => toggleExpand(pedido.id)} 
                             className="btn-toggle-details"
@@ -2561,7 +2816,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
                             {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
                           </button>
                           
-                          {(!pedido.facturado && (pedido.estado || '').toLowerCase().trim() !== 'cancelado') && (
+                          {esPedidoEditableEnPortal(pedido) ? (
                             <>
                               {currentStep === 1 && (
                                 <button
@@ -2590,6 +2845,45 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
                                 onMouseLeave={(e) => e.currentTarget.style.background = 'rgba(239, 68, 68, 0.02)'}
                               >
                                 🗑️ Eliminar/Anular
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <span
+                                style={{
+                                  padding: '0.38rem 0.7rem',
+                                  fontSize: '0.76rem',
+                                  fontWeight: 700,
+                                  color: '#e2e8f0',
+                                  background: 'rgba(148, 163, 184, 0.14)',
+                                  border: '1px solid rgba(148, 163, 184, 0.28)',
+                                  borderRadius: '6px',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '0.35rem'
+                                }}
+                              >
+                                🔒 {obtenerMotivoBloqueoEdicionPedido(pedido)}
+                              </span>
+                              <button
+                                onClick={() => handleNuevoPedidoComplementario(pedido)}
+                                className="filter-btn"
+                                style={{
+                                  padding: '0.45rem 0.85rem',
+                                  fontSize: '0.8rem',
+                                  borderColor: 'rgba(16, 185, 129, 0.45)',
+                                  color: '#6ee7b7',
+                                  background: 'rgba(16, 185, 129, 0.12)',
+                                  borderRadius: '6px',
+                                  cursor: 'pointer',
+                                  fontWeight: 700,
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '0.35rem'
+                                }}
+                                title="Si necesitás agregar mercadería, cargá un pedido complementario sin modificar este"
+                              >
+                                ➕ Hacer pedido complementario
                               </button>
                             </>
                           )}

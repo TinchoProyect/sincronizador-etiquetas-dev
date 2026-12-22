@@ -245,6 +245,17 @@ async function anularPresupuestoIntegral(client, presupuestoId, motivo = 'Anulac
 }
 
 /**
+ * Determina si una factura vinculada bloquea la edición de ítems/descuentos o la eliminación
+ * directa del presupuesto (cubre facturas ARCA con CAE y comprobantes internos aprobados).
+ */
+function esFacturaBloqueantePresupuesto(factura) {
+    if (!factura || typeof factura !== 'object') return false;
+    const tieneCae = String(factura.cae || '').trim().length > 0;
+    const estNorm = String(factura.estado || '').trim().toUpperCase();
+    return tieneCae || ['APROBADA', 'APROBADA_LOCAL', 'EMITIDA', 'COMPLETADA'].includes(estNorm);
+}
+
+/**
  * Registra el descuento inmediato de stock de ingredientes para los renglones marcados
  * como es_saldo_ingrediente = true.
  * Nota: El INSERT en public.ingredientes_movimientos dispara trigger_actualizar_stock (ON INSERT),
@@ -982,10 +993,15 @@ const editarPresupuesto = async (req, res) => {
             let msgFiscalLock = '';
 
             if (facturaVinculada) {
-                if (facturaVinculada.cae || ['EMITIDA', 'COMPLETADA'].includes(facturaVinculada.estado)) {
+                if (esFacturaBloqueantePresupuesto(facturaVinculada)) {
                     hasFiscalLock = true;
-                    msgFiscalLock = 'Cabecera actualizada. Ítems congelados por tener factura vinculada (' + (facturaVinculada.cae ? 'CAE ' + facturaVinculada.cae : 'Emitida') + ').';
-                    console.log(`🔒 [FISCAL-LOCK] Presupuesto ${presupuesto.id} bloqueado parcialmente por Factura ${facturaVinculada.id} (CAE: ${facturaVinculada.cae || 'SI'})`);
+                    const etiquetaBloqueo = facturaVinculada.cae
+                        ? `CAE ${facturaVinculada.cae}`
+                        : (String(facturaVinculada.estado || '').trim().toUpperCase() === 'APROBADA_LOCAL'
+                            ? 'Factura Interna aprobada'
+                            : 'Factura emitida/aprobada');
+                    msgFiscalLock = `Cabecera actualizada. Ítems y descuento congelados por tener factura vinculada (${etiquetaBloqueo}).`;
+                    console.log(`🔒 [FISCAL-LOCK] Presupuesto ${presupuesto.id} bloqueado parcialmente por Factura ${facturaVinculada.id} (${etiquetaBloqueo})`);
                 } else if (!facturaVinculada.cae && ['BORRADOR', 'RECHAZADA'].includes(facturaVinculada.estado)) {
                     doSmartSync = true;
                     console.log(`🔄 [SMART-SYNC] Presupuesto ${presupuesto.id} vinculado a Factura Borrador ${facturaVinculada.id}`);
@@ -1541,6 +1557,30 @@ const eliminarPresupuesto = async (req, res) => {
         const presupuesto = checkResult.rows[0];
         console.log(`📋 [PRESUPUESTOS-WRITE] ${requestId} - Presupuesto encontrado: ${presupuesto.id_presupuesto_ext}`);
 
+        // --- BLOQUEO FISCAL / COMPROBANTE INTERNO APROBADO ---
+        const facturaLockRes = await req.db.query(
+            `SELECT id, estado, cae, serie_interna, nro_interno
+               FROM public.factura_facturas
+              WHERE presupuesto_id = $1
+              ORDER BY id DESC
+              LIMIT 1`,
+            [presupuesto.id]
+        );
+        const facturaLock = facturaLockRes.rows[0];
+        if (esFacturaBloqueantePresupuesto(facturaLock)) {
+            const refFac = facturaLock.cae
+                ? `CAE ${facturaLock.cae}`
+                : `${facturaLock.serie_interna || 'X'}-${facturaLock.nro_interno || facturaLock.id}`;
+            console.log(`🔒 [FISCAL-LOCK] ${requestId} - Eliminación bloqueada por Factura ${facturaLock.id} (${refFac})`);
+            return res.status(409).json({
+                success: false,
+                error: `No se puede anular este presupuesto porque ya tiene una factura aprobada (${refFac}). Emita una Nota de Crédito o gestione el ajuste desde Facturación.`,
+                code: 'FISCAL_LOCK',
+                requestId,
+                timestamp: new Date().toISOString()
+            });
+        }
+
         // --- FASE 30: BLOQUEO DE INTEGRIDAD LOGÍSTICA INVERSA ---
         const isReturnDocument = presupuesto.tipo_comprobante === 'Orden de Retiro' || presupuesto.tipo_comprobante === 'Remito-Efectivo' || presupuesto.estado === 'Orden de Retiro';
         const isAdministrativeReturn = presupuesto.estado === 'Administrativa NC';
@@ -1932,5 +1972,6 @@ module.exports = {
     revertirMovimientosSaldoIngrediente,
     revertirStockSatelitePorPresupuesto,
     cancelarFaltantesPendientesPorPresupuesto,
-    anularPresupuestoIntegral
+    anularPresupuestoIntegral,
+    esFacturaBloqueantePresupuesto
 };

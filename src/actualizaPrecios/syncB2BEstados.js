@@ -165,6 +165,14 @@ function esFilaLocalEnStandby(row) {
   );
 }
 
+function debeAutoRestaurarInmune(row = {}) {
+  if (!row || typeof row !== 'object') return false;
+  if (row.activo !== true || row.archivado === true) return false;
+  const localEstado = String(row.estado || '').trim().toUpperCase();
+  if (['ANULADO', 'ANULADO POR EL CLIENTE', 'CANCELADO'].includes(localEstado)) return false;
+  return esPresupuestoInmuneACancelacionRemota(row).inmune;
+}
+
 function mapLocalStatusToSupabase(row) {
   const estadoLogistico = (row.estado_logistico || '').toUpperCase().trim();
   const secuencia = (row.secuencia || '').toLowerCase().trim();
@@ -190,7 +198,7 @@ function mapLocalStatusToSupabase(row) {
   if (estadoLogistico === 'EN_CAMINO' || estadoLogistico === 'ASIGNADO' || estadoLogistico === 'EN REPARTO') {
     return 'En ruta';
   }
-  if (estadoLogistico === 'ESPERANDO_MOSTRADOR') {
+  if (estadoLogistico === 'ESPERANDO_MOSTRADOR' || secuencia === 'retira_deposito') {
     return 'Listo para retirar';
   }
   
@@ -210,7 +218,12 @@ function mapLocalStatusToSupabase(row) {
   }
   
   // Estado 2: En Proceso / Producción (Impreso o en Armado)
-  if (secuencia === 'armar_pedido' || informeGenerado === 'generado' || secuencia === 'imprimir_modificado') {
+  if (
+    secuencia === 'armar_pedido' ||
+    informeGenerado === 'generado' ||
+    secuencia === 'imprimir_modificado' ||
+    row.tiene_snapshot_impresion === true
+  ) {
     return 'En Proceso';
   }
 
@@ -218,7 +231,7 @@ function mapLocalStatusToSupabase(row) {
   return 'En Preparacion';
 }
 
-async function actualizarEstadoSupabase(id, estado, facturado, syncMensajeOverride) {
+async function actualizarEstadoSupabase(id, estado, facturado, syncMensajeOverride, bloqueadoEdicion) {
   try {
     const url = `${SUPABASE_URL}/rest/v1/clientes_b2b_pedidos_cabecera?id=eq.${id}`;
     const bodyPayload = {
@@ -231,19 +244,58 @@ async function actualizarEstadoSupabase(id, estado, facturado, syncMensajeOverri
     if (syncMensajeOverride !== undefined) {
       bodyPayload.sync_mensaje = syncMensajeOverride;
     }
-    
-    const options = {
-      method: 'PATCH',
-      headers: {
-        'apikey': SUPABASE_KEY,
-        'Authorization': `Bearer ${SUPABASE_KEY}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(bodyPayload)
+    if (typeof bloqueadoEdicion === 'boolean') {
+      bodyPayload.bloqueado_edicion = bloqueadoEdicion;
+    }
+
+    const doPatch = async (payload) => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 10000);
+      try {
+        const res = await fetch(url, {
+          method: 'PATCH',
+          headers: {
+            'apikey': SUPABASE_KEY,
+            'Authorization': `Bearer ${SUPABASE_KEY}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(payload),
+          signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+        return res;
+      } catch (e) {
+        clearTimeout(timeoutId);
+        throw e;
+      }
     };
-    
-    await fetchWithRetry(url, options);
-    console.log(`☁️  [Supabase] Pedido ${id.slice(0, 8)} actualizado a estado: [${estado}]` + (facturado !== undefined ? `, facturado: [${facturado}]` : ''));
+
+    let res = await doPatch(bodyPayload);
+    if (!res.ok) {
+      const errText = await res.text();
+      if (typeof bloqueadoEdicion === 'boolean' && res.status === 400 && errText.includes('bloqueado_edicion')) {
+        const fallbackPayload = { ...bodyPayload };
+        delete fallbackPayload.bloqueado_edicion;
+        await fetchWithRetry(url, {
+          method: 'PATCH',
+          headers: {
+            'apikey': SUPABASE_KEY,
+            'Authorization': `Bearer ${SUPABASE_KEY}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(fallbackPayload)
+        });
+        console.log(`☁️  [Supabase] Pedido ${id.slice(0, 8)} actualizado (compatibilidad sin bloqueado_edicion) a estado: [${estado}]`);
+        return;
+      }
+      throw new Error(`HTTP ${res.status} - ${errText}`);
+    }
+
+    console.log(
+      `☁️  [Supabase] Pedido ${id.slice(0, 8)} actualizado a estado: [${estado}]` +
+      (facturado !== undefined ? `, facturado: [${facturado}]` : '') +
+      (typeof bloqueadoEdicion === 'boolean' ? `, bloqueado_edicion: [${bloqueadoEdicion}]` : '')
+    );
   } catch (err) {
     console.error(`❌ Error al actualizar estado/facturación del pedido ${id.slice(0, 8)} en Supabase:`, err.message);
   }
@@ -528,10 +580,24 @@ async function subirPedidoEspecifico(localClient, idLocal) {
           p.estado_logistico,
           p.descuento,
           p.id_presupuesto_ext,
+          p.factura_id,
+          p.id_ruta,
+          p.fecha_entrega_real,
+          p.comprobante_lomasoft,
           EXISTS (
               SELECT 1 FROM public.factura_facturas f 
               WHERE f.presupuesto_id = p.id AND f.estado IN ('APROBADA', 'APROBADA_LOCAL')
-          ) as esta_facturado
+          ) as esta_facturado,
+          EXISTS (
+              SELECT 1 FROM public.factura_cuenta_corriente_movimientos m
+              WHERE m.presupuesto_id = p.id
+                 OR (p.factura_id IS NOT NULL AND m.comprobante_id = p.factura_id::bigint AND m.tipo_comprobante = 'FACTURA')
+          ) as tiene_movimientos_cc,
+          EXISTS (
+              SELECT 1 FROM public.presupuestos_snapshots ps
+              WHERE ps.id_presupuesto = p.id
+                 OR (p.id_presupuesto_ext IS NOT NULL AND ps.id_presupuesto_ext = p.id_presupuesto_ext)
+          ) as tiene_snapshot_impresion
       FROM public.presupuestos p
       WHERE p.id = $1 AND p.activo = true
     `, [idLocal]);
@@ -635,12 +701,13 @@ async function subirPedidoEspecifico(localClient, idLocal) {
       observaciones: finalObs,
       sync_estado: 'Sincronizado',
       sync_mensaje: esFilaLocalEnStandby(row) ? `[STANDBY_PORTAL] ID Local: ${row.id}` : `Sincronizado desde central. ID Local: ${row.id}`,
-      facturado: row.esta_facturado || false
+      facturado: row.esta_facturado || false,
+      bloqueado_edicion: esPresupuestoInmuneACancelacionRemota(row).inmune
     };
 
-    // Subir a Supabase
+    // Subir a Supabase (con fallback compatible si aún no existe columna bloqueado_edicion)
     const urlCabecera = `${SUPABASE_URL}/rest/v1/clientes_b2b_pedidos_cabecera`;
-    await fetchWithRetry(urlCabecera, {
+    const postCab = await fetchWithRetry(urlCabecera, {
       method: 'POST',
       headers: {
         'apikey': SUPABASE_KEY,
@@ -650,6 +717,25 @@ async function subirPedidoEspecifico(localClient, idLocal) {
       },
       body: JSON.stringify(cabeceraPayload)
     });
+    if (!postCab.ok) {
+      const errTxt = await postCab.text();
+      if (errTxt.includes('bloqueado_edicion')) {
+        const fb = { ...cabeceraPayload };
+        delete fb.bloqueado_edicion;
+        await fetchWithRetry(urlCabecera, {
+          method: 'POST',
+          headers: {
+            'apikey': SUPABASE_KEY,
+            'Authorization': `Bearer ${SUPABASE_KEY}`,
+            'Content-Type': 'application/json',
+            'Prefer': 'return=minimal'
+          },
+          body: JSON.stringify(fb)
+        });
+      } else {
+        throw new Error(`HTTP ${postCab.status} - ${errTxt}`);
+      }
+    }
 
     const urlItems = `${SUPABASE_URL}/rest/v1/clientes_b2b_pedidos_items`;
     await fetchWithRetry(urlItems, {
@@ -695,11 +781,25 @@ async function subirPedidosLocales(localClient) {
         p.estado_logistico,
         p.descuento,
         p.id_presupuesto_ext,
+        p.factura_id,
+        p.id_ruta,
+        p.fecha_entrega_real,
+        p.comprobante_lomasoft,
         bc.codigo_bunker_cliente,
         EXISTS (
             SELECT 1 FROM public.factura_facturas f 
             WHERE f.presupuesto_id = p.id AND f.estado IN ('APROBADA', 'APROBADA_LOCAL')
-        ) as esta_facturado
+        ) as esta_facturado,
+        EXISTS (
+            SELECT 1 FROM public.factura_cuenta_corriente_movimientos m
+            WHERE m.presupuesto_id = p.id
+               OR (p.factura_id IS NOT NULL AND m.comprobante_id = p.factura_id::bigint AND m.tipo_comprobante = 'FACTURA')
+        ) as tiene_movimientos_cc,
+        EXISTS (
+            SELECT 1 FROM public.presupuestos_snapshots ps
+            WHERE ps.id_presupuesto = p.id
+               OR (p.id_presupuesto_ext IS NOT NULL AND ps.id_presupuesto_ext = p.id_presupuesto_ext)
+        ) as tiene_snapshot_impresion
     FROM public.presupuestos p
     LEFT JOIN public.bunker_clientes bc ON bc.lomas_soft_id = TRIM(p.id_cliente) OR (bc.lomas_soft_id ~ '^[0-9]+$' AND p.id_cliente ~ '^[0-9]+$' AND bc.lomas_soft_id::integer = p.id_cliente::integer)
     LEFT JOIN public.b2b_pedidos_mapeo m ON m.local_presupuesto_id = p.id
@@ -809,13 +909,14 @@ async function subirPedidosLocales(localClient) {
       observaciones: row.nota ? String(row.nota).trim() : null,
       sync_estado: 'Sincronizado',
       sync_mensaje: esFilaLocalEnStandby(row) ? `[STANDBY_PORTAL] ID Local: ${row.id}` : `Sincronizado desde central. ID Local: ${row.id}`,
-      facturado: row.esta_facturado || false
+      facturado: row.esta_facturado || false,
+      bloqueado_edicion: esPresupuestoInmuneACancelacionRemota(row).inmune
     };
     
     try {
-      // Subir Cabecera
+      // Subir Cabecera (con fallback compatible si aún no existe columna bloqueado_edicion)
       const urlCabecera = `${SUPABASE_URL}/rest/v1/clientes_b2b_pedidos_cabecera`;
-      await fetchWithRetry(urlCabecera, {
+      const postCabLocal = await fetchWithRetry(urlCabecera, {
         method: 'POST',
         headers: {
           'apikey': SUPABASE_KEY,
@@ -825,6 +926,25 @@ async function subirPedidosLocales(localClient) {
         },
         body: JSON.stringify(cabeceraPayload)
       });
+      if (!postCabLocal.ok) {
+        const errTxtLocal = await postCabLocal.text();
+        if (errTxtLocal.includes('bloqueado_edicion')) {
+          const fbLocal = { ...cabeceraPayload };
+          delete fbLocal.bloqueado_edicion;
+          await fetchWithRetry(urlCabecera, {
+            method: 'POST',
+            headers: {
+              'apikey': SUPABASE_KEY,
+              'Authorization': `Bearer ${SUPABASE_KEY}`,
+              'Content-Type': 'application/json',
+              'Prefer': 'return=minimal'
+            },
+            body: JSON.stringify(fbLocal)
+          });
+        } else {
+          throw new Error(`HTTP ${postCabLocal.status} - ${errTxtLocal}`);
+        }
+      }
       
       // Subir ítems
       const urlItems = `${SUPABASE_URL}/rest/v1/clientes_b2b_pedidos_items`;
@@ -902,11 +1022,12 @@ async function sincronizarEstados(opts = {}) {
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
     const dateStr = thirtyDaysAgo.toISOString();
     
-    let selectFields = 'id,created_at,estado,sync_estado,sync_mensaje,facturado,total,subtotal,iva,recibido_por_nombre,recibido_por_apellido,recibido_por_telefono,recibido_fecha,motivo_reclamo_recepcion,foto_reclamo_1,foto_reclamo_2,comentarios_recepcion,reclamado_fecha,entregado_chofer_nombre,entregado_chofer_fecha';
+    let selectFields = 'id,created_at,estado,sync_estado,sync_mensaje,facturado,bloqueado_edicion,total,subtotal,iva,recibido_por_nombre,recibido_por_apellido,recibido_por_telefono,recibido_fecha,motivo_reclamo_recepcion,foto_reclamo_1,foto_reclamo_2,comentarios_recepcion,reclamado_fecha,entregado_chofer_nombre,entregado_chofer_fecha';
     let url = `${SUPABASE_URL}/rest/v1/clientes_b2b_pedidos_cabecera?created_at=gte.${dateStr}&select=${selectFields}`;
     
     let response;
     let fallbackToNoFacturado = false;
+    let fallbackToNoBloqueado = false;
     
     try {
       response = await fetchWithRetry(url, {
@@ -918,24 +1039,33 @@ async function sincronizarEstados(opts = {}) {
       });
       if (!response.ok) {
         const errorText = await response.text();
+        if (errorText.includes('bloqueado_edicion') && (errorText.includes('does not exist') || errorText.includes('42703'))) {
+          console.warn('⚠️ La columna [bloqueado_edicion] no existe aún en Supabase. Reintentando sin ella (Compatibilidad Activa)...');
+          fallbackToNoBloqueado = true;
+        }
         if (errorText.includes('facturado') && (errorText.includes('does not exist') || errorText.includes('42703'))) {
           console.warn('⚠️ La columna [facturado] no existe en Supabase. Se requiere aplicar la migración: supabase_migration/12_add_facturado_column_pedidos.sql');
           console.log('🔄 Reintentando sincronización de estados sin campo [facturado] (Compatibilidad Activa)...');
           fallbackToNoFacturado = true;
-        } else {
+        }
+        if (!fallbackToNoFacturado && !fallbackToNoBloqueado) {
           throw new Error(`HTTP ${response.status} - ${errorText}`);
         }
       }
     } catch (err) {
-      if (err.message.includes('facturado') || err.message.includes('HTTP 400') || err.message.includes('42703')) {
+      if (err.message.includes('bloqueado_edicion')) {
+        fallbackToNoBloqueado = true;
+      } else if (err.message.includes('facturado') || err.message.includes('HTTP 400') || err.message.includes('42703')) {
         fallbackToNoFacturado = true;
+        fallbackToNoBloqueado = true;
       } else {
         throw err;
       }
     }
 
-    if (fallbackToNoFacturado) {
-      selectFields = 'id,created_at,estado,sync_estado,sync_mensaje,total,subtotal,iva,recibido_por_nombre,recibido_por_apellido,recibido_por_telefono,recibido_fecha,motivo_reclamo_recepcion,foto_reclamo_1,foto_reclamo_2,comentarios_recepcion,reclamado_fecha,entregado_chofer_nombre,entregado_chofer_fecha';
+    if (fallbackToNoFacturado || fallbackToNoBloqueado) {
+      const colsOpt = `${!fallbackToNoFacturado ? ',facturado' : ''}${!fallbackToNoBloqueado ? ',bloqueado_edicion' : ''}`;
+      selectFields = `id,created_at,estado,sync_estado,sync_mensaje${colsOpt},total,subtotal,iva,recibido_por_nombre,recibido_por_apellido,recibido_por_telefono,recibido_fecha,motivo_reclamo_recepcion,foto_reclamo_1,foto_reclamo_2,comentarios_recepcion,reclamado_fecha,entregado_chofer_nombre,entregado_chofer_fecha`;
       url = `${SUPABASE_URL}/rest/v1/clientes_b2b_pedidos_cabecera?created_at=gte.${dateStr}&select=${selectFields}`;
       response = await fetchWithRetry(url, {
         method: 'GET',
@@ -1054,6 +1184,14 @@ async function sincronizarEstados(opts = {}) {
           const inmuneCheck = esPresupuestoInmuneACancelacionRemota(row);
           if (inmuneCheck.inmune) {
             console.warn(`🛡️ [B2B-GUARD-INMUNE] Se bloqueó anulación remota desde Supabase para Pedido #${row.id} (${pedido.id.slice(0, 8)}): ${inmuneCheck.motivo}.`);
+            if (debeAutoRestaurarInmune(row)) {
+              const estadoRestaurado = mapLocalStatusToSupabase(row);
+              const factRestaurado = fallbackToNoFacturado ? undefined : (row.esta_facturado || false);
+              const bloqRestaurado = fallbackToNoBloqueado ? undefined : true;
+              console.log(`🔁 [B2B-GUARD-INMUNE] Auto-restaurando en Supabase Pedido #${row.id} (${pedido.id.slice(0, 8)}) -> [${estadoRestaurado}] (bloqueado_edicion=true).`);
+              cambiosEstadoCount++;
+              await actualizarEstadoSupabase(pedido.id, estadoRestaurado, factRestaurado, undefined, bloqRestaurado);
+            }
             continue;
           }
 
@@ -1106,14 +1244,16 @@ async function sincronizarEstados(opts = {}) {
 
         const nuevoEstadoSupabase = mapLocalStatusToSupabase(row);
         const estaFacturadoLocal = row.esta_facturado || false;
+        const estaBloqueadoLocal = esPresupuestoInmuneACancelacionRemota(row).inmune;
         const localEsStandby = esFilaLocalEnStandby(row);
         const syncMsgActual = String(pedido.sync_mensaje || '').trim();
         const supaMarcadoStandby = syncMsgActual.startsWith('[STANDBY_PORTAL]') || syncMsgActual.startsWith('[ARCHIVADO_PORTAL]') || String(pedido.estado || '').toLowerCase().trim() === 'standby';
 
         const requiereActualizarFacturado = !fallbackToNoFacturado && (pedido.facturado === null || pedido.facturado !== estaFacturadoLocal);
+        const requiereActualizarBloqueo = !fallbackToNoBloqueado && (pedido.bloqueado_edicion === null || pedido.bloqueado_edicion === undefined || Boolean(pedido.bloqueado_edicion) !== estaBloqueadoLocal);
         const requiereSincronizarTagStandby = (localEsStandby && !supaMarcadoStandby) || (!localEsStandby && supaMarcadoStandby);
 
-        if (pedido.estado !== nuevoEstadoSupabase || requiereActualizarFacturado || requiereSincronizarTagStandby) {
+        if (pedido.estado !== nuevoEstadoSupabase || requiereActualizarFacturado || requiereActualizarBloqueo || requiereSincronizarTagStandby) {
           let nuevoSyncMensaje = undefined;
           if (localEsStandby && !supaMarcadoStandby) {
             nuevoSyncMensaje = `[STANDBY_PORTAL] ID Local: ${row.id}`;
@@ -1121,8 +1261,18 @@ async function sincronizarEstados(opts = {}) {
             nuevoSyncMensaje = `Pedido confirmado en preparación. ID Local: ${row.id}`;
           }
           cambiosEstadoCount++;
-          console.log(`🔄 Cambio detectado para Pedido ${pedido.id.slice(0, 8)}: [${pedido.estado}] ➔ [${nuevoEstadoSupabase}]` + (!fallbackToNoFacturado ? `, Facturado: [${pedido.facturado}] ➔ [${estaFacturadoLocal}]` : ''));
-          await actualizarEstadoSupabase(pedido.id, nuevoEstadoSupabase, fallbackToNoFacturado ? undefined : estaFacturadoLocal, nuevoSyncMensaje);
+          console.log(
+            `🔄 Cambio detectado para Pedido ${pedido.id.slice(0, 8)}: [${pedido.estado}] ➔ [${nuevoEstadoSupabase}]` +
+            (!fallbackToNoFacturado ? `, Facturado: [${pedido.facturado}] ➔ [${estaFacturadoLocal}]` : '') +
+            (!fallbackToNoBloqueado ? `, Bloqueado: [${pedido.bloqueado_edicion}] ➔ [${estaBloqueadoLocal}]` : '')
+          );
+          await actualizarEstadoSupabase(
+            pedido.id,
+            nuevoEstadoSupabase,
+            fallbackToNoFacturado ? undefined : estaFacturadoLocal,
+            nuevoSyncMensaje,
+            fallbackToNoBloqueado ? undefined : estaBloqueadoLocal
+          );
         }
 
         // Bucle espejo: Validar discrepancias numéricas (total local vs total en la nube)
@@ -1180,6 +1330,7 @@ if (require.main === module) {
     esNodoAutorizadoParaSyncB2B,
     evaluarAusenciaLocalPedidoB2B,
     esPresupuestoInmuneACancelacionRemota,
+    debeAutoRestaurarInmune,
     localPool
   };
 }

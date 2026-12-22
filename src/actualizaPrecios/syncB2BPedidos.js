@@ -8,6 +8,7 @@ const { Pool } = require('pg');
 const PoliticasDescuentoService = require('../presupuestos/services/politicasDescuentoService');
 const OfertasDinamicasService = require('../presupuestos/services/ofertasDinamicasService');
 const { esModoLaboratorioOSinCredencialesB2B } = require('./b2bAutoSyncTrigger');
+const { esPresupuestoInmuneACancelacionRemota } = require('./syncB2BEstados');
 
 // ===== 1) Conexión a la Base de Datos Local =====
 const localPool = new Pool({
@@ -115,6 +116,114 @@ function interpretarModoPedidoPortal(pedido) {
   const esStandby = esArchivado || syncMsg.startsWith('[STANDBY_PORTAL]') || estNorm === 'standby';
   const esConfirmacionStandby = syncMsg.startsWith('[CONFIRMADO_PORTAL]');
   return { syncMsg, esArchivado, esStandby, esConfirmacionStandby };
+}
+
+function normalizarFingerprintItems(items = []) {
+  if (!Array.isArray(items) || items.length === 0) return '';
+  return items
+    .map((it) => {
+      const sku = String(it.mappedCode || it.articulo || it.producto_codigo || '').trim().toUpperCase();
+      const qty = Math.round(Number(it.cantidad || 0) * 1000) / 1000;
+      return `${sku}:${qty}`;
+    })
+    .filter((entry) => !entry.startsWith(':'))
+    .sort()
+    .join('|');
+}
+
+async function verificarBloqueoPorReemplazoInmune(localClient, pedido = {}, legacyClientId = '', itemsProcesados = []) {
+  const reemplazaId = String(pedido.reemplaza_pedido_id || '').trim();
+
+  // Caso 1: Vínculo explícito por reemplaza_pedido_id
+  if (reemplazaId) {
+    const origRes = await localClient.query(
+      `SELECT p.id, p.estado, p.secuencia, p.informe_generado, p.estado_logistico, p.activo,
+              p.factura_id, p.id_ruta, p.fecha_entrega_real, p.comprobante_lomasoft,
+              EXISTS (
+                SELECT 1 FROM public.factura_facturas f
+                WHERE f.presupuesto_id = p.id AND f.estado IN ('APROBADA', 'APROBADA_LOCAL')
+              ) AS esta_facturado,
+              EXISTS (
+                SELECT 1 FROM public.factura_cuenta_corriente_movimientos m
+                WHERE m.presupuesto_id = p.id
+                   OR (p.factura_id IS NOT NULL AND m.comprobante_id = p.factura_id::bigint AND m.tipo_comprobante = 'FACTURA')
+              ) AS tiene_movimientos_cc,
+              EXISTS (
+                SELECT 1 FROM public.presupuestos_snapshots ps
+                WHERE ps.id_presupuesto = p.id
+                   OR (p.id_presupuesto_ext IS NOT NULL AND ps.id_presupuesto_ext = p.id_presupuesto_ext)
+              ) AS tiene_snapshot_impresion
+       FROM public.presupuestos p
+       LEFT JOIN public.b2b_pedidos_mapeo m ON m.local_presupuesto_id = p.id
+       WHERE p.id_presupuesto_ext = $1::text
+          OR (CASE WHEN $1::text ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+                   THEN m.supabase_pedido_id = $1::uuid ELSE false END)
+       ORDER BY p.id DESC
+       LIMIT 1`,
+      [reemplazaId]
+    );
+    if (origRes.rows.length > 0) {
+      const origRow = origRes.rows[0];
+      const chk = esPresupuestoInmuneACancelacionRemota(origRow);
+      if (chk.inmune) {
+        return { bloquear: true, originalId: origRow.id, motivo: chk.motivo };
+      }
+    }
+    return { bloquear: false, originalId: null, motivo: '' };
+  }
+
+  // Caso 2: Fallback para pestañas cacheadas antiguas (es_edicion=true sin reemplaza_pedido_id)
+  if (Boolean(pedido.es_edicion) && legacyClientId) {
+    const fpEntrante = normalizarFingerprintItems(itemsProcesados);
+    if (!fpEntrante) {
+      return { bloquear: false, originalId: null, motivo: '' };
+    }
+
+    const candRes = await localClient.query(
+      `SELECT p.id, p.estado, p.secuencia, p.informe_generado, p.estado_logistico, p.activo,
+              p.factura_id, p.id_ruta, p.fecha_entrega_real, p.comprobante_lomasoft,
+              EXISTS (
+                SELECT 1 FROM public.factura_facturas f
+                WHERE f.presupuesto_id = p.id AND f.estado IN ('APROBADA', 'APROBADA_LOCAL')
+              ) AS esta_facturado,
+              EXISTS (
+                SELECT 1 FROM public.factura_cuenta_corriente_movimientos m
+                WHERE m.presupuesto_id = p.id
+                   OR (p.factura_id IS NOT NULL AND m.comprobante_id = p.factura_id::bigint AND m.tipo_comprobante = 'FACTURA')
+              ) AS tiene_movimientos_cc,
+              EXISTS (
+                SELECT 1 FROM public.presupuestos_snapshots ps
+                WHERE ps.id_presupuesto = p.id
+                   OR (p.id_presupuesto_ext IS NOT NULL AND ps.id_presupuesto_ext = p.id_presupuesto_ext)
+              ) AS tiene_snapshot_impresion
+       FROM public.presupuestos p
+       WHERE TRIM(p.id_cliente::text) = TRIM($1::text)
+         AND p.activo = true
+         AND COALESCE(p.archivado, false) = false
+         AND p.fecha >= CURRENT_DATE - INTERVAL '14 days'
+       ORDER BY p.id DESC`,
+      [legacyClientId]
+    );
+
+    for (const cand of candRes.rows) {
+      const chk = esPresupuestoInmuneACancelacionRemota(cand);
+      if (!chk.inmune) continue;
+      const detRes = await localClient.query(
+        `SELECT articulo, cantidad FROM public.presupuestos_detalles WHERE id_presupuesto = $1`,
+        [cand.id]
+      );
+      const fpCand = normalizarFingerprintItems(detRes.rows);
+      if (fpCand && fpCand === fpEntrante) {
+        return {
+          bloquear: true,
+          originalId: cand.id,
+          motivo: `Duplicado exacto desde edición en caché antigua sobre presupuesto inmune #${cand.id}`
+        };
+      }
+    }
+  }
+
+  return { bloquear: false, originalId: null, motivo: '' };
 }
 
 async function procesarPedidosB2B(opts = {}) {
@@ -421,6 +530,20 @@ async function procesarPedidosB2B(opts = {}) {
             ivaTotal,
             ofertaInfo: ofertaMatch
           });
+        }
+
+        // 2.b Candado anti-reemplazo/duplicado sobre pedidos ya inmunes (por reemplaza_pedido_id o caché antigua)
+        const bloqueoEdicion = await verificarBloqueoPorReemplazoInmune(localClient, pedido, legacyClientId, itemsProcesados);
+        if (bloqueoEdicion.bloquear) {
+          await localClient.query('ROLLBACK');
+          console.warn(`🛡️ [B2B-GUARD-EDICION] Pedido B2B ${pedido.id.slice(0, 8)} rechazado sin insertar en Producción: ${bloqueoEdicion.motivo}`);
+          await actualizarEstadoSupabase(
+            pedido.id,
+            'Rechazado',
+            `Reemplazo bloqueado: el pedido original (#${bloqueoEdicion.originalId}) ya avanzó en depósito o facturación (${bloqueoEdicion.motivo})`,
+            'Cancelado'
+          );
+          continue;
         }
 
         // 3. Evaluar Política Comercial Automática con Blindaje 300k
@@ -795,5 +918,10 @@ if (require.main === module) {
       localPool.end().catch(() => {});
     });
 } else {
-  module.exports = { procesarPedidosB2B, auditarAutoCuracionOnboardingB2B };
+  module.exports = {
+    procesarPedidosB2B,
+    auditarAutoCuracionOnboardingB2B,
+    normalizarFingerprintItems,
+    verificarBloqueoPorReemplazoInmune
+  };
 }

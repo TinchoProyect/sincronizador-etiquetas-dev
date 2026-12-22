@@ -241,22 +241,45 @@ export default function RecepcionPedido({ path, onNavigate }) {
     }
   };
 
+  const esErrorRpcInexistente = (err) => {
+    const code = String(err?.code || '').trim();
+    const msg = String(err?.message || '').toLowerCase();
+    return (
+      code === 'PGRST202' ||
+      code === '42883' ||
+      msg.includes('could not find the function') ||
+      msg.includes('does not exist')
+    );
+  };
+
   const handleSubmit = async () => {
     try {
       setIsSubmitting(true);
       const targetId = pedido?.id || initialUuid;
-      const { error } = await supabaseAnonimaPublica
-        .from('clientes_b2b_pedidos_cabecera')
-        .update({
-          estado: 'Entregado',
-          recibido_por_nombre: nombre.trim(),
-          recibido_por_apellido: apellido.trim() || null,
-          recibido_por_telefono: telefono.trim() || null,
-          recibido_fecha: new Date().toISOString()
-        })
-        .eq('id', targetId);
+      const rpcRes = await supabaseAnonimaPublica.rpc('b2b_registrar_recepcion_qr', {
+        p_pedido_id: targetId,
+        p_nombre: nombre.trim(),
+        p_apellido: apellido.trim() || null,
+        p_telefono: telefono.trim() || null
+      });
 
-      if (error) throw error;
+      if (rpcRes.error) {
+        if (!esErrorRpcInexistente(rpcRes.error)) {
+          throw rpcRes.error;
+        }
+        const { error } = await supabaseAnonimaPublica
+          .from('clientes_b2b_pedidos_cabecera')
+          .update({
+            estado: 'Entregado',
+            recibido_por_nombre: nombre.trim(),
+            recibido_por_apellido: apellido.trim() || null,
+            recibido_por_telefono: telefono.trim() || null,
+            recibido_fecha: new Date().toISOString()
+          })
+          .eq('id', targetId);
+
+        if (error) throw error;
+      }
 
       // Registrar evento de auditoría/telemetría sobre HTTPS en Supabase
       try {
@@ -315,42 +338,67 @@ export default function RecepcionPedido({ path, onNavigate }) {
       const motivoCabecera = motivosUnicos.join(', ');
 
       const targetId = pedido?.id || initialUuid;
-
-      // 1. Actualizar cabecera en Supabase
-      const { error: errorCabecera } = await supabaseAnonimaPublica
-        .from('clientes_b2b_pedidos_cabecera')
-        .update({
-          estado: 'Reclamado',
-          recibido_por_nombre: nombre.trim(),
-          recibido_por_apellido: apellido.trim() || null,
-          recibido_por_telefono: telefono.trim() || null,
-          recibido_fecha: new Date().toISOString(),
-          motivo_reclamo_recepcion: motivoCabecera,
-          foto_reclamo_1: fotoReclamo1,
-          foto_reclamo_2: fotoReclamo2,
-          comentarios_recepcion: comentariosGlobales.trim() || null,
-          reclamado_fecha: new Date().toISOString(),
-          sync_estado: 'Pendiente' // Hace que el daemon local actualice
-        })
-        .eq('id', targetId);
-
-      if (errorCabecera) throw errorCabecera;
-
-      // 2. Actualizar ítems en Supabase
-      for (const item of items) {
+      const itemsReclamoPayload = items.map(item => {
         const cantReal = cantidadesReales[item.id] !== undefined ? cantidadesReales[item.id] : item.cantidad;
         const tieneReclamo = parseFloat(cantReal) < parseFloat(item.cantidad);
-        
-        const { error: errorItem } = await supabaseAnonimaPublica
-          .from('clientes_b2b_pedidos_items')
+        return {
+          id: item.id,
+          cantidad_recibida: parseFloat(cantReal),
+          motivo_incidencia: tieneReclamo ? motivosDiscrepancia[item.id] : null,
+          comentarios: tieneReclamo ? (comentariosItems[item.id] || null) : null
+        };
+      });
+
+      // 1. Intentar primero vía RPC SECURITY DEFINER (restringido solo a campos de reclamo/recepción)
+      const rpcRecRes = await supabaseAnonimaPublica.rpc('b2b_registrar_reclamo_qr', {
+        p_pedido_id: targetId,
+        p_nombre: nombre.trim(),
+        p_apellido: apellido.trim() || null,
+        p_telefono: telefono.trim() || null,
+        p_motivo: motivoCabecera,
+        p_foto_1: fotoReclamo1,
+        p_foto_2: fotoReclamo2,
+        p_comentarios: comentariosGlobales.trim() || null,
+        p_items: itemsReclamoPayload
+      });
+
+      if (rpcRecRes.error) {
+        if (!esErrorRpcInexistente(rpcRecRes.error)) {
+          throw rpcRecRes.error;
+        }
+
+        // Fallback compatible mientras la migración 49 no esté desplegada en Supabase
+        const { error: errorCabecera } = await supabaseAnonimaPublica
+          .from('clientes_b2b_pedidos_cabecera')
           .update({
-            cantidad_recibida: parseFloat(cantReal),
-            motivo_incidencia: tieneReclamo ? motivosDiscrepancia[item.id] : null,
-            comentarios: tieneReclamo ? (comentariosItems[item.id] || null) : null
+            estado: 'Reclamado',
+            recibido_por_nombre: nombre.trim(),
+            recibido_por_apellido: apellido.trim() || null,
+            recibido_por_telefono: telefono.trim() || null,
+            recibido_fecha: new Date().toISOString(),
+            motivo_reclamo_recepcion: motivoCabecera,
+            foto_reclamo_1: fotoReclamo1,
+            foto_reclamo_2: fotoReclamo2,
+            comentarios_recepcion: comentariosGlobales.trim() || null,
+            reclamado_fecha: new Date().toISOString(),
+            sync_estado: 'Pendiente' // Hace que el daemon local actualice
           })
-          .eq('id', item.id);
-          
-        if (errorItem) throw errorItem;
+          .eq('id', targetId);
+
+        if (errorCabecera) throw errorCabecera;
+
+        for (const itemPayload of itemsReclamoPayload) {
+          const { error: errorItem } = await supabaseAnonimaPublica
+            .from('clientes_b2b_pedidos_items')
+            .update({
+              cantidad_recibida: itemPayload.cantidad_recibida,
+              motivo_incidencia: itemPayload.motivo_incidencia,
+              comentarios: itemPayload.comentarios
+            })
+            .eq('id', itemPayload.id);
+            
+          if (errorItem) throw errorItem;
+        }
       }
 
       await Swal.fire({
