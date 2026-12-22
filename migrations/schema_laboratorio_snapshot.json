@@ -62,6 +62,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "now()"
+      },
+      "es_canonico": {
+        "ordinal_position": 7,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
       }
     },
     "articulos": {

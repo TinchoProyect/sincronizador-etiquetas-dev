@@ -208,6 +208,139 @@ const ModalAbrirCaja = (function () {
         return set;
     }
 
+    const EJES_COHERENCIA_ESTRICTO = ['tratamiento', 'variedad', 'conformacion', 'color'];
+
+    function extraerAtributosBunker(art) {
+        let pd = art?.propiedades_dinamicas || null;
+        if (typeof pd === 'string') {
+            try { pd = JSON.parse(pd); } catch (_) { pd = null; }
+        }
+        const ejes = {};
+        const ejesRaw = {};
+        if (pd?.posiciones && typeof pd.posiciones === 'object') {
+            Object.values(pd.posiciones).forEach(item => {
+                if (!item || typeof item !== 'object') return;
+                const ejeKey = normalizarTexto(item.eje).replace(/\s+/g, ' ').trim();
+                const valorRaw = item.valor ? String(item.valor).trim() : '';
+                const valorNorm = normalizarTexto(valorRaw).replace(/\s+/g, ' ').trim();
+                if (ejeKey && valorNorm) {
+                    ejes[ejeKey] = valorNorm;
+                    ejesRaw[ejeKey] = valorRaw;
+                }
+            });
+        }
+        const principalRaw = pd?.articulo_principal ? String(pd.articulo_principal).trim() : '';
+        return {
+            principal: normalizarTexto(principalRaw).replace(/\s+/g, ' ').trim(),
+            principalRaw,
+            ejes,
+            ejesRaw
+        };
+    }
+
+    function formatearKg(val) {
+        const n = Number(val);
+        if (!Number.isFinite(n)) return '0';
+        return Number(n.toFixed(2)).toString();
+    }
+
+    function validarCompatibilidadApertura(caja, unidad, unidPorCaja = 1, opts = {}) {
+        const skuCaja = String(caja?.articulo_id || caja?.articulo_numero || '').trim();
+        const skuUnid = String(unidad?.articulo_id || unidad?.articulo_numero || '').trim();
+        const unidNum = Number(unidPorCaja);
+        const validarCantidad = opts.validarCantidad !== false && Number.isFinite(unidNum) && unidNum >= 1;
+
+        if (!skuCaja || !skuUnid) {
+            return { ok: false, nivel: 'error', codigo: 'ARTICULO_FALTANTE', mensaje: 'Debe seleccionar caja origen y fracción destino.' };
+        }
+        if (skuCaja.toUpperCase() === skuUnid.toUpperCase()) {
+            return { ok: false, nivel: 'error', codigo: 'MISMO_ARTICULO', mensaje: 'La caja de origen y la fracción destino no pueden ser el mismo artículo.' };
+        }
+
+        const kilosCaja = parseFloat(caja?.kilos_unidad) || 0;
+        const kilosUnid = parseFloat(unidad?.kilos_unidad) || 0;
+        const kilosSalida = validarCantidad ? (unidNum * kilosUnid) : 0;
+
+        const attrCaja = extraerAtributosBunker(caja);
+        const attrUnid = extraerAtributosBunker(unidad);
+
+        if (attrCaja.principal && attrUnid.principal && attrCaja.principal !== attrUnid.principal) {
+            return {
+                ok: false,
+                nivel: 'error',
+                codigo: 'PRODUCTO_PRINCIPAL_INCOMPATIBLE',
+                mensaje: `Producto incompatible: la caja es "${attrCaja.principalRaw}" y el destino es "${attrUnid.principalRaw}".`,
+                kilos_caja: kilosCaja,
+                kilos_unidad: kilosUnid,
+                kilos_salida: kilosSalida
+            };
+        }
+
+        for (const eje of EJES_COHERENCIA_ESTRICTO) {
+            if (attrCaja.ejes[eje] && attrUnid.ejes[eje] && attrCaja.ejes[eje] !== attrUnid.ejes[eje]) {
+                const labelEje = eje.charAt(0).toUpperCase() + eje.slice(1);
+                return {
+                    ok: false,
+                    nivel: 'error',
+                    codigo: 'ATRIBUTO_BUNKER_INCOMPATIBLE',
+                    eje,
+                    mensaje: `Atributo incompatible (${labelEje}): la caja es "${attrCaja.ejesRaw[eje]}" y el destino es "${attrUnid.ejesRaw[eje]}".`,
+                    kilos_caja: kilosCaja,
+                    kilos_unidad: kilosUnid,
+                    kilos_salida: kilosSalida
+                };
+            }
+        }
+
+        if (kilosCaja > 0 && kilosUnid > 0) {
+            if (kilosUnid >= kilosCaja) {
+                return {
+                    ok: false,
+                    nivel: 'error',
+                    codigo: 'PESO_DESTINO_INVALIDO',
+                    mensaje: `Peso inválido: la fracción destino (${formatearKg(kilosUnid)} kg) debe pesar estrictamente menos que la caja de origen (${formatearKg(kilosCaja)} kg).`,
+                    kilos_caja: kilosCaja,
+                    kilos_unidad: kilosUnid,
+                    kilos_salida: kilosSalida
+                };
+            }
+            if (validarCantidad && kilosSalida > (kilosCaja * 1.02)) {
+                return {
+                    ok: false,
+                    nivel: 'error',
+                    codigo: 'CONSERVACION_KILOS_EXCEDIDA',
+                    mensaje: `Balance excedido: ${formatearKg(kilosCaja)} kg ➜ ${unidNum} × ${formatearKg(kilosUnid)} kg = ${formatearKg(kilosSalida)} kg (supera el peso de la caja).`,
+                    kilos_caja: kilosCaja,
+                    kilos_unidad: kilosUnid,
+                    kilos_salida: kilosSalida
+                };
+            }
+            if (validarCantidad && kilosSalida < (kilosCaja * 0.95)) {
+                return {
+                    ok: true,
+                    nivel: 'warning',
+                    codigo: 'MERMA_KILOS_ADVERTENCIA',
+                    mensaje: `Atención: salen ${formatearKg(kilosSalida)} kg de una caja de ${formatearKg(kilosCaja)} kg (${unidNum} × ${formatearKg(kilosUnid)} kg). Verificá si faltan unidades.`,
+                    kilos_caja: kilosCaja,
+                    kilos_unidad: kilosUnid,
+                    kilos_salida: kilosSalida
+                };
+            }
+        }
+
+        return {
+            ok: true,
+            nivel: 'ok',
+            codigo: 'OK',
+            mensaje: (kilosCaja > 0 && kilosUnid > 0 && validarCantidad)
+                ? `Balance: ${formatearKg(kilosCaja)} kg ➜ ${unidNum} × ${formatearKg(kilosUnid)} kg = ${formatearKg(kilosSalida)} kg`
+                : 'Compatibilidad verificada.',
+            kilos_caja: kilosCaja,
+            kilos_unidad: kilosUnid,
+            kilos_salida: kilosSalida
+        };
+    }
+
     function sugerirFraccionesPorSimilitud(caja, formatoCaja) {
         if (!caja || !catalogoBunker.length) return [];
 
@@ -224,6 +357,11 @@ const ModalAbrirCaja = (function () {
 
         for (const cand of catalogoBunker) {
             if (cand.articulo_numero === caja.articulo_numero) continue;
+
+            // Descartar candidatos incompatibles en peso o atributos Búnker (tratamiento, variedad, conformación, color)
+            if (!validarCompatibilidadApertura(caja, cand, 1, { validarCantidad: false }).ok) {
+                continue;
+            }
 
             // Evitar sugerir otra caja padre explícita (ej. "2 x 5kg" o es_pack con pack_unidades > 1)
             const descCand = String(cand.descripcion_generada || cand.descripcion || '');
@@ -401,7 +539,10 @@ const ModalAbrirCaja = (function () {
             inputLoteEl.addEventListener('input', (e) => {
                 loteActual = e.target.value.trim().toUpperCase();
                 e.target.value = loteActual;
-                const matchActivo = lotesPadreActivos.find(l => String(l.lote_codigo_corto).toUpperCase() === loteActual);
+                const matchActivo = lotesPadreActivos.find(l =>
+                    String(l.lote_codigo_corto).toUpperCase() === loteActual ||
+                    (l.lote_id_corto_uuid && String(l.lote_id_corto_uuid).toUpperCase() === loteActual)
+                );
                 if (matchActivo) {
                     origenLote = lotesPadreActivos.length > 1 ? 'lote_confirmado' : 'lote_unico';
                     loteProveedor = matchActivo.proveedor_nombre || '';
@@ -418,7 +559,10 @@ const ModalAbrirCaja = (function () {
                     e.preventDefault();
                     loteActual = inputLoteEl.value.trim().toUpperCase();
                     inputLoteEl.value = loteActual;
-                    const matchActivo = lotesPadreActivos.find(l => String(l.lote_codigo_corto).toUpperCase() === loteActual);
+                    const matchActivo = lotesPadreActivos.find(l =>
+                        String(l.lote_codigo_corto).toUpperCase() === loteActual ||
+                        (l.lote_id_corto_uuid && String(l.lote_id_corto_uuid).toUpperCase() === loteActual)
+                    );
                     if (matchActivo) {
                         origenLote = lotesPadreActivos.length > 1 ? 'lote_confirmado' : 'lote_unico';
                         loteProveedor = matchActivo.proveedor_nombre || '';
@@ -758,6 +902,54 @@ const ModalAbrirCaja = (function () {
     // OMNIBÚSQUEDA EN VIVO — PASO 2 (FRACCIÓN BÚNKER)
     // ==========================================
 
+    function ocultarAlertaEscaneoPaso2() {
+        const el = document.getElementById('ac-alerta-escaneo-paso2');
+        if (el) {
+            el.style.display = 'none';
+            el.innerHTML = '';
+        }
+    }
+
+    function mostrarAlertaEscaneoIncompatiblePaso2(artEscaneado, validacion) {
+        const el = document.getElementById('ac-alerta-escaneo-paso2');
+        if (!el || !artEscaneado) return;
+
+        const stockArt = parseFloat(artEscaneado.stock_actual || 0);
+        const puedePasarACaja = stockArt >= 1;
+        el.innerHTML = `
+            <div style="font-weight: 800; margin-bottom: 4px;">
+                ⛔ Código incompatible como fracción: ${escaparHtml(artEscaneado.descripcion)} (<code>${escaparHtml(artEscaneado.articulo_numero)}</code>)
+            </div>
+            <div style="margin-bottom: 8px; color: #7f1d1d;">
+                ${escaparHtml(validacion?.mensaje || 'No corresponde como sub-unidad de la caja seleccionada.')}
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                ${puedePasarACaja
+                    ? `<button type="button" id="ac-btn-usar-como-caja" style="background: #0284c7; color: #fff; border: none; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 700; cursor: pointer;">🔄 Usar ${escaparHtml(artEscaneado.articulo_numero)} como Caja de Origen (Paso 1)</button>`
+                    : `<span style="font-size: 11.5px; color: #991b1b;">(Sin stock de cajas cerradas: ${stockArt.toFixed(2)})</span>`}
+                <button type="button" id="ac-btn-descartar-alerta-p2" style="background: #fff; color: #475569; border: 1px solid #cbd5e1; border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer;">Limpiar lectura</button>
+            </div>
+        `;
+        el.style.display = 'block';
+
+        el.querySelector('#ac-btn-usar-como-caja')?.addEventListener('click', () => {
+            ocultarAlertaEscaneoPaso2();
+            reiniciarACambioDeCaja();
+            seleccionarCaja(artEscaneado);
+        });
+        el.querySelector('#ac-btn-descartar-alerta-p2')?.addEventListener('click', () => {
+            ocultarAlertaEscaneoPaso2();
+            const inp = document.getElementById('ac-input-omnibox-unidad');
+            const btnLimp = document.getElementById('ac-limpiar-omnibox-unidad');
+            if (inp) {
+                inp.value = '';
+                inp.focus();
+            }
+            if (btnLimp) btnLimp.style.display = 'none';
+            filtrarOmniboxUnidad('');
+        });
+    }
+
     function filtrarOmniboxUnidad(textoRaw) {
         clearTimeout(timerAutoScanUnidad);
         const dropdown = document.getElementById('ac-resultados-unidad');
@@ -770,21 +962,41 @@ const ModalAbrirCaja = (function () {
             dropdown.style.display = 'none';
             resultadosUnidadVisibles = [];
             indiceHighlightUnidad = -1;
+            ocultarAlertaEscaneoPaso2();
             if (tokensInfo) {
                 tokensInfo.innerHTML = '💡 La primera vez elegís la fracción y el sistema la aprende automáticamente para las próximas cajas.';
             }
             return;
         }
 
+        // Antídoto lector de barras rápido en Paso 2: si se escanea un artículo exacto incompatible,
+        // NO auto-seleccionarlo como fracción; ofrecer pasarlo a Caja de Origen (Paso 1) en 1 clic.
         if (/^\d{6,}$/.test(limpio)) {
             const exactoScan = buscarMatchExactoCodigo(limpio, excluirSku);
             if (exactoScan) {
+                const valScan = cajaSeleccionada
+                    ? validarCompatibilidadApertura(cajaSeleccionada, exactoScan, 1, { validarCantidad: false })
+                    : { ok: true };
+
+                if (!valScan.ok) {
+                    dropdown.style.display = 'none';
+                    resultadosUnidadVisibles = [];
+                    indiceHighlightUnidad = -1;
+                    mostrarAlertaEscaneoIncompatiblePaso2(exactoScan, valScan);
+                    return;
+                }
+
+                ocultarAlertaEscaneoPaso2();
                 timerAutoScanUnidad = setTimeout(() => {
                     if (document.getElementById('ac-input-omnibox-unidad')?.value.trim() === limpio && !datosArticuloUnidad) {
                         seleccionarUnidad(exactoScan, 'manual');
                     }
                 }, 130);
+            } else {
+                ocultarAlertaEscaneoPaso2();
             }
+        } else {
+            ocultarAlertaEscaneoPaso2();
         }
 
         const norm = normalizarTexto(limpio);
@@ -792,6 +1004,9 @@ const ModalAbrirCaja = (function () {
 
         const coincidencias = catalogoBunker.filter(art => {
             if (excluirSku && art.articulo_numero === excluirSku) return false;
+            if (cajaSeleccionada && !validarCompatibilidadApertura(cajaSeleccionada, art, 1, { validarCantidad: false }).ok) {
+                return false;
+            }
             if (terminos.length === 1) {
                 const unico = limpio.toUpperCase();
                 if ((art.codigo_barras && String(art.codigo_barras).includes(limpio)) ||
@@ -805,7 +1020,7 @@ const ModalAbrirCaja = (function () {
 
         if (tokensInfo) {
             const pills = terminos.map(t => `<span style="background:#dbeafe; color:#1d4ed8; padding:1px 6px; border-radius:4px; font-weight:700;">${escaparHtml(t)}</span>`).join(' + ');
-            tokensInfo.innerHTML = `🔎 Filtro activo: ${pills} — <strong>${coincidencias.length}</strong> fracciones Búnker`;
+            tokensInfo.innerHTML = `🔎 Filtro activo: ${pills} — <strong>${coincidencias.length}</strong> fracciones Búnker compatibles`;
         }
 
         resultadosUnidadVisibles = coincidencias.slice(0, 35);
@@ -838,6 +1053,13 @@ const ModalAbrirCaja = (function () {
 
             const exacto = buscarMatchExactoCodigo(val, cajaSeleccionada?.articulo_numero);
             if (exacto) {
+                if (cajaSeleccionada) {
+                    const valExacto = validarCompatibilidadApertura(cajaSeleccionada, exacto, 1, { validarCantidad: false });
+                    if (!valExacto.ok) {
+                        mostrarAlertaEscaneoIncompatiblePaso2(exacto, valExacto);
+                        return;
+                    }
+                }
                 seleccionarUnidad(exacto, 'manual');
                 return;
             }
@@ -1076,6 +1298,14 @@ const ModalAbrirCaja = (function () {
     }
 
     function seleccionarUnidad(unidadArt, fuente = 'manual', vecesUsado = 0) {
+        if (cajaSeleccionada) {
+            const valSel = validarCompatibilidadApertura(cajaSeleccionada, unidadArt, 1, { validarCantidad: false });
+            if (!valSel.ok) {
+                mostrarAlertaEscaneoIncompatiblePaso2(unidadArt, valSel);
+                return;
+            }
+        }
+        ocultarAlertaEscaneoPaso2();
         datosArticuloUnidad = unidadArt;
         fuenteSeleccionUnidad = fuente;
 
@@ -1251,11 +1481,42 @@ const ModalAbrirCaja = (function () {
 
         const stockCajaRestante = Math.max(0, (parseFloat(cajaSeleccionada.stock_actual || 0) - cantCajas)).toFixed(2);
         const stockUnidNuevo = (parseFloat(datosArticuloUnidad.stock_actual || 0) + totalUnidades).toFixed(2);
+        const validacion = validarCompatibilidadApertura(cajaSeleccionada, datosArticuloUnidad, unidPorCaja);
+
+        let balanceHtml = '';
+        if (validacion.kilos_caja > 0 && validacion.kilos_unidad > 0) {
+            if (!validacion.ok) {
+                preview.style.background = '#fef2f2';
+                preview.style.borderColor = '#f87171';
+                preview.style.color = '#991b1b';
+                balanceHtml = `<div style="margin-top:5px; font-weight:800;">⛔ ${escaparHtml(validacion.mensaje)}</div>`;
+            } else if (validacion.nivel === 'warning') {
+                preview.style.background = '#fffbeb';
+                preview.style.borderColor = '#f59e0b';
+                preview.style.color = '#92400e';
+                balanceHtml = `<div style="margin-top:5px; font-weight:700;">⚠️ ${escaparHtml(validacion.mensaje)}</div>`;
+            } else {
+                preview.style.background = '#f0fdf4';
+                preview.style.borderColor = '#4ade80';
+                preview.style.color = '#14532d';
+                balanceHtml = `<div style="margin-top:5px; font-weight:700; color:#15803d;">📦 ${escaparHtml(validacion.mensaje)} ✔</div>`;
+            }
+        } else if (!validacion.ok) {
+            preview.style.background = '#fef2f2';
+            preview.style.borderColor = '#f87171';
+            preview.style.color = '#991b1b';
+            balanceHtml = `<div style="margin-top:5px; font-weight:800;">⛔ ${escaparHtml(validacion.mensaje)}</div>`;
+        } else {
+            preview.style.background = '#f0fdf4';
+            preview.style.borderColor = '#4ade80';
+            preview.style.color = '#14532d';
+        }
 
         preview.innerHTML = `
             📉 Sale: <strong>−${cantCajas} ${cantCajas === 1 ? 'caja' : 'cajas'}</strong> de <code>${escaparHtml(cajaSeleccionada.articulo_numero)}</code> (quedan ${stockCajaRestante})
             &nbsp;&nbsp;➜&nbsp;&nbsp;
             📈 Entra: <strong>+${totalUnidades} un.</strong> de <code>${escaparHtml(datosArticuloUnidad.articulo_numero)}</code> (pasa a ${stockUnidNuevo})
+            ${balanceHtml}
         `;
         preview.style.display = 'block';
     }
@@ -1271,7 +1532,10 @@ const ModalAbrirCaja = (function () {
         const tieneCaja = Boolean(cajaSeleccionada);
         const unidPorCaja = parseInt(document.getElementById('abrir-caja-cantidad')?.value, 10) || 0;
         const cantCajas = parseInt(document.getElementById('ac-cantidad-cajas')?.value, 10) || 0;
-        const tienePaso2 = tieneCaja && Boolean(datosArticuloUnidad) && unidPorCaja >= 1 && cantCajas >= 1;
+        const validacionPaso2 = (tieneCaja && datosArticuloUnidad && unidPorCaja >= 1)
+            ? validarCompatibilidadApertura(cajaSeleccionada, datosArticuloUnidad, unidPorCaja)
+            : { ok: false };
+        const tienePaso2 = tieneCaja && Boolean(datosArticuloUnidad) && unidPorCaja >= 1 && cantCajas >= 1 && validacionPaso2.ok;
 
         // Paso 1 visual
         if (paso1) {
@@ -1587,6 +1851,13 @@ const ModalAbrirCaja = (function () {
             return;
         }
 
+        const valFinal = validarCompatibilidadApertura(cajaSeleccionada, datosArticuloUnidad, unidPorCaja);
+        if (!valFinal.ok) {
+            mostrarMensaje(`⛔ ${valFinal.mensaje}`, 'error');
+            actualizarEstadoPasosYBotones();
+            return;
+        }
+
         try {
             localStorage.setItem(STORAGE_ULTIMO_USUARIO, String(usuarioId));
         } catch (_) {}
@@ -1852,6 +2123,7 @@ const ModalAbrirCaja = (function () {
         document.getElementById('ac-resultados-caja').style.display = 'none';
         document.getElementById('ac-resultados-unidad').style.display = 'none';
 
+        ocultarAlertaEscaneoPaso2();
         ocultarMensaje();
         actualizarVistaPreviaConversion();
         actualizarEstadoPasosYBotones();

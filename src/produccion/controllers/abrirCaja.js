@@ -7,12 +7,13 @@
  */
 
 const pool = require('../config/database');
+const { validarCompatibilidadApertura } = require('../utils/abrirCajaValidacion');
 
 let tablaAprendizajeInicializada = false;
 
 /**
- * Asegura la existencia de public.abrir_caja_aprendizaje y migra de forma idempotente
- * el historial previo registrado en stock_ventas_movimientos (solo entre artículos Búnker).
+ * Asegura la existencia de public.abrir_caja_aprendizaje (incluyendo `es_canonico`),
+ * migra historial válido, depura pares incompatibles y ancla relaciones canónicas.
  */
 async function ensureTablaAprendizaje(db = pool) {
     if (tablaAprendizajeInicializada && db === pool) return;
@@ -25,8 +26,14 @@ async function ensureTablaAprendizaje(db = pool) {
             veces_usado INTEGER NOT NULL DEFAULT 1,
             ultimo_usuario_id INTEGER,
             ultima_apertura TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            es_canonico BOOLEAN NOT NULL DEFAULT false,
             CONSTRAINT abrir_caja_aprendizaje_pkey PRIMARY KEY (codigo_caja, codigo_unidad)
         )
+    `);
+
+    await db.query(`
+        ALTER TABLE public.abrir_caja_aprendizaje
+            ADD COLUMN IF NOT EXISTS es_canonico BOOLEAN NOT NULL DEFAULT false
     `);
 
     await db.query(`
@@ -59,8 +66,75 @@ async function ensureTablaAprendizaje(db = pool) {
           AND svm.origen_ingreso IS NOT NULL
           AND BTRIM(svm.origen_ingreso) <> ''
           AND BTRIM(svm.origen_ingreso) <> BTRIM(svm.articulo_numero)
+          AND (
+              COALESCE(ba_caja.kilos_unidad, 0) <= 0
+              OR COALESCE(ba_unid.kilos_unidad, 0) <= 0
+              OR (
+                  COALESCE(ba_unid.kilos_unidad, 0) < COALESCE(ba_caja.kilos_unidad, 0)
+                  AND GREATEST(1, ROUND(svm.cantidad)::int) * COALESCE(ba_unid.kilos_unidad, 0) <= COALESCE(ba_caja.kilos_unidad, 0) * 1.02
+              )
+          )
         GROUP BY BTRIM(svm.origen_ingreso), BTRIM(svm.articulo_numero)
         ON CONFLICT (codigo_caja, codigo_unidad) DO NOTHING
+    `);
+
+    // Depurar de forma idempotente cualquier regla no canónica que viole conservación de kilos o atributos Búnker
+    const aprExistentes = await db.query(`
+        SELECT
+            apr.codigo_caja,
+            apr.codigo_unidad,
+            apr.unidades_por_caja,
+            ba_caja.kilos_unidad AS caja_kilos,
+            ba_caja.propiedades_dinamicas AS caja_pd,
+            ba_unid.kilos_unidad AS unid_kilos,
+            ba_unid.propiedades_dinamicas AS unid_pd
+        FROM public.abrir_caja_aprendizaje apr
+        INNER JOIN public.bunker_articulos ba_caja ON BTRIM(ba_caja.articulo_id) = BTRIM(apr.codigo_caja)
+        INNER JOIN public.bunker_articulos ba_unid ON BTRIM(ba_unid.articulo_id) = BTRIM(apr.codigo_unidad)
+        WHERE COALESCE(apr.es_canonico, false) = false
+    `);
+
+    for (const row of aprExistentes.rows) {
+        const val = validarCompatibilidadApertura(
+            { articulo_id: row.codigo_caja, kilos_unidad: row.caja_kilos, propiedades_dinamicas: row.caja_pd },
+            { articulo_id: row.codigo_unidad, kilos_unidad: row.unid_kilos, propiedades_dinamicas: row.unid_pd },
+            row.unidades_por_caja
+        );
+        if (!val.ok) {
+            await db.query(`
+                DELETE FROM public.abrir_caja_aprendizaje
+                WHERE codigo_caja = $1 AND codigo_unidad = $2 AND COALESCE(es_canonico, false) = false
+            `, [row.codigo_caja, row.codigo_unidad]);
+            console.warn(`🧹 [ABRIR-CAJA] Aprendizaje inválido depurado: ${row.codigo_caja} -> ${row.codigo_unidad} (${val.codigo})`);
+        }
+    }
+
+    // Anclar relación canónica NMELCHx10 -> 2 x NMELCHx5 SIN alterar es_pack/pack_hijo_codigo (evita stock fantasma B2B)
+    await db.query(`
+        INSERT INTO public.abrir_caja_aprendizaje (
+            codigo_caja,
+            codigo_unidad,
+            unidades_por_caja,
+            veces_usado,
+            es_canonico,
+            ultima_apertura
+        )
+        SELECT 'NMELCHx10', 'NMELCHx5', 2, 1, true, NOW()
+        WHERE EXISTS (SELECT 1 FROM public.bunker_articulos WHERE BTRIM(articulo_id) = 'NMELCHx10')
+          AND EXISTS (SELECT 1 FROM public.bunker_articulos WHERE BTRIM(articulo_id) = 'NMELCHx5')
+        ON CONFLICT (codigo_caja, codigo_unidad)
+        DO UPDATE SET
+            unidades_por_caja = 2,
+            es_canonico = true
+    `);
+
+    await db.query(`
+        UPDATE public.bunker_articulos
+           SET pack_unidades = 2
+         WHERE BTRIM(articulo_id) = 'NMELCHx10'
+           AND COALESCE(pack_unidades, 0) <> 2
+           AND COALESCE(es_pack, false) = false
+           AND pack_hijo_codigo IS NULL
     `);
 
     if (db === pool) {
@@ -170,6 +244,7 @@ async function obtenerCatalogoAbrirCaja(req, res) {
                 SELECT jsonb_agg(
                     jsonb_build_object(
                         'lote_codigo_corto', sub.lote_codigo_corto,
+                        'lote_id_corto_uuid', sub.lote_id_corto_uuid,
                         'proveedor_nombre', sub.proveedor_nombre,
                         'cajas_cerradas', sub.cajas_cerradas
                     )
@@ -178,6 +253,7 @@ async function obtenerCatalogoAbrirCaja(req, res) {
                 FROM (
                     SELECT
                         BTRIM(v.lote_codigo_corto) AS lote_codigo_corto,
+                        NULLIF(UPPER(LEFT(BTRIM(COALESCE(v.lote_id_supabase, '')), 8)), '') AS lote_id_corto_uuid,
                         MAX(v.proveedor_nombre) AS proveedor_nombre,
                         ROUND(SUM(GREATEST(0, d.cantidad_asignada - COALESCE(d.cantidad_abierta, 0)))::numeric, 2) AS cajas_cerradas,
                         MIN(v.fecha_vinculacion) AS primera_fecha
@@ -188,7 +264,7 @@ async function obtenerCatalogoAbrirCaja(req, res) {
                       AND v.lote_codigo_corto IS NOT NULL
                       AND BTRIM(v.lote_codigo_corto) <> ''
                       AND (d.cantidad_asignada - COALESCE(d.cantidad_abierta, 0)) > 0
-                    GROUP BY BTRIM(v.lote_codigo_corto)
+                    GROUP BY BTRIM(v.lote_codigo_corto), NULLIF(UPPER(LEFT(BTRIM(COALESCE(v.lote_id_supabase, '')), 8)), '')
                 ) sub
             ) lotes_activos_lat ON true
             WHERE ba.articulo_id IS NOT NULL
@@ -203,11 +279,12 @@ async function obtenerCatalogoAbrirCaja(req, res) {
                 apr.unidades_por_caja,
                 apr.veces_usado,
                 apr.ultimo_usuario_id,
-                apr.ultima_apertura
+                apr.ultima_apertura,
+                COALESCE(apr.es_canonico, false) AS es_canonico
             FROM public.abrir_caja_aprendizaje apr
             INNER JOIN public.bunker_articulos ba_caja ON BTRIM(ba_caja.articulo_id) = BTRIM(apr.codigo_caja)
             INNER JOIN public.bunker_articulos ba_unid ON BTRIM(ba_unid.articulo_id) = BTRIM(apr.codigo_unidad)
-            ORDER BY apr.ultima_apertura DESC, apr.veces_usado DESC
+            ORDER BY COALESCE(apr.es_canonico, false) DESC, apr.ultima_apertura DESC, apr.veces_usado DESC
         `;
 
         const [catResult, aprResult] = await Promise.all([
@@ -218,13 +295,19 @@ async function obtenerCatalogoAbrirCaja(req, res) {
         const articulos = catResult.rows.sort((x, y) =>
             String(x.descripcion || '').localeCompare(String(y.descripcion || ''), 'es', { sensitivity: 'base' })
         );
-        const aprendizajes = aprResult.rows;
 
         // Acceso rápido a las últimas cajas Búnker aprendidas que hoy tienen stock >= 1
         const mapaArticulos = new Map();
         for (const art of articulos) {
             mapaArticulos.set(art.articulo_numero, art);
         }
+
+        const aprendizajes = aprResult.rows.filter(apr => {
+            const cajaArt = mapaArticulos.get(apr.codigo_caja);
+            const unidArt = mapaArticulos.get(apr.codigo_unidad);
+            if (!cajaArt || !unidArt) return false;
+            return validarCompatibilidadApertura(cajaArt, unidArt, apr.unidades_por_caja).ok;
+        });
 
         const cajasVistas = new Set();
         const ultimasCajasConStock = [];
@@ -288,16 +371,18 @@ async function obtenerAprendizajeCaja(req, res) {
                 apr.veces_usado,
                 apr.ultimo_usuario_id,
                 apr.ultima_apertura,
+                COALESCE(apr.es_canonico, false) AS es_canonico,
                 COALESCE(ba.descripcion_generada, ba.descripcion, apr.codigo_unidad) AS descripcion_unidad,
                 COALESCE(NULLIF(BTRIM(ba.codigo_barras), ''), NULLIF(BTRIM(ba.propiedades_dinamicas->>'codigo_barras_local'), ''), NULLIF(BTRIM(a.codigo_barras), ''), NULLIF(BTRIM(src.codigo_barras), '')) AS codigo_barras_unidad,
                 ROUND(CAST(COALESCE(src.stock_consolidado, 0) AS NUMERIC), 2) AS stock_unidad,
-                COALESCE(NULLIF(ba.kilos_unidad, 0), NULLIF(src.kilos_unidad, 0), 0) AS kilos_unidad
+                COALESCE(NULLIF(ba.kilos_unidad, 0), NULLIF(src.kilos_unidad, 0), 0) AS kilos_unidad,
+                ba.propiedades_dinamicas AS propiedades_dinamicas_unidad
             FROM public.abrir_caja_aprendizaje apr
             INNER JOIN public.bunker_articulos ba ON BTRIM(ba.articulo_id) = BTRIM(apr.codigo_unidad)
             LEFT JOIN public.articulos a ON BTRIM(a.numero) = BTRIM(ba.articulo_id)
             LEFT JOIN public.stock_real_consolidado src ON BTRIM(src.articulo_numero) = BTRIM(ba.articulo_id)
             WHERE BTRIM(apr.codigo_caja) = BTRIM($1)
-            ORDER BY apr.ultima_apertura DESC, apr.veces_usado DESC
+            ORDER BY COALESCE(apr.es_canonico, false) DESC, apr.ultima_apertura DESC, apr.veces_usado DESC
             LIMIT 5
         `, [codigo_caja.trim()]);
 
@@ -306,6 +391,8 @@ async function obtenerAprendizajeCaja(req, res) {
                 ba.articulo_id AS articulo_numero,
                 COALESCE(ba.descripcion_generada, ba.descripcion) AS descripcion,
                 ba.descripcion_generada,
+                COALESCE(NULLIF(ba.kilos_unidad, 0), NULLIF(src.kilos_unidad, 0), 0) AS kilos_unidad,
+                ba.propiedades_dinamicas,
                 COALESCE(NULLIF(ba.pack_unidades, 0), NULLIF(src.pack_unidades, 0), 0) AS pack_unidades,
                 COALESCE(NULLIF(BTRIM(ba.pack_hijo_codigo), ''), NULLIF(BTRIM(src.pack_hijo_codigo), '')) AS pack_hijo_codigo
             FROM public.bunker_articulos ba
@@ -314,11 +401,20 @@ async function obtenerAprendizajeCaja(req, res) {
             LIMIT 1
         `, [codigo_caja.trim()]);
 
-        const deduccion = deducirFormatoCajaServidor(cajaRes.rows[0] || { articulo_numero: codigo_caja });
+        const cajaRow = cajaRes.rows[0] || { articulo_numero: codigo_caja };
+        const aprendizajesFiltrados = aprRes.rows.filter(apr =>
+            validarCompatibilidadApertura(
+                cajaRow,
+                { articulo_id: apr.codigo_unidad, kilos_unidad: apr.kilos_unidad, propiedades_dinamicas: apr.propiedades_dinamicas_unidad },
+                apr.unidades_por_caja
+            ).ok
+        ).map(({ propiedades_dinamicas_unidad, ...rest }) => rest);
+
+        const deduccion = deducirFormatoCajaServidor(cajaRow);
 
         res.json({
             success: true,
-            aprendizajes: aprRes.rows,
+            aprendizajes: aprendizajesFiltrados,
             deduccion
         });
     } catch (error) {
@@ -481,6 +577,7 @@ async function obtenerLoteSugerido(req, res) {
             const activosRes = await pool.query(`
                 SELECT
                     BTRIM(v.lote_codigo_corto) AS lote_codigo_corto,
+                    NULLIF(UPPER(LEFT(BTRIM(COALESCE(v.lote_id_supabase, '')), 8)), '') AS lote_id_corto_uuid,
                     MAX(v.proveedor_nombre) AS proveedor_nombre,
                     ROUND(SUM(GREATEST(0, d.cantidad_asignada - COALESCE(d.cantidad_abierta, 0)))::numeric, 2) AS cajas_cerradas,
                     MIN(v.fecha_vinculacion) AS primera_fecha
@@ -491,7 +588,7 @@ async function obtenerLoteSugerido(req, res) {
                   AND v.lote_codigo_corto IS NOT NULL
                   AND BTRIM(v.lote_codigo_corto) <> ''
                   AND (d.cantidad_asignada - COALESCE(d.cantidad_abierta, 0)) > 0
-                GROUP BY BTRIM(v.lote_codigo_corto)
+                GROUP BY BTRIM(v.lote_codigo_corto), NULLIF(UPPER(LEFT(BTRIM(COALESCE(v.lote_id_supabase, '')), 8)), '')
                 ORDER BY MIN(v.fecha_vinculacion) ASC
             `, [codigo_caja.trim()]);
 
@@ -602,9 +699,9 @@ async function registrarAperturaCaja(req, res) {
 
         await client.query('BEGIN');
 
-        // Validar pertenencia a Búnker de ambos artículos
+        // Validar pertenencia a Búnker y traer propiedades_dinamicas para coherencia y conservación de kilos
         const bunkerCheck = await client.query(`
-            SELECT articulo_id, descripcion_generada, kilos_unidad
+            SELECT articulo_id, descripcion_generada, kilos_unidad, propiedades_dinamicas
             FROM public.bunker_articulos
             WHERE BTRIM(articulo_id) = ANY($1)
         `, [[String(codigo_caja).trim(), String(codigo_unidad).trim()]]);
@@ -614,11 +711,46 @@ async function registrarAperturaCaja(req, res) {
             mapaBunker.set(String(r.articulo_id).trim(), r);
         }
 
-        if (!mapaBunker.has(String(codigo_caja).trim())) {
+        const cajaBunkerRow = mapaBunker.get(String(codigo_caja).trim());
+        const unidBunkerRow = mapaBunker.get(String(codigo_unidad).trim());
+
+        if (!cajaBunkerRow) {
             throw new Error(`La caja ${codigo_caja} no pertenece al catálogo activo de Búnker.`);
         }
-        if (!mapaBunker.has(String(codigo_unidad).trim())) {
+        if (!unidBunkerRow) {
             throw new Error(`El artículo destino ${codigo_unidad} no pertenece al catálogo activo de Búnker.`);
+        }
+
+        const kilosCajaValidar = parseFloat(cajaBunkerRow.kilos_unidad) > 0
+            ? parseFloat(cajaBunkerRow.kilos_unidad)
+            : (parseFloat(kilos_caja) || 0);
+        const kilosUnidValidar = parseFloat(unidBunkerRow.kilos_unidad) > 0
+            ? parseFloat(unidBunkerRow.kilos_unidad)
+            : (parseFloat(kilos_unidad) || 0);
+
+        const validacion = validarCompatibilidadApertura(
+            {
+                articulo_id: cajaBunkerRow.articulo_id,
+                kilos_unidad: kilosCajaValidar,
+                propiedades_dinamicas: cajaBunkerRow.propiedades_dinamicas
+            },
+            {
+                articulo_id: unidBunkerRow.articulo_id,
+                kilos_unidad: kilosUnidValidar,
+                propiedades_dinamicas: unidBunkerRow.propiedades_dinamicas
+            },
+            unidPorCaja
+        );
+
+        if (!validacion.ok) {
+            await client.query('ROLLBACK');
+            console.warn(`⛔ [ABRIR-CAJA] Bloqueada (${validacion.codigo}): ${validacion.mensaje}`);
+            return res.status(400).json({
+                success: false,
+                error: validacion.codigo,
+                detalle: validacion.mensaje,
+                validacion
+            });
         }
 
         // 1. Verificar stock de la caja con bloqueo FOR UPDATE
@@ -722,7 +854,11 @@ async function registrarAperturaCaja(req, res) {
                     JOIN public.bunker_lotes_vinculos v ON d.vinculo_id = v.id
                     WHERE (d.tipo_destino = 'ARTICULO_BUNKER' OR d.tipo_destino = 'BUNKER')
                       AND BTRIM(d.destino_id) = BTRIM($1)
-                      AND (v.lote_codigo_corto = $2 OR v.lote_id_supabase = $2)
+                      AND (
+                          UPPER(BTRIM(COALESCE(v.lote_codigo_corto, ''))) = UPPER(BTRIM($2))
+                          OR UPPER(BTRIM(COALESCE(v.lote_id_supabase, ''))) = UPPER(BTRIM($2))
+                          OR UPPER(LEFT(BTRIM(COALESCE(v.lote_id_supabase, '')), 8)) = UPPER(BTRIM($2))
+                      )
                       AND (d.cantidad_asignada - COALESCE(d.cantidad_abierta, 0)) > 0
                     ORDER BY v.fecha_vinculacion ASC
                     FOR UPDATE OF d
@@ -808,29 +944,32 @@ async function registrarAperturaCaja(req, res) {
         await recalcularStockConsolidado(client, String(codigo_unidad).trim());
         await recalcularStockConsolidado(client, String(codigo_caja).trim());
 
-        // 7. Persistir aprendizaje automático Caja -> Unidad + unidades_por_caja
-        await client.query(`
-            INSERT INTO public.abrir_caja_aprendizaje (
-                codigo_caja,
-                codigo_unidad,
-                unidades_por_caja,
-                veces_usado,
-                ultimo_usuario_id,
-                ultima_apertura
-            ) VALUES ($1, $2, $3, $4, $5, NOW())
-            ON CONFLICT (codigo_caja, codigo_unidad)
-            DO UPDATE SET
-                unidades_por_caja = EXCLUDED.unidades_por_caja,
-                veces_usado = public.abrir_caja_aprendizaje.veces_usado + EXCLUDED.veces_usado,
-                ultimo_usuario_id = EXCLUDED.ultimo_usuario_id,
-                ultima_apertura = NOW()
-        `, [
-            String(codigo_caja).trim(),
-            String(codigo_unidad).trim(),
-            unidPorCaja,
-            cantCajas,
-            usuario_id
-        ]);
+        // 7. Persistir aprendizaje automático Caja -> Unidad + unidades_por_caja (solo si pasó validación)
+        if (validacion.ok) {
+            await client.query(`
+                INSERT INTO public.abrir_caja_aprendizaje (
+                    codigo_caja,
+                    codigo_unidad,
+                    unidades_por_caja,
+                    veces_usado,
+                    ultimo_usuario_id,
+                    ultima_apertura
+                ) VALUES ($1, $2, $3, $4, $5, NOW())
+                ON CONFLICT (codigo_caja, codigo_unidad)
+                DO UPDATE SET
+                    unidades_por_caja = EXCLUDED.unidades_por_caja,
+                    veces_usado = public.abrir_caja_aprendizaje.veces_usado + EXCLUDED.veces_usado,
+                    ultimo_usuario_id = EXCLUDED.ultimo_usuario_id,
+                    es_canonico = public.abrir_caja_aprendizaje.es_canonico,
+                    ultima_apertura = NOW()
+            `, [
+                String(codigo_caja).trim(),
+                String(codigo_unidad).trim(),
+                unidPorCaja,
+                cantCajas,
+                usuario_id
+            ]);
+        }
 
         // 8. Leer stocks actualizados
         const nuevosStocksRes = await client.query(`
