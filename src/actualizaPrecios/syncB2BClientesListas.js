@@ -315,7 +315,6 @@ async function sincronizarB2BClientesListas() {
               nombre_empresa: bCli.razon_social || bCli.cliente_nombre,
               cuit: bCli.cuit_cuil,
               email: cEmail,
-              ver_stock: !!bCli.ver_stock,
               updated_at: syncStart
             };
             if (hasCondicionIvaColumn && bCli.condicion_iva) {

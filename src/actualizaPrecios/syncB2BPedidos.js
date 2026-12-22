@@ -699,13 +699,15 @@ async function auditarAutoCuracionOnboardingB2B() {
 
         const hasDummyTriggerList = Array.isArray(triggerLists) && triggerLists.length > 0;
 
-        if (needsMetaFix || hasDummyTriggerList || !prof.cuit) {
-          const resCli = await localPool.query(
-            `SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social, cuit_cuil, ver_stock, usuario_id, email_portal
-             FROM public.bunker_clientes WHERE codigo_bunker_cliente = $1 LIMIT 1`,
-            [prof.cliente_id]
-          );
-          const localRow = resCli.rows[0] || {};
+        const resCli = await localPool.query(
+          `SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social, cuit_cuil, ver_stock, usuario_id, email_portal
+           FROM public.bunker_clientes WHERE codigo_bunker_cliente = $1 LIMIT 1`,
+          [prof.cliente_id]
+        );
+        const localRow = resCli.rows[0] || {};
+        const needsCuitSync = !prof.cuit && Boolean(localRow.cuit_cuil && String(localRow.cuit_cuil).trim());
+
+        if (needsMetaFix || hasDummyTriggerList || needsCuitSync) {
           const listIds = await sincronizarListasClienteEnNube(prof.cliente_id, localPool);
           const permisos = ['compras', 'pagos'];
           if (localRow.ver_stock) permisos.push('ver_stock');
@@ -750,7 +752,6 @@ async function auditarAutoCuracionOnboardingB2B() {
             nombre_empresa: empresaFinal,
             cuit: localRow.cuit_cuil || prof.cuit || null,
             email: emailClean,
-            ver_stock: Boolean(localRow.ver_stock),
             updated_at: new Date().toISOString()
           });
 

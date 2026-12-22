@@ -186,12 +186,22 @@ function clasificarIdentificadorLogin(identificadorRaw) {
     const clean = String(identificadorRaw || '').trim();
     if (!clean) return { valido: false, tipo: 'DESCONOCIDO', normalizado: '' };
 
-    if (/^cb-\d+$/i.test(clean)) {
+    if (/^cb[-_\s]?\d+$/i.test(clean)) {
         const num = parseInt(clean.replace(/\D/g, ''), 10);
         return { valido: true, tipo: 'CODIGO_CB', normalizado: `CB-${String(num).padStart(4, '0')}` };
     }
+    if (/^prosp[-_\s]?\d+$/i.test(clean)) {
+        return { valido: false, tipo: 'PROSPECTO', normalizado: clean.toUpperCase() };
+    }
+    if (/^[a-z]{2,12}[-_\s]?\d+/i.test(clean)) {
+        return { valido: false, tipo: 'CODIGO_EXTERNO', normalizado: clean.toUpperCase() };
+    }
     if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) {
         return { valido: true, tipo: 'EMAIL', normalizado: clean.toLowerCase() };
+    }
+    // Solo extraer dígitos cuando la entrada es puramente numérica/formato telefónico/CUIT (sin letras)
+    if (!/^[0-9.\-\s+()]+$/.test(clean)) {
+        return { valido: false, tipo: 'DESCONOCIDO', normalizado: '' };
     }
     const digits = clean.replace(/\D/g, '');
     if (digits.length === 11) {

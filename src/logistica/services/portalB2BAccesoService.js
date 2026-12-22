@@ -510,11 +510,84 @@ function calcularResumenSaldoConsolidado(cuentaObj, salvavidasInfo = null, detal
  *  - Jamás borra ni blanquea usuarios existentes en Supabase Auth.
  *  - En Modo Laboratorio (LAMDA_MODO_LABORATORIO=true / etiquetas_pruebas) jamás contacta a Supabase Cloud.
  */
+let _esquemaInvitacionesAsegurado = false;
+
+/**
+ * Asegura de forma idempotente la columna motivo_cierre en public.portal_invitaciones
+ * para distinguir invitaciones consumidas ('ONBOARDING'/'PRIMER_LOGIN') de revocadas ('REVOCADA'/'EXPIRADA').
+ */
+async function asegurarEsquemaPortalInvitaciones(dbPool) {
+    if (!dbPool || _esquemaInvitacionesAsegurado) return;
+    try {
+        await dbPool.query(`
+            ALTER TABLE public.portal_invitaciones
+                ADD COLUMN IF NOT EXISTS motivo_cierre VARCHAR(40);
+        `);
+        _esquemaInvitacionesAsegurado = true;
+    } catch (_) {}
+}
+
+/**
+ * Revoca atómicamente todas las invitaciones previas sin usar de un cliente (local y, fuera de Lab, en Supabase).
+ * Nunca toca filas DIR-% ni afecta usuarios ya activos.
+ */
+async function revocarInvitacionesPreviasCliente({
+    dbPool = null,
+    supabaseAdmin = null,
+    clienteId,
+    excluirToken = null,
+    motivo = 'REVOCADA'
+} = {}) {
+    const cid = String(clienteId || '').trim();
+    if (!cid) return;
+
+    const motivoClean = String(motivo || 'REVOCADA').trim().toUpperCase().slice(0, 40);
+
+    if (dbPool) {
+        await asegurarEsquemaPortalInvitaciones(dbPool);
+        try {
+            if (excluirToken) {
+                await dbPool.query(
+                    `UPDATE public.portal_invitaciones
+                     SET usado = TRUE, motivo_cierre = $3
+                     WHERE cliente_id = $1 AND usado = FALSE AND token <> $2`,
+                    [cid, String(excluirToken).trim(), motivoClean]
+                );
+            } else {
+                await dbPool.query(
+                    `UPDATE public.portal_invitaciones
+                     SET usado = TRUE, motivo_cierre = $2
+                     WHERE cliente_id = $1 AND usado = FALSE`,
+                    [cid, motivoClean]
+                );
+            }
+        } catch (err) {
+            console.warn('⚠️ [PORTAL-B2B-INV] No se pudieron revocar invitaciones previas locales:', err.message);
+        }
+    }
+
+    if (!esModoLaboratorioBloqueadoB2B() && supabaseAdmin) {
+        try {
+            let q = supabaseAdmin
+                .from('clientes_b2b_invitaciones')
+                .update({ usado: true })
+                .eq('cliente_id', cid)
+                .eq('usado', false)
+                .not('token', 'like', 'DIR-%');
+            if (excluirToken) {
+                q = q.neq('token', String(excluirToken).trim());
+            }
+            await q;
+        } catch (_) {}
+    }
+}
+
 async function resolverAccesoPortalCliente(
     cliRow,
-    { asegurarInvitacion = false, horasVigencia = 168, horasMinReutilizar = 48 } = {},
+    { asegurarInvitacion = false, horasVigencia = 72, horasMinReutilizar = 24 } = {},
     dbPool
 ) {
+    const horasVigenciaEfectiva = Math.min(Math.max(1, Number(horasVigencia) || 72), 72);
     const portalUrl = resolverUrlPortalB2BOficial();
     const codBunker = String(cliRow?.codigo_bunker_cliente || '').trim();
 
@@ -542,11 +615,18 @@ async function resolverAccesoPortalCliente(
     let ultimoIngresoIso = histCli?.ultimo_ingreso || null;
     let emailRegistrado = sanitizarEmailReal(histCli?.email_registrado) || '';
 
-    // 1. Señal local: invitación ya marcada usada en portal_invitaciones
+    // 1. Señal local: invitación ya consumida realmente en onboarding o primer login (ignora REVOCADA/EXPIRADA)
     if (dbPool) {
+        await asegurarEsquemaPortalInvitaciones(dbPool);
         try {
             const invUsadaRes = await dbPool.query(
-                `SELECT created_at FROM public.portal_invitaciones WHERE cliente_id = $1 AND usado = true ORDER BY id DESC LIMIT 1`,
+                `SELECT created_at
+                 FROM public.portal_invitaciones
+                 WHERE cliente_id = $1
+                   AND usado = true
+                   AND COALESCE(motivo_cierre, 'ONBOARDING') NOT IN ('REVOCADA', 'EXPIRADA')
+                 ORDER BY id DESC
+                 LIMIT 1`,
                 [codBunker]
             );
             if (invUsadaRes.rows.length > 0) {
@@ -732,8 +812,15 @@ async function resolverAccesoPortalCliente(
     let seGeneraraAlEnviar = false;
     if (!tokenActivo) {
         if (asegurarInvitacion) {
+            if (dbPool) {
+                await revocarInvitacionesPreviasCliente({
+                    dbPool,
+                    clienteId: codBunker,
+                    motivo: 'REVOCADA'
+                });
+            }
             tokenActivo = crypto.randomBytes(32).toString('hex');
-            expiresAt = new Date(Date.now() + (Number(horasVigencia) || 168) * 3600 * 1000);
+            expiresAt = new Date(Date.now() + horasVigenciaEfectiva * 3600 * 1000);
             if (dbPool) {
                 try {
                     await dbPool.query(
@@ -786,7 +873,7 @@ async function resolverAccesoPortalCliente(
                 body: JSON.stringify({
                     token: tokenActivo,
                     cliente_id: codBunker,
-                    expires_at: (expiresAt || new Date(Date.now() + 168 * 3600 * 1000)).toISOString(),
+                    expires_at: (expiresAt || new Date(Date.now() + 72 * 3600 * 1000)).toISOString(),
                     usado: false,
                     razon_social: cliRow?.razon_social || cliRow?.cliente_nombre || codBunker,
                     email_portal: cleanPortalMail,
@@ -808,7 +895,7 @@ async function resolverAccesoPortalCliente(
         codigo_activacion: codigoActivacion,
         token: tokenActivo,
         expires_at: expiresAt ? expiresAt.toISOString() : null,
-        vigencia_horas: Number(horasVigencia) || 168,
+        vigencia_horas: horasVigenciaEfectiva,
         ultimo_ingreso: null,
         email_registrado: emailRegistrado,
         reutilizada,
@@ -896,6 +983,8 @@ module.exports = {
     formatMontoARConSigno,
     formatearSaldoResumenWhatsapp,
     calcularResumenSaldoConsolidado,
+    asegurarEsquemaPortalInvitaciones,
+    revocarInvitacionesPreviasCliente,
     resolverAccesoPortalCliente,
     construirMensajeWhatsappSaldo,
     construirBloquePortalEmailHtml

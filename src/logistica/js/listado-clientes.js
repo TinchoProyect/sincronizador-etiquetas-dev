@@ -7388,30 +7388,77 @@ document.addEventListener('DOMContentLoaded', () => {
         const direccionParam = urlParams.get('direccion') || '';
         const telefonoParam = urlParams.get('telefono') || '';
 
-        setTimeout(() => {
+        setTimeout(async () => {
             btnNuevoCliente.click();
-            drawerTitulo.innerHTML = '🚀 Convertir Prospecto a Cliente';
-            if (nombreParam) {
-                txtNombre.value = nombreParam;
-                txtRazon.value = nombreParam;
+            drawerTitulo.innerHTML = `🚀 Convertir Prospecto #${fromProspectoId} a Cliente`;
+
+            let prosp = null;
+            try {
+                const respProsp = await fetch(`/api/logistica/prospectos/${encodeURIComponent(fromProspectoId)}`);
+                if (respProsp.ok) {
+                    const jsonProsp = await respProsp.json();
+                    if (jsonProsp && jsonProsp.success && jsonProsp.data) {
+                        prosp = jsonProsp.data;
+                    }
+                }
+            } catch (_) {}
+
+            const nombreFinal = (prosp?.nombre_fantasia || nombreParam || '').trim();
+            const razonFinal = (prosp?.razon_social || nombreFinal || '').trim();
+            const contactoNombre = (prosp?.contacto_nombre || nombreFinal || '').trim();
+            const telFinal = (prosp?.telefono_whatsapp || telefonoParam || '').trim();
+            const emailFinal = (prosp?.email || '').trim().toLowerCase();
+            const cuitFinal = (prosp?.cuit_cuil || '').replace(/\D/g, '');
+            const dirFinal = (prosp?.direccion || direccionParam || '').trim();
+            const locFinal = (prosp?.localidad || '').trim();
+
+            if (prosp?.codigo_prospecto) {
+                drawerTitulo.innerHTML = `🚀 Convertir ${prosp.codigo_prospecto} a Cliente`;
             }
-            if (telefonoParam) {
+            if (nombreFinal) txtNombre.value = nombreFinal;
+            if (razonFinal) txtRazon.value = razonFinal;
+            if (cuitFinal && txtCuit) txtCuit.value = cuitFinal;
+            if (prosp?.condicion_iva && selCondicionIva) {
+                const condLower = String(prosp.condicion_iva).toLowerCase();
+                const matchOpt = Array.from(selCondicionIva.options).find(o => o.value.toLowerCase() === condLower || o.text.toLowerCase().includes(condLower));
+                if (matchOpt) selCondicionIva.value = matchOpt.value;
+            }
+            if (emailFinal) {
+                if (txtEmailPortal) txtEmailPortal.value = emailFinal;
+                renderEmailInputs(JSON.stringify([{
+                    email: emailFinal,
+                    nombre: contactoNombre,
+                    cargo: 'Contacto',
+                    default: true,
+                    default_presupuesto: true
+                }]));
+            }
+            if (contactoNombre && txtEmailPortalNombre) {
+                txtEmailPortalNombre.value = contactoNombre;
+            }
+            if (telFinal) {
                 renderWhatsappInputs(JSON.stringify([{
                     id: `wa_${Date.now()}`,
-                    numero: telefonoParam,
-                    nombre: nombreParam,
+                    numero: telFinal,
+                    nombre: contactoNombre,
                     cargo: 'Contacto',
+                    default: true,
+                    default_resumen: true,
                     enviar_alerta: true
                 }]));
             }
-            if (direccionParam) {
+            if (dirFinal) {
                 domiciliosMemoria = [{
                     alias: 'Sucursal Principal',
-                    direccion: direccionParam,
+                    direccion: locFinal && !dirFinal.toLowerCase().includes(locFinal.toLowerCase()) ? `${dirFinal}, ${locFinal}` : dirFinal,
                     es_predeterminado: true,
                     activo: true
                 }];
                 renderizarListaDomicilios();
+            }
+            if (prosp?.lista_precios_sugerida_id) {
+                const chkListaSug = document.querySelector(`input[name="listas_precios"][value="${prosp.lista_precios_sugerida_id}"], input[data-lista-id="${prosp.lista_precios_sugerida_id}"]`);
+                if (chkListaSug) chkListaSug.checked = true;
             }
         }, 350);
     }

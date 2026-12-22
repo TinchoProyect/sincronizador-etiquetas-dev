@@ -3,10 +3,13 @@
 const crypto = require('crypto');
 const {
     parsearListaWhatsappRaw,
+    parsearListaEmailRaw,
     normalizarTelefonoCanonicoAR,
     esModoLaboratorioBloqueadoB2B,
     esEmailPlaceholderInterno,
-    sanitizarEmailReal
+    sanitizarEmailReal,
+    asegurarEsquemaPortalInvitaciones,
+    revocarInvitacionesPreviasCliente
 } = require('./portalB2BAccesoService');
 const { resolverRedirectOriginB2B, getPortalB2BUrl } = require('../../shared/portalUrlHelper');
 
@@ -64,7 +67,19 @@ async function asegurarEsquemaPortalB2BOtp(dbPool) {
                 ON public.portal_b2b_otp (telefono_canonico, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_portal_b2b_otp_expires
                 ON public.portal_b2b_otp (expires_at);
+
+            ALTER TABLE public.portal_b2b_otp
+                ADD COLUMN IF NOT EXISTS proposito VARCHAR(32) NOT NULL DEFAULT 'login',
+                ADD COLUMN IF NOT EXISTS destino_contacto TEXT,
+                ADD COLUMN IF NOT EXISTS reset_token_hash TEXT,
+                ADD COLUMN IF NOT EXISTS reset_expires_at TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS reset_usado BOOLEAN NOT NULL DEFAULT FALSE;
+
+            CREATE INDEX IF NOT EXISTS idx_portal_b2b_otp_reset_hash
+                ON public.portal_b2b_otp (reset_token_hash)
+                WHERE reset_token_hash IS NOT NULL AND reset_usado = FALSE;
         `);
+        await asegurarEsquemaPortalInvitaciones(dbPool);
         _esquemaPortalOtpAsegurado = true;
     })().catch((err) => {
         _promesaEsquemaOtp = null;
@@ -195,8 +210,8 @@ async function buscarClienteYContactosPorIdentificador(dbPool, identificadorRaw,
         return { cliente: null, contactos: [], matchPorTelefono: false, contactoDirecto: null, multiplesEmpresas: [] };
     }
 
-    // 1. Código CB-XXXX
-    if (/^cb-\d+$/i.test(clean)) {
+    // 1. Código CB-XXXX explícito únicamente
+    if (/^cb[-_\s]?\d{1,6}$/i.test(clean)) {
         const numMatch = clean.match(/\d+/);
         const cbNorm = `CB-${String(parseInt(numMatch[0], 10)).padStart(4, '0')}`;
         const resCb = await dbPool.query(
@@ -213,6 +228,12 @@ async function buscarClienteYContactosPorIdentificador(dbPool, identificadorRaw,
                 multiplesEmpresas: []
             };
         }
+        return { cliente: null, contactos: [], matchPorTelefono: false, contactoDirecto: null, multiplesEmpresas: [] };
+    }
+
+    // 1b. Bloqueo estricto de prefijos externos no-CB (ej: PROSP-048, WEB-12, VEC-N05-0003, PED-99, REM-10)
+    if (/^[a-z]{2,12}[-_\s]?\d+/i.test(clean)) {
+        return { cliente: null, contactos: [], matchPorTelefono: false, contactoDirecto: null, multiplesEmpresas: [] };
     }
 
     // 2. Email
@@ -234,6 +255,12 @@ async function buscarClienteYContactosPorIdentificador(dbPool, identificadorRaw,
                 multiplesEmpresas: []
             };
         }
+        return { cliente: null, contactos: [], matchPorTelefono: false, contactoDirecto: null, multiplesEmpresas: [] };
+    }
+
+    // 3. Solo extraer dígitos cuando la entrada NO contiene letras (teléfono, CUIT o Nº cliente)
+    if (!/^[0-9.\-\s+()]+$/.test(clean)) {
+        return { cliente: null, contactos: [], matchPorTelefono: false, contactoDirecto: null, multiplesEmpresas: [] };
     }
 
     const soloDigitos = clean.replace(/\D/g, '');
@@ -427,7 +454,6 @@ async function resolverOAsegurarAuthEmailProduccion({ dbPool, supabaseAdmin, cli
             nombre_empresa: cliRow.razon_social || cliRow.cliente_nombre || codBunker,
             cuit: cliRow.cuit_cuil || null,
             email: targetEmail,
-            ver_stock: !!cliRow.ver_stock,
             updated_at: new Date().toISOString()
         };
         if (condIva) upsertProf.condicion_iva = condIva;
@@ -567,6 +593,131 @@ async function construirPerfilLabCliente(dbPool, cliRow) {
 }
 
 /**
+ * Detecta si el identificador corresponde a una solicitud comercial pendiente en bunker_prospectos
+ * (PROSP-XXX, CUIT, email o WhatsApp) para dar un mensaje calmo sin confundirla con un cliente existente.
+ */
+async function buscarProspectoPendientePorIdentificador(dbPool, identificadorRaw) {
+    const clean = String(identificadorRaw || '').trim();
+    if (!clean || !dbPool) return null;
+
+    try {
+        // 1. Código explícito PROSP-XXX
+        if (/^prosp[-_\s]?\d+$/i.test(clean)) {
+            const num = parseInt(clean.replace(/\D/g, ''), 10);
+            const padded3 = String(num).padStart(3, '0');
+            const resProsp = await dbPool.query(
+                `SELECT id, codigo_prospecto, nombre_fantasia, razon_social, estado
+                 FROM public.bunker_prospectos
+                 WHERE activo = TRUE
+                   AND UPPER(COALESCE(estado, '')) <> 'CONVERTIDO'
+                   AND (
+                       UPPER(codigo_prospecto) = $1
+                       OR UPPER(codigo_prospecto) = $2
+                       OR id = $3
+                   )
+                 ORDER BY id DESC
+                 LIMIT 1`,
+                [clean.toUpperCase(), `PROSP-${padded3}`, num]
+            );
+            return resProsp.rows[0] || null;
+        }
+
+        // 2. Email exacto
+        if (clean.includes('@')) {
+            const resMail = await dbPool.query(
+                `SELECT id, codigo_prospecto, nombre_fantasia, razon_social, estado
+                 FROM public.bunker_prospectos
+                 WHERE activo = TRUE
+                   AND UPPER(COALESCE(estado, '')) <> 'CONVERTIDO'
+                   AND LOWER(COALESCE(email, '')) = $1
+                 ORDER BY id DESC
+                 LIMIT 1`,
+                [clean.toLowerCase()]
+            );
+            return resMail.rows[0] || null;
+        }
+
+        // 3. Solo extraer dígitos si no contiene letras
+        if (!/^[0-9.\-\s+()]+$/.test(clean)) return null;
+        const soloDigitos = clean.replace(/\D/g, '');
+
+        if (soloDigitos.length === 11) {
+            const resCuit = await dbPool.query(
+                `SELECT id, codigo_prospecto, nombre_fantasia, razon_social, estado
+                 FROM public.bunker_prospectos
+                 WHERE activo = TRUE
+                   AND UPPER(COALESCE(estado, '')) <> 'CONVERTIDO'
+                   AND REGEXP_REPLACE(COALESCE(cuit_cuil, ''), '[^0-9]', '', 'g') = $1
+                 ORDER BY id DESC
+                 LIMIT 1`,
+                [soloDigitos]
+            );
+            if (resCuit.rows.length > 0) return resCuit.rows[0];
+        }
+
+        if (soloDigitos.length >= 8 && soloDigitos.length <= 15) {
+            const telCanon = normalizarTelefonoCanonicoAR(soloDigitos) || soloDigitos;
+            const ultimos8 = telCanon.slice(-8);
+            const resTel = await dbPool.query(
+                `SELECT id, codigo_prospecto, nombre_fantasia, razon_social, estado, telefono_whatsapp
+                 FROM public.bunker_prospectos
+                 WHERE activo = TRUE
+                   AND UPPER(COALESCE(estado, '')) <> 'CONVERTIDO'
+                   AND telefono_whatsapp IS NOT NULL
+                   AND REGEXP_REPLACE(telefono_whatsapp, '[^0-9]', '', 'g') LIKE $1
+                 ORDER BY id DESC
+                 LIMIT 5`,
+                [`%${ultimos8}%`]
+            );
+            const matched = resTel.rows.find(r =>
+                telefonosCoincidenCanonico(normalizarTelefonoCanonicoAR(r.telefono_whatsapp) || r.telefono_whatsapp, telCanon)
+            );
+            if (matched) return matched;
+        }
+    } catch (_) {}
+
+    return null;
+}
+
+function extraerEmailsAutorizadosCliente(cliRow) {
+    const emails = [];
+    const seen = new Set();
+    const pushIfValid = (rawEmail, nombre = '') => {
+        const valid = sanitizarEmailReal(rawEmail);
+        if (!valid || seen.has(valid)) return;
+        seen.add(valid);
+        const [localPart, domainPart] = valid.split('@');
+        const maskLocal = localPart.length <= 2 ? `${localPart[0] || ''}•` : `${localPart.slice(0, 2)}•••`;
+        emails.push({
+            email: valid,
+            nombre: String(nombre || '').trim(),
+            mascara: `${maskLocal}@${domainPart}`
+        });
+    };
+
+    pushIfValid(cliRow?.email_portal, cliRow?.email_portal_nombre || '');
+    const listFact = parsearListaEmailRaw(cliRow?.email_facturas);
+    for (const item of listFact) {
+        pushIfValid(item?.email || item, item?.nombre || '');
+    }
+    return emails;
+}
+
+function crearErrorProspectoPendiente(prospecto) {
+    const nombre = prospecto.nombre_fantasia || prospecto.razon_social || 'tu comercio';
+    const codigo = prospecto.codigo_prospecto || `PROSP-${String(prospecto.id).padStart(3, '0')}`;
+    return crearHttpError(
+        409,
+        `Tu solicitud de alta (${nombre}) fue recibida y está en revisión. Te avisaremos por WhatsApp en cuanto habilitemos tu cuenta.`,
+        {
+            code: 'PROSPECTO_PENDIENTE',
+            prospecto_nombre: nombre,
+            codigo_prospecto: codigo
+        }
+    );
+}
+
+/**
  * Paso 1 Login Sin Clave: recibe identificador (teléfono, código, CUIT) y contacto opcional.
  * Envía WhatsApp al contacto específico con código 4 dígitos (PC) + Magic Link (celular).
  */
@@ -592,6 +743,12 @@ async function solicitarAccesoWhatsapp({
     }
 
     if (!busqueda.cliente) {
+        // Primero verificar si es una solicitud de alta aún pendiente en bunker_prospectos
+        const prospPendiente = await buscarProspectoPendientePorIdentificador(dbPool, identificador);
+        if (prospPendiente) {
+            throw crearErrorProspectoPendiente(prospPendiente);
+        }
+
         let extraNotFound = { code: 'CLIENTE_NO_ENCONTRADO', tipo_identificador: 'DESCONOCIDO', identificador_normalizado: '' };
         try {
             const { registrarIntentoLoginNoCliente, clasificarIdentificadorLogin } = require('./b2bSolicitudAltaService');
@@ -642,12 +799,13 @@ async function solicitarAccesoWhatsapp({
         };
     }
 
-    // Rate limit por teléfono
+    // Rate limit por teléfono (login)
     const rlRes = await dbPool.query(
         `SELECT COUNT(*)::int AS total,
                 EXTRACT(EPOCH FROM (NOW() - MAX(created_at)))::int AS segundos_desde_ultimo
          FROM public.portal_b2b_otp
          WHERE telefono_canonico = $1
+           AND COALESCE(proposito, 'login') = 'login'
            AND created_at > (NOW() - ($2::int * INTERVAL '1 minute'))`,
         [contactoElegido.telefono_canonico, RATE_LIMIT_VENTANA_MIN]
     );
@@ -665,7 +823,7 @@ async function solicitarAccesoWhatsapp({
     await dbPool.query(
         `UPDATE public.portal_b2b_otp
          SET usado = TRUE, usado_en = NOW()
-         WHERE cliente_id = $1 AND telefono_canonico = $2 AND usado = FALSE`,
+         WHERE cliente_id = $1 AND telefono_canonico = $2 AND COALESCE(proposito, 'login') = 'login' AND usado = FALSE`,
         [codBunker, contactoElegido.telefono_canonico]
     );
 
@@ -676,14 +834,15 @@ async function solicitarAccesoWhatsapp({
 
     await dbPool.query(
         `INSERT INTO public.portal_b2b_otp
-         (cliente_id, telefono_canonico, contacto_nombre, otp_hash, salt, canal, ip_origen, max_intentos, expires_at)
-         VALUES ($1, $2, $3, $4, $5, 'whatsapp', $6, $7, $8)`,
+         (cliente_id, telefono_canonico, contacto_nombre, otp_hash, salt, canal, proposito, destino_contacto, ip_origen, max_intentos, expires_at)
+         VALUES ($1, $2, $3, $4, $5, 'whatsapp', 'login', $6, $7, $8, $9)`,
         [
             codBunker,
             contactoElegido.telefono_canonico,
             contactoElegido.nombre,
             otpHash,
             salt,
+            contactoElegido.telefono_canonico,
             String(ipOrigen || '').slice(0, 80) || null,
             OTP_MAX_INTENTOS,
             expiresAt
@@ -788,6 +947,7 @@ async function verificarAccesoWhatsapp({
         SELECT id, telefono_canonico, otp_hash, salt, intentos, max_intentos, expires_at
         FROM public.portal_b2b_otp
         WHERE cliente_id = $1
+          AND COALESCE(proposito, 'login') = 'login'
           AND usado = FALSE
           AND expires_at > NOW()
     `;
@@ -829,11 +989,17 @@ async function verificarAccesoWhatsapp({
         );
     }
 
-    // Marcar consumido de inmediato (anti-replay)
+    // Marcar consumido de inmediato (anti-replay) y revocar invitaciones viejas sin usar del cliente
     await dbPool.query(
         `UPDATE public.portal_b2b_otp SET usado = TRUE, usado_en = NOW() WHERE id = $1`,
         [otpRow.id]
     );
+    await revocarInvitacionesPreviasCliente({
+        dbPool,
+        supabaseAdmin,
+        clienteId: codBunker,
+        motivo: 'PRIMER_LOGIN'
+    }).catch(() => {});
 
     const modoLab = esModoLaboratorioBloqueadoB2B();
     if (modoLab || !supabaseAdmin) {
@@ -903,11 +1069,14 @@ async function consultarEstadoInvitacionSegura({ dbPool, supabaseAdmin, tokenRaw
         let yaActivo = Boolean(inv.usado);
 
         if (!yaActivo) {
-            // Verificar si existe otra invitación ya usada o acceso previo en la BD local para ese cliente
+            // Verificar si existe otra invitación ya consumida realmente en la BD local (ignorar REVOCADA/EXPIRADA)
+            await asegurarEsquemaPortalInvitaciones(dbPool);
             const resUsada = await dbPool.query(
                 `SELECT EXISTS (
                      SELECT 1 FROM public.portal_invitaciones
-                     WHERE cliente_id = $1 AND usado = TRUE
+                     WHERE cliente_id = $1
+                       AND usado = TRUE
+                       AND COALESCE(motivo_cierre, 'ONBOARDING') NOT IN ('REVOCADA', 'EXPIRADA')
                  ) AS tiene_usada`,
                 [inv.cliente_id]
             );
@@ -1052,14 +1221,427 @@ async function enviarAccesoAContactoAutorizado({ dbPool, supabaseAdmin, req, con
     });
 }
 
+function hashResetToken(token) {
+    return crypto.createHash('sha256').update(String(token || '')).digest('hex');
+}
+
+/**
+ * Paso 1 Recuperación de Clave Segura (Server-Side):
+ * Emite OTP de 4 dígitos con scrypt en portal_b2b_otp (proposito='pwd_reset') por WhatsApp o Email real.
+ */
+async function solicitarRecuperacionClave({
+    dbPool,
+    identificador,
+    canal = 'whatsapp',
+    contactoId = '',
+    clienteIdExplicito = '',
+    ipOrigen = ''
+}) {
+    await asegurarEsquemaPortalB2BOtp(dbPool);
+
+    const canalClean = String(canal || 'whatsapp').trim().toLowerCase() === 'email' ? 'email' : 'whatsapp';
+    const busqueda = await buscarClienteYContactosPorIdentificador(dbPool, identificador, clienteIdExplicito);
+
+    if (busqueda.multiplesEmpresas && busqueda.multiplesEmpresas.length > 1) {
+        return {
+            success: true,
+            requiere_seleccion_empresa: true,
+            empresas: busqueda.multiplesEmpresas
+        };
+    }
+
+    if (!busqueda.cliente) {
+        const prospPendiente = await buscarProspectoPendientePorIdentificador(dbPool, identificador);
+        if (prospPendiente) {
+            throw crearErrorProspectoPendiente(prospPendiente);
+        }
+        throw crearHttpError(404, 'No encontramos una cuenta registrada con ese dato.', {
+            code: 'CLIENTE_NO_ENCONTRADO'
+        });
+    }
+
+    const cli = busqueda.cliente;
+    const codBunker = cli.codigo_bunker_cliente;
+    const nombreEmpresa = cli.razon_social || cli.cliente_nombre || codBunker;
+    const contactosWa = busqueda.contactos || [];
+    const emailsAutorizados = extraerEmailsAutorizadosCliente(cli);
+
+    const canalesDisponibles = [];
+    if (contactosWa.length > 0) canalesDisponibles.push('whatsapp');
+    if (emailsAutorizados.length > 0) canalesDisponibles.push('email');
+
+    let destinoKey = '';
+    let destinoMascara = '';
+    let contactoNombre = nombreEmpresa;
+    let contactoIdResuelto = '';
+    let telefonoCanonicoDb = '';
+
+    if (canalClean === 'email') {
+        if (emailsAutorizados.length === 0) {
+            throw crearHttpError(400, 'Esta cuenta no tiene un correo electrónico real registrado. Elegí WhatsApp para recibir el código.');
+        }
+        const emailTarget = emailsAutorizados[0];
+        destinoKey = emailTarget.email;
+        destinoMascara = emailTarget.mascara;
+        contactoNombre = emailTarget.nombre || nombreEmpresa;
+        telefonoCanonicoDb = `email:${emailTarget.email}`;
+    } else {
+        if (contactosWa.length === 0) {
+            if (emailsAutorizados.length > 0) {
+                throw crearHttpError(400, 'Esta cuenta no tiene un WhatsApp autorizado. Elegí Correo Electrónico para recibir el código.');
+            }
+            throw crearHttpError(400, 'Esta cuenta no posee contactos autorizados configurados. Comunicate con LAMDA.');
+        }
+
+        let elegido = null;
+        if (contactoId) {
+            elegido = contactosWa.find(c => c.contacto_id === String(contactoId).trim()) || null;
+        } else if (busqueda.matchPorTelefono && busqueda.contactoDirecto) {
+            elegido = busqueda.contactoDirecto;
+        } else if (contactosWa.length === 1) {
+            elegido = contactosWa[0];
+        } else {
+            return {
+                success: true,
+                requiere_seleccion_contacto: true,
+                cliente_id: codBunker,
+                nombre_empresa: nombreEmpresa,
+                canales_disponibles: canalesDisponibles,
+                email_mascara: emailsAutorizados[0]?.mascara || '',
+                contactos: contactosWa.map(contactoPublicoSinTelefono)
+            };
+        }
+
+        if (!elegido) {
+            throw crearHttpError(400, 'El contacto seleccionado no está autorizado para esta cuenta.');
+        }
+
+        destinoKey = elegido.telefono_canonico;
+        destinoMascara = elegido.mascara;
+        contactoNombre = elegido.nombre;
+        contactoIdResuelto = elegido.contacto_id;
+        telefonoCanonicoDb = elegido.telefono_canonico;
+    }
+
+    // Rate limit por destino
+    const rlRes = await dbPool.query(
+        `SELECT COUNT(*)::int AS total,
+                EXTRACT(EPOCH FROM (NOW() - MAX(created_at)))::int AS segundos_desde_ultimo
+         FROM public.portal_b2b_otp
+         WHERE telefono_canonico = $1
+           AND proposito = 'pwd_reset'
+           AND created_at > (NOW() - ($2::int * INTERVAL '1 minute'))`,
+        [telefonoCanonicoDb, RATE_LIMIT_VENTANA_MIN]
+    );
+    const totalVentana = rlRes.rows[0]?.total || 0;
+    const segsUltimo = rlRes.rows[0]?.segundos_desde_ultimo;
+    if (segsUltimo !== null && segsUltimo !== undefined && segsUltimo < RATE_LIMIT_COOLDOWN_SEG) {
+        const espera = RATE_LIMIT_COOLDOWN_SEG - segsUltimo;
+        throw crearHttpError(429, `Esperá ${espera} segundos antes de solicitar otro código.`, { retryAfterSeconds: espera });
+    }
+    if (totalVentana >= RATE_LIMIT_MAX_EN_VENTANA) {
+        throw crearHttpError(429, 'Alcanzaste el límite de envíos recientes. Esperá unos minutos e intentá nuevamente.');
+    }
+
+    // Invalidar OTPs de reset previos del mismo cliente/destino
+    await dbPool.query(
+        `UPDATE public.portal_b2b_otp
+         SET usado = TRUE, usado_en = NOW()
+         WHERE cliente_id = $1 AND proposito = 'pwd_reset' AND usado = FALSE`,
+        [codBunker]
+    );
+
+    const otpCode = String(crypto.randomInt(1000, 10000));
+    const salt = crypto.randomBytes(16).toString('hex');
+    const otpHash = hashearOtp(otpCode, salt);
+    const expiresAt = new Date(Date.now() + OTP_TTL_MINUTES * 60 * 1000);
+
+    await dbPool.query(
+        `INSERT INTO public.portal_b2b_otp
+         (cliente_id, telefono_canonico, contacto_nombre, otp_hash, salt, canal, proposito, destino_contacto, ip_origen, max_intentos, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, 'pwd_reset', $7, $8, $9, $10)`,
+        [
+            codBunker,
+            telefonoCanonicoDb,
+            contactoNombre,
+            otpHash,
+            salt,
+            canalClean,
+            destinoKey,
+            String(ipOrigen || '').slice(0, 80) || null,
+            OTP_MAX_INTENTOS,
+            expiresAt
+        ]
+    );
+
+    const esLab = esEntornoLaboratorioRuntime();
+    let simulado = esLab;
+
+    if (canalClean === 'whatsapp') {
+        const mensajeTexto =
+            `🔑 *Recuperar Contraseña — Portal B2B LAMDA*\n` +
+            `Tu código de verificación de 4 dígitos es: *${otpCode}*\n\n` +
+            `_Válido por ${OTP_TTL_MINUTES} minutos. Si no lo pediste, ignorá este mensaje._`;
+        const envioWa = await despacharMensajeWhatsappSeguro({
+            telefonoCanonico: destinoKey,
+            mensajeTexto
+        });
+        simulado = Boolean(envioWa.simulated);
+    } else if (!esLab) {
+        const emailService = require('../../facturacion/services/emailService');
+        const resMail = await emailService.enviarEmail({
+            to: destinoKey,
+            subject: `Código de verificación Portal B2B: ${otpCode}`,
+            htmlBody: `
+                <div style="font-family: Arial, sans-serif; max-width: 500px; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff; margin: 0 auto;">
+                  <h2 style="color: #4f46e5; margin: 0 0 8px 0;">Portal B2B LAMDA</h2>
+                  <p style="font-size: 14px; color: #334155;">Hola <b>${nombreEmpresa}</b>, tu código de 4 dígitos para restablecer la contraseña es:</p>
+                  <div style="text-align: center; margin: 22px 0;">
+                    <span style="font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #4f46e5; background: #e0e7ff; padding: 12px 24px; border-radius: 10px; display: inline-block;">${otpCode}</span>
+                  </div>
+                  <p style="font-size: 12px; color: #64748b; text-align: center;">Válido por ${OTP_TTL_MINUTES} minutos. Si no solicitaste este código, ignorá este correo.</p>
+                </div>
+            `
+        });
+        if (!resMail || !resMail.success) {
+            throw crearHttpError(503, 'No pudimos enviar el correo en este momento. Probá con WhatsApp.');
+        }
+        simulado = false;
+    }
+
+    return {
+        success: true,
+        enviado: true,
+        cliente_id: codBunker,
+        nombre_empresa: nombreEmpresa,
+        canal: canalClean,
+        contacto_id: contactoIdResuelto,
+        destino_mascara: destinoMascara,
+        canales_disponibles: canalesDisponibles,
+        email_mascara: emailsAutorizados[0]?.mascara || '',
+        expires_in_seconds: OTP_TTL_MINUTES * 60,
+        modo_laboratorio: esLab,
+        simulado
+    };
+}
+
+/**
+ * Paso 2 Recuperación de Clave Segura (Server-Side):
+ * Verifica el código de 4 dígitos y emite un reset_token efímero de un solo uso (10 min).
+ */
+async function verificarOtpRecuperacionClave({
+    dbPool,
+    clienteId = '',
+    identificador = '',
+    codigo = ''
+}) {
+    await asegurarEsquemaPortalB2BOtp(dbPool);
+
+    const codeClean = String(codigo || '').replace(/\D/g, '').trim();
+    if (!/^\d{4}$/.test(codeClean)) {
+        throw crearHttpError(400, 'Ingresá el código numérico de 4 dígitos.');
+    }
+
+    const busqueda = await buscarClienteYContactosPorIdentificador(dbPool, identificador, clienteId);
+    if (!busqueda.cliente) {
+        throw crearHttpError(404, 'No pudimos identificar la cuenta del cliente.');
+    }
+
+    const codBunker = busqueda.cliente.codigo_bunker_cliente;
+    const nombreEmpresa = busqueda.cliente.razon_social || busqueda.cliente.cliente_nombre || codBunker;
+
+    const resOtp = await dbPool.query(
+        `SELECT id, otp_hash, salt, intentos, max_intentos, expires_at
+         FROM public.portal_b2b_otp
+         WHERE cliente_id = $1
+           AND proposito = 'pwd_reset'
+           AND usado = FALSE
+           AND expires_at > NOW()
+         ORDER BY id DESC
+         LIMIT 1`,
+        [codBunker]
+    );
+    if (resOtp.rows.length === 0) {
+        throw crearHttpError(400, 'El código expiró o ya fue utilizado. Solicitá uno nuevo.');
+    }
+
+    const otpRow = resOtp.rows[0];
+    if (otpRow.intentos >= otpRow.max_intentos) {
+        await dbPool.query(`UPDATE public.portal_b2b_otp SET usado = TRUE, usado_en = NOW() WHERE id = $1`, [otpRow.id]);
+        throw crearHttpError(400, 'Superaste el máximo de intentos. Solicitá un nuevo código.');
+    }
+
+    const coincide = verificarOtpHash(codeClean, otpRow.salt, otpRow.otp_hash);
+    if (!coincide) {
+        const nuevosIntentos = otpRow.intentos + 1;
+        const agotado = nuevosIntentos >= otpRow.max_intentos;
+        await dbPool.query(
+            `UPDATE public.portal_b2b_otp
+             SET intentos = $2,
+                 usado = CASE WHEN $3 THEN TRUE ELSE usado END,
+                 usado_en = CASE WHEN $3 THEN NOW() ELSE usado_en END
+             WHERE id = $1`,
+            [otpRow.id, nuevosIntentos, agotado]
+        );
+        const restantes = Math.max(0, otpRow.max_intentos - nuevosIntentos);
+        throw crearHttpError(
+            401,
+            agotado
+                ? 'Código incorrecto. Se agotaron los intentos; solicitá uno nuevo.'
+                : `Código incorrecto. Te quedan ${restantes} intento${restantes === 1 ? '' : 's'}.`
+        );
+    }
+
+    const resetToken = crypto.randomBytes(32).toString('hex');
+    const resetTokenHash = hashResetToken(resetToken);
+    const resetExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+    await dbPool.query(
+        `UPDATE public.portal_b2b_otp
+         SET usado = TRUE,
+             usado_en = NOW(),
+             reset_token_hash = $2,
+             reset_expires_at = $3,
+             reset_usado = FALSE
+         WHERE id = $1`,
+        [otpRow.id, resetTokenHash, resetExpiresAt]
+    );
+
+    return {
+        success: true,
+        cliente_id: codBunker,
+        nombre_empresa: nombreEmpresa,
+        reset_token: resetToken,
+        expires_in_seconds: 600
+    };
+}
+
+/**
+ * Paso 3 Recuperación de Clave Segura (Server-Side):
+ * Consume atómicamente reset_token y actualiza la contraseña en Supabase Auth (Producción) o simula en Laboratorio.
+ */
+async function confirmarNuevaClaveRecuperacion({
+    dbPool,
+    supabaseAdmin,
+    resetToken,
+    password,
+    req = null
+}) {
+    await asegurarEsquemaPortalB2BOtp(dbPool);
+
+    const tokenClean = String(resetToken || '').trim().toLowerCase();
+    const passClean = String(password || '');
+
+    if (!/^[a-f0-9]{64}$/.test(tokenClean)) {
+        throw crearHttpError(400, 'Token de recuperación inválido o expirado.');
+    }
+    if (passClean.length < 6) {
+        throw crearHttpError(400, 'La nueva contraseña debe tener al menos 6 caracteres.');
+    }
+
+    const tokenHash = hashResetToken(tokenClean);
+    const consumeRes = await dbPool.query(
+        `UPDATE public.portal_b2b_otp
+         SET reset_usado = TRUE
+         WHERE reset_token_hash = $1
+           AND proposito = 'pwd_reset'
+           AND usado = TRUE
+           AND reset_usado = FALSE
+           AND reset_expires_at > NOW()
+         RETURNING id, cliente_id`,
+        [tokenHash]
+    );
+
+    if (consumeRes.rows.length === 0) {
+        throw crearHttpError(400, 'El enlace de cambio de contraseña expiró o ya fue utilizado. Iniciá el proceso nuevamente.');
+    }
+
+    const codBunker = consumeRes.rows[0].cliente_id;
+    const resCli = await dbPool.query(`${SQL_SELECT_BUNKER_BASE} AND UPPER(bc.codigo_bunker_cliente) = $1 LIMIT 1`, [codBunker.toUpperCase()]);
+    const cli = resCli.rows[0];
+    if (!cli) {
+        throw crearHttpError(404, 'Cliente no encontrado.');
+    }
+    const nombreEmpresa = cli.razon_social || cli.cliente_nombre || codBunker;
+
+    const modoLab = esModoLaboratorioBloqueadoB2B();
+    if (modoLab || !supabaseAdmin) {
+        const emailLab = sanitizarEmailReal(cli.email_portal) || `${codBunker.toLowerCase()}@lamdaclientes.com`;
+        await revocarInvitacionesPreviasCliente({ dbPool, clienteId: codBunker, motivo: 'PRIMER_LOGIN' }).catch(() => {});
+        return {
+            success: true,
+            modo_laboratorio: true,
+            cliente_id: codBunker,
+            nombre_empresa: nombreEmpresa,
+            email_login: emailLab,
+            message: 'Contraseña actualizada correctamente (simulación de Laboratorio).'
+        };
+    }
+
+    const { targetEmail } = await resolverOAsegurarAuthEmailProduccion({ dbPool, supabaseAdmin, cliRow: cli });
+    const { data: usersData } = await supabaseAdmin.auth.admin.listUsers({ perPage: 1000 });
+    const authUser = (usersData?.users || []).find(u =>
+        u.app_metadata?.cliente_id === codBunker ||
+        (targetEmail && u.email?.toLowerCase() === targetEmail)
+    );
+
+    if (!authUser) {
+        throw crearHttpError(500, 'No se pudo localizar el usuario en el motor de autenticación.');
+    }
+
+    const { error: updErr } = await supabaseAdmin.auth.admin.updateUserById(authUser.id, {
+        password: passClean,
+        email_confirm: true
+    });
+    if (updErr) {
+        throw crearHttpError(500, updErr.message || 'No se pudo actualizar la contraseña.');
+    }
+
+    await revocarInvitacionesPreviasCliente({
+        dbPool,
+        supabaseAdmin,
+        clienteId: codBunker,
+        motivo: 'PRIMER_LOGIN'
+    }).catch(() => {});
+
+    let tokenHashMagic = null;
+    try {
+        const redirectOrigin = req ? resolverRedirectOriginB2B(req) : getPortalB2BUrl();
+        const { data: linkData } = await supabaseAdmin.auth.admin.generateLink({
+            type: 'magiclink',
+            email: authUser.email || targetEmail,
+            options: { redirectTo: `${redirectOrigin}/` }
+        });
+        if (linkData?.properties?.hashed_token) {
+            tokenHashMagic = linkData.properties.hashed_token;
+        }
+    } catch (_) {}
+
+    return {
+        success: true,
+        modo_laboratorio: false,
+        cliente_id: codBunker,
+        nombre_empresa: nombreEmpresa,
+        email_login: authUser.email || targetEmail,
+        token_hash: tokenHashMagic,
+        verification_type: 'magiclink',
+        message: 'Contraseña actualizada con éxito.'
+    };
+}
+
 module.exports = {
     esEntornoLaboratorioRuntime,
     despacharMensajeWhatsappSeguro,
     asegurarEsquemaPortalB2BOtp,
     extraerContactosWhatsappAutorizados,
+    extraerEmailsAutorizadosCliente,
     buscarClienteYContactosPorIdentificador,
+    buscarProspectoPendientePorIdentificador,
     solicitarAccesoWhatsapp,
     verificarAccesoWhatsapp,
+    solicitarRecuperacionClave,
+    verificarOtpRecuperacionClave,
+    confirmarNuevaClaveRecuperacion,
     consultarEstadoInvitacionSegura,
     listarContactosAutorizadosAutenticado,
     enviarAccesoAContactoAutorizado

@@ -58,81 +58,32 @@ export default function VincularDispositivoModal({ isOpen, onClose, profile, ses
       let linkObtenido = null;
       let qrObtenido = null;
 
-      // 1. Intento por API HTTP Local / Dominio configurado
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4500);
+      // 1. Solicitud autenticada exclusivamente vía HTTPS con Bearer JWT
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
 
-        const token = session?.access_token;
-        const headers = { 'Content-Type': 'application/json' };
-        if (token) headers['Authorization'] = `Bearer ${token}`;
+      const token = session?.access_token;
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
 
-        const res = await fetch(`${API_BASE_URL}/api/b2b/generar-vinculo-dispositivo`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            clienteId: profile?.cliente_id,
-            email: profile?.email
-          }),
-          signal: controller.signal
-        });
-        clearTimeout(timeoutId);
+      const res = await fetch(`${API_BASE_URL}/api/b2b/generar-vinculo-dispositivo`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          clienteId: profile?.cliente_id,
+          email: profile?.email
+        }),
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
 
-        if (res.ok) {
-          const data = await res.json();
-          if (data.success && (data.magicLink || data.url)) {
-            linkObtenido = data.magicLink || data.url;
-            qrObtenido = data.qrDataUrl || null;
-          }
-        }
-      } catch (httpErr) {
-        console.warn('⚠️ [VincularModal] Falló API directa o timeout, intentando vía Cloud Dispatcher:', httpErr?.message);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success || !(data.magicLink || data.url)) {
+        throw new Error(data.message || 'No se pudo generar el enlace seguro de vinculación. Verificá tu conexión e intentá nuevamente.');
       }
 
-      // 2. Si no se obtuvo por HTTP (ej: PWA en Cloudflare Workers HTTPS contra HTTP local), usar Cloud Dispatcher en Supabase
-      if (!linkObtenido) {
-        console.log('📡 [VincularModal] Emitiendo solicitud al Cloud Dispatcher...');
-        const reqId = Math.random().toString(36).substring(2, 9);
-        const reqType = `DEVPAIR-REQ-${reqId}-${profile?.cliente_id || ''}`;
-
-        const { error: insErr } = await supabase.from('telemetria_accesos').insert([{
-          cliente_nombre: profile?.nombre_empresa || profile?.nombre_completo || 'Cliente B2B',
-          dispositivo: isMobile ? 'Celular' : 'Escritorio',
-          latencia_ms: 1,
-          tipo_acceso: reqType
-        }]);
-
-        if (insErr) {
-          throw new Error('No se pudo conectar con el servidor de autenticación cloud: ' + insErr.message);
-        }
-
-        // Sondeo cada 1.2 segundos (máximo 18 segundos)
-        const doneType = `DEVPAIR-RES-${reqId}-DONE`;
-        const errType = `DEVPAIR-RES-${reqId}-ERROR`;
-        const startTime = Date.now();
-        while (Date.now() - startTime < 18000) {
-          await new Promise(r => setTimeout(r, 1200));
-          const { data: rows } = await supabase
-            .from('telemetria_accesos')
-            .select('*')
-            .in('tipo_acceso', [doneType, errType])
-            .order('id', { ascending: false })
-            .limit(1);
-
-          if (rows && rows.length > 0) {
-            const row = rows[0];
-            if (row.tipo_acceso === errType) {
-              throw new Error(row.dispositivo || 'El servidor reportó un error al generar el enlace.');
-            }
-            linkObtenido = row.dispositivo || row.datos_adicionales?.magicLink || row.datos_adicionales?.url;
-            break;
-          }
-        }
-      }
-
-      if (!linkObtenido) {
-        throw new Error('Tiempo de espera agotado. Verifique que el servicio de enlace esté en línea.');
-      }
+      linkObtenido = data.magicLink || data.url;
+      qrObtenido = data.qrDataUrl || null;
 
       // 3. Generar QR Code localmente si no vino generado o para máxima nitidez
       if (!qrObtenido) {

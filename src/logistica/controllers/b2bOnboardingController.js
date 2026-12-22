@@ -9,6 +9,13 @@ const {
 } = require('../services/b2bDirectorySyncService');
 const { getPortalB2BUrl, resolverRedirectOriginB2B } = require('../../shared/portalUrlHelper');
 const b2bWhatsappAuthService = require('../services/b2bWhatsappAuthService');
+const {
+    esModoLaboratorioBloqueadoB2B,
+    sanitizarEmailReal,
+    esEmailPlaceholderInterno,
+    asegurarEsquemaPortalInvitaciones,
+    revocarInvitacionesPreviasCliente
+} = require('../services/portalB2BAccesoService');
 
 // Configuración de Supabase B2B (obtenidas del .env)
 const SUPABASE_URL = process.env.SUPABASE_B2B_URL;
@@ -110,6 +117,70 @@ function agregarContactoEmail(emailFacturasOriginal, nuevoEmail, nombre = '', ca
 }
 
 /**
+ * Helper Ownership Lock: determina si un cliente ya posee una cuenta B2B activa
+ * (invitación realmente consumida en onboarding/primer login, email real en ficha distinto al nuevo,
+ * o usuario Auth activo con login previo / email real en Supabase Producción).
+ */
+async function verificarCuentaYaActivaParaOnboarding({
+    dbPool = pool,
+    supabaseAdminClient = supabaseAdmin,
+    clienteRow,
+    emailNuevo = ''
+}) {
+    const cid = String(clienteRow?.codigo_bunker_cliente || '').trim();
+    if (!cid) return { activa: false, motivo: null };
+
+    const nuevoMailNorm = String(emailNuevo || '').trim().toLowerCase();
+
+    // 1. Invitación realmente consumida en onboarding o primer login (ignora REVOCADA/EXPIRADA)
+    await asegurarEsquemaPortalInvitaciones(dbPool);
+    const resUsada = await dbPool.query(
+        `SELECT 1
+         FROM public.portal_invitaciones
+         WHERE cliente_id = $1
+           AND usado = TRUE
+           AND COALESCE(motivo_cierre, 'ONBOARDING') NOT IN ('REVOCADA', 'EXPIRADA')
+         LIMIT 1`,
+        [cid]
+    );
+    if (resUsada.rows.length > 0) {
+        return { activa: true, motivo: 'INVITACION_CONSUMIDA' };
+    }
+
+    // 2. Email real ya asignado al titular en bunker_clientes distinto al nuevo
+    const emailRealFicha = sanitizarEmailReal(clienteRow?.email_portal);
+    if (emailRealFicha && nuevoMailNorm && emailRealFicha !== nuevoMailNorm) {
+        return { activa: true, motivo: 'EMAIL_TITULAR_DIFERENTE' };
+    }
+
+    // 3. Verificación cloud en Producción
+    if (!esModoLaboratorioBloqueadoB2B() && supabaseAdminClient) {
+        try {
+            const { data: prof } = await supabaseAdminClient
+                .from('clientes_b2b_perfiles')
+                .select('id, email')
+                .eq('cliente_id', cid)
+                .maybeSingle();
+
+            if (prof?.id) {
+                const { data: authWrap } = await supabaseAdminClient.auth.admin.getUserById(prof.id);
+                const authUser = authWrap?.user;
+                const authMailReal = sanitizarEmailReal(authUser?.email || prof.email);
+
+                if (authUser?.last_sign_in_at) {
+                    return { activa: true, motivo: 'AUTH_CON_INGRESO_PREVIO', uuid: prof.id };
+                }
+                if (authMailReal && (!nuevoMailNorm || authMailReal !== nuevoMailNorm)) {
+                    return { activa: true, motivo: 'PERFIL_EMAIL_REAL_ACTIVO', uuid: prof.id };
+                }
+            }
+        } catch (_) {}
+    }
+
+    return { activa: false, motivo: null };
+}
+
+/**
  * 1. Generar Invitación de Onboarding por WhatsApp
  * POST /api/logistica/b2b-onboarding/invitar
  */
@@ -191,42 +262,59 @@ exports.invitarCliente = async (req, res) => {
             }
         }
  
-        // --- 2c. AUTO-LIMPIEZA DE REGISTROS PREVIOS EN SUPABASE (Evitar bloqueo "user already registered") ---
-        try {
-            const targetEmail = (emailDestino || cliente.email_portal || '').trim().toLowerCase();
-            
-            // A. Buscar si el cliente ya tiene un perfil registrado en Supabase
-            const { data: profile } = await supabaseAdmin
-                .from('clientes_b2b_perfiles')
-                .select('id, email')
-                .eq('cliente_id', cliente.codigo_bunker_cliente)
-                .maybeSingle();
+        // --- 2c. AUTO-LIMPIEZA SEGURA EN SUPABASE (solo fuera de Laboratorio y solo del MISMO cliente_id) ---
+        if (!esModoLaboratorioBloqueadoB2B()) {
+            try {
+                const targetEmail = (emailDestino || cliente.email_portal || '').trim().toLowerCase();
 
-            if (profile) {
-                console.log(`🧹 [B2B-ONBOARDING] Usuario previo encontrado para cliente ${cliente.codigo_bunker_cliente} (UUID: ${profile.id}). Eliminando...`);
-                await supabaseAdmin.auth.admin.deleteUser(profile.id);
-            }
+                // A. Buscar si el cliente ya tiene un perfil registrado en Supabase
+                const { data: profile } = await supabaseAdmin
+                    .from('clientes_b2b_perfiles')
+                    .select('id, email, cliente_id')
+                    .eq('cliente_id', cliente.codigo_bunker_cliente)
+                    .maybeSingle();
 
-            // B. Buscar si el correo electrónico ya está registrado en Supabase Auth
-            if (targetEmail) {
-                const { data: listUsers, error: listError } = await supabaseAdmin.auth.admin.listUsers();
-                if (!listError && listUsers && listUsers.users) {
-                    const existingUser = listUsers.users.find(u => u.email && u.email.toLowerCase() === targetEmail);
-                    if (existingUser) {
-                        console.log(`🧹 [B2B-ONBOARDING] Correo previo registrado encontrado en Auth: ${targetEmail} (UUID: ${existingUser.id}). Eliminando...`);
-                        await supabaseAdmin.auth.admin.deleteUser(existingUser.id);
+                if (profile && profile.cliente_id === cliente.codigo_bunker_cliente) {
+                    console.log(`🧹 [B2B-ONBOARDING] Usuario previo encontrado para cliente ${cliente.codigo_bunker_cliente} (UUID: ${profile.id}). Eliminando...`);
+                    await supabaseAdmin.auth.admin.deleteUser(profile.id);
+                }
+
+                // B. Si el correo existe en Auth, verificar que pertenezca al MISMO cliente antes de borrar (jamás borrar otro titular)
+                if (targetEmail && !esEmailPlaceholderInterno(targetEmail)) {
+                    const { data: listUsers, error: listError } = await supabaseAdmin.auth.admin.listUsers({ perPage: 1000 });
+                    if (!listError && listUsers && listUsers.users) {
+                        const existingUser = listUsers.users.find(u => u.email && u.email.toLowerCase() === targetEmail);
+                        const existingCid = existingUser?.app_metadata?.cliente_id || existingUser?.user_metadata?.cliente_id || null;
+                        if (existingUser && existingCid && existingCid === cliente.codigo_bunker_cliente) {
+                            console.log(`🧹 [B2B-ONBOARDING] Correo previo del mismo cliente encontrado en Auth: ${targetEmail} (UUID: ${existingUser.id}). Eliminando...`);
+                            await supabaseAdmin.auth.admin.deleteUser(existingUser.id);
+                        } else if (existingUser && existingCid && existingCid !== cliente.codigo_bunker_cliente) {
+                            console.warn(`🚨 [B2B-ONBOARDING] Email ${targetEmail} pertenece a ${existingCid}; NO se elimina al invitar a ${cliente.codigo_bunker_cliente}.`);
+                            return res.status(409).json({
+                                success: false,
+                                error: 'Email en uso',
+                                message: `El correo ${targetEmail} ya pertenece a otro cliente (${existingCid}).`
+                            });
+                        }
                     }
                 }
+            } catch (cleanErr) {
+                console.error('⚠️ [B2B-ONBOARDING] Error no crítico durante la auto-limpieza en Supabase:', cleanErr.message);
             }
-        } catch (cleanErr) {
-            console.error('⚠️ [B2B-ONBOARDING] Error no crítico durante la auto-limpieza en Supabase:', cleanErr.message);
         }
 
-        // 3. Generar token de 64 caracteres y expiración de 72 horas
+        // 3. Revocar invitaciones previas sin usar y generar token de 64 caracteres (vigencia fija 72h)
+        await revocarInvitacionesPreviasCliente({
+            dbPool: pool,
+            supabaseAdmin,
+            clienteId: cliente.codigo_bunker_cliente,
+            motivo: 'REVOCADA'
+        });
+
         const token = crypto.randomBytes(32).toString('hex');
         const codigoActivacion = token.substring(0, 6);
         const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000); // 72 horas
- 
+
         // 4. Registrar invitación en base local
         await pool.query(
             `INSERT INTO public.portal_invitaciones (token, cliente_id, expires_at)
@@ -247,8 +335,8 @@ exports.invitarCliente = async (req, res) => {
             );
         }
 
-        // 4b. Sincronizar listas de precios y directorio cloud + Registrar invitación en Supabase Cloud
-        try {
+        // 4b. Sincronizar listas de precios y directorio cloud + Registrar invitación en Supabase Cloud (solo fuera de Laboratorio)
+        if (!esModoLaboratorioBloqueadoB2B()) try {
             await sincronizarListasClienteEnNube(cliente.codigo_bunker_cliente);
             sincronizarTodoElDirectorioB2B().catch(() => {});
 
@@ -410,98 +498,225 @@ exports.invitarCliente = async (req, res) => {
 
 /**
  * 2. Validar Token de Invitación (Desde Frontend)
- * GET /api/logistica/b2b-onboarding/validar-token
+ * GET /api/b2b/validar-token?token=...
+ * GET /api/logistica/b2b-onboarding/validar-token?token=...
  */
 exports.validarToken = async (req, res) => {
     try {
-        const { token } = req.query;
-        if (!token) {
-            return res.status(400).json({ success: false, error: 'Token requerido', message: 'Debe especificar el token de invitación en los parámetros.' });
+        const rawToken = String(req.query.token || '').trim().toLowerCase();
+        if (!rawToken || !(/^[a-f0-9]{6}$/.test(rawToken) || /^[a-f0-9]{64}$/.test(rawToken))) {
+            return res.status(400).json({
+                success: false,
+                error: 'Token inválido',
+                message: 'Ingresá un código de activación válido de 6 caracteres recibido por WhatsApp o Email.'
+            });
         }
 
-        const isShortCode = token.trim().length === 6;
+        const isShortCode = rawToken.length === 6;
         const queryToken = `
-            SELECT i.token, i.cliente_id, i.expires_at, i.usado, bc.razon_social, bc.email_portal, bc.email_portal_nombre, bc.email_portal_cargo
+            SELECT i.token, i.cliente_id, i.expires_at, i.usado,
+                   bc.codigo_bunker_cliente, bc.razon_social, bc.cliente_nombre,
+                   bc.email_portal, bc.email_portal_nombre, bc.email_portal_cargo, bc.whatsapp_facturas
             FROM public.portal_invitaciones i
             JOIN public.bunker_clientes bc ON bc.codigo_bunker_cliente = i.cliente_id
-            WHERE ${isShortCode ? "i.token LIKE $1 || '%'" : "i.token = $1"}
-            ORDER BY i.expires_at DESC
+            WHERE ${isShortCode ? "LOWER(i.token) LIKE $1 || '%'" : "LOWER(i.token) = $1"}
+            ORDER BY i.id DESC
             LIMIT 1
         `;
-        const resToken = await pool.query(queryToken, [token.trim()]);
+        const resToken = await pool.query(queryToken, [rawToken]);
         if (resToken.rows.length === 0) {
             return res.status(400).json({ success: false, error: 'Inexistente', message: 'El código de activación no es válido o ha expirado.' });
         }
 
         const row = resToken.rows[0];
-        
+
         if (row.usado) {
-            return res.status(400).json({ success: false, error: 'Usado', message: 'Este código de activación ya ha sido utilizado.' });
+            return res.status(400).json({ success: false, error: 'Usado', message: 'Este código de activación ya ha sido utilizado o fue reemplazado por uno nuevo.' });
         }
 
         if (new Date(row.expires_at) < new Date()) {
             return res.status(400).json({ success: false, error: 'Expirado', message: 'El código de activación ha expirado.' });
         }
 
+        const checkActiva = await verificarCuentaYaActivaParaOnboarding({
+            dbPool: pool,
+            supabaseAdminClient: supabaseAdmin,
+            clienteRow: row
+        });
+        if (checkActiva.activa) {
+            return res.status(409).json({
+                success: false,
+                code: 'ACCOUNT_ALREADY_ACTIVE',
+                estado: 'USADO',
+                nombre_empresa: row.razon_social || row.cliente_nombre || row.cliente_id,
+                message: 'Esta cuenta ya se encuentra activa. Ingresá directamente con tu WhatsApp.'
+            });
+        }
+
+        const wpParsed = parsearContactoWhatsapp(row.whatsapp_facturas || '');
+        const emailReal = sanitizarEmailReal(row.email_portal) || '';
+
         res.json({
             success: true,
             data: {
                 token: row.token,
                 cliente_id: row.cliente_id,
-                razon_social: row.razon_social,
-                email_portal: row.email_portal,
-                email_portal_nombre: row.email_portal_nombre,
-                email_portal_cargo: row.email_portal_cargo
+                razon_social: row.razon_social || row.cliente_nombre || row.cliente_id,
+                email_portal: emailReal,
+                email_portal_nombre: row.email_portal_nombre || wpParsed.contactName || '',
+                email_portal_cargo: row.email_portal_cargo || '',
+                telefono_mascara: wpParsed.phoneMasked || ''
             }
         });
 
     } catch (error) {
         console.error('❌ [B2B-ONBOARDING] Error al validar token:', error.message);
-        res.status(500).json({ 
-            success: false, 
-            error: 'Falla del servidor', 
-            message: 'Ocurrió un error en el servidor al verificar el token de acceso.' 
+        res.status(500).json({
+            success: false,
+            error: 'Falla del servidor',
+            message: 'Ocurrió un error en el servidor al verificar el token de acceso.'
         });
     }
 };
 
 /**
- * 3. Completar Registro y Alta en Supabase Auth
+ * 3. Completar Registro y Alta en Supabase Auth (con Ownership Lock y Cross-Client Email Lock)
+ * POST /api/b2b/completar-onboarding
  * POST /api/logistica/b2b-onboarding/completar-onboarding
  */
 exports.completarOnboarding = async (req, res) => {
     try {
-        const { token, email, password, nombre_contacto, cargo_contacto } = req.body;
+        const { token, email, password, nombre_contacto, cargo_contacto, confirmacion_identidad } = req.body || {};
         if (!token || !email || !password || !nombre_contacto) {
             return res.status(400).json({ success: false, error: 'Datos incompletos', message: 'El correo, la contraseña y el nombre de contacto son obligatorios.' });
         }
+        if (confirmacion_identidad === false) {
+            return res.status(400).json({ success: false, error: 'Confirmación requerida', message: 'Confirmá que los datos del comercio corresponden a tu cuenta antes de continuar.' });
+        }
+
+        const tokenClean = String(token).trim().toLowerCase();
+        if (!(/^[a-f0-9]{6}$/.test(tokenClean) || /^[a-f0-9]{64}$/.test(tokenClean))) {
+            return res.status(400).json({ success: false, error: 'Token inválido', message: 'El código de activación no posee un formato válido.' });
+        }
 
         const emailClean = String(email).trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emailClean) || esEmailPlaceholderInterno(emailClean)) {
+            return res.status(400).json({ success: false, error: 'Email inválido', message: 'Ingresá un correo electrónico personal o comercial válido.' });
+        }
 
-        // 1. Validar el token de invitación y obtener datos completos del cliente y sus listas
+        if (String(password).length < 6) {
+            return res.status(400).json({ success: false, error: 'Clave corta', message: 'La contraseña debe tener al menos 6 caracteres.' });
+        }
+
+        // 1. Validar el token de invitación y obtener datos completos del cliente
+        const isShortCode = tokenClean.length === 6;
         const queryToken = `
             SELECT i.token, i.cliente_id, i.expires_at, i.usado,
-                   bc.id AS bunker_id_num, bc.cliente_nombre, bc.razon_social, bc.cuit_cuil,
-                   bc.ver_stock, bc.usuario_id, bc.email_facturas
+                   bc.id AS bunker_id_num, bc.codigo_bunker_cliente, bc.cliente_nombre, bc.razon_social, bc.cuit_cuil,
+                   bc.ver_stock, bc.usuario_id, bc.email_portal, bc.email_portal_nombre, bc.email_facturas
             FROM public.portal_invitaciones i
             JOIN public.bunker_clientes bc ON bc.codigo_bunker_cliente = i.cliente_id
-            WHERE i.token = $1
+            WHERE ${isShortCode ? "LOWER(i.token) LIKE $1 || '%'" : "LOWER(i.token) = $1"}
+            ORDER BY i.id DESC
             LIMIT 1
         `;
-        const resToken = await pool.query(queryToken, [token]);
+        const resToken = await pool.query(queryToken, [tokenClean]);
         if (resToken.rows.length === 0 || resToken.rows[0].usado || new Date(resToken.rows[0].expires_at) < new Date()) {
             return res.status(400).json({ success: false, error: 'Token inválido', message: 'El enlace no es válido, ya fue usado o ha expirado.' });
         }
 
         const tokenRow = resToken.rows[0];
+        const fullToken = tokenRow.token;
+
+        // 1b. Ownership Lock: impedir secuestro de una cuenta ya activa
+        const checkActiva = await verificarCuentaYaActivaParaOnboarding({
+            dbPool: pool,
+            supabaseAdminClient: supabaseAdmin,
+            clienteRow: tokenRow,
+            emailNuevo: emailClean
+        });
+        if (checkActiva.activa) {
+            await revocarInvitacionesPreviasCliente({
+                dbPool: pool,
+                supabaseAdmin,
+                clienteId: tokenRow.cliente_id,
+                motivo: 'REVOCADA'
+            }).catch(() => {});
+            return res.status(409).json({
+                success: false,
+                code: 'ACCOUNT_ALREADY_ACTIVE',
+                message: 'Esta cuenta ya se encuentra activa. Si olvidaste tu clave o querés ingresar, usá el acceso por WhatsApp.'
+            });
+        }
+
+        // 2. Cross-Client Email Lock: validar que el correo no esté ocupado por otro cliente en el ERP local
+        const queryMailDuplicado = `
+            SELECT codigo_bunker_cliente, razon_social
+            FROM public.bunker_clientes
+            WHERE LOWER(COALESCE(email_portal, '')) = $1 AND codigo_bunker_cliente <> $2
+            LIMIT 1
+        `;
+        const resMailDuplicado = await pool.query(queryMailDuplicado, [emailClean, tokenRow.cliente_id]);
+        if (resMailDuplicado.rows.length > 0) {
+            return res.status(409).json({
+                success: false,
+                code: 'EMAIL_IN_USE',
+                error: 'Email duplicado',
+                message: 'El correo electrónico ingresado ya está asociado a otra cuenta comercial.'
+            });
+        }
+
+        const nombreCompletoFinal = String(nombre_contacto).trim() || (tokenRow.cliente_nombre || tokenRow.razon_social);
+        const cargoFinal = cargo_contacto ? String(cargo_contacto).trim() : 'Dueño / Titular';
+        const nombreEmpresaFinal = tokenRow.razon_social || tokenRow.cliente_nombre;
+
+        // 2b. En Modo Laboratorio: completar localmente sin tocar Supabase Cloud
+        if (esModoLaboratorioBloqueadoB2B()) {
+            const clientLocalLab = await pool.connect();
+            try {
+                await clientLocalLab.query('BEGIN');
+                const updatedEmailFacturas = agregarContactoEmail(tokenRow.email_facturas, emailClean, nombreCompletoFinal, cargoFinal);
+                const emailActualReal = sanitizarEmailReal(tokenRow.email_portal);
+                await clientLocalLab.query(
+                    `UPDATE public.bunker_clientes
+                     SET email_portal = CASE WHEN $1 = '' OR LOWER(COALESCE(email_portal, '')) = $2 THEN $3 ELSE email_portal END,
+                         email_facturas = $4,
+                         email_portal_nombre = COALESCE(NULLIF(TRIM(email_portal_nombre), ''), $5),
+                         email_portal_cargo = COALESCE(NULLIF(TRIM(email_portal_cargo), ''), $6),
+                         updated_at = CURRENT_TIMESTAMP
+                     WHERE codigo_bunker_cliente = $7`,
+                    [emailActualReal || '', emailClean, emailClean, updatedEmailFacturas, nombreCompletoFinal, cargoFinal, tokenRow.cliente_id]
+                );
+                await clientLocalLab.query(
+                    `UPDATE public.portal_invitaciones SET usado = TRUE, motivo_cierre = 'ONBOARDING' WHERE token = $1`,
+                    [fullToken]
+                );
+                await clientLocalLab.query(
+                    `UPDATE public.portal_invitaciones SET usado = TRUE, motivo_cierre = 'REVOCADA' WHERE cliente_id = $1 AND usado = FALSE AND token <> $2`,
+                    [tokenRow.cliente_id, fullToken]
+                );
+                await clientLocalLab.query('COMMIT');
+            } catch (dbErr) {
+                await clientLocalLab.query('ROLLBACK');
+                throw dbErr;
+            } finally {
+                clientLocalLab.release();
+            }
+
+            return res.json({
+                success: true,
+                modo_laboratorio: true,
+                cliente_id: tokenRow.cliente_id,
+                email: emailClean,
+                message: 'Cuenta activada correctamente (Modo Laboratorio).'
+            });
+        }
 
         // Obtener las listas de precios asignadas a este cliente
         const listIds = await sincronizarListasClienteEnNube(tokenRow.cliente_id);
         const permisos = ['compras', 'pagos'];
         if (tokenRow.ver_stock) permisos.push('ver_stock');
         if (tokenRow.usuario_id || tokenRow.cliente_id === 'CB-0006') permisos.push('servicios_colaborador');
-        const nombreCompletoFinal = nombre_contacto ? String(nombre_contacto).trim() : (tokenRow.cliente_nombre || tokenRow.razon_social);
-        const nombreEmpresaFinal = tokenRow.razon_social || tokenRow.cliente_nombre;
 
         const appMetaPayload = {
             cliente_id: tokenRow.cliente_id,
@@ -519,62 +734,44 @@ exports.completarOnboarding = async (req, res) => {
             nombre_empresa: nombreEmpresaFinal
         };
 
-        // 2. Validar que el correo no esté ocupado por otra cuenta en el ERP local
-        const queryMailDuplicado = `
-            SELECT codigo_bunker_cliente, razon_social 
-            FROM public.bunker_clientes 
-            WHERE email_portal = $1 AND codigo_bunker_cliente <> $2
-        `;
-        const resMailDuplicado = await pool.query(queryMailDuplicado, [emailClean, tokenRow.cliente_id]);
-        if (resMailDuplicado.rows.length > 0) {
-            return res.status(400).json({ 
-                success: false, 
-                error: 'Email duplicado', 
-                message: 'El correo electrónico provisto ya se encuentra registrado para otro cliente.' 
-            });
-        }
-
         let userUuid = null;
         let isReactivation = false;
 
         // 3. Verificamos si el correo ya existe en Supabase public.clientes_b2b_perfiles
         console.log(`📡 [B2B-ONBOARDING] Verificando si el email ya existe en perfiles de Supabase: ${emailClean}`);
         const profileSearchUrl = `${SUPABASE_URL}/rest/v1/clientes_b2b_perfiles?email=eq.${encodeURIComponent(emailClean)}`;
-        const profileSearchOptions = {
+        const responseSearch = await fetch(profileSearchUrl, {
             method: 'GET',
             headers: {
                 'apikey': SUPABASE_KEY,
                 'Authorization': `Bearer ${SUPABASE_KEY}`
             }
-        };
-        const responseSearch = await fetch(profileSearchUrl, profileSearchOptions);
+        });
         if (responseSearch.ok) {
             const profilesFound = await responseSearch.json();
             if (profilesFound.length > 0) {
-                // Buscamos si hay un perfil que coincida con el cliente_id de la invitación
                 const myProfile = profilesFound.find(p => p.cliente_id === tokenRow.cliente_id);
                 const otherProfile = profilesFound.find(p => p.cliente_id !== tokenRow.cliente_id);
 
-                if (myProfile) {
-                    userUuid = myProfile.id;
-                    isReactivation = true;
-                    console.log(`✅ [B2B-ONBOARDING] Perfil existente encontrado en Supabase para este cliente. UUID: ${userUuid}`);
-                } else if (otherProfile) {
-                    // El correo ya está registrado pero para otro cliente_id
-                    return res.status(400).json({
+                if (otherProfile) {
+                    return res.status(409).json({
                         success: false,
+                        code: 'EMAIL_IN_USE',
                         error: 'Email duplicado',
                         message: 'El correo electrónico provisto ya se encuentra registrado para otro cliente.'
                     });
                 }
+                if (myProfile) {
+                    userUuid = myProfile.id;
+                    isReactivation = true;
+                }
             }
         }
 
-        // 4. Si ya existe, actualizamos su contraseña y metadatos en Supabase Auth Admin API
+        // 4. Si ya existe perfil del MISMO cliente (sin login previo), actualizar su Auth
         if (isReactivation && userUuid) {
-            console.log(`🔑 [Supabase Auth] Actualizando contraseña y metadatos para usuario existente: ${userUuid}`);
-            const updateAuthUrl = `${SUPABASE_URL}/auth/v1/admin/users/${userUuid}`;
-            const updateAuthOptions = {
+            console.log(`🔑 [Supabase Auth] Actualizando contraseña y metadatos para usuario existente del mismo cliente: ${userUuid}`);
+            const responseUpdate = await fetch(`${SUPABASE_URL}/auth/v1/admin/users/${userUuid}`, {
                 method: 'PUT',
                 headers: {
                     'apikey': SUPABASE_KEY,
@@ -587,20 +784,15 @@ exports.completarOnboarding = async (req, res) => {
                     app_metadata: appMetaPayload,
                     user_metadata: userMetaPayload
                 })
-            };
-            const responseUpdate = await fetch(updateAuthUrl, updateAuthOptions);
+            });
             if (!responseUpdate.ok) {
                 const updateData = await responseUpdate.json();
-                const errMsg = updateData.msg || updateData.message || 'Error al actualizar la contraseña del usuario en el motor de autenticación.';
-                console.error('❌ [Supabase Auth Update Error]:', updateData);
-                return res.status(400).json({ success: false, error: 'Falla Auth', message: errMsg });
+                return res.status(400).json({ success: false, error: 'Falla Auth', message: updateData.msg || updateData.message || 'Error al actualizar la contraseña.' });
             }
-            console.log(`✅ [B2B-ONBOARDING] Contraseña y metadatos actualizados en Supabase Auth.`);
         } else {
-            // 5. Crear el usuario nuevo en Supabase Auth usando el GoTrue Admin API
+            // 5. Crear el usuario nuevo en Supabase Auth
             console.log(`☁️  [Supabase Auth] Registrando nuevo usuario para email: ${emailClean}`);
-            const authUrl = `${SUPABASE_URL}/auth/v1/admin/users`;
-            const authOptions = {
+            const responseAuth = await fetch(`${SUPABASE_URL}/auth/v1/admin/users`, {
                 method: 'POST',
                 headers: {
                     'apikey': SUPABASE_KEY,
@@ -614,56 +806,52 @@ exports.completarOnboarding = async (req, res) => {
                     app_metadata: appMetaPayload,
                     user_metadata: userMetaPayload
                 })
-            };
-
-            const responseAuth = await fetch(authUrl, authOptions);
+            });
             const authData = await responseAuth.json();
 
             if (!responseAuth.ok) {
-                // Manejar error de email ya registrado que no se detectó en perfiles
                 const isAlreadyRegistered = authData.msg?.includes('already') || authData.message?.includes('already') || responseAuth.status === 422;
                 if (isAlreadyRegistered) {
-                    console.log(`📡 Buscando ID de usuario para email ya registrado en Auth: ${emailClean}`);
-                    const listUsersUrl = `${SUPABASE_URL}/auth/v1/admin/users`;
-                    const resList = await fetch(listUsersUrl, {
-                        method: 'GET',
-                        headers: {
-                            'apikey': SUPABASE_KEY,
-                            'Authorization': `Bearer ${SUPABASE_KEY}`
-                        }
-                    });
-                    if (resList.ok) {
-                        const usersData = await resList.json();
-                        const existingUser = usersData.users.find(u => u.email && u.email.toLowerCase() === emailClean);
-                        if (existingUser) {
-                            userUuid = existingUser.id;
-                            isReactivation = true;
-                            
-                            // Proceder a actualizar contraseña y metadatos
-                            console.log(`🔑 [Supabase Auth] Actualizando contraseña para usuario existente (auth-only): ${userUuid}`);
-                            const responseUpdate = await fetch(`${SUPABASE_URL}/auth/v1/admin/users/${userUuid}`, {
-                                method: 'PUT',
-                                headers: {
-                                    'apikey': SUPABASE_KEY,
-                                    'Authorization': `Bearer ${SUPABASE_KEY}`,
-                                    'Content-Type': 'application/json'
-                                },
-                                body: JSON.stringify({
-                                    password: password,
-                                    email_confirm: true,
-                                    app_metadata: appMetaPayload,
-                                    user_metadata: userMetaPayload
-                                })
-                            });
-                            if (!responseUpdate.ok) {
-                                const updateData = await responseUpdate.json();
-                                return res.status(400).json({ success: false, error: 'Falla Auth', message: updateData.message || 'Error al actualizar la contraseña.' });
-                            }
-                        } else {
-                            return res.status(400).json({ success: false, error: 'Falla Auth', message: 'El correo electrónico ya está registrado.' });
+                    const { data: usersData } = await supabaseAdmin.auth.admin.listUsers({ perPage: 1000 });
+                    const existingUser = (usersData?.users || []).find(u => u.email && u.email.toLowerCase() === emailClean);
+                    const existingCid = existingUser?.app_metadata?.cliente_id || existingUser?.user_metadata?.cliente_id || null;
+
+                    if (existingUser && existingCid && existingCid !== tokenRow.cliente_id) {
+                        return res.status(409).json({
+                            success: false,
+                            code: 'EMAIL_IN_USE',
+                            error: 'Email duplicado',
+                            message: 'El correo electrónico provisto ya pertenece a otra cuenta comercial.'
+                        });
+                    }
+                    if (existingUser && (!existingCid || existingCid === tokenRow.cliente_id) && !existingUser.last_sign_in_at) {
+                        userUuid = existingUser.id;
+                        isReactivation = true;
+                        const responseUpdate = await fetch(`${SUPABASE_URL}/auth/v1/admin/users/${userUuid}`, {
+                            method: 'PUT',
+                            headers: {
+                                'apikey': SUPABASE_KEY,
+                                'Authorization': `Bearer ${SUPABASE_KEY}`,
+                                'Content-Type': 'application/json'
+                            },
+                            body: JSON.stringify({
+                                password: password,
+                                email_confirm: true,
+                                app_metadata: appMetaPayload,
+                                user_metadata: userMetaPayload
+                            })
+                        });
+                        if (!responseUpdate.ok) {
+                            const updateData = await responseUpdate.json();
+                            return res.status(400).json({ success: false, error: 'Falla Auth', message: updateData.message || 'Error al actualizar la contraseña.' });
                         }
                     } else {
-                        return res.status(400).json({ success: false, error: 'Falla Auth', message: 'El correo electrónico ya está registrado.' });
+                        return res.status(409).json({
+                            success: false,
+                            code: 'EMAIL_IN_USE',
+                            error: 'Email duplicado',
+                            message: 'El correo electrónico ya está registrado. Ingresá con tu WhatsApp.'
+                        });
                     }
                 } else {
                     const errMsg = authData.msg || authData.message || 'Error en el registro del motor de autenticación.';
@@ -675,10 +863,9 @@ exports.completarOnboarding = async (req, res) => {
             }
         }
 
-        // 6. Crear/Actualizar el perfil en Supabase (public.clientes_b2b_perfiles)
+        // 6. Crear/Actualizar el perfil en Supabase (public.clientes_b2b_perfiles — SIN columna inexistente ver_stock)
         console.log(`☁️  [Supabase DB] Creando/Actualizando perfil B2B para UUID: ${userUuid}`);
-        const profileUrl = `${SUPABASE_URL}/rest/v1/clientes_b2b_perfiles`;
-        const profileOptions = {
+        const responseProfile = await fetch(`${SUPABASE_URL}/rest/v1/clientes_b2b_perfiles`, {
             method: 'POST',
             headers: {
                 'apikey': SUPABASE_KEY,
@@ -694,17 +881,13 @@ exports.completarOnboarding = async (req, res) => {
                 nombre_completo: nombreCompletoFinal,
                 nombre_empresa: nombreEmpresaFinal,
                 cuit: tokenRow.cuit_cuil || null,
-                email: emailClean,
-                ver_stock: Boolean(tokenRow.ver_stock)
+                email: emailClean
             })
-        };
-
-        const responseProfile = await fetch(profileUrl, profileOptions);
+        });
         if (!responseProfile.ok) {
             const errText = await responseProfile.text();
             console.error('❌ [Supabase DB Error] No se pudo crear o actualizar el perfil de cliente:', errText);
             if (!isReactivation) {
-                // Revertir creación de auth si falló perfil nuevo
                 await fetch(`${SUPABASE_URL}/auth/v1/admin/users/${userUuid}`, {
                     method: 'DELETE',
                     headers: { 'apikey': SUPABASE_KEY, 'Authorization': `Bearer ${SUPABASE_KEY}` }
@@ -713,37 +896,29 @@ exports.completarOnboarding = async (req, res) => {
             throw new Error('Falla al instanciar el perfil de usuario en el catálogo contable de Supabase.');
         }
 
-        // 7. Actualizar la base de datos local y marcar invitación como usada
+        // 7. Actualizar la base de datos local sin pisar titular real previo + marcar invitación consumida ('ONBOARDING')
         const clientLocal = await pool.connect();
         try {
             await clientLocal.query('BEGIN');
-            // Graba el correo portal, email de facturación estructurado, nombre y cargo de contacto
-            const updatedEmailFacturas = agregarContactoEmail(
-                tokenRow.email_facturas, 
-                emailClean, 
-                nombre_contacto ? String(nombre_contacto).trim() : '', 
-                cargo_contacto ? String(cargo_contacto).trim() : ''
+            const updatedEmailFacturas = agregarContactoEmail(tokenRow.email_facturas, emailClean, nombreCompletoFinal, cargoFinal);
+            const emailActualReal = sanitizarEmailReal(tokenRow.email_portal);
+            await clientLocal.query(
+                `UPDATE public.bunker_clientes
+                 SET email_portal = CASE WHEN $1 = '' OR LOWER(COALESCE(email_portal, '')) = $2 THEN $3 ELSE email_portal END,
+                     email_facturas = $4,
+                     email_portal_nombre = COALESCE(NULLIF(TRIM(email_portal_nombre), ''), $5),
+                     email_portal_cargo = COALESCE(NULLIF(TRIM(email_portal_cargo), ''), $6),
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE codigo_bunker_cliente = $7`,
+                [emailActualReal || '', emailClean, emailClean, updatedEmailFacturas, nombreCompletoFinal, cargoFinal, tokenRow.cliente_id]
             );
             await clientLocal.query(
-                `UPDATE public.bunker_clientes 
-                 SET email_portal = $1, 
-                     email_facturas = $2,
-                     email_portal_nombre = COALESCE($3, email_portal_nombre),
-                     email_portal_cargo = COALESCE($4, email_portal_cargo),
-                     updated_at = CURRENT_TIMESTAMP 
-                 WHERE codigo_bunker_cliente = $5`,
-                [
-                    emailClean, 
-                    updatedEmailFacturas,
-                    nombre_contacto ? String(nombre_contacto).trim() : null, 
-                    cargo_contacto ? String(cargo_contacto).trim() : null, 
-                    tokenRow.cliente_id
-                ]
+                `UPDATE public.portal_invitaciones SET usado = TRUE, motivo_cierre = 'ONBOARDING' WHERE token = $1`,
+                [fullToken]
             );
-            // Inactiva el token en base local y en Supabase Cloud
             await clientLocal.query(
-                `UPDATE public.portal_invitaciones SET usado = true WHERE token = $1`,
-                [token]
+                `UPDATE public.portal_invitaciones SET usado = TRUE, motivo_cierre = 'REVOCADA' WHERE cliente_id = $1 AND usado = FALSE AND token <> $2`,
+                [tokenRow.cliente_id, fullToken]
             );
             await clientLocal.query('COMMIT');
         } catch (dbErr) {
@@ -753,30 +928,31 @@ exports.completarOnboarding = async (req, res) => {
             clientLocal.release();
         }
 
-        try {
-            await supabaseAdmin
-                .from('clientes_b2b_invitaciones')
-                .update({ usado: true })
-                .eq('token', token);
-            sincronizarTodoElDirectorioB2B().catch(() => {});
-        } catch (e) {}
+        await revocarInvitacionesPreviasCliente({
+            supabaseAdmin,
+            clienteId: tokenRow.cliente_id,
+            motivo: 'ONBOARDING'
+        }).catch(() => {});
+        sincronizarTodoElDirectorioB2B().catch(() => {});
 
         console.log(`✅ [B2B-ONBOARDING] Registro completado para ${tokenRow.cliente_id}. Email: ${emailClean}`);
 
         res.json({
             success: true,
             isReactivation,
+            cliente_id: tokenRow.cliente_id,
+            email: emailClean,
             message: isReactivation
-                ? 'Su cuenta ya se encontraba activa. La contraseña ha sido actualizada con éxito.'
+                ? 'Su cuenta ya se encontraba registrada sin uso previo. La contraseña ha sido actualizada con éxito.'
                 : 'Acceso registrado correctamente. Ya puede iniciar sesión en el portal B2B.'
         });
 
     } catch (error) {
         console.error('❌ [B2B-ONBOARDING] Error al completar onboarding:', error.message);
-        res.status(500).json({ 
-            success: false, 
-            error: 'Error interno', 
-            message: 'Ocurrió un error en el servidor al registrar su cuenta comercial.' 
+        res.status(500).json({
+            success: false,
+            error: 'Error interno',
+            message: 'Ocurrió un error en el servidor al registrar su cuenta comercial.'
         });
     }
 };
@@ -948,8 +1124,14 @@ exports.verificarOtp = async (req, res) => {
             });
         }
 
-        // 6. Verificación Exitosa: Generamos un token de onboarding de corta duración (15 minutos)
-        // para enlazarlo con el flujo de carga final.
+        // 6. Revocar invitaciones previas sin usar y generar token temporal de 15 minutos
+        await revocarInvitacionesPreviasCliente({
+            dbPool: pool,
+            supabaseAdmin,
+            clienteId: realClienteId,
+            motivo: 'REVOCADA'
+        });
+
         const activationToken = crypto.randomBytes(32).toString('hex');
         const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutos
 
@@ -1153,7 +1335,6 @@ exports.accesoMaestro = async (req, res) => {
                         nombre_empresa: localCli.razon_social || localCli.cliente_nombre,
                         cuit: localCli.cuit_cuil,
                         email: cleanEmail,
-                        ver_stock: !!localCli.ver_stock,
                         updated_at: new Date().toISOString()
                     };
                     if (localCli.condicion_iva) {
@@ -1324,13 +1505,14 @@ exports.generarVinculoDispositivo = async (req, res) => {
     try {
         let targetEmail = null;
         let targetCid = null;
+        const modoLab = esModoLaboratorioBloqueadoB2B();
 
-        // 1. Validar Bearer Token si viene en headers
+        // 1. Validar Bearer Token de Supabase si viene en headers (jamás permitir que req.body sustituya al dueño del JWT)
         const authHeader = req.headers.authorization;
-        if (authHeader && authHeader.startsWith('Bearer ')) {
+        if (authHeader && authHeader.startsWith('Bearer ') && !modoLab) {
             const token = authHeader.split(' ')[1];
             try {
-                const { data: userData, error: userErr } = await supabaseAdmin.auth.getUser(token);
+                const { data: userData } = await supabaseAdmin.auth.getUser(token);
                 if (userData?.user) {
                     targetEmail = userData.user.email;
                     targetCid = userData.user.app_metadata?.cliente_id || userData.user.user_metadata?.cliente_id;
@@ -1338,11 +1520,8 @@ exports.generarVinculoDispositivo = async (req, res) => {
             } catch (e) {}
         }
 
-        // 2. Exigir JWT en modo cloud si no es operador autenticado
-        const isCloudModeStrict =
-            String(process.env.LAMDA_CLOUD_MODE || '').toLowerCase() === 'true' ||
-            String(process.env.LAMDA_ENFORCE_AUTH || '').toLowerCase() === 'true';
-        if (!targetEmail && isCloudModeStrict && !req.lamdaUser) {
+        // 2. Fuera de Laboratorio, exigir SIEMPRE JWT válido de Supabase o sesión interna req.lamdaUser
+        if (!targetEmail && !modoLab && !req.lamdaUser) {
             return res.status(401).json({
                 success: false,
                 error: 'No autorizado',
@@ -1350,8 +1529,36 @@ exports.generarVinculoDispositivo = async (req, res) => {
             });
         }
 
-        // 3. Si no vino por token y está en entorno interno/local, tomar clienteId o email del body
-        if (!targetEmail) {
+        // 3. En Modo Laboratorio: devolver vínculo simulado + QR real sin contactar Supabase Cloud
+        if (modoLab) {
+            targetCid = String(req.body?.clienteId || req.body?.cliente_id || 'LAB-DEMO').trim();
+            targetEmail = String(req.body?.email || `${targetCid.toLowerCase()}@lamdaclientes.com`).trim().toLowerCase();
+            const portalUrl = resolverRedirectOriginB2B(req);
+            const simToken = crypto.randomBytes(12).toString('hex');
+            const magicLink = `${portalUrl}/?lab_vinculo=${simToken}&cliente=${encodeURIComponent(targetCid)}`;
+            let qrDataUrl = '';
+            try {
+                qrDataUrl = await QRCode.toDataURL(magicLink, {
+                    errorCorrectionLevel: 'M',
+                    margin: 2,
+                    width: 320,
+                    color: { dark: '#0f172a', light: '#ffffff' }
+                });
+            } catch (_) {}
+            return res.json({
+                success: true,
+                modo_laboratorio: true,
+                magicLink,
+                url: magicLink,
+                qrDataUrl,
+                email: targetEmail,
+                clienteId: targetCid,
+                expiresInSeconds: 600
+            });
+        }
+
+        // 4. Solo si viene desde operador interno autenticado (req.lamdaUser) sin JWT cliente, tomar clienteId del body
+        if (!targetEmail && req.lamdaUser) {
             targetCid = req.body.clienteId || req.body.cliente_id || targetCid;
             targetEmail = req.body.email || null;
         }
@@ -1463,405 +1670,59 @@ exports.generarVinculoDispositivo = async (req, res) => {
 let cloudOtpTimer = null;
 async function procesarOtpsPendientesCloud() {
     try {
-        // 1. Escuchar solicitudes OTP por WhatsApp (tipo_acceso: OTPWAP-code-clienteId)
-        const { data: pendingOtps, error } = await supabaseAdmin
+        // 1-3. Canales heredados no firmados (OTPWAP-, OTP-, OTPEMAIL-, PWDRESET-) DESACTIVADOS por seguridad.
+        // Se neutralizan sin ejecutar ninguna acción ni enviar mensajes, y se limpia cualquier payload sensible en dispositivo.
+        const { data: legacyOtps } = await supabaseAdmin
             .from('telemetria_accesos')
-            .select('*')
-            .or('tipo_acceso.ilike.OTPWAP-%,tipo_acceso.ilike.OTP-%')
-            .not('tipo_acceso', 'like', 'OTPEMAIL-%')
+            .select('id, tipo_acceso')
+            .or('tipo_acceso.ilike.OTPWAP-%,tipo_acceso.ilike.OTP-%,tipo_acceso.ilike.OTPEMAIL-%,tipo_acceso.ilike.PWDRESET-%')
             .not('tipo_acceso', 'like', '%-SENT')
+            .not('tipo_acceso', 'like', '%-DONE')
+            .not('tipo_acceso', 'like', '%-DISABLED')
             .order('created_at', { ascending: false })
             .limit(10);
 
-        if (pendingOtps && pendingOtps.length > 0) {
-            for (const otpItem of pendingOtps) {
-                const match = otpItem.tipo_acceso.match(/(?:OTPWAP|OTP)-(\d{4})-(.+?)(?:-(\d{4}))?$/);
-                if (match) {
-                    const otpCode = match[1];
-                    const clienteId = match[2];
-                    const preferredLast4 = match[3] || '';
-
-                    let destinatario = '5492216615746';
-                    try {
-                        const resCli = await pool.query(
-                            `SELECT whatsapp_facturas FROM public.bunker_clientes WHERE codigo_bunker_cliente = $1 LIMIT 1`,
-                            [clienteId]
-                        );
-                        if (resCli.rows.length > 0 && resCli.rows[0].whatsapp_facturas) {
-                            const rawWp = resCli.rows[0].whatsapp_facturas;
-                            let targetNum = rawWp;
-                            if (typeof rawWp === 'string' && rawWp.trim().startsWith('[')) {
-                                try {
-                                    const parsedRaw = JSON.parse(rawWp);
-                                    const parsedArray = Array.isArray(parsedRaw)
-                                        ? parsedRaw.filter(c => c && c.silenciado_global !== true)
-                                        : [];
-                                    const preferredContact = preferredLast4
-                                        ? parsedArray.find(c => sanitizarNumero(c.numero).endsWith(preferredLast4))
-                                        : null;
-                                    const activeContact = preferredContact || parsedArray.find(c => c.enviar_alerta || c.numero) || parsedArray[0];
-                                    if (activeContact && activeContact.numero) {
-                                        targetNum = activeContact.numero;
-                                    }
-                                } catch (e) {}
-                            }
-                            const numClean = sanitizarNumero(targetNum);
-                            if (numClean && numClean.length >= 10) {
-                                destinatario = numClean.startsWith('549') ? numClean : `549${numClean.replace(/^0+/, '')}`;
-                            }
-                        }
-                    } catch (e) {}
-
-                    console.log(`📲 [B2B-CLOUD-DISPATCHER] Despachando WhatsApp para ${clienteId} (OTP ${otpCode}) a ${destinatario}...`);
-
-                    const mensajeTexto = `🔑 *Portal B2B LAMDA*
-Su código de verificación de 4 cifras es: *${otpCode}*
-
-_Este código expira en 5 minutos._`;
-
-                    const fetchModule = await import('node-fetch');
-                    const fetchFn = fetchModule.default || fetchModule;
-
-                    const responseWp = await fetchFn('http://localhost:3004/facturacion/whatsapp/enviar-mensaje', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            destinatarios: destinatario,
-                            mensajeTexto: mensajeTexto
-                        })
-                    });
-
-                    const resJson = await responseWp.json();
-                    if (responseWp.ok && resJson.success) {
-                        console.log(`✅ [B2B-CLOUD-DISPATCHER] WhatsApp ${otpCode} enviado exitosamente a ${destinatario}!`);
-                        await supabaseAdmin
-                            .from('telemetria_accesos')
-                            .update({ tipo_acceso: `${otpItem.tipo_acceso}-SENT` })
-                            .eq('id', otpItem.id);
-                    }
-                }
+        if (Array.isArray(legacyOtps) && legacyOtps.length > 0) {
+            for (const leg of legacyOtps) {
+                const prefix = String(leg.tipo_acceso || 'LEGACY').split('-')[0].toUpperCase();
+                console.warn(`🛡️ [B2B-CLOUD-DISPATCHER] Comando heredado no firmado bloqueado: ${prefix} (row ${leg.id})`);
+                await supabaseAdmin
+                    .from('telemetria_accesos')
+                    .update({
+                        tipo_acceso: `${prefix}-DISABLED`,
+                        dispositivo: 'LEGACY_CHANNEL_DISABLED'
+                    })
+                    .eq('id', leg.id);
             }
         }
 
-        // 2. Escuchar solicitudes OTP por Email (OTPEMAIL-code-email-clienteId)
-        const { data: pendingEmails } = await supabaseAdmin
-            .from('telemetria_accesos')
-            .select('*')
-            .like('tipo_acceso', 'OTPEMAIL-%')
-            .not('tipo_acceso', 'like', '%-SENT')
-            .order('created_at', { ascending: false })
-            .limit(5);
-
-        if (pendingEmails && pendingEmails.length > 0) {
-            const emailService = require('../../facturacion/services/emailService');
-            for (const item of pendingEmails) {
-                const parts = item.tipo_acceso.split('-');
-                if (parts.length >= 4) {
-                    const otpCode = parts[1];
-                    const targetEmail = parts[2];
-                    const clienteId = parts[3];
-
-                    console.log(`📧 [B2B-CLOUD-DISPATCHER] Despachando Email de OTP ${otpCode} a ${targetEmail} (${clienteId})...`);
-
-                    try {
-                        const resMail = await emailService.enviarEmail({
-                            to: targetEmail,
-                            subject: `🔑 Código de Verificación B2B: ${otpCode}`,
-                            htmlBody: `
-                                <div style="font-family: Arial, sans-serif; max-width: 500px; padding: 25px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff; margin: 0 auto;">
-                                  <div style="text-align: center; margin-bottom: 20px;">
-                                    <h2 style="color: #4f46e5; margin: 0; font-size: 22px;">Portal B2B LAMDA</h2>
-                                    <p style="color: #64748b; font-size: 13px; margin-top: 4px;">Recuperación de Contraseña</p>
-                                  </div>
-                                  <p style="font-size: 15px; color: #1e293b;">Hola <b>${item.cliente_nombre || 'Distribuidor B2B'}</b>,</p>
-                                  <p style="font-size: 14px; color: #475569;">Su código de verificación de 4 cifras para el Portal B2B es:</p>
-                                  <div style="text-align: center; margin: 25px 0;">
-                                    <span style="font-size: 34px; font-weight: 800; letter-spacing: 8px; color: #4f46e5; background: #e0e7ff; padding: 12px 28px; border-radius: 10px; border: 1px solid #c7d2fe; display: inline-block;">${otpCode}</span>
-                                  </div>
-                                  <p style="font-size: 12px; color: #94a3b8; text-align: center; margin-top: 20px;">Este código expira en 5 minutos. Si usted no solicitó este código, ignore este mensaje.</p>
-                                </div>
-                            `
-                        });
-
-                        if (resMail && resMail.success) {
-                            console.log(`✅ [B2B-CLOUD-DISPATCHER] Email de OTP ${otpCode} enviado a ${targetEmail}!`);
-                            await supabaseAdmin
-                                .from('telemetria_accesos')
-                                .update({ tipo_acceso: `${item.tipo_acceso}-SENT` })
-                                .eq('id', item.id);
-                        }
-                    } catch (e) {
-                        console.error('❌ Error enviando email de OTP:', e.message);
-                    }
-                }
-            }
-        }
-
-        // 3. Escuchar solicitudes de cambio de clave (PWDRESET-clienteId-passwordB64)
-        const { data: pendingPwdResets } = await supabaseAdmin
-            .from('telemetria_accesos')
-            .select('*')
-            .like('tipo_acceso', 'PWDRESET-%')
-            .not('tipo_acceso', 'like', '%-DONE')
-            .order('created_at', { ascending: false })
-            .limit(5);
-
-        if (pendingPwdResets && pendingPwdResets.length > 0) {
-            for (const item of pendingPwdResets) {
-                // Formato: PWDRESET-CB-0038-MTIzNDU2Nzg=
-                const parts = item.tipo_acceso.split('-');
-                if (parts.length >= 4) {
-                    const clienteId = `${parts[1]}-${parts[2]}`;
-                    const b64Pass = parts.slice(3).join('-');
-                    
-                    let newPassword = b64Pass;
-                    try {
-                        newPassword = Buffer.from(b64Pass, 'base64').toString('utf8');
-                    } catch (e) {}
-
-                    console.log(`🔑 [B2B-CLOUD-DISPATCHER] Procesando cambio de clave para ${clienteId}...`);
-
-                    // Buscar datos completos del cliente y sus listas asignadas en BD local
-                    let targetEmail = null;
-                    let localRow = null;
-                    if (clienteId === 'CB-0038') targetEmail = 'martin@lamdaser.com';
-                    try {
-                        const resCli = await pool.query(
-                            `SELECT id, codigo_bunker_cliente, email_portal, email_portal_nombre, email_facturas, cliente_nombre, razon_social, cuit_cuil, ver_stock, usuario_id
-                             FROM public.bunker_clientes WHERE codigo_bunker_cliente = $1 LIMIT 1`,
-                            [clienteId]
-                        );
-                        if (resCli.rows.length > 0) {
-                            localRow = resCli.rows[0];
-                            if (!targetEmail) {
-                                targetEmail = localRow.email_portal;
-                                if (!targetEmail && localRow.email_facturas) {
-                                    try {
-                                        const parsed = JSON.parse(localRow.email_facturas);
-                                        if (Array.isArray(parsed) && parsed[0]?.email) targetEmail = parsed[0].email;
-                                    } catch (e) {}
-                                }
-                            }
-                        }
-                    } catch (e) {}
-                    if (!targetEmail) targetEmail = `${clienteId.toLowerCase()}@lamdaclientes.com`;
-
-                    const listIds = await sincronizarListasClienteEnNube(clienteId);
-                    const permisos = ['compras', 'pagos'];
-                    if (localRow?.ver_stock) permisos.push('ver_stock');
-                    if (localRow?.usuario_id || clienteId === 'CB-0006') permisos.push('servicios_colaborador');
-                    const nombreCompleto = localRow?.email_portal_nombre || localRow?.cliente_nombre || localRow?.razon_social || clienteId;
-                    const nombreEmpresa = localRow?.razon_social || localRow?.cliente_nombre || clienteId;
-
-                    const appMeta = {
-                        cliente_id: clienteId,
-                        rol: 'Dueno',
-                        permisos: permisos,
-                        listas_precios: listIds.length > 0 ? listIds : [1],
-                        ver_stock: Boolean(localRow?.ver_stock)
-                    };
-                    const userMeta = {
-                        cliente_id: clienteId,
-                        rol: 'Dueno',
-                        permisos: permisos,
-                        listas_precios: listIds.length > 0 ? listIds : [1],
-                        nombre_completo: nombreCompleto,
-                        nombre_empresa: nombreEmpresa
-                    };
-
-                    // Buscar usuario en Supabase Auth
-                    const { data: usersData } = await supabaseAdmin.auth.admin.listUsers();
-                    let targetUser = usersData?.users?.find(u =>
-                        u.app_metadata?.cliente_id === clienteId ||
-                        u.user_metadata?.cliente_id === clienteId ||
-                        u.email?.toLowerCase() === targetEmail.toLowerCase()
-                    );
-
-                    if (targetUser) {
-                        const { error: updErr } = await supabaseAdmin.auth.admin.updateUserById(targetUser.id, {
-                            password: newPassword,
-                            email_confirm: true,
-                            app_metadata: { ...(targetUser.app_metadata || {}), ...appMeta },
-                            user_metadata: { ...(targetUser.user_metadata || {}), ...userMeta }
-                        });
-
-                        if (!updErr) {
-                            try {
-                                await supabaseAdmin.from('clientes_b2b_perfiles').upsert({
-                                    id: targetUser.id,
-                                    cliente_id: clienteId,
-                                    rol: 'Dueno',
-                                    permisos: permisos,
-                                    nombre_completo: nombreCompleto,
-                                    nombre_empresa: nombreEmpresa,
-                                    cuit: localRow?.cuit_cuil || null,
-                                    email: targetUser.email || targetEmail,
-                                    ver_stock: Boolean(localRow?.ver_stock),
-                                    updated_at: new Date().toISOString()
-                                });
-                            } catch (e) {}
-
-                            console.log(`🎉 [B2B-CLOUD-DISPATCHER] Contraseña y perfil actualizados en Supabase Cloud para ${clienteId} (${targetUser.email})!`);
-                            await supabaseAdmin
-                                .from('telemetria_accesos')
-                                .update({ tipo_acceso: `${item.tipo_acceso}-DONE` })
-                                .eq('id', item.id);
-                        } else {
-                            console.error('❌ Error actualizando clave en Auth Admin:', updErr.message);
-                        }
-                    } else {
-                        // Si el usuario aún no existe en Auth Cloud, crearlo inmediatamente con perfil y listas completas
-                        const { data: newAuthUser, error: createErr } = await supabaseAdmin.auth.admin.createUser({
-                            email: targetEmail,
-                            password: newPassword,
-                            email_confirm: true,
-                            app_metadata: appMeta,
-                            user_metadata: userMeta
-                        });
-
-                        if (!createErr && newAuthUser?.user) {
-                            console.log(`✨ [B2B-CLOUD-DISPATCHER] Nuevo usuario Auth creado para ${clienteId} (${targetEmail})!`);
-                            try {
-                                await supabaseAdmin.from('clientes_b2b_perfiles').upsert({
-                                    id: newAuthUser.user.id,
-                                    cliente_id: clienteId,
-                                    rol: 'Dueno',
-                                    permisos: permisos,
-                                    nombre_completo: nombreCompleto,
-                                    nombre_empresa: nombreEmpresa,
-                                    cuit: localRow?.cuit_cuil || null,
-                                    email: targetEmail,
-                                    ver_stock: Boolean(localRow?.ver_stock),
-                                    updated_at: new Date().toISOString()
-                                });
-                                await supabaseAdmin
-                                    .from('clientes_b2b_invitaciones')
-                                    .update({ usado: true })
-                                    .eq('cliente_id', clienteId)
-                                    .eq('usado', false);
-                                await pool.query(
-                                    `UPDATE public.bunker_clientes SET email_portal = COALESCE(email_portal, $1) WHERE codigo_bunker_cliente = $2`,
-                                    [targetEmail, clienteId]
-                                );
-                            } catch (e) {}
-
-                            await supabaseAdmin
-                                .from('telemetria_accesos')
-                                .update({ tipo_acceso: `${item.tipo_acceso}-DONE` })
-                                .eq('id', item.id);
-                        } else {
-                            console.error('❌ Error creando usuario en Auth Admin:', createErr?.message);
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Escuchar solicitudes de vinculación rápida de dispositivo (DEVPAIR-REQ-<reqId>-<clienteId>)
+        // 4. DEVPAIR-REQ- no autenticado DESACTIVADO: responde error claro para que PWAs viejas recarguen
         const { data: pendingPairings } = await supabaseAdmin
             .from('telemetria_accesos')
-            .select('*')
+            .select('id, tipo_acceso')
             .like('tipo_acceso', 'DEVPAIR-REQ-%')
             .not('tipo_acceso', 'like', '%-DONE')
             .not('tipo_acceso', 'like', '%-ERROR')
             .order('created_at', { ascending: false })
             .limit(5);
 
-        if (pendingPairings && pendingPairings.length > 0) {
+        if (Array.isArray(pendingPairings) && pendingPairings.length > 0) {
             for (const item of pendingPairings) {
-                // Formato: DEVPAIR-REQ-<reqId>-<clienteId>
-                const parts = item.tipo_acceso.split('-');
-                if (parts.length >= 4) {
-                    const reqId = parts[2];
-                    const clienteId = parts.slice(3).join('-');
-
-                    console.log(`📱 [B2B-CLOUD-DISPATCHER] Generando enlace de vinculación para ${clienteId} (Req: ${reqId})...`);
-
-                    let targetEmail = null;
-                    try {
-                        const { data: profile } = await supabaseAdmin
-                            .from('clientes_b2b_perfiles')
-                            .select('email')
-                            .eq('cliente_id', clienteId)
-                            .maybeSingle();
-                        if (profile && profile.email) targetEmail = profile.email;
-                    } catch (e) {}
-
-                    if (!targetEmail) {
-                        try {
-                            const { data: usersData } = await supabaseAdmin.auth.admin.listUsers();
-                            const matchedUser = (usersData?.users || []).find(u => 
-                                u.app_metadata?.cliente_id === clienteId ||
-                                u.user_metadata?.cliente_id === clienteId
-                            );
-                            if (matchedUser && matchedUser.email) targetEmail = matchedUser.email;
-                        } catch (e) {}
-                    }
-
-                    if (!targetEmail) {
-                        try {
-                            const resCli = await pool.query(
-                                `SELECT email_portal, email_facturas FROM public.bunker_clientes WHERE codigo_bunker_cliente = $1 LIMIT 1`,
-                                [clienteId]
-                            );
-                            if (resCli.rows.length > 0) {
-                                const row = resCli.rows[0];
-                                targetEmail = row.email_portal;
-                                if (!targetEmail && row.email_facturas) {
-                                    try {
-                                        const parsed = JSON.parse(row.email_facturas);
-                                        if (Array.isArray(parsed) && parsed[0]?.email) targetEmail = parsed[0].email;
-                                    } catch (e) {}
-                                }
-                            }
-                        } catch (e) {}
-                    }
-
-                    if (!targetEmail) {
-                        targetEmail = `${clienteId.toLowerCase()}@lamdaclientes.com`;
-                    }
-
-                    const portalUrl = getPortalB2BUrl();
-
-                    const { data: linkData, error: linkErr } = await supabaseAdmin.auth.admin.generateLink({
-                        type: 'magiclink',
-                        email: targetEmail,
-                        options: {
-                            redirectTo: `${portalUrl}/`
-                        }
-                    });
-
-                    if (!linkErr && linkData?.properties?.action_link) {
-                        let magicLink = linkData.properties.action_link;
-                        try {
-                            const parsedUrl = new URL(magicLink);
-                            parsedUrl.searchParams.set('redirect_to', `${portalUrl}/`);
-                            magicLink = parsedUrl.toString();
-                        } catch (e) {}
-
-                        console.log(`✅ [B2B-CLOUD-DISPATCHER] Vínculo generado para ${clienteId} (${targetEmail})!`);
-                        await supabaseAdmin
-                            .from('telemetria_accesos')
-                            .update({
-                                tipo_acceso: `DEVPAIR-RES-${reqId}-DONE`,
-                                dispositivo: magicLink
-                            })
-                            .eq('id', item.id);
-                    } else {
-                        console.error('❌ Error generando link de vinculación en cloud:', linkErr?.message);
-                        await supabaseAdmin
-                            .from('telemetria_accesos')
-                            .update({
-                                tipo_acceso: `DEVPAIR-RES-${reqId}-ERROR`,
-                                dispositivo: linkErr?.message || 'Error al generar link'
-                            })
-                            .eq('id', item.id);
-                    }
-                }
+                const parts = String(item.tipo_acceso || '').split('-');
+                const reqId = parts[2] || 'LEGACY';
+                console.warn(`🛡️ [B2B-CLOUD-DISPATCHER] DEVPAIR-REQ bloqueado (row ${item.id}); debe usarse POST /api/b2b/generar-vinculo-dispositivo con JWT.`);
+                await supabaseAdmin
+                    .from('telemetria_accesos')
+                    .update({
+                        tipo_acceso: `DEVPAIR-RES-${reqId}-ERROR`,
+                        dispositivo: 'Actualizá la app (recargá la página) para vincular dispositivos de forma segura.'
+                    })
+                    .eq('id', item.id);
             }
         }
 
-        // 5. Escuchar solicitudes de Alta / Onboarding desde la Nube (ONBOARD-REQ-<reqId>-<clienteId>)
+        // 5. Ventana de compatibilidad endurecida para ONBOARD-REQ- (Fase 1):
+        // exige invToken válido en public.portal_invitaciones + Ownership Lock + Cross-Client Email Lock.
         const { data: pendingOnboards } = await supabaseAdmin
             .from('telemetria_accesos')
             .select('*')
@@ -1885,125 +1746,192 @@ _Este código expira en 5 minutos._`;
                     const emailClean = String(payload.email || '').trim().toLowerCase();
                     const password = String(payload.password || '');
                     const nombreContacto = String(payload.nombre_contacto || '').trim();
-                    const invToken = String(payload.token || '').trim();
+                    const invToken = String(payload.token || '').trim().toLowerCase();
 
-                    if (emailClean && password && clienteId) {
-                        console.log(`🚀 [B2B-CLOUD-DISPATCHER] Procesando alta de cuenta B2B para ${clienteId} (${emailClean})...`);
-                        try {
-                            const resCli = await pool.query(
-                                `SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social, cuit_cuil, ver_stock, usuario_id, email_facturas
-                                 FROM public.bunker_clientes WHERE codigo_bunker_cliente = $1 LIMIT 1`,
-                                [clienteId]
-                            );
-                            const localRow = resCli.rows[0] || {};
-                            const listIds = await sincronizarListasClienteEnNube(clienteId);
-                            const permisos = ['compras', 'pagos'];
-                            if (localRow.ver_stock) permisos.push('ver_stock');
-                            if (localRow.usuario_id || clienteId === 'CB-0006') permisos.push('servicios_colaborador');
+                    const rechazarOnboard = async (msg) => {
+                        console.warn(`🚨 [B2B-CLOUD-DISPATCHER] ONBOARD-REQ rechazado para ${clienteId}: ${msg}`);
+                        await supabaseAdmin
+                            .from('telemetria_accesos')
+                            .update({
+                                tipo_acceso: `ONBOARD-RES-${reqId}-ERROR`,
+                                dispositivo: msg
+                            })
+                            .eq('id', item.id);
+                    };
 
-                            const nombreFinal = nombreContacto || localRow.cliente_nombre || localRow.razon_social || clienteId;
-                            const empresaFinal = localRow.razon_social || localRow.cliente_nombre || clienteId;
+                    if (!emailClean || !password || password.length < 6 || !clienteId) {
+                        await rechazarOnboard('Datos de activación incompletos o inválidos.');
+                        continue;
+                    }
+                    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emailClean) || esEmailPlaceholderInterno(emailClean)) {
+                        await rechazarOnboard('Correo electrónico inválido.');
+                        continue;
+                    }
+                    if (!invToken || !(/^[a-f0-9]{6}$/.test(invToken) || /^[a-f0-9]{64}$/.test(invToken))) {
+                        await rechazarOnboard('Se requiere un token de invitación válido. Recargá la aplicación e intentá nuevamente.');
+                        continue;
+                    }
 
-                            const appMeta = {
-                                cliente_id: clienteId,
-                                rol: 'Dueno',
-                                permisos: permisos,
-                                listas_precios: listIds.length > 0 ? listIds : [1],
-                                ver_stock: Boolean(localRow.ver_stock)
-                            };
-                            const userMeta = {
-                                cliente_id: clienteId,
-                                rol: 'Dueno',
-                                permisos: permisos,
-                                listas_precios: listIds.length > 0 ? listIds : [1],
-                                nombre_completo: nombreFinal,
-                                nombre_empresa: empresaFinal
-                            };
-
-                            const { data: usersData } = await supabaseAdmin.auth.admin.listUsers();
-                            let targetUser = (usersData?.users || []).find(u =>
-                                u.email?.toLowerCase() === emailClean ||
-                                u.app_metadata?.cliente_id === clienteId ||
-                                u.user_metadata?.cliente_id === clienteId
-                            );
-
-                            if (targetUser) {
-                                const { data: updData, error: updErr } = await supabaseAdmin.auth.admin.updateUserById(targetUser.id, {
-                                    email: emailClean,
-                                    password: password,
-                                    email_confirm: true,
-                                    app_metadata: { ...(targetUser.app_metadata || {}), ...appMeta },
-                                    user_metadata: { ...(targetUser.user_metadata || {}), ...userMeta }
-                                });
-                                if (updErr) throw updErr;
-                                targetUser = updData?.user || targetUser;
-                            } else {
-                                const { data: created, error: createErr } = await supabaseAdmin.auth.admin.createUser({
-                                    email: emailClean,
-                                    password: password,
-                                    email_confirm: true,
-                                    app_metadata: appMeta,
-                                    user_metadata: userMeta
-                                });
-                                if (createErr) throw createErr;
-                                targetUser = created.user;
-                            }
-
-                            await supabaseAdmin.from('clientes_b2b_perfiles').upsert({
-                                id: targetUser.id,
-                                cliente_id: clienteId,
-                                rol: 'Dueno',
-                                permisos: permisos,
-                                nombre_completo: nombreFinal,
-                                nombre_empresa: empresaFinal,
-                                cuit: localRow.cuit_cuil || null,
-                                email: emailClean,
-                                ver_stock: Boolean(localRow.ver_stock),
-                                updated_at: new Date().toISOString()
-                            });
-
-                            if (invToken) {
-                                await supabaseAdmin.from('clientes_b2b_invitaciones').update({ usado: true }).eq('token', invToken);
-                                await pool.query(`UPDATE public.portal_invitaciones SET usado = true WHERE token = $1`, [invToken]);
-                            } else {
-                                await supabaseAdmin.from('clientes_b2b_invitaciones').update({ usado: true }).eq('cliente_id', clienteId).eq('usado', false);
-                            }
-
-                            if (localRow.id) {
-                                const updatedEmailFacturas = agregarContactoEmail(localRow.email_facturas, emailClean, nombreFinal, 'Dueño / Titular');
-                                await pool.query(
-                                    `UPDATE public.bunker_clientes
-                                     SET email_portal = $1,
-                                         email_facturas = $2,
-                                         email_portal_nombre = COALESCE($3, email_portal_nombre),
-                                         email_portal_cargo = COALESCE($4, email_portal_cargo),
-                                         updated_at = CURRENT_TIMESTAMP
-                                     WHERE codigo_bunker_cliente = $5`,
-                                    [emailClean, updatedEmailFacturas, nombreFinal, 'Dueño / Titular', clienteId]
-                                );
-                            }
-
-                            sincronizarTodoElDirectorioB2B().catch(() => {});
-
-                            await supabaseAdmin
-                                .from('telemetria_accesos')
-                                .update({
-                                    tipo_acceso: `ONBOARD-RES-${reqId}-DONE`,
-                                    dispositivo: emailClean
-                                })
-                                .eq('id', item.id);
-
-                            console.log(`✅ [B2B-CLOUD-DISPATCHER] Alta de cuenta B2B completada para ${clienteId} (${emailClean}) con listas [${listIds.join(',')}].`);
-                        } catch (onbErr) {
-                            console.error(`❌ [B2B-CLOUD-DISPATCHER] Error en alta cloud para ${clienteId}:`, onbErr.message);
-                            await supabaseAdmin
-                                .from('telemetria_accesos')
-                                .update({
-                                    tipo_acceso: `ONBOARD-RES-${reqId}-ERROR`,
-                                    dispositivo: onbErr.message || 'Error al activar cuenta'
-                                })
-                                .eq('id', item.id);
+                    try {
+                        const resInvLocal = await pool.query(
+                            `SELECT i.token, i.cliente_id, i.usado, i.expires_at,
+                                    bc.id, bc.codigo_bunker_cliente, bc.cliente_nombre, bc.razon_social, bc.cuit_cuil,
+                                    bc.ver_stock, bc.usuario_id, bc.email_portal, bc.email_facturas
+                             FROM public.portal_invitaciones i
+                             JOIN public.bunker_clientes bc ON bc.codigo_bunker_cliente = i.cliente_id
+                             WHERE ${invToken.length === 6 ? "LOWER(i.token) LIKE $1 || '%'" : "LOWER(i.token) = $1"}
+                             ORDER BY i.id DESC
+                             LIMIT 1`,
+                            [invToken]
+                        );
+                        if (resInvLocal.rows.length === 0) {
+                            await rechazarOnboard('Token de invitación inexistente.');
+                            continue;
                         }
+                        const localRow = resInvLocal.rows[0];
+                        if (localRow.cliente_id !== clienteId) {
+                            await rechazarOnboard('El token no corresponde al cliente solicitado.');
+                            continue;
+                        }
+                        if (localRow.usado || new Date(localRow.expires_at) <= new Date()) {
+                            await rechazarOnboard('El token de invitación ya fue usado o expiró.');
+                            continue;
+                        }
+
+                        const checkActiva = await verificarCuentaYaActivaParaOnboarding({
+                            dbPool: pool,
+                            supabaseAdminClient: supabaseAdmin,
+                            clienteRow: localRow,
+                            emailNuevo: emailClean
+                        });
+                        if (checkActiva.activa) {
+                            await revocarInvitacionesPreviasCliente({ dbPool: pool, supabaseAdmin, clienteId, motivo: 'REVOCADA' }).catch(() => {});
+                            await rechazarOnboard('Esta cuenta ya está activa. Ingresá con tu WhatsApp.');
+                            continue;
+                        }
+
+                        const resMailDup = await pool.query(
+                            `SELECT codigo_bunker_cliente FROM public.bunker_clientes WHERE LOWER(COALESCE(email_portal, '')) = $1 AND codigo_bunker_cliente <> $2 LIMIT 1`,
+                            [emailClean, clienteId]
+                        );
+                        if (resMailDup.rows.length > 0) {
+                            await rechazarOnboard('El correo electrónico ya está asociado a otro cliente.');
+                            continue;
+                        }
+
+                        const listIds = await sincronizarListasClienteEnNube(clienteId);
+                        const permisos = ['compras', 'pagos'];
+                        if (localRow.ver_stock) permisos.push('ver_stock');
+                        if (localRow.usuario_id || clienteId === 'CB-0006') permisos.push('servicios_colaborador');
+
+                        const nombreFinal = nombreContacto || localRow.cliente_nombre || localRow.razon_social || clienteId;
+                        const empresaFinal = localRow.razon_social || localRow.cliente_nombre || clienteId;
+
+                        const appMeta = {
+                            cliente_id: clienteId,
+                            rol: 'Dueno',
+                            permisos,
+                            listas_precios: listIds.length > 0 ? listIds : [1],
+                            ver_stock: Boolean(localRow.ver_stock)
+                        };
+                        const userMeta = {
+                            cliente_id: clienteId,
+                            rol: 'Dueno',
+                            permisos,
+                            listas_precios: listIds.length > 0 ? listIds : [1],
+                            nombre_completo: nombreFinal,
+                            nombre_empresa: empresaFinal
+                        };
+
+                        const { data: usersData } = await supabaseAdmin.auth.admin.listUsers({ perPage: 1000 });
+                        let targetUser = (usersData?.users || []).find(u =>
+                            u.email?.toLowerCase() === emailClean ||
+                            u.app_metadata?.cliente_id === clienteId
+                        );
+
+                        if (targetUser) {
+                            const existingCid = targetUser.app_metadata?.cliente_id || targetUser.user_metadata?.cliente_id || null;
+                            if (existingCid && existingCid !== clienteId) {
+                                await rechazarOnboard('El correo ya pertenece a otra cuenta.');
+                                continue;
+                            }
+                            if (targetUser.last_sign_in_at) {
+                                await rechazarOnboard('Esta cuenta ya fue iniciada previamente.');
+                                continue;
+                            }
+                            const { data: updData, error: updErr } = await supabaseAdmin.auth.admin.updateUserById(targetUser.id, {
+                                email: emailClean,
+                                password,
+                                email_confirm: true,
+                                app_metadata: { ...(targetUser.app_metadata || {}), ...appMeta },
+                                user_metadata: { ...(targetUser.user_metadata || {}), ...userMeta }
+                            });
+                            if (updErr) throw updErr;
+                            targetUser = updData?.user || targetUser;
+                        } else {
+                            const { data: created, error: createErr } = await supabaseAdmin.auth.admin.createUser({
+                                email: emailClean,
+                                password,
+                                email_confirm: true,
+                                app_metadata: appMeta,
+                                user_metadata: userMeta
+                            });
+                            if (createErr) throw createErr;
+                            targetUser = created.user;
+                        }
+
+                        await supabaseAdmin.from('clientes_b2b_perfiles').upsert({
+                            id: targetUser.id,
+                            cliente_id: clienteId,
+                            rol: 'Dueno',
+                            permisos,
+                            nombre_completo: nombreFinal,
+                            nombre_empresa: empresaFinal,
+                            cuit: localRow.cuit_cuil || null,
+                            email: emailClean,
+                            updated_at: new Date().toISOString()
+                        });
+
+                        await pool.query(
+                            `UPDATE public.portal_invitaciones SET usado = TRUE, motivo_cierre = 'ONBOARDING' WHERE token = $1`,
+                            [localRow.token]
+                        );
+                        await revocarInvitacionesPreviasCliente({
+                            dbPool: pool,
+                            supabaseAdmin,
+                            clienteId,
+                            excluirToken: localRow.token,
+                            motivo: 'REVOCADA'
+                        });
+                        await supabaseAdmin.from('clientes_b2b_invitaciones').update({ usado: true }).eq('token', localRow.token);
+
+                        const updatedEmailFacturas = agregarContactoEmail(localRow.email_facturas, emailClean, nombreFinal, 'Dueño / Titular');
+                        const emailActualReal = sanitizarEmailReal(localRow.email_portal);
+                        await pool.query(
+                            `UPDATE public.bunker_clientes
+                             SET email_portal = CASE WHEN $1 = '' OR LOWER(COALESCE(email_portal, '')) = $2 THEN $3 ELSE email_portal END,
+                                 email_facturas = $4,
+                                 email_portal_nombre = COALESCE(NULLIF(TRIM(email_portal_nombre), ''), $5),
+                                 email_portal_cargo = COALESCE(NULLIF(TRIM(email_portal_cargo), ''), $6),
+                                 updated_at = CURRENT_TIMESTAMP
+                             WHERE codigo_bunker_cliente = $7`,
+                            [emailActualReal || '', emailClean, emailClean, updatedEmailFacturas, nombreFinal, 'Dueño / Titular', clienteId]
+                        );
+
+                        sincronizarTodoElDirectorioB2B().catch(() => {});
+
+                        await supabaseAdmin
+                            .from('telemetria_accesos')
+                            .update({
+                                tipo_acceso: `ONBOARD-RES-${reqId}-DONE`,
+                                dispositivo: emailClean
+                            })
+                            .eq('id', item.id);
+
+                        console.log(`✅ [B2B-CLOUD-DISPATCHER] Alta segura ONBOARD-REQ completada para ${clienteId} (${emailClean}).`);
+                    } catch (onbErr) {
+                        console.error(`❌ [B2B-CLOUD-DISPATCHER] Error en alta cloud para ${clienteId}:`, onbErr.message);
+                        await rechazarOnboard(onbErr.message || 'Error al activar cuenta');
                     }
                 }
             }
@@ -2033,13 +1961,15 @@ _Este código expira en 5 minutos._`;
 
                     const hasDummyTriggerList = Array.isArray(triggerLists) && triggerLists.length > 0;
 
-                    if (needsMetaFix || hasDummyTriggerList || !prof.cuit) {
-                        const resCli = await pool.query(
-                            `SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social, cuit_cuil, ver_stock, usuario_id, email_facturas, email_portal
-                             FROM public.bunker_clientes WHERE codigo_bunker_cliente = $1 LIMIT 1`,
-                            [prof.cliente_id]
-                        );
-                        const localRow = resCli.rows[0] || {};
+                    const resCli = await pool.query(
+                        `SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social, cuit_cuil, ver_stock, usuario_id, email_facturas, email_portal
+                         FROM public.bunker_clientes WHERE codigo_bunker_cliente = $1 LIMIT 1`,
+                        [prof.cliente_id]
+                    );
+                    const localRow = resCli.rows[0] || {};
+                    const needsCuitSync = !prof.cuit && Boolean(localRow.cuit_cuil && String(localRow.cuit_cuil).trim());
+
+                    if (needsMetaFix || hasDummyTriggerList || needsCuitSync) {
                         const listIds = await sincronizarListasClienteEnNube(prof.cliente_id);
                         const permisos = ['compras', 'pagos'];
                         if (localRow.ver_stock) permisos.push('ver_stock');
@@ -2084,7 +2014,6 @@ _Este código expira en 5 minutos._`;
                             nombre_empresa: empresaFinal,
                             cuit: localRow.cuit_cuil || prof.cuit || null,
                             email: emailClean,
-                            ver_stock: Boolean(localRow.ver_stock),
                             updated_at: new Date().toISOString()
                         });
 
@@ -2505,6 +2434,8 @@ exports.solicitarAuthWhatsapp = async (req, res) => {
         if (error.code) payloadErr.code = error.code;
         if (error.tipo_identificador) payloadErr.tipo_identificador = error.tipo_identificador;
         if (error.identificador_normalizado) payloadErr.identificador_normalizado = error.identificador_normalizado;
+        if (error.prospecto_nombre) payloadErr.prospecto_nombre = error.prospecto_nombre;
+        if (error.codigo_prospecto) payloadErr.codigo_prospecto = error.codigo_prospecto;
         return res.status(status).json(payloadErr);
     }
 };
@@ -2626,6 +2557,78 @@ exports.listarContactosAutorizados = async (req, res) => {
         return res.status(error.statusCode || 500).json({
             success: false,
             message: error.message || 'No se pudieron obtener los contactos autorizados.'
+        });
+    }
+};
+
+/**
+ * 18. Recuperación de Clave Segura Server-Side — Paso 1 (Solicitar OTP 4 dígitos)
+ * POST /api/b2b/recuperar-clave/solicitar
+ */
+exports.solicitarRecuperacionClave = async (req, res) => {
+    try {
+        const { identificador, canal, contacto_id, contactoId, cliente_id, clienteId } = req.body || {};
+        const resultado = await b2bWhatsappAuthService.solicitarRecuperacionClave({
+            dbPool: pool,
+            identificador,
+            canal: canal || 'whatsapp',
+            contactoId: contacto_id || contactoId || '',
+            clienteIdExplicito: cliente_id || clienteId || '',
+            ipOrigen: req.ip || req.headers['x-forwarded-for'] || ''
+        });
+        return res.json(resultado);
+    } catch (error) {
+        const status = error.statusCode || 500;
+        if (error.retryAfterSeconds) res.setHeader('Retry-After', String(error.retryAfterSeconds));
+        const body = { success: false, message: error.message || 'No pudimos enviar el código de recuperación.' };
+        if (error.code) body.code = error.code;
+        if (error.prospecto_nombre) body.prospecto_nombre = error.prospecto_nombre;
+        if (error.codigo_prospecto) body.codigo_prospecto = error.codigo_prospecto;
+        return res.status(status).json(body);
+    }
+};
+
+/**
+ * 19. Recuperación de Clave Segura Server-Side — Paso 2 (Verificar OTP -> reset_token efímero)
+ * POST /api/b2b/recuperar-clave/verificar
+ */
+exports.verificarOtpRecuperacionClave = async (req, res) => {
+    try {
+        const { cliente_id, clienteId, identificador, codigo } = req.body || {};
+        const resultado = await b2bWhatsappAuthService.verificarOtpRecuperacionClave({
+            dbPool: pool,
+            clienteId: cliente_id || clienteId || '',
+            identificador: identificador || '',
+            codigo
+        });
+        return res.json(resultado);
+    } catch (error) {
+        return res.status(error.statusCode || 500).json({
+            success: false,
+            message: error.message || 'No pudimos verificar el código.'
+        });
+    }
+};
+
+/**
+ * 20. Recuperación de Clave Segura Server-Side — Paso 3 (Consumir reset_token y cambiar clave)
+ * POST /api/b2b/recuperar-clave/confirmar
+ */
+exports.confirmarNuevaClaveRecuperacion = async (req, res) => {
+    try {
+        const { reset_token, resetToken, password } = req.body || {};
+        const resultado = await b2bWhatsappAuthService.confirmarNuevaClaveRecuperacion({
+            dbPool: pool,
+            supabaseAdmin,
+            resetToken: reset_token || resetToken || '',
+            password,
+            req
+        });
+        return res.json(resultado);
+    } catch (error) {
+        return res.status(error.statusCode || 500).json({
+            success: false,
+            message: error.message || 'No pudimos actualizar la contraseña.'
         });
     }
 };

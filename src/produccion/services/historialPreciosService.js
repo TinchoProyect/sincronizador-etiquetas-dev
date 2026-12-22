@@ -2642,7 +2642,9 @@ async function obtenerContactosClienteOmnicanal(cliente_id) {
         canal_envio_preferido, cuit_cuil,
         EXISTS (
             SELECT 1 FROM public.portal_invitaciones i
-            WHERE i.cliente_id = bunker_clientes.codigo_bunker_cliente AND i.usado = true
+            WHERE i.cliente_id = bunker_clientes.codigo_bunker_cliente
+              AND i.usado = true
+              AND COALESCE(i.motivo_cierre, 'ONBOARDING') NOT IN ('REVOCADA', 'EXPIRADA')
         ) AS local_onboarding_completado,
         (
             SELECT token FROM public.portal_invitaciones i
@@ -2703,12 +2705,17 @@ async function obtenerContactosClienteOmnicanal(cliente_id) {
     let codigoActivacion = '';
     let linkInvitacion = portalUrl;
 
+    const {
+        esModoLaboratorioBloqueadoB2B,
+        revocarInvitacionesPreviasCliente
+    } = require('../../logistica/services/portalB2BAccesoService');
+    const cloudBloqueadoLab = esModoLaboratorioBloqueadoB2B();
     const supaUrl = process.env.SUPABASE_B2B_URL;
     const supaKey = process.env.SUPABASE_B2B_SERVICE_KEY;
 
     if (codBunker) {
-        // Consultar en Supabase si posee perfil activo en clientes_b2b_perfiles
-        if (!plataformaB2bActiva && supaUrl && supaKey) {
+        // Consultar en Supabase si posee perfil activo en clientes_b2b_perfiles (solo fuera de Laboratorio)
+        if (!plataformaB2bActiva && !cloudBloqueadoLab && supaUrl && supaKey) {
             try {
                 const respProf = await fetch(`${supaUrl}/rest/v1/clientes_b2b_perfiles?cliente_id=eq.${encodeURIComponent(codBunker)}&select=id,email&limit=1`, {
                     headers: {
@@ -2733,6 +2740,11 @@ async function obtenerContactosClienteOmnicanal(cliente_id) {
                 let token = tokenInvitacionVigente;
                 const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
                 if (!token) {
+                    await revocarInvitacionesPreviasCliente({
+                        dbPool: db,
+                        clienteId: codBunker,
+                        motivo: 'REVOCADA'
+                    });
                     token = crypto.randomBytes(32).toString('hex');
                     await db.query(
                         `INSERT INTO public.portal_invitaciones (token, cliente_id, expires_at) VALUES ($1, $2, $3)`,
@@ -2740,9 +2752,9 @@ async function obtenerContactosClienteOmnicanal(cliente_id) {
                     );
                 }
                 codigoActivacion = token.substring(0, 6);
-                linkInvitacion = `${portalUrl}/?t=${codigoActivacion}#/onboarding?token=${token}`;
+                linkInvitacion = `${portalUrl}/?t=${codigoActivacion}`;
 
-                if (supaUrl && supaKey) {
+                if (!cloudBloqueadoLab && supaUrl && supaKey) {
                     const cleanPortalMail = (emailPortalRaw && !String(emailPortalRaw).toLowerCase().trim().endsWith('@lamdaclientes.com'))
                         ? String(emailPortalRaw).trim()
                         : '';

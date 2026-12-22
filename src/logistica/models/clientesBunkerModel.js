@@ -705,6 +705,26 @@ class ClientesBunkerModel {
             console.warn('⚠️ [CLIENTES-BUNKER] Error sincronizando espejo en public.clientes (alta):', errSync.message);
         }
 
+        // Auto-vínculo seguro por CUIT exacto (11 dígitos) con bunker_prospectos pendientes para evitar PROSP-XXX huérfanos
+        if (cuitSanitizado && cuitSanitizado.length === 11 && nuevoCliente?.id) {
+            try {
+                await pool.query(
+                    `UPDATE public.bunker_prospectos
+                     SET estado = 'CONVERTIDO',
+                         convertido_cliente_id = $2,
+                         cliente_activo_id = $2,
+                         convertido_at = COALESCE(convertido_at, CURRENT_TIMESTAMP),
+                         updated_at = CURRENT_TIMESTAMP
+                     WHERE activo = TRUE
+                       AND UPPER(COALESCE(estado, '')) <> 'CONVERTIDO'
+                       AND REGEXP_REPLACE(COALESCE(cuit_cuil, ''), '[^0-9]', '', 'g') = $1`,
+                    [cuitSanitizado, nuevoCliente.id]
+                );
+            } catch (errProsp) {
+                console.warn('⚠️ [CLIENTES-BUNKER] Aviso auto-vinculando prospecto por CUIT:', errProsp.message);
+            }
+        }
+
         return nuevoCliente;
     }
 

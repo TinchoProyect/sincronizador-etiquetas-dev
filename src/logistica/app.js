@@ -234,9 +234,15 @@ app.use((req, res, next) => {
     next();
 });
 
-// Endpoints públicos de Pre-Alta Comercial B2B desde portal.lamdaser.com (rate-limit + honeypot en servicio)
-app.get('/api/b2b/lookup-cuit/:cuit', require('./controllers/b2bOnboardingController').lookupCuitAltaB2B);
-app.post('/api/b2b/solicitud-alta-prospecto', express.json({ limit: '16kb' }), require('./controllers/b2bOnboardingController').recibirSolicitudAltaProspecto);
+// Endpoints públicos de Pre-Alta Comercial B2B y Onboarding/Recuperación Segura desde portal.lamdaser.com
+const b2bOnboardingPublicCtrl = require('./controllers/b2bOnboardingController');
+app.get('/api/b2b/lookup-cuit/:cuit', b2bOnboardingPublicCtrl.lookupCuitAltaB2B);
+app.post('/api/b2b/solicitud-alta-prospecto', express.json({ limit: '16kb' }), b2bOnboardingPublicCtrl.recibirSolicitudAltaProspecto);
+app.get('/api/b2b/validar-token', b2bOnboardingPublicCtrl.validarToken);
+app.post('/api/b2b/completar-onboarding', express.json({ limit: '16kb' }), b2bOnboardingPublicCtrl.completarOnboarding);
+app.post('/api/b2b/recuperar-clave/solicitar', express.json({ limit: '8kb' }), b2bOnboardingPublicCtrl.solicitarRecuperacionClave);
+app.post('/api/b2b/recuperar-clave/verificar', express.json({ limit: '8kb' }), b2bOnboardingPublicCtrl.verificarOtpRecuperacionClave);
+app.post('/api/b2b/recuperar-clave/confirmar', express.json({ limit: '8kb' }), b2bOnboardingPublicCtrl.confirmarNuevaClaveRecuperacion);
 
 // Endpoint público de consultas web (modal directo en lamdaser.com, outbox + OTP Meta WA + CRM + avisos internos async)
 function responderErrorWebContacto(res, error) {

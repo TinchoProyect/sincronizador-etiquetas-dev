@@ -66,6 +66,9 @@ export default function Login({ onNavigate, onLabLogin }) {
   const [waCodigo, setWaCodigo] = useState('');
   const [waCooldown, setWaCooldown] = useState(0);
 
+  // Estado de solicitud pendiente en revisión (PROSP-XXX)
+  const [prospectoPendiente, setProspectoPendiente] = useState(null);
+
   // Estado de Pre-Alta Comercial (Opción 1)
   const [noEncontradoInfo, setNoEncontradoInfo] = useState({ tipo: '', valor: '' });
   const [altaForm, setAltaForm] = useState({
@@ -152,6 +155,16 @@ export default function Login({ onNavigate, onLabLogin }) {
         })
       });
       const json = await res.json();
+      if (res.status === 409 && json.code === 'PROSPECTO_PENDIENTE') {
+        setWaError('');
+        setProspectoPendiente({
+          nombre: json.prospecto_nombre || '',
+          codigo: json.codigo_prospecto || '',
+          mensaje: json.message || 'Tu solicitud de alta fue recibida y está en revisión.'
+        });
+        setWaStep('SOLICITUD_EN_REVISION');
+        return;
+      }
       if (res.status === 404 && (json.code === 'CLIENTE_NO_ENCONTRADO' || String(json.message || '').toLowerCase().includes('no encontramos una cuenta'))) {
         setWaError('');
         setNoEncontradoInfo({
@@ -456,13 +469,25 @@ export default function Login({ onNavigate, onLabLogin }) {
       const cleanUser = email.trim();
       const cleanPass = password.trim();
 
+      if (/^prosp[-_\s]?\d+$/i.test(cleanUser) || /^prosp[-_\s]?\d+$/i.test(cleanPass)) {
+        const refProsp = /^prosp[-_\s]?\d+$/i.test(cleanUser) ? cleanUser.toUpperCase() : cleanPass.toUpperCase();
+        setProspectoPendiente({
+          nombre: '',
+          codigo: refProsp,
+          mensaje: 'Ese número es una referencia de seguimiento de tu solicitud de alta, no un código de acceso. En cuanto aprobemos tu comercio te avisamos por WhatsApp.'
+        });
+        setWaStep('SOLICITUD_EN_REVISION');
+        setLoading(false);
+        return;
+      }
+
       if (/^[0-9a-f]{6}$/i.test(cleanUser) || /^[0-9a-f]{6}$/i.test(cleanPass)) {
         const codeCandidate = /^[0-9a-f]{6}$/i.test(cleanUser) ? cleanUser : cleanPass;
         const inv = await buscarInvitacionActivaCloud(codeCandidate, supabase);
         if (inv && !inv.usado) {
           await Swal.fire({
             title: 'Invitación Detectada',
-            text: `Bienvenido ${inv.cliente_nombre || inv.cliente_id}. Vamos a activar su contraseña por primera vez.`,
+            text: `Bienvenido ${inv.razon_social || inv.cliente_id}. Vamos a activar tu cuenta por primera vez.`,
             icon: 'info',
             confirmButtonText: 'Activar mi Cuenta',
             confirmButtonColor: 'var(--accent)',
@@ -688,6 +713,81 @@ export default function Login({ onNavigate, onLabLogin }) {
                 </button>
               </div>
             </form>
+          )}
+
+          {waStep === 'SOLICITUD_EN_REVISION' && (
+            <div
+              data-testid="b2b-solicitud-en-revision-card"
+              style={{
+                background: 'rgba(14, 165, 233, 0.08)',
+                border: '1px solid rgba(56, 189, 248, 0.35)',
+                borderRadius: '14px',
+                padding: '1.15rem',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.85rem',
+                textAlign: 'center'
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'center' }}>
+                <CheckCircle2 size={34} style={{ color: '#38bdf8' }} />
+              </div>
+              <div style={{ fontSize: '0.96rem', color: '#e0f2fe', fontWeight: 700 }}>
+                {prospectoPendiente?.nombre
+                  ? `Tu solicitud (${prospectoPendiente.nombre}) está en revisión`
+                  : 'Tu solicitud de alta está en revisión'}
+              </div>
+              <p style={{ margin: 0, fontSize: '0.83rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                {prospectoPendiente?.mensaje || 'Estamos verificando los datos de tu comercio. Te avisaremos por WhatsApp en cuanto habilitemos tu cuenta.'}
+              </p>
+              {prospectoPendiente?.codigo && (
+                <div style={{ fontSize: '0.76rem', color: '#7dd3fc', background: 'rgba(15, 23, 42, 0.5)', borderRadius: '8px', padding: '0.45rem 0.7rem', border: '1px solid rgba(56, 189, 248, 0.2)' }}>
+                  Nº de trámite interno: <strong style={{ fontFamily: 'monospace' }}>{prospectoPendiente.codigo}</strong>
+                  <div style={{ fontSize: '0.71rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>
+                    Es solo una referencia de seguimiento, no un código de acceso.
+                  </div>
+                </div>
+              )}
+              <a
+                href={`https://wa.me/5492216615746?text=${encodeURIComponent(`Hola LAMDA, consulto por el estado de mi solicitud de alta${prospectoPendiente?.codigo ? ` (${prospectoPendiente.codigo})` : ''}${prospectoPendiente?.nombre ? ` - ${prospectoPendiente.nombre}` : ''}.`)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '0.45rem',
+                  padding: '0.68rem 1rem',
+                  borderRadius: '10px',
+                  background: 'linear-gradient(135deg, #16a34a 0%, #15803d 100%)',
+                  color: '#fff',
+                  textDecoration: 'none',
+                  fontSize: '0.83rem',
+                  fontWeight: 700
+                }}
+              >
+                <MessageSquare size={16} />
+                <span>Consultar por WhatsApp</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => { setWaStep('IDENTIFICAR'); setWaError(''); setProspectoPendiente(null); }}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  fontSize: '0.8rem',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '0.3rem',
+                  padding: '0.15rem 0'
+                }}
+              >
+                <ArrowLeft size={14} /> Volver al ingreso
+              </button>
+            </div>
           )}
 
           {waStep === 'NO_ENCONTRADO' && (
@@ -1064,8 +1164,11 @@ export default function Login({ onNavigate, onLabLogin }) {
                 Recibimos tu solicitud. Estamos verificando los datos para habilitar tu acceso mayorista al Portal B2B.
               </p>
               {altaResultado?.codigo_prospecto && (
-                <div style={{ fontSize: '0.78rem', color: '#a7f3d0', fontFamily: 'monospace' }}>
-                  Referencia: {altaResultado.codigo_prospecto}
+                <div style={{ fontSize: '0.77rem', color: '#a7f3d0', background: 'rgba(6, 78, 59, 0.35)', padding: '0.55rem 0.75rem', borderRadius: '8px', border: '1px solid rgba(52, 211, 153, 0.25)', lineHeight: 1.45 }}>
+                  <div>Nº de trámite interno: <strong style={{ fontFamily: 'monospace' }}>{altaResultado.codigo_prospecto}</strong></div>
+                  <div style={{ fontSize: '0.72rem', color: '#d1fae5', marginTop: '0.2rem' }}>
+                    Guardalo solo como referencia. Cuando habilitemos tu cuenta te avisamos por WhatsApp y vas a entrar directamente con tu celular.
+                  </div>
                 </div>
               )}
               <a

@@ -1018,7 +1018,6 @@ exports.actualizarListas = async (req, res) => {
                         nombre_empresa: clienteActualizado.razon_social || clienteActualizado.cliente_nombre,
                         cuit: clienteActualizado.cuit_cuil,
                         email: targetUser.email,
-                        ver_stock: !!clienteActualizado.ver_stock,
                         updated_at: new Date().toISOString()
                     });
 

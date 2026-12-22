@@ -33,6 +33,11 @@ router.get('/invitacion-estado/:token', onboardingController.consultarEstadoInvi
 router.get('/contactos-autorizados', onboardingController.listarContactosAutorizados);
 router.post('/enviar-acceso-contacto', onboardingController.enviarAccesoContactoAutorizado);
 
+// Recuperación segura de contraseña server-side (OTP scrypt + reset_token único)
+router.post('/recuperar-clave/solicitar', onboardingController.solicitarRecuperacionClave);
+router.post('/recuperar-clave/verificar', onboardingController.verificarOtpRecuperacionClave);
+router.post('/recuperar-clave/confirmar', onboardingController.confirmarNuevaClaveRecuperacion);
+
 // Gestión de Operadores / Colaboradores de Pre-Armado de Pedidos B2B
 router.get('/delegaciones/:clienteId', onboardingController.listarDelegacionesCliente);
 router.post('/habilitar-colaborador', onboardingController.habilitarColaboradorPrepedido);

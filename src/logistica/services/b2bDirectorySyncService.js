@@ -184,16 +184,24 @@ export function encontrarClienteB2B(identifier) {
   if (!identifier) return null;
   const clean = String(identifier).trim().toLowerCase();
   if (!clean) return null;
-  const cleanNum = clean.replace(/\\D/g, '');
-  const cleanNoLeading = cleanNum ? String(parseInt(cleanNum, 10)) : '';
 
   // 1. Coincidencia exacta por Email
   if (clean.includes('@')) {
     return CLIENTES_B2B_REGISTRO.find(c => c.email && c.email.toLowerCase() === clean) || null;
   }
 
-  // 2. Coincidencia por Código Búnker explícito (ej: "CB-0059", "cb0059", "cb-59", "cb59")
-  if (clean.startsWith('cb')) {
+  // 1b. Bloqueo estricto de prefijos externos no-CB (ej: PROSP-048, WEB-12, VEC-N05-0003, PED-99, REM-10, DIR-CB-0048)
+  const esCodigoCB = /^cb[-_\\s]?\\d{1,6}$/i.test(clean);
+  if (!esCodigoCB && /^[a-z]{2,12}[-_\\s]?\\d+/i.test(clean)) {
+    return null;
+  }
+
+  const soloFormatoNumerico = /^[0-9.\\-\\s+()]+$/.test(clean);
+  const cleanNum = (esCodigoCB || soloFormatoNumerico) ? clean.replace(/\\D/g, '') : '';
+  const cleanNoLeading = cleanNum ? String(parseInt(cleanNum, 10)) : '';
+
+  // 2. Coincidencia por Código Búnker explícito (únicamente "CB-0059", "cb0059", "cb-59", "cb59")
+  if (esCodigoCB) {
     const targetBunkerNum = cleanNoLeading;
     const matchBunkerExplicit = CLIENTES_B2B_REGISTRO.find(c => {
       if (c.bunker_id.toLowerCase() === clean) return true;
@@ -201,34 +209,50 @@ export function encontrarClienteB2B(identifier) {
       if (targetBunkerNum && c.bunker_num === targetBunkerNum) return true;
       return false;
     });
-    if (matchBunkerExplicit) return matchBunkerExplicit;
+    return matchBunkerExplicit || null;
   }
 
-  // 3. Coincidencia por CUIT/CUIL (11 dígitos)
-  if (cleanNum.length === 11) {
-    const matchCuit = CLIENTES_B2B_REGISTRO.find(
-      c => c.cuit && String(c.cuit).replace(/\\D/g, '') === cleanNum
-    );
-    if (matchCuit) return matchCuit;
+  // 3. Coincidencias numéricas (solo cuando la entrada NO contiene letras)
+  if (soloFormatoNumerico && cleanNum) {
+    // 3a. CUIT/CUIL (11 dígitos)
+    if (cleanNum.length === 11) {
+      const matchCuit = CLIENTES_B2B_REGISTRO.find(
+        c => c.cuit && String(c.cuit).replace(/\\D/g, '') === cleanNum
+      );
+      if (matchCuit) return matchCuit;
+    }
+
+    // 3b. Código Legacy (ej: "0010", "010", "10", "0196", "196")
+    if (cleanNum.length <= 6) {
+      const matchLegacy = CLIENTES_B2B_REGISTRO.find(c => {
+        if (!c.legacy_id && !c.legacy_num) return false;
+        const legClean = c.legacy_id ? String(c.legacy_id).replace(/\\D/g, '') : '';
+        if (legClean && legClean === cleanNum) return true;
+        if (cleanNoLeading && c.legacy_num === cleanNoLeading) return true;
+        return false;
+      });
+      if (matchLegacy) return matchLegacy;
+
+      // 3c. Número directo contra bunker_num (solo si ningún Legacy ID usó ese número)
+      if (cleanNoLeading) {
+        const matchBunkerNum = CLIENTES_B2B_REGISTRO.find(c => c.bunker_num === cleanNoLeading);
+        if (matchBunkerNum) return matchBunkerNum;
+      }
+    }
+
+    // 3d. Teléfono (8 a 15 dígitos)
+    if (cleanNum.length >= 8 && cleanNum.length <= 15) {
+      const tail8 = cleanNum.slice(-8);
+      const matchPhone = CLIENTES_B2B_REGISTRO.find(
+        c => c.phone && String(c.phone).replace(/\\D/g, '').endsWith(tail8)
+      );
+      if (matchPhone) return matchPhone;
+    }
+
+    return null;
   }
 
-  // 4. Coincidencia por Código Legacy (ej: "0010", "010", "10", "0196", "196")
-  const matchLegacy = CLIENTES_B2B_REGISTRO.find(c => {
-    if (!c.legacy_id && !c.legacy_num) return false;
-    if (c.legacy_id && c.legacy_id.toLowerCase() === clean) return true;
-    if (c.legacy_id && c.legacy_id.toLowerCase().replace(/^0+/, '') === clean.replace(/^0+/, '')) return true;
-    if (cleanNoLeading && c.legacy_num === cleanNoLeading) return true;
-    return false;
-  });
-  if (matchLegacy) return matchLegacy;
-
-  // 5. Coincidencia por número directo contra bunker_num (solo si ningún Legacy ID usó ese número)
-  if (cleanNoLeading) {
-    const matchBunkerNum = CLIENTES_B2B_REGISTRO.find(c => c.bunker_num === cleanNoLeading);
-    if (matchBunkerNum) return matchBunkerNum;
-  }
-
-  // 6. Coincidencia por Nombre o Razón Social
+  // 4. Coincidencia por Nombre o Razón Social (mínimo 3 chars, sin patrones de código con número)
   if (clean.length >= 3) {
     const matchNombre = CLIENTES_B2B_REGISTRO.find(c =>
       (c.nombre && c.nombre.toLowerCase().includes(clean)) ||
@@ -258,55 +282,44 @@ export async function encontrarClienteB2BAsync(identifier, supabaseClient) {
 }
 
 /**
- * Busca si un identificador (código corto de 6 caracteres, token de 64 caracteres,
- * código de cliente Legacy/Búnker o CUIT) tiene una invitación pendiente activa en Supabase Cloud.
+ * Busca una invitación pendiente activa en Supabase Cloud EXCLUSIVAMENTE por token secreto válido
+ * (6 o 64 caracteres hexadecimales). Jamás permite resolver invitaciones por Nº de cliente, CUIT, nombre o prefijo.
  */
 export async function buscarInvitacionActivaCloud(identifier, supabaseClient) {
   if (!identifier || !supabaseClient) return null;
-  const clean = String(identifier).trim();
+  const clean = String(identifier).trim().toLowerCase();
   if (!clean) return null;
 
+  // Rechazar DIR-* y cualquier valor que no sea exactamente un token hex de 6 o 64 caracteres
+  if (clean.startsWith('dir-') || !(/^[a-f0-9]{6}$/.test(clean) || /^[a-f0-9]{64}$/.test(clean))) {
+    return null;
+  }
+
   try {
-    // 1. Si parece un código de activación de 6 caracteres hexadecimales o token de 64 caracteres
-    if (/^[a-f0-9]{6}$/i.test(clean) || /^[a-f0-9]{32,64}$/i.test(clean)) {
-      let q = supabaseClient
-        .from('clientes_b2b_invitaciones')
-        .select('*')
-        .eq('usado', false);
+    let q = supabaseClient
+      .from('clientes_b2b_invitaciones')
+      .select('*')
+      .eq('usado', false)
+      .not('token', 'like', 'DIR-%');
 
-      if (clean.length === 6) {
-        q = q.ilike('token', \`\${clean}%\`);
-      } else {
-        q = q.eq('token', clean.toLowerCase());
-      }
-
-      const { data: invByToken } = await q
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (invByToken && new Date(invByToken.expires_at) > new Date()) {
-        return invByToken;
-      }
+    if (clean.length === 6) {
+      q = q.ilike('token', \`\${clean}%\`);
+    } else {
+      q = q.eq('token', clean);
     }
 
-    // 2. Resolver cliente por Código Legacy / Búnker / CUIT / Email y buscar su invitación activa
-    const cliente = await encontrarClienteB2BAsync(clean, supabaseClient);
-    const targetCid = cliente?.bunker_id || (/^cb-\\d+$/i.test(clean) ? clean.toUpperCase() : null);
+    const { data: invByToken } = await q
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
-    if (targetCid) {
-      const { data: invByCid } = await supabaseClient
-        .from('clientes_b2b_invitaciones')
-        .select('*')
-        .eq('cliente_id', targetCid)
-        .eq('usado', false)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (invByCid && new Date(invByCid.expires_at) > new Date()) {
-        return invByCid;
-      }
+    if (
+      invByToken &&
+      !invByToken.usado &&
+      !String(invByToken.token || '').toUpperCase().startsWith('DIR-') &&
+      (!invByToken.expires_at || new Date(invByToken.expires_at) > new Date())
+    ) {
+      return invByToken;
     }
   } catch (e) {
     console.warn('⚠️ [B2B-INVITE-LOOKUP] Error consultando invitación activa:', e?.message);

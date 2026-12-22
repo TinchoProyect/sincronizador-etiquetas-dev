@@ -1,21 +1,17 @@
 import React, { useState, useEffect } from 'react';
-import { Mail, Lock, Loader2, ArrowLeft, User, Eye, EyeOff } from 'lucide-react';
+import { Mail, Lock, Loader2, ArrowLeft, User, Eye, EyeOff, ShieldCheck } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { supabase, isSupabaseOfflineLab } from '../supabaseClient';
-import {
-  sincronizarDirectorioCloud,
-  encontrarClienteB2BAsync,
-  buscarInvitacionActivaCloud
-} from '../utils/clientesB2B';
+import { buscarInvitacionActivaCloud } from '../utils/clientesB2B';
 import { API_BASE_URL, esEmailSintetico } from '../utils/portalConfig';
 
 export default function Onboarding({ onNavigate }) {
-  const [tokenInput, setTokenInput] = useState(''); // Estado para la clave corta (6 caracteres) o código de cliente
-  const [token, setToken] = useState(''); // Estado para la clave de 64 caracteres final de registro
+  const [tokenInput, setTokenInput] = useState(''); // Código secreto de invitación (6 o 64 chars hex)
+  const [token, setToken] = useState('');
   const [validating, setValidating] = useState(false);
   const [isValid, setIsValid] = useState(false);
   const [clientData, setClientData] = useState(null);
-  const [step, setStep] = useState(1); // Paso 1: Validar código, Paso 2: Datos y Contraseña
+  const [step, setStep] = useState(1);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -23,14 +19,11 @@ export default function Onboarding({ onNavigate }) {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [nombreContacto, setNombreContacto] = useState('');
+  const [identidadConfirmada, setIdentidadConfirmada] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   // Leer token o código corto (?t=...) de la URL en el montaje
   useEffect(() => {
-    if (!isSupabaseOfflineLab) {
-      sincronizarDirectorioCloud(supabase).catch(() => {});
-    }
-
     let urlToken = null;
     const params = new URLSearchParams(window.location.search);
     urlToken = params.get('token');
@@ -47,7 +40,7 @@ export default function Onboarding({ onNavigate }) {
         urlToken = shortT.trim();
       }
     }
-    
+
     if (urlToken) {
       const cleanToken = urlToken.trim();
       setTokenInput(cleanToken.substring(0, 6));
@@ -94,98 +87,129 @@ export default function Onboarding({ onNavigate }) {
     return null;
   };
 
+  const redirigirALoginConAviso = (tipo, clienteId, nombreEmpresa, mensaje) => {
+    limpiarParametrosTokenDeUrl();
+    if (clienteId) {
+      localStorage.setItem('prefilled_identifier', clienteId);
+    }
+    sessionStorage.setItem('b2b_login_notice', JSON.stringify({
+      tipo,
+      cliente_id: clienteId || '',
+      nombre_empresa: nombreEmpresa || '',
+      mensaje
+    }));
+    setValidating(false);
+    onNavigate('#/');
+  };
+
   const validarTokenInvitacion = async (tokenParaValidar) => {
     setValidating(true);
     try {
-      const cleanInput = (tokenParaValidar || '').trim();
-      console.log(`📡 [Supabase Cloud] Validando código o cliente en Onboarding: ${cleanInput}`);
+      const cleanInput = String(tokenParaValidar || '').trim();
+      const lowerInput = cleanInput.toLowerCase();
 
-      // Fast-path determinista: si parece un token/código corto (?t=...), consultar primero su estado real
-      // para desviar al instante enlaces USADOS o EXPIRADOS sin hacer esperar al usuario ni mostrar error rojo.
-      if (/^[a-f0-9]{6,64}$/i.test(cleanInput)) {
-        const estadoRapido = await consultarEstadoTokenSeguro(cleanInput);
-        if (estadoRapido && (estadoRapido.estado === 'USADO' || estadoRapido.estado === 'EXPIRADO')) {
+      // Aviso calmo si el usuario ingresa una referencia de solicitud PROSP-XXX
+      if (/^prosp[-_\s]?\d+$/i.test(cleanInput)) {
+        setValidating(false);
+        await Swal.fire({
+          title: 'Solicitud en revisión',
+          text: `${cleanInput.toUpperCase()} es tu número de trámite interno, no un código de activación. Te avisaremos por WhatsApp en cuanto habilitemos tu cuenta.`,
+          icon: 'info',
+          confirmButtonText: 'Volver al ingreso',
+          confirmButtonColor: 'var(--accent)',
+          background: 'hsl(222, 47%, 11%)',
+          color: 'var(--text-primary)',
+        });
+        onNavigate('#/');
+        return;
+      }
+
+      // Exigir estrictamente token secreto hexadecimal de 6 o 64 caracteres (jamás Nº cliente/CUIT/nombre)
+      if (!(/^[a-f0-9]{6}$/.test(lowerInput) || /^[a-f0-9]{64}$/.test(lowerInput))) {
+        setValidating(false);
+        const resFormato = await Swal.fire({
+          title: 'Ingresá con tu WhatsApp',
+          text: 'Para activar una cuenta nueva necesitás el código de 6 letras/números enviado por WhatsApp o Email. Si ya sos cliente, entrá directo con tu celular.',
+          icon: 'info',
+          showCancelButton: true,
+          confirmButtonText: 'Entrar con WhatsApp',
+          cancelButtonText: 'Ingresar código',
+          confirmButtonColor: 'var(--accent)',
+          background: 'hsl(222, 47%, 11%)',
+          color: 'var(--text-primary)',
+        });
+        if (resFormato.isConfirmed) {
           limpiarParametrosTokenDeUrl();
-          if (estadoRapido.cliente_id) {
-            localStorage.setItem('prefilled_identifier', estadoRapido.cliente_id);
-          }
-          const esUsado = estadoRapido.estado === 'USADO';
-          sessionStorage.setItem('b2b_login_notice', JSON.stringify({
-            tipo: esUsado ? 'cuenta_activa' : 'enlace_expirado',
-            cliente_id: estadoRapido.cliente_id || '',
-            nombre_empresa: estadoRapido.nombre_empresa || '',
-            mensaje: esUsado
-              ? `¡Hola${estadoRapido.nombre_empresa ? ` ${estadoRapido.nombre_empresa}` : ''}! Tu cuenta ya está activa. Ingresá directo con tu WhatsApp en un toque.`
-              : `Ese enlace venció${estadoRapido.nombre_empresa ? ` (${estadoRapido.nombre_empresa})` : ''}. Solicitá un acceso nuevo directo por WhatsApp aquí.`
-          }));
-          setValidating(false);
           onNavigate('#/');
+        }
+        return;
+      }
+
+      // 1. Validación autoritativa contra backend HTTPS seguro (GET /api/b2b/validar-token)
+      let validatedData = null;
+      let networkError = false;
+      try {
+        const controller = new AbortController();
+        const tid = setTimeout(() => controller.abort(), 5000);
+        const resVal = await fetch(`${API_BASE_URL}/api/b2b/validar-token?token=${encodeURIComponent(lowerInput)}`, {
+          cache: 'no-store',
+          signal: controller.signal
+        });
+        clearTimeout(tid);
+        const jsonVal = await resVal.json().catch(() => ({}));
+
+        if (resVal.status === 409 && jsonVal.code === 'ACCOUNT_ALREADY_ACTIVE') {
+          redirigirALoginConAviso(
+            'cuenta_activa',
+            jsonVal.cliente_id || '',
+            jsonVal.nombre_empresa || '',
+            `¡Hola${jsonVal.nombre_empresa ? ` ${jsonVal.nombre_empresa}` : ''}! Tu cuenta ya está activa. Ingresá directo con tu WhatsApp.`
+          );
           return;
         }
+        if (resVal.ok && jsonVal.success && jsonVal.data) {
+          validatedData = jsonVal.data;
+        }
+      } catch (_) {
+        networkError = true;
       }
 
-      // Buscar invitación activa por código corto (6 chars), token completo (64 chars) o Nº de Cliente / Legacy / CUIT
-      let supaData = !isSupabaseOfflineLab ? await buscarInvitacionActivaCloud(cleanInput, supabase) : null;
-
-      if (!supaData && !isSupabaseOfflineLab) {
-        // Intento directo adicional por prefijo de token activo sin usar
-        const isShortCode = cleanInput.length === 6;
-        let query = supabase
-          .from('clientes_b2b_invitaciones')
-          .select('*')
-          .eq('usado', false);
-
-        if (isShortCode) {
-          query = query.ilike('token', `${cleanInput}%`);
-        } else {
-          query = query.eq('token', cleanInput);
-        }
-
-        const { data: fallbackInv } = await query
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (fallbackInv && new Date(fallbackInv.expires_at) > new Date()) {
-          supaData = fallbackInv;
-        }
-      }
-
-      if (!supaData) {
-        // Consultar estado real del código (USADO / EXPIRADO / INEXISTENTE) para evitar carteles rojos en links viejos de WhatsApp
-        const estadoInfo = await consultarEstadoTokenSeguro(cleanInput);
-        if (estadoInfo && (estadoInfo.estado === 'USADO' || estadoInfo.estado === 'EXPIRADO')) {
-          limpiarParametrosTokenDeUrl();
-          if (estadoInfo.cliente_id) {
-            localStorage.setItem('prefilled_identifier', estadoInfo.cliente_id);
+      // 2. Fallback de lectura si el backend HTTP tuvo un error de red transitorio (solo token hex válido)
+      if (!validatedData && networkError && !isSupabaseOfflineLab) {
+        const invCloud = await buscarInvitacionActivaCloud(lowerInput, supabase);
+        if (invCloud) {
+          let phoneMasked = '';
+          let contactName = invCloud.email_portal_nombre || '';
+          if (invCloud.email_portal_cargo && String(invCloud.email_portal_cargo).trim().startsWith('{')) {
+            try {
+              const meta = JSON.parse(invCloud.email_portal_cargo);
+              phoneMasked = meta.phone_masked || '';
+              if (!contactName && meta.contact_name) contactName = meta.contact_name;
+            } catch {}
           }
+          validatedData = {
+            token: invCloud.token,
+            cliente_id: invCloud.cliente_id,
+            razon_social: invCloud.razon_social || invCloud.cliente_id,
+            email_portal: esEmailSintetico(invCloud.email_portal) ? '' : (invCloud.email_portal || ''),
+            email_portal_nombre: contactName,
+            telefono_mascara: phoneMasked
+          };
+        }
+      }
+
+      if (!validatedData) {
+        const estadoInfo = await consultarEstadoTokenSeguro(lowerInput);
+        if (estadoInfo && (estadoInfo.estado === 'USADO' || estadoInfo.estado === 'EXPIRADO')) {
           const esUsado = estadoInfo.estado === 'USADO';
-          sessionStorage.setItem('b2b_login_notice', JSON.stringify({
-            tipo: esUsado ? 'cuenta_activa' : 'enlace_expirado',
-            cliente_id: estadoInfo.cliente_id || '',
-            nombre_empresa: estadoInfo.nombre_empresa || '',
-            mensaje: esUsado
+          redirigirALoginConAviso(
+            esUsado ? 'cuenta_activa' : 'enlace_expirado',
+            estadoInfo.cliente_id || '',
+            estadoInfo.nombre_empresa || '',
+            esUsado
               ? `¡Hola${estadoInfo.nombre_empresa ? ` ${estadoInfo.nombre_empresa}` : ''}! Tu cuenta ya está activa. Ingresá directo con tu WhatsApp en un toque.`
               : `Ese enlace venció${estadoInfo.nombre_empresa ? ` (${estadoInfo.nombre_empresa})` : ''}. Solicitá un acceso nuevo directo por WhatsApp aquí.`
-          }));
-          setValidating(false);
-          onNavigate('#/');
-          return;
-        }
-
-        // Si ingresó un código de cliente válido (ej: 010 o CB-0059) pero no hay invitación sin usar, enviarlo al acceso por WhatsApp
-        const clienteMatch = await encontrarClienteB2BAsync(cleanInput, isSupabaseOfflineLab ? null : supabase);
-        if (clienteMatch) {
-          limpiarParametrosTokenDeUrl();
-          localStorage.setItem('prefilled_identifier', clienteMatch.bunker_id);
-          sessionStorage.setItem('b2b_login_notice', JSON.stringify({
-            tipo: 'cuenta_activa',
-            cliente_id: clienteMatch.bunker_id,
-            nombre_empresa: clienteMatch.razon_social || clienteMatch.nombre || '',
-            mensaje: `¡Hola ${clienteMatch.razon_social || clienteMatch.nombre}! Ingresá rápido con tu WhatsApp desde cualquier equipo.`
-          }));
-          setValidating(false);
-          onNavigate('#/');
+          );
           return;
         }
 
@@ -208,38 +232,11 @@ export default function Onboarding({ onNavigate }) {
         return;
       }
 
-      if (new Date(supaData.expires_at) < new Date()) {
-        limpiarParametrosTokenDeUrl();
-        if (supaData.cliente_id) {
-          localStorage.setItem('prefilled_identifier', supaData.cliente_id);
-        }
-        sessionStorage.setItem('b2b_login_notice', JSON.stringify({
-          tipo: 'enlace_expirado',
-          cliente_id: supaData.cliente_id || '',
-          nombre_empresa: supaData.razon_social || '',
-          mensaje: 'Ese enlace venció. Solicitá un nuevo acceso directo por WhatsApp.'
-        }));
-        setValidating(false);
-        onNavigate('#/');
-        return;
-      }
+      setClientData(validatedData);
+      setToken(validatedData.token || lowerInput);
+      setEmail(validatedData.email_portal && !esEmailSintetico(validatedData.email_portal) ? validatedData.email_portal.trim() : '');
 
-      setClientData(supaData);
-      if (supaData.token) {
-        setToken(supaData.token);
-      }
-      if (supaData.email_portal && !esEmailSintetico(supaData.email_portal)) {
-        setEmail(supaData.email_portal.trim());
-      }
-
-      let inferredName = (supaData.email_portal_nombre || '').trim();
-      if (!inferredName && supaData.email_portal_cargo && String(supaData.email_portal_cargo).trim().startsWith('{')) {
-        try {
-          const meta = JSON.parse(supaData.email_portal_cargo);
-          if (meta.contact_name) inferredName = String(meta.contact_name).trim();
-        } catch (e) {}
-      }
-
+      const inferredName = String(validatedData.email_portal_nombre || '').trim();
       if (
         inferredName &&
         !inferredName.includes('@') &&
@@ -252,11 +249,12 @@ export default function Onboarding({ onNavigate }) {
         setNombreContacto('');
       }
 
+      setIdentidadConfirmada(false);
       setIsValid(true);
       setStep(2);
 
     } catch (err) {
-      console.error('Error validando token en la nube:', err.message);
+      console.error('Error validando token:', err.message);
       Swal.fire({
         title: 'Código Inválido',
         text: err.message,
@@ -316,107 +314,74 @@ export default function Onboarding({ onNavigate }) {
       return;
     }
 
+    if (!identidadConfirmada) {
+      Swal.fire({
+        title: 'Confirmá tu comercio',
+        text: 'Marcá la casilla confirmando que los datos mostrados corresponden a tu comercio antes de activar la cuenta.',
+        icon: 'warning',
+        confirmButtonText: 'Entendido',
+        confirmButtonColor: 'var(--accent)',
+        background: 'hsl(222, 47%, 11%)',
+        color: 'var(--text-primary)',
+      });
+      return;
+    }
+
     setSubmitting(true);
     try {
       const cargoFinal = 'Dueño / Titular';
-      let onboardingCompleted = false;
-
-      // 1. Si estamos en red local / desarrollo, intentar directamente con el backend local
-      if (import.meta.env.DEV) {
-        try {
-          console.log('📡 [Onboarding] Intentando completar registro vía backend local...');
-          const response = await fetch(`${API_BASE_URL}/api/logistica/b2b-onboarding/completar-onboarding`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              token,
-              email: cleanEmail,
-              password,
-              nombre_contacto: cleanNombre,
-              cargo_contacto: cargoFinal
-            })
-          });
-
-          const resJson = await response.json();
-          if (response.ok && resJson.success) {
-            onboardingCompleted = true;
-            console.log('✅ [Onboarding] Registro completado en backend local.');
-          }
-        } catch (localErr) {
-          console.warn('⚠️ [Onboarding] Backend local no disponible en DEV:', localErr.message);
-        }
-      }
-
-      // 2. Canal Cloud Dispatcher (ONBOARD-REQ vía telemetria_accesos): provisiona Auth, Perfil y Listas Reales con Service Key
-      if (!onboardingCompleted && clientData?.cliente_id) {
-        try {
-          const reqId = Math.random().toString(36).substring(2, 8).toUpperCase();
-          const payloadB64 = btoa(unescape(encodeURIComponent(JSON.stringify({
-            token,
-            email: cleanEmail,
-            password,
-            nombre_contacto: cleanNombre,
-            cargo_contacto: cargoFinal
-          }))));
-
-          const { error: insErr } = await supabase
-            .from('telemetria_accesos')
-            .insert([{
-              cliente_nombre: clientData.cliente_id,
-              dispositivo: payloadB64,
-              tipo_acceso: `ONBOARD-REQ-${reqId}-${clientData.cliente_id}`
-            }]);
-
-          if (!insErr) {
-            for (let attempt = 1; attempt <= 8; attempt++) {
-              await new Promise(r => setTimeout(r, 600));
-              const { data: resRow } = await supabase
-                .from('telemetria_accesos')
-                .select('tipo_acceso, dispositivo')
-                .or(`tipo_acceso.eq.ONBOARD-RES-${reqId}-DONE,tipo_acceso.eq.ONBOARD-RES-${reqId}-ERROR`)
-                .limit(1)
-                .maybeSingle();
-
-              if (resRow) {
-                if (resRow.tipo_acceso.endsWith('-DONE')) {
-                  onboardingCompleted = true;
-                  console.log('✅ [Onboarding] Alta aprovisionada vía Cloud Dispatcher (Service Key).');
-                }
-                break;
-              }
-            }
-          }
-        } catch (dispErr) {
-          console.warn('⚠️ [Onboarding] Advertencia en Cloud Dispatcher:', dispErr.message);
-        }
-      }
-
-      // 3. Fallback autónomo 24/7 en Supabase Cloud (por si el servidor de la oficina está apagado)
-      if (!onboardingCompleted) {
-        console.log('☁️ [Onboarding] Ejecutando alta autónoma en Supabase Auth...');
-        const { error: signUpErr } = await supabase.auth.signUp({
+      const response = await fetch(`${API_BASE_URL}/api/b2b/completar-onboarding`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token,
           email: cleanEmail,
-          password: password,
-          options: {
-            data: {
-              cliente_id: clientData.cliente_id,
-              nombre_completo: cleanNombre,
-              nombre_empresa: clientData.razon_social,
-              invitation_token: token
-            }
-          }
-        });
+          password,
+          nombre_contacto: cleanNombre,
+          cargo_contacto: cargoFinal,
+          confirmacion_identidad: true
+        })
+      });
+      const resJson = await response.json().catch(() => ({}));
 
-        if (signUpErr && !String(signUpErr.message || '').toLowerCase().includes('already registered')) {
-          throw signUpErr;
-        }
-        onboardingCompleted = true;
+      if (response.status === 409) {
+        await Swal.fire({
+          title: resJson.code === 'ACCOUNT_ALREADY_ACTIVE' ? 'Tu cuenta ya está activa' : 'Correo ya registrado',
+          text: resJson.message || 'No pudimos completar la activación con esos datos.',
+          icon: 'info',
+          confirmButtonText: 'Ingresar con WhatsApp',
+          confirmButtonColor: 'var(--accent)',
+          background: 'hsl(222, 47%, 11%)',
+          color: 'var(--text-primary)',
+        });
+        limpiarParametrosTokenDeUrl();
+        onNavigate('#/');
+        return;
+      }
+
+      if (!response.ok || !resJson.success) {
+        throw new Error(resJson.message || 'No pudimos activar tu cuenta en este momento. Intentá nuevamente.');
       }
 
       localStorage.setItem('prefilled_email', cleanEmail);
 
+      // En Modo Laboratorio no hay Auth Cloud real
+      if (resJson.modo_laboratorio || isSupabaseOfflineLab) {
+        await Swal.fire({
+          title: '¡Cuenta Activada (Lab)!',
+          text: resJson.message || 'Activación validada correctamente en Modo Laboratorio.',
+          icon: 'success',
+          confirmButtonText: 'Ir al Ingreso',
+          confirmButtonColor: 'var(--accent)',
+          background: 'hsl(222, 47%, 11%)',
+          color: 'var(--text-primary)',
+        });
+        limpiarParametrosTokenDeUrl();
+        onNavigate('#/');
+        return;
+      }
+
       // Autologin en Supabase Auth
-      console.log('☁️  [Onboarding] Autologin iniciado...');
       let loginSuccess = false;
       try {
         const { error: authError } = await supabase.auth.signInWithPassword({
@@ -449,7 +414,7 @@ export default function Onboarding({ onNavigate }) {
         localStorage.removeItem('pwa_install_dismissed');
         Swal.fire({
           title: '¡Activación Exitosa!',
-          text: 'Su cuenta ha sido vinculada correctamente. Ingrese con su correo y contraseña.',
+          text: 'Su cuenta ha sido vinculada correctamente. Ingrese con su WhatsApp o correo y contraseña.',
           icon: 'success',
           confirmButtonText: 'Ingresar al Portal',
           confirmButtonColor: 'var(--accent)',
@@ -503,12 +468,12 @@ export default function Onboarding({ onNavigate }) {
                 Activá tu Cuenta Comercial
               </h3>
               <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>
-                Ingresá el código de activación recibido por WhatsApp o tu Nº de Cliente (ej: 010 o CB-0059).
+                Ingresá el código secreto de 6 caracteres recibido por WhatsApp o Email.
               </p>
             </div>
 
             <div className="form-group">
-              <label className="form-label" htmlFor="token-input">Código de Activación o Nº de Cliente</label>
+              <label className="form-label" htmlFor="token-input">Código de Activación</label>
               <div className="input-wrapper">
                 <Lock className="input-icon" size={18} />
                 <input
@@ -516,7 +481,7 @@ export default function Onboarding({ onNavigate }) {
                   type="text"
                   required
                   className="form-input"
-                  placeholder="Código de WhatsApp o Nº de cliente"
+                  placeholder="Ej: 9f55cc"
                   value={tokenInput}
                   onChange={(e) => setTokenInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -593,12 +558,29 @@ export default function Onboarding({ onNavigate }) {
         </div>
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
-          <div style={{ textAlign: 'center', marginBottom: '0.5rem', paddingBottom: '0.65rem', borderBottom: '1px solid rgba(255, 255, 255, 0.06)' }}>
-            <h3 style={{ color: 'var(--text-primary)', fontSize: '1.2rem', fontWeight: '700', margin: 0 }}>
+          <div
+            data-testid="onboarding-identity-card"
+            style={{
+              background: 'rgba(16, 185, 129, 0.08)',
+              border: '1px solid rgba(16, 185, 129, 0.3)',
+              borderRadius: '12px',
+              padding: '0.85rem 1rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.35rem',
+              textAlign: 'center'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem', fontSize: '0.72rem', fontWeight: 700, color: '#34d399', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              <ShieldCheck size={14} />
+              <span>Verificá que sea tu comercio</span>
+            </div>
+            <h3 style={{ color: 'var(--text-primary)', fontSize: '1.15rem', fontWeight: '700', margin: 0 }}>
               {clientData?.razon_social || 'Cliente Comercial'}
             </h3>
-            <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginTop: '0.2rem', display: 'inline-block' }}>
-              Código de Cliente: {clientData?.cliente_id}
+            <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+              Código: <strong>{clientData?.cliente_id}</strong>
+              {clientData?.telefono_mascara ? ` · WhatsApp: ${clientData.telefono_mascara}` : ''}
             </span>
           </div>
 
@@ -716,11 +698,36 @@ export default function Onboarding({ onNavigate }) {
             </div>
           </div>
 
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: '0.55rem',
+              fontSize: '0.81rem',
+              color: 'var(--text-secondary)',
+              background: 'rgba(255, 255, 255, 0.03)',
+              border: '1px solid var(--border-glass)',
+              borderRadius: '10px',
+              padding: '0.65rem 0.8rem',
+              cursor: 'pointer',
+              lineHeight: 1.4
+            }}
+          >
+            <input
+              type="checkbox"
+              data-testid="onboarding-confirm-identity"
+              checked={identidadConfirmada}
+              onChange={(e) => setIdentidadConfirmada(e.target.checked)}
+              style={{ marginTop: '2px', accentColor: '#10b981' }}
+            />
+            <span>Confirmo que estos datos corresponden a mi comercio.</span>
+          </label>
+
           <button
             type="submit"
             className="btn-primary"
-            disabled={submitting}
-            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', marginTop: '0.5rem' }}
+            disabled={submitting || !identidadConfirmada}
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', marginTop: '0.25rem' }}
           >
             {submitting ? (
               <>
@@ -734,22 +741,25 @@ export default function Onboarding({ onNavigate }) {
 
           <button
             type="button"
-            onClick={() => setStep(1)}
+            onClick={() => {
+              limpiarParametrosTokenDeUrl();
+              onNavigate('#/');
+            }}
             style={{
               background: 'transparent',
               border: 'none',
               color: 'var(--text-secondary)',
-              fontSize: '0.85rem',
+              fontSize: '0.83rem',
               cursor: 'pointer',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               gap: '0.4rem',
-              marginTop: '0.25rem'
+              marginTop: '0.2rem'
             }}
           >
             <ArrowLeft size={15} />
-            <span>Volver</span>
+            <span>¿No es tu comercio? Volver al inicio</span>
           </button>
         </form>
       </div>

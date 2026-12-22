@@ -241,7 +241,7 @@ async function resolverEstadoYInvitacionPortalClienteWa(cliRow, { forzarNuevaInv
 
     try {
         const invUsadaRes = await pool.query(
-            `SELECT created_at FROM public.portal_invitaciones WHERE cliente_id = $1 AND usado = true ORDER BY id DESC LIMIT 1`,
+            `SELECT created_at FROM public.portal_invitaciones WHERE cliente_id = $1 AND usado = true AND COALESCE(motivo_cierre, 'ONBOARDING') NOT IN ('REVOCADA', 'EXPIRADA') ORDER BY id DESC LIMIT 1`,
             [codBunker]
         );
         if (invUsadaRes.rows.length > 0) {
@@ -424,17 +424,26 @@ async function resolverEstadoYInvitacionPortalClienteWa(cliRow, { forzarNuevaInv
         };
     }
 
-    // Si se pidió explícitamente re-enviar invitación inicial / blanqueo en Producción, limpiar usuario previo bloqueado en Supabase Auth
+    // Si se pidió explícitamente re-enviar invitación inicial / blanqueo en Producción, limpiar solo si el perfil pertenece al mismo cliente
     if (forzarNuevaInvitacion && !cloudBloqueadoPorLab && supaUrl && supaKey && perfilSupabaseUuid) {
         _cacheAuthLoginB2B.delete(codBunker);
         try {
-            await fetch(`${supaUrl}/auth/v1/admin/users/${encodeURIComponent(perfilSupabaseUuid)}`, {
-                method: 'DELETE',
-                headers: {
-                    apikey: supaKey,
-                    Authorization: `Bearer ${supaKey}`
-                }
-            }).catch(() => {});
+            const verifResp = await fetch(`${supaUrl}/rest/v1/clientes_b2b_perfiles?id=eq.${encodeURIComponent(perfilSupabaseUuid)}&select=id,cliente_id&limit=1`, {
+                headers: { apikey: supaKey, Authorization: `Bearer ${supaKey}` }
+            });
+            const verifRows = verifResp.ok ? await verifResp.json().catch(() => []) : [];
+            const mismoTitular = Array.isArray(verifRows) && verifRows.length > 0 && verifRows[0].cliente_id === codBunker;
+            if (mismoTitular) {
+                await fetch(`${supaUrl}/auth/v1/admin/users/${encodeURIComponent(perfilSupabaseUuid)}`, {
+                    method: 'DELETE',
+                    headers: {
+                        apikey: supaKey,
+                        Authorization: `Bearer ${supaKey}`
+                    }
+                }).catch(() => {});
+            } else {
+                console.warn(`🚨 [CRM-PORTAL-INV] Bloqueado deleteUser de ${perfilSupabaseUuid}: no pertenece a ${codBunker}`);
+            }
         } catch (_) {}
     }
 
@@ -468,10 +477,16 @@ async function resolverEstadoYInvitacionPortalClienteWa(cliRow, { forzarNuevaInv
     }
 
     if (!tokenActivo && !codigoActivacionDirecto) {
+        const { revocarInvitacionesPreviasCliente } = require('../../logistica/services/portalB2BAccesoService');
         tokenActivo = crypto.randomBytes(32).toString('hex');
         expiresAt = new Date(Date.now() + 72 * 3600 * 1000);
         if (!cloudBloqueadoPorLab || forzarNuevaInvitacion) {
             try {
+                await revocarInvitacionesPreviasCliente({
+                    dbPool: pool,
+                    clienteId: codBunker,
+                    motivo: 'REVOCADA'
+                });
                 await pool.query(
                     `INSERT INTO public.portal_invitaciones (token, cliente_id, expires_at, usado)
                      VALUES ($1, $2, $3, false)`,
