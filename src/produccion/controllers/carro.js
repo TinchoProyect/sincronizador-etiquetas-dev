@@ -117,6 +117,38 @@ async function validarPropiedadCarro(carroId, usuarioId, db = null) {
 }
 
 /**
+ * Valida que un carro todavía esté en estado editable ('en_preparacion') antes de
+ * agregar, eliminar o modificar cantidades de artículos. Evita split-brain con
+ * ingredientes_movimientos ya descontados al marcar "Listo para producir".
+ */
+async function validarCarroEditableParaArticulos(carroId, db = pool) {
+    const res = await db.query(
+        'SELECT id, tipo_carro, fecha_preparado, fecha_confirmacion FROM carros_produccion WHERE id = $1',
+        [carroId]
+    );
+    if (res.rows.length === 0) {
+        const err = new Error('Carro no encontrado');
+        err.statusCode = 404;
+        err.code = 'CARRO_NO_ENCONTRADO';
+        throw err;
+    }
+    const carro = res.rows[0];
+    if (carro.fecha_confirmacion) {
+        const err = new Error('Este carro ya fue asentado y no admite cambios en sus artículos.');
+        err.statusCode = 409;
+        err.code = 'CARRO_CONFIRMADO';
+        throw err;
+    }
+    if (carro.fecha_preparado) {
+        const err = new Error('Este carro ya está en estado "Listo para producir" (insumos descontados). Para agregar, quitar o modificar cantidades de artículos, primero usá "Revertir a edición".');
+        err.statusCode = 409;
+        err.code = 'CARRO_PREPARADO_BLOQUEADO';
+        throw err;
+    }
+    return carro;
+}
+
+/**
  * Agrega un artículo al carro de producción especificado
  * @param {number} carroId - ID del carro de producción
  * @param {string} articuloNumero - Código del artículo
@@ -126,6 +158,8 @@ async function validarPropiedadCarro(carroId, usuarioId, db = null) {
  */
 async function agregarArticulo(carroId, articuloNumero, descripcion, cantidad) {
     try {
+        await validarCarroEditableParaArticulos(carroId, pool);
+
         // Verificar si el artículo ya existe en el carro
         const checkQuery = `
             SELECT COUNT(*)::integer AS count
@@ -418,10 +452,12 @@ async function eliminarArticuloDeCarro(carroId, articuloId, usuarioId) {
         await client.query('BEGIN');
 
         // Validar que el carro pertenece al usuario
-        const esValido = await validarPropiedadCarro(carroId, usuarioId);
+        const esValido = await validarPropiedadCarro(carroId, usuarioId, client);
         if (!esValido) {
             throw new Error('El carro no pertenece al usuario especificado');
         }
+
+        await validarCarroEditableParaArticulos(carroId, client);
 
         // Consultar si el artículo es padre y tiene artículo hijo vinculado
         const relacionQuery = `
@@ -457,6 +493,9 @@ async function eliminarArticuloDeCarro(carroId, articuloId, usuarioId) {
     } catch (error) {
         await client.query('ROLLBACK');
         console.error('Error al eliminar artículo del carro:', error);
+        if (error && error.statusCode) {
+            throw error;
+        }
         throw new Error('No se pudo eliminar el artículo del carro');
     } finally {
         client.release();
@@ -479,6 +518,8 @@ async function modificarCantidadDeArticulo(carroId, articuloId, usuarioId, canti
             throw new Error('El carro no pertenece al usuario especificado');
         }
 
+        await validarCarroEditableParaArticulos(carroId, pool);
+
         // Actualizar la cantidad del artículo
         const query = `
             UPDATE carros_articulos
@@ -493,6 +534,9 @@ async function modificarCantidadDeArticulo(carroId, articuloId, usuarioId, canti
         }
     } catch (error) {
         console.error('Error al modificar cantidad del artículo:', error);
+        if (error && error.statusCode) {
+            throw error;
+        }
         throw new Error('No se pudo modificar la cantidad del artículo');
     }
 }

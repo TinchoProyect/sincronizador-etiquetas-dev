@@ -1,13 +1,36 @@
-// Función para mostrar mensajes de error
+// Función para mostrar mensajes de error visibles por encima de cualquier modal
 export function mostrarError(mensaje) {
+    const texto = String(mensaje || 'Ocurrió un error inesperado');
     const errorDiv = document.createElement('div');
-    errorDiv.className = 'error-message';
-    errorDiv.textContent = mensaje;
-    document.querySelector('.modal-content').appendChild(errorDiv);
-    
+    errorDiv.className = 'error-message lamda-toast-error';
+    errorDiv.setAttribute('role', 'alert');
+    errorDiv.title = 'Clic para cerrar';
+    errorDiv.textContent = texto;
+    errorDiv.style.cssText = `
+        position: fixed;
+        top: 20px;
+        right: 20px;
+        z-index: 100050;
+        max-width: 460px;
+        background: #dc2626;
+        color: #ffffff;
+        padding: 12px 16px;
+        border-radius: 8px;
+        box-shadow: 0 8px 24px rgba(0,0,0,0.25);
+        font-size: 13.5px;
+        font-weight: 600;
+        line-height: 1.4;
+        cursor: pointer;
+        white-space: pre-line;
+    `;
+    errorDiv.addEventListener('click', () => {
+        if (errorDiv.parentNode) errorDiv.remove();
+    });
+    document.body.appendChild(errorDiv);
+
     setTimeout(() => {
-        errorDiv.remove();
-    }, 3000);
+        if (errorDiv.parentNode) errorDiv.remove();
+    }, 5500);
 }
 
 // Función para cargar y mostrar los datos del colaborador

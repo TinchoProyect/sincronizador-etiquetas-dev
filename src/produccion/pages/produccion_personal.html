@@ -913,7 +913,8 @@
     <div id="modal-receta" class="modal">
         <div class="modal-content">
             <span class="close-modal" onclick="cerrarModalReceta()">&times;</span>
-            <h2>Nueva Receta</h2>
+            <h2 id="modal-receta-titulo">Nueva Receta</h2>
+            <div id="modal-receta-alerta" role="alert" style="display: none; margin: 10px 0 14px 0; padding: 10px 14px; border-radius: 6px; font-size: 13px; line-height: 1.45;"></div>
             <form id="form-receta" class="form-receta">
                 <div class="form-group">
                     <label for="articulo_numero">Número de Artículo:</label>
@@ -967,6 +968,7 @@
                                 <th>Ingrediente</th>
                                 <th>Unidad</th>
                                 <th>Cantidad</th>
+                                <th>Acciones</th>
                             </tr>
                         </thead>
                         <tbody>

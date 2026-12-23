@@ -1197,7 +1197,8 @@ async function eliminarArticuloDelCarro(numeroArticulo) {
         });
 
         if (!response.ok) {
-            throw new Error('No se pudo eliminar el artículo del carro');
+            const errData = await response.json().catch(() => ({}));
+            throw new Error(errData.error || 'No se pudo eliminar el artículo del carro');
         }
 
         eliminarArticuloDelDOM(numeroArticulo);
@@ -1347,7 +1348,8 @@ async function modificarCantidadArticulo(numeroArticulo, nuevaCantidad) {
         });
 
         if (!response.ok) {
-            throw new Error('No se pudo actualizar la cantidad del artículo');
+            const errData = await response.json().catch(() => ({}));
+            throw new Error(errData.error || 'No se pudo actualizar la cantidad del artículo');
         }
 
         // Actualizar solo los ingredientes del artículo modificado
@@ -1383,8 +1385,42 @@ function escaparAtributoHtml(valor) {
 /**
  * Construye el pie con el botón Editar Receta dentro del desplegable de ingredientes.
  */
-function construirBotonEditarRecetaHtml(numero, nombre, modo = 'editar') {
+function construirBotonEditarRecetaHtml(numero, nombre, modo = 'editar', contexto = {}) {
+    const estadoCarro = contexto.estadoCarro || window._carroActivoInfo?.estado || 'en_preparacion';
     const esCrear = modo === 'crear';
+
+    if (estadoCarro === 'preparado') {
+        return `
+            <div style="margin-top: 10px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px;">
+                <div style="width: 100%; background: #fffbeb; border: 1px solid #fde68a; border-left: 3px solid #f59e0b; border-radius: 5px; padding: 6px 10px; font-size: 12px; color: #92400e; text-align: left;">
+                    🔒 Insumos descontados en este carro — para editar la receta sin desfasar stock, revertí primero a edición.
+                </div>
+                <button class="btn btn-warning btn-editar-receta"
+                        data-numero="${escaparAtributoHtml(numero)}"
+                        data-nombre="${escaparAtributoHtml(nombre)}"
+                        data-modo="${escaparAtributoHtml(modo)}"
+                        data-bloqueado-preparado="true"
+                        style="background: #fef3c7; color: #92400e; border: 1px solid #f59e0b;">
+                    🔒 ${esCrear ? 'Crear Receta' : 'Editar Receta'} (requiere revertir)
+                </button>
+            </div>
+        `;
+    }
+
+    if (estadoCarro === 'confirmado') {
+        return `
+            <div style="margin-top: 10px; display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap;">
+                <span style="font-size: 11.5px; color: #475569;">✅ Carro cerrado: editar solo actualiza la receta para próximos carros.</span>
+                <button class="btn btn-secondary btn-editar-receta"
+                        data-numero="${escaparAtributoHtml(numero)}"
+                        data-nombre="${escaparAtributoHtml(nombre)}"
+                        data-modo="${escaparAtributoHtml(modo)}">
+                    ✏️ ${esCrear ? 'Crear Receta' : 'Editar Receta'} (próximos carros)
+                </button>
+            </div>
+        `;
+    }
+
     const claseBtn = esCrear ? 'btn btn-primary btn-editar-receta' : 'btn btn-secondary btn-editar-receta';
     const etiqueta = esCrear ? 'Crear Receta' : 'Editar Receta';
     return `
@@ -1475,7 +1511,10 @@ async function actualizarIngredientesArticulo(numeroArticulo, nuevaCantidad) {
             htmlIngredientes += `
                         </tbody>
                     </table>
-                    ${construirBotonEditarRecetaHtml(numeroArticulo, nombreArticulo, modoReceta)}
+                    ${construirBotonEditarRecetaHtml(numeroArticulo, nombreArticulo, modoReceta, {
+                        estadoCarro: window._carroActivoInfo?.estado || 'en_preparacion',
+                        tipoCarro: window._carroActivoInfo?.tipo_carro || 'interna'
+                    })}
                 </div>
             `;
 
@@ -3664,6 +3703,8 @@ export async function mostrarArticulosDelCarro() {
                         <div class="articulo-actions">
                             ${esConfirmado ? `
                                 <span class="cantidad-badge-readonly" title="Cantidad producida">${art.cantidad} u</span>
+                            ` : esPreparado ? `
+                                <span class="cantidad-badge-readonly" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;" title="Carro preparado: revertí a edición para cambiar cantidades o artículos">${art.cantidad} u 🔒</span>
                             ` : `
                                 <input type="number"
                                        class="input-cantidad-articulo"
@@ -3897,7 +3938,7 @@ export async function mostrarArticulosDelCarro() {
                 html += `
                                 </tbody>
                             </table>
-                            ${construirBotonEditarRecetaHtml(art.numero, art.descripcion, 'editar')}
+                            ${construirBotonEditarRecetaHtml(art.numero, art.descripcion, 'editar', { estadoCarro, tipoCarro })}
                         </div>
                     </div>
                 `;
@@ -3907,7 +3948,7 @@ export async function mostrarArticulosDelCarro() {
                         <div class="ingredientes-expandidos hidden" data-numero="${escaparAtributoHtml(art.numero)}">
                             <div style="text-align: center; padding: 15px; background-color: #f8f9fa; border-radius: 4px; margin-top: 10px;">
                                 <p style="margin-bottom: 10px; color: #6c757d; font-weight: bold;">Este artículo no tiene una receta configurada.</p>
-                                <button class="btn btn-primary btn-editar-receta" data-numero="${escaparAtributoHtml(art.numero)}" data-nombre="${escaparAtributoHtml(art.descripcion)}" data-modo="crear">Crear Receta</button>
+                                ${construirBotonEditarRecetaHtml(art.numero, art.descripcion, 'crear', { estadoCarro, tipoCarro })}
                             </div>
                         </div>
                     `;

@@ -2285,7 +2285,8 @@ router.post('/carro/:id/articulo', async (req, res) => {
         res.json({ message: 'Artículo agregado correctamente' });
     } catch (error) {
         console.error('Error al agregar artículo:', error);
-        res.status(500).json({ error: error.message });
+        const status = error.statusCode || 500;
+        res.status(status).json({ error: error.message, codigo: error.code || undefined });
     }
 });
 
@@ -2352,7 +2353,8 @@ router.delete('/carro/:carroId/articulo/:articuloId', async (req, res) => {
         res.json({ message: 'Artículo eliminado correctamente' });
     } catch (error) {
         console.error('Error al eliminar artículo del carro:', error);
-        res.status(500).json({ error: error.message });
+        const status = error.statusCode || 500;
+        res.status(status).json({ error: error.message, codigo: error.code || undefined });
     }
 });
 
@@ -2375,7 +2377,8 @@ router.put('/carro/:carroId/articulo/:articuloId', async (req, res) => {
         res.json({ message: 'Cantidad modificada correctamente' });
     } catch (error) {
         console.error('Error al modificar cantidad del artículo:', error);
-        res.status(500).json({ error: error.message });
+        const status = error.statusCode || 500;
+        res.status(status).json({ error: error.message, codigo: error.code || undefined });
     }
 });
 

@@ -6,18 +6,127 @@ const { sincronizarManifestIngredientesB2B } = require('../services/desgloseIngr
  * @param {string} nombre - Nombre del ingrediente a buscar
  * @returns {Promise<number|null>} ID del ingrediente o null si no se encuentra
  */
-async function buscarIngredientePorNombre(nombre) {
+async function buscarIngredientePorNombre(nombre, db = pool) {
     try {
         const query = `
             SELECT id 
             FROM ingredientes 
             WHERE LOWER(nombre) = LOWER($1)
         `;
-        const result = await pool.query(query, [nombre]);
+        const result = await db.query(query, [nombre]);
         return result.rows[0]?.id || null;
     } catch (error) {
         console.error(`Error buscando ingrediente por nombre ${nombre}:`, error);
         return null;
+    }
+}
+
+/**
+ * Recalcula únicamente costos técnicos internos (bunker_articulos.costo_base y
+ * ingredientes.costo_patron de puentes elaborados) tras crear/actualizar una receta.
+ * REGLA INNEGOCIABLE: Jamás modifica precios comerciales (bunker_lista_articulos,
+ * precios_articulos, nodos_articulos_catalogo, nodos_ofertas_gestor) ni dispara B2B sync.
+ */
+async function recalcularCostoTecnicoTrasReceta(client, articuloNumero) {
+    const vacio = {
+        actualizado: false,
+        precios_comerciales_modificados: false,
+        articulo_principal: null,
+        articulos_actualizados: [],
+        puentes_actualizados: [],
+        alertas_costo_cero: []
+    };
+    const skuExacto = String(articuloNumero || '').trim();
+    if (!skuExacto) return vacio;
+
+    try {
+        const costosGrafoService = require('../services/costosGrafoService');
+        const upRes = await client.query(
+            `SELECT id
+             FROM public.articulos_produccion_externa_relacion
+             WHERE UPPER(BTRIM(COALESCE(articulo_produccion_codigo, ''))) = UPPER(BTRIM($1))
+                OR UPPER(BTRIM(COALESCE(articulo_kilo_codigo, ''))) = UPPER(BTRIM($1))
+                OR UPPER(BTRIM(COALESCE(articulo_premezcla_codigo, ''))) = UPPER(BTRIM($1))`,
+            [skuExacto]
+        );
+        const upIds = upRes.rows.map(r => Number(r.id)).filter(n => Number.isInteger(n) && n > 0);
+
+        const sim = await costosGrafoService.simularCascada(
+            client,
+            {
+                tipo: 'SUSTITUCION_RECETAS',
+                mix_ids: [],
+                skus_receta: [skuExacto],
+                up_ids: upIds,
+                ing_ids_semilla: []
+            },
+            { soloListasActivas: false }
+        );
+
+        const round2 = (n) => Number((Number(n || 0)).toFixed(2));
+        const articulosActualizados = [];
+        for (const a of (sim.cambios?.articulos || [])) {
+            const nuevo = Number(a.costo_base_nuevo);
+            const anterior = Number(a.costo_base_actual || 0);
+            if (!Number.isFinite(nuevo) || nuevo <= 0) continue;
+            if (Math.abs(nuevo - anterior) <= 0.009) continue;
+            await client.query(
+                `UPDATE public.bunker_articulos
+                 SET costo_base = $1,
+                     updated_at = NOW()
+                 WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($2))`,
+                [round2(nuevo), a.articulo_id]
+            );
+            articulosActualizados.push({
+                articulo_id: a.articulo_id,
+                costo_base_anterior: round2(anterior),
+                costo_base_nuevo: round2(nuevo),
+                diff: round2(nuevo - anterior)
+            });
+        }
+
+        const puentesActualizados = [];
+        for (const ing of (sim.cambios?.ingredientes || [])) {
+            if (String(ing.rol_ingrediente || '').toUpperCase() !== 'PUENTE_ELABORADO') continue;
+            const nuevo = Number(ing.costo_nuevo);
+            const anterior = Number(ing.costo_actual || 0);
+            if (!Number.isFinite(nuevo) || nuevo <= 0) continue;
+            if (Math.abs(nuevo - anterior) <= 0.009) continue;
+            await client.query(
+                `UPDATE public.ingredientes
+                 SET costo_patron = $1
+                 WHERE id = $2`,
+                [round2(nuevo), Number(ing.ingrediente_id)]
+            );
+            puentesActualizados.push({
+                ingrediente_id: Number(ing.ingrediente_id),
+                nombre: ing.nombre,
+                costo_anterior: round2(anterior),
+                costo_nuevo: round2(nuevo),
+                diff: round2(nuevo - anterior)
+            });
+        }
+
+        const skuKey = skuExacto.toUpperCase();
+        const artDirecto = articulosActualizados.find(a => String(a.articulo_id || '').trim().toUpperCase() === skuKey);
+        let articuloPrincipal = null;
+        if (artDirecto) {
+            articuloPrincipal = { ...artDirecto, es_articulo_editado: true };
+        } else if (articulosActualizados.length > 0) {
+            articuloPrincipal = { ...articulosActualizados[0], es_articulo_editado: false };
+        }
+
+        return {
+            actualizado: articulosActualizados.length > 0 || puentesActualizados.length > 0,
+            precios_comerciales_modificados: false,
+            articulo_principal: articuloPrincipal,
+            articulos_actualizados: articulosActualizados,
+            puentes_actualizados: puentesActualizados,
+            alertas_costo_cero: sim.alertas_costo_cero || []
+        };
+    } catch (err) {
+        console.warn(`⚠️ [COSTO-TECNICO-RECETA] No se pudo recalcular costo técnico de ${skuExacto}:`, err.message);
+        return { ...vacio, error: err.message };
     }
 }
 
@@ -349,10 +458,12 @@ async function crearReceta(req, res) {
         let fueActualizada = false;
         let debeReemplazarIngredientes = tieneIngredientes;
         let debeReemplazarArticulos = tieneArticulos;
+        let skuCanonicoCrear = String(articulo_numero || '').trim();
+        const fasesPreviasCrear = new Map();
 
         if (upsert === true) {
             const existenteRes = await client.query(
-                `SELECT id, descripcion, COALESCE(enlazado_externo, false) AS enlazado_externo
+                `SELECT id, articulo_numero, descripcion, COALESCE(enlazado_externo, false) AS enlazado_externo
                  FROM recetas
                  WHERE articulo_numero = $1 OR UPPER(TRIM(articulo_numero)) = UPPER(TRIM($1))
                  ORDER BY (articulo_numero = $1) DESC
@@ -362,6 +473,7 @@ async function crearReceta(req, res) {
             if (existenteRes.rows.length > 0) {
                 const existente = existenteRes.rows[0];
                 recetaId = existente.id;
+                skuCanonicoCrear = existente.articulo_numero || skuCanonicoCrear;
                 fueActualizada = true;
 
                 const [cntIngRes, cntArtRes] = await Promise.all([
@@ -384,7 +496,7 @@ async function crearReceta(req, res) {
 
                 if (debeReemplazarIngredientes && tieneIngredientes) {
                     const checkGuard = await validarGuardrailRecetaCoherencia(client, {
-                        articulo_numero,
+                        articulo_numero: skuCanonicoCrear,
                         ingredientes,
                         esProduccionExternaConArticuloPrincipal,
                         esRecetaNueva: false,
@@ -399,6 +511,17 @@ async function crearReceta(req, res) {
                 }
 
                 if (debeReemplazarIngredientes) {
+                    const prevFasesRes = await client.query(
+                        `SELECT ingrediente_id, fase_produccion
+                         FROM receta_ingredientes
+                         WHERE receta_id = $1
+                           AND ingrediente_id IS NOT NULL
+                           AND fase_produccion IS NOT NULL`,
+                        [recetaId]
+                    );
+                    for (const row of prevFasesRes.rows) {
+                        fasesPreviasCrear.set(Number(row.ingrediente_id), row.fase_produccion);
+                    }
                     await client.query('DELETE FROM receta_ingredientes WHERE receta_id = $1', [recetaId]);
                 }
                 if (debeReemplazarArticulos) {
@@ -457,26 +580,45 @@ async function crearReceta(req, res) {
                 (receta_id, ingrediente_id, nombre_ingrediente, unidad_medida, cantidad)
                 VALUES ($1, $2, $3, $4, $5)
             `;
+            const ingredientesQueryConFase = `
+                INSERT INTO receta_ingredientes 
+                (receta_id, ingrediente_id, nombre_ingrediente, unidad_medida, cantidad, fase_produccion)
+                VALUES ($1, $2, $3, $4, $5, $6)
+            `;
 
             for (const ing of ingredientes) {
                 // Usar el ingrediente_id que viene del frontend si está disponible
                 let ingredienteId = ing.ingrediente_id;
                 
-                // Si no viene el ID, buscar por nombre como fallback
+                // Si no viene el ID, buscar por nombre como fallback (dentro de la transacción)
                 if (!ingredienteId) {
-                    ingredienteId = await buscarIngredientePorNombre(ing.nombre_ingrediente);
+                    ingredienteId = await buscarIngredientePorNombre(ing.nombre_ingrediente, client);
                 }
 
                 // Normalizar el nombre del ingrediente eliminando espacios extras
                 const nombreNormalizado = ing.nombre_ingrediente.trim();
+                const faseFinal = ing.fase_produccion
+                    || (ingredienteId != null ? fasesPreviasCrear.get(Number(ingredienteId)) : null)
+                    || null;
                 
-                await client.query(ingredientesQuery, [
-                    recetaId,
-                    ingredienteId,
-                    nombreNormalizado,
-                    ing.unidad_medida,
-                    ing.cantidad
-                ]);
+                if (faseFinal) {
+                    await client.query(ingredientesQueryConFase, [
+                        recetaId,
+                        ingredienteId,
+                        nombreNormalizado,
+                        ing.unidad_medida,
+                        ing.cantidad,
+                        faseFinal
+                    ]);
+                } else {
+                    await client.query(ingredientesQuery, [
+                        recetaId,
+                        ingredienteId,
+                        nombreNormalizado,
+                        ing.unidad_medida,
+                        ing.cantidad
+                    ]);
+                }
             }
         }
 
@@ -497,6 +639,19 @@ async function crearReceta(req, res) {
             }
         }
 
+        // Recalcular únicamente costo técnico interno (sin tocar precios comerciales)
+        let resumenCostoTecnico = {
+            actualizado: false,
+            precios_comerciales_modificados: false,
+            articulo_principal: null,
+            articulos_actualizados: [],
+            puentes_actualizados: [],
+            alertas_costo_cero: []
+        };
+        if (debeReemplazarIngredientes) {
+            resumenCostoTecnico = await recalcularCostoTecnicoTrasReceta(client, skuCanonicoCrear);
+        }
+
         // Confirmar transacción
         await client.query('COMMIT');
         sincronizarManifestIngredientesB2B().catch(() => {});
@@ -504,7 +659,9 @@ async function crearReceta(req, res) {
         res.status(fueActualizada ? 200 : 201).json({
             message: fueActualizada ? 'Receta actualizada exitosamente' : 'Receta creada exitosamente',
             receta_id: recetaId,
-            actualizada: fueActualizada
+            articulo_numero: skuCanonicoCrear,
+            actualizada: fueActualizada,
+            costo_tecnico: resumenCostoTecnico
         });
 
     } catch (error) {
@@ -677,7 +834,7 @@ async function actualizarReceta(req, res) {
 
         // Verificar si la receta existe
         const recetaQuery = `
-            SELECT id, descripcion, COALESCE(enlazado_externo, false) AS enlazado_externo
+            SELECT id, articulo_numero, descripcion, COALESCE(enlazado_externo, false) AS enlazado_externo
             FROM recetas 
             WHERE articulo_numero = $1
                OR UPPER(TRIM(articulo_numero)) = UPPER(TRIM($1))
@@ -693,6 +850,7 @@ async function actualizarReceta(req, res) {
 
         const existente = recetaResult.rows[0];
         const recetaId = existente.id;
+        const skuCanonico = existente.articulo_numero || numero_articulo;
 
         const [cntIngRes, cntArtRes] = await Promise.all([
             client.query('SELECT COUNT(*)::int AS cnt FROM receta_ingredientes WHERE receta_id = $1', [recetaId]),
@@ -714,7 +872,7 @@ async function actualizarReceta(req, res) {
 
         if (debeReemplazarIngredientes && tieneIngredientes) {
             const checkGuard = await validarGuardrailRecetaCoherencia(client, {
-                articulo_numero,
+                articulo_numero: skuCanonico,
                 ingredientes,
                 esProduccionExternaConArticuloPrincipal,
                 esRecetaNueva: false,
@@ -728,7 +886,19 @@ async function actualizarReceta(req, res) {
             }
         }
 
+        const fasesPreviasPorIngId = new Map();
         if (debeReemplazarIngredientes) {
+            const prevFasesRes = await client.query(
+                `SELECT ingrediente_id, fase_produccion
+                 FROM receta_ingredientes
+                 WHERE receta_id = $1
+                   AND ingrediente_id IS NOT NULL
+                   AND fase_produccion IS NOT NULL`,
+                [recetaId]
+            );
+            for (const row of prevFasesRes.rows) {
+                fasesPreviasPorIngId.set(Number(row.ingrediente_id), row.fase_produccion);
+            }
             await client.query('DELETE FROM receta_ingredientes WHERE receta_id = $1', [recetaId]);
         }
         if (debeReemplazarArticulos) {
@@ -747,26 +917,45 @@ async function actualizarReceta(req, res) {
                 (receta_id, ingrediente_id, nombre_ingrediente, unidad_medida, cantidad)
                 VALUES ($1, $2, $3, $4, $5)
             `;
+            const ingredientesQueryConFase = `
+                INSERT INTO receta_ingredientes 
+                (receta_id, ingrediente_id, nombre_ingrediente, unidad_medida, cantidad, fase_produccion)
+                VALUES ($1, $2, $3, $4, $5, $6)
+            `;
 
             for (const ing of ingredientes) {
                 // Usar el ingrediente_id que viene del frontend si está disponible
                 let ingredienteId = ing.ingrediente_id;
                 
-                // Si no viene el ID, buscar por nombre como fallback
+                // Si no viene el ID, buscar por nombre como fallback (dentro de la transacción)
                 if (!ingredienteId) {
-                    ingredienteId = await buscarIngredientePorNombre(ing.nombre_ingrediente);
+                    ingredienteId = await buscarIngredientePorNombre(ing.nombre_ingrediente, client);
                 }
 
                 // Normalizar el nombre del ingrediente eliminando espacios extras
                 const nombreNormalizado = ing.nombre_ingrediente.trim();
+                const faseFinal = ing.fase_produccion
+                    || (ingredienteId != null ? fasesPreviasPorIngId.get(Number(ingredienteId)) : null)
+                    || null;
                 
-                await client.query(ingredientesQuery, [
-                    recetaId,
-                    ingredienteId,
-                    nombreNormalizado,
-                    ing.unidad_medida,
-                    ing.cantidad
-                ]);
+                if (faseFinal) {
+                    await client.query(ingredientesQueryConFase, [
+                        recetaId,
+                        ingredienteId,
+                        nombreNormalizado,
+                        ing.unidad_medida,
+                        ing.cantidad,
+                        faseFinal
+                    ]);
+                } else {
+                    await client.query(ingredientesQuery, [
+                        recetaId,
+                        ingredienteId,
+                        nombreNormalizado,
+                        ing.unidad_medida,
+                        ing.cantidad
+                    ]);
+                }
             }
         }
 
@@ -787,12 +976,28 @@ async function actualizarReceta(req, res) {
             }
         }
 
+        // Recalcular únicamente costo técnico interno (sin tocar precios comerciales)
+        let resumenCostoTecnico = {
+            actualizado: false,
+            precios_comerciales_modificados: false,
+            articulo_principal: null,
+            articulos_actualizados: [],
+            puentes_actualizados: [],
+            alertas_costo_cero: []
+        };
+        if (debeReemplazarIngredientes) {
+            resumenCostoTecnico = await recalcularCostoTecnicoTrasReceta(client, skuCanonico);
+        }
+
         // Confirmar transacción
         await client.query('COMMIT');
         sincronizarManifestIngredientesB2B().catch(() => {});
 
         res.json({
-            message: 'Receta actualizada exitosamente'
+            message: 'Receta actualizada exitosamente',
+            receta_id: recetaId,
+            articulo_numero: skuCanonico,
+            costo_tecnico: resumenCostoTecnico
         });
 
     } catch (error) {
