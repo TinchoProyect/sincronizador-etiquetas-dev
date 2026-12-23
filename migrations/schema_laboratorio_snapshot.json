@@ -1,6 +1,6 @@
 {
-  "tableCount": 232,
-  "uniqueIndexCount": 368,
+  "tableCount": 234,
+  "uniqueIndexCount": 371,
   "tables": {
     "abrir_caja_aprendizaje": {
       "codigo_caja": {
@@ -5652,6 +5652,220 @@
         "character_maximum_length": null,
         "numeric_precision": 64,
         "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      }
+    },
+    "carros_articulos_receta_overrides": {
+      "id": {
+        "ordinal_position": 1,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "nextval('carros_articulos_receta_overrides_id_seq'::regclass)"
+      },
+      "carro_id": {
+        "ordinal_position": 2,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "articulo_numero": {
+        "ordinal_position": 3,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 120,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "ingredientes_json": {
+        "ordinal_position": 4,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "motivo": {
+        "ordinal_position": 5,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "usuario_id": {
+        "ordinal_position": 6,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "creado_en": {
+        "ordinal_position": 7,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      },
+      "actualizado_en": {
+        "ordinal_position": 8,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      }
+    },
+    "carros_cambios_consumo_log": {
+      "id": {
+        "ordinal_position": 1,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "nextval('carros_cambios_consumo_log_id_seq'::regclass)"
+      },
+      "creado_en": {
+        "ordinal_position": 2,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      },
+      "carro_id": {
+        "ordinal_position": 3,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "usuario_id": {
+        "ordinal_position": 4,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "usuario_nombre": {
+        "ordinal_position": 5,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "estado_carro": {
+        "ordinal_position": 6,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 30,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "articulo_numero": {
+        "ordinal_position": 7,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 120,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "alcance": {
+        "ordinal_position": 8,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 30,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "motivo": {
+        "ordinal_position": 9,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "antes_json": {
+        "ordinal_position": 10,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'[]'::jsonb"
+      },
+      "despues_json": {
+        "ordinal_position": 11,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'[]'::jsonb"
+      },
+      "deltas_stock_json": {
+        "ordinal_position": 12,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'[]'::jsonb"
+      },
+      "costo_tecnico_json": {
+        "ordinal_position": 13,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
       }
@@ -36726,6 +36940,33 @@
       "sig": "bunker_subrubros::(rubro_id, nombre)[pred=]"
     },
     {
+      "table_name": "carros_articulos_receta_overrides",
+      "index_name": "unq_carro_art_receta_override",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX unq_carro_art_receta_override ON public.carros_articulos_receta_overrides USING btree (carro_id, articulo_numero)",
+      "index_predicate": "",
+      "key_columns": [
+        "carro_id",
+        "articulo_numero"
+      ],
+      "has_expression_key": false,
+      "sig": "carros_articulos_receta_overrides::(carro_id, articulo_numero)[pred=]"
+    },
+    {
+      "table_name": "carros_articulos_receta_overrides",
+      "index_name": "carros_articulos_receta_overrides_pkey",
+      "is_primary": true,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX carros_articulos_receta_overrides_pkey ON public.carros_articulos_receta_overrides USING btree (id)",
+      "index_predicate": "",
+      "key_columns": [
+        "id"
+      ],
+      "has_expression_key": false,
+      "sig": "carros_articulos_receta_overrides::(id)[pred=]"
+    },
+    {
       "table_name": "carros_articulos",
       "index_name": "carros_articulos_pkey",
       "is_primary": true,
@@ -36737,6 +36978,19 @@
       ],
       "has_expression_key": false,
       "sig": "carros_articulos::(id)[pred=]"
+    },
+    {
+      "table_name": "carros_cambios_consumo_log",
+      "index_name": "carros_cambios_consumo_log_pkey",
+      "is_primary": true,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX carros_cambios_consumo_log_pkey ON public.carros_cambios_consumo_log USING btree (id)",
+      "index_predicate": "",
+      "key_columns": [
+        "id"
+      ],
+      "has_expression_key": false,
+      "sig": "carros_cambios_consumo_log::(id)[pred=]"
     },
     {
       "table_name": "carros_produccion",

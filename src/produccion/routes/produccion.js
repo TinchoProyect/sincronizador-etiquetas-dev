@@ -2159,8 +2159,10 @@ router.delete('/recetas/:numero_articulo/sugerencia', async (req, res) => {
 router.get('/receta-detalle', async (req, res) => {
     try {
         const numero_articulo = req.query.codigo;
+        const carroIdRaw = req.query.carroId ? parseInt(req.query.carroId, 10) : null;
+        const carroId = Number.isInteger(carroIdRaw) && carroIdRaw > 0 ? carroIdRaw : null;
         if (!numero_articulo) return res.status(400).json({ error: 'El parámetro codigo es requerido' });
-        const receta = await obtenerReceta(numero_articulo);
+        const receta = await obtenerReceta(numero_articulo, carroId ? { carroId } : {});
         res.json(receta);
     } catch (error) {
         res.status(error.message === 'Receta no encontrada' ? 404 : 500).json({ error: error.message });
@@ -2378,6 +2380,56 @@ router.put('/carro/:carroId/articulo/:articuloId', async (req, res) => {
     } catch (error) {
         console.error('Error al modificar cantidad del artículo:', error);
         const status = error.statusCode || 500;
+        res.status(status).json({ error: error.message, codigo: error.code || undefined });
+    }
+});
+
+// 🔧 Ajuste de receta/insumo en caliente y overrides puntuales para carros internos (Paso 2)
+const {
+    previsualizarAjusteRecetaEnCarro,
+    aplicarAjusteRecetaEnCarro,
+    obtenerAjustesYOverridesCarro
+} = require('../services/carroAjusteRecetaService');
+
+router.post('/carro/:id/ajustar-receta/previsualizar', async (req, res) => {
+    try {
+        const resultado = await previsualizarAjusteRecetaEnCarro(req.db, req.params.id, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        const status = error.statusCode || 500;
+        const body = {
+            error: error.message || 'Error al previsualizar ajuste del carro',
+            codigo: error.code || undefined,
+            ...(error.payload && typeof error.payload === 'object' ? error.payload : {})
+        };
+        if (status >= 500) console.error('Error en /carro/:id/ajustar-receta/previsualizar:', error);
+        res.status(status).json(body);
+    }
+});
+
+router.post('/carro/:id/ajustar-receta/aplicar', async (req, res) => {
+    try {
+        const resultado = await aplicarAjusteRecetaEnCarro(req.db, req.params.id, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        const status = error.statusCode || 500;
+        const body = {
+            error: error.message || 'Error al aplicar ajuste en el carro',
+            codigo: error.code || undefined,
+            ...(error.payload && typeof error.payload === 'object' ? error.payload : {})
+        };
+        if (status >= 500) console.error('Error en /carro/:id/ajustar-receta/aplicar:', error);
+        res.status(status).json(body);
+    }
+});
+
+router.get('/carro/:id/ajustes-receta', async (req, res) => {
+    try {
+        const resultado = await obtenerAjustesYOverridesCarro(req.db, req.params.id);
+        res.json(resultado);
+    } catch (error) {
+        const status = error.statusCode || 500;
+        if (status >= 500) console.error('Error en /carro/:id/ajustes-receta:', error);
         res.status(status).json({ error: error.message, codigo: error.code || undefined });
     }
 });

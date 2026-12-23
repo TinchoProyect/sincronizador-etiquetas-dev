@@ -244,9 +244,18 @@ async function eliminarRegistrosRelacionados(carroId) {
             console.log(`Eliminados ${conteos.historial} registros de historial de producción externa`);
         }
 
-        // 4. Eliminar artículos del carro
+        // 4. Eliminar artículos y overrides puntuales del carro (preservando carros_cambios_consumo_log para auditoría)
         await pool.query('DELETE FROM carros_articulos WHERE carro_id = $1', [carroId]);
         console.log(`Eliminados ${conteos.articulos} artículos del carro`);
+
+        try {
+            const chkOv = await pool.query(`SELECT to_regclass('public.carros_articulos_receta_overrides') IS NOT NULL AS existe`);
+            if (chkOv.rows[0]?.existe) {
+                await pool.query('DELETE FROM public.carros_articulos_receta_overrides WHERE carro_id = $1', [carroId]);
+            }
+        } catch (ovDelErr) {
+            console.warn(`⚠️ Aviso limpiando overrides de carro #${carroId}:`, ovDelErr.message);
+        }
 
         // 4b. Eliminar métricas temporales del carro (si tuviera)
         await pool.query('DELETE FROM produccion_metricas_articulos WHERE carro_id = $1', [carroId]);

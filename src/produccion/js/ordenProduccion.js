@@ -37,7 +37,8 @@ export async function imprimirOrdenProduccion() {
             obtenerOperario(colaborador.id),
             obtenerIngresosManuales(carroId),
             obtenerRecetasMixes(carroId),
-            obtenerResumenIngredientes(carroId, colaborador.id)
+            obtenerResumenIngredientes(carroId, colaborador.id),
+            obtenerAjustesRecetaCarro(carroId)
         ];
 
         // 🎯 PARA CARROS EXTERNOS: Obtener artículos de producción externa (insumos a retirar)
@@ -47,7 +48,7 @@ export async function imprimirOrdenProduccion() {
 
         const resultados = await Promise.all(promesas);
 
-        const [articulosData, operarioData, ingresosData, mixesData, resumenIngredientesData, articulosExternosData] = resultados;
+        const [articulosData, operarioData, ingresosData, mixesData, resumenIngredientesData, ajustesRecetaData, articulosExternosData] = resultados;
 
         console.log('📋 Artículos obtenidos:', articulosData);
         console.log('👤 Operario obtenido:', operarioData);
@@ -67,6 +68,7 @@ export async function imprimirOrdenProduccion() {
             ingresos: ingresosData,
             resumenIngredientes: resumenIngredientesData,
             articulosExternos: articulosExternosData || [],
+            ajustesReceta: ajustesRecetaData || { overrides: [], historial: [] },
             tipoCarro,
             estadoCarro,
             fecha: new Date()
@@ -372,8 +374,17 @@ async function obtenerArticulosExternos(carroId, usuarioId) {
     }
 }
 
+// Obtener overrides puntuales e historial de ajustes de receta/insumos del carro (silencioso si falla)
+async function obtenerAjustesRecetaCarro(carroId) {
+    try {
+        const res = await fetch(`/api/produccion/carro/${carroId}/ajustes-receta`);
+        if (res.ok) return await res.json();
+    } catch (_) {}
+    return { overrides: [], historial: [] };
+}
+
 // Función para generar HTML de la orden
-function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resumenIngredientes, articulosExternos, tipoCarro, estadoCarro, fecha }) {
+function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resumenIngredientes, articulosExternos, ajustesReceta, tipoCarro, estadoCarro, fecha }) {
     // 🔍 DEBUGGING STOCK REPORTE
     console.log("🔍 DEBUGGING STOCK REPORTE:");
     console.log("1. Resumen Ingredientes (Data Cruda):", resumenIngredientes);
@@ -527,6 +538,29 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
                 <strong>Operario:</strong> ${operario?.nombre_completo || 'No disponible'}<br>
                 <strong>Fecha y Hora:</strong> ${fechaFormateada}
             </div>
+
+            ${(() => {
+                const ovs = Array.isArray(ajustesReceta?.overrides) ? ajustesReceta.overrides : [];
+                const hist = Array.isArray(ajustesReceta?.historial) ? ajustesReceta.historial : [];
+                if (ovs.length === 0 && hist.length === 0) return '';
+                const lineas = [];
+                ovs.forEach(o => {
+                    lineas.push(`⚡ <strong>${o.articulo_numero}</strong> — Reemplazo puntual solo para este carro${o.motivo ? ` (${o.motivo})` : ''}`);
+                });
+                hist.slice(0, 5).forEach(h => {
+                    const alc = h.alcance === 'SOLO_ESTE_CARRO' ? 'Solo este carro' : 'Receta definitiva';
+                    const deltas = Array.isArray(h.deltas_stock_json) && h.deltas_stock_json.length > 0
+                        ? h.deltas_stock_json.map(d => `${d.nombre}: ${Number(d.delta_stock_sistema) > 0 ? '+' : ''}${Number(d.delta_stock_sistema)} ${d.unidad_medida || ''}`).join(', ')
+                        : '';
+                    lineas.push(`📝 <strong>${h.articulo_numero}</strong> [${alc}]${deltas ? ` — ${deltas}` : ''}`);
+                });
+                return `
+                    <div style="margin-bottom:10px;padding:6px 8px;background:#fffbeb;border:1px solid #f59e0b;border-radius:3px;font-size:9.5px;">
+                        <strong>🔧 Ajustes de insumo/receta registrados en este carro:</strong><br>
+                        ${lineas.join('<br>')}
+                    </div>
+                `;
+            })()}
 
             ${tipoCarro === 'externa' && articulosExternos && articulosExternos.length > 0 ? `
                 <div class="seccion">

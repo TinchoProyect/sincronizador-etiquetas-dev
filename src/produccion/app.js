@@ -1934,6 +1934,16 @@ httpServer.listen(PORT, () => {
             console.warn('⚠️ [STARTUP-SUSTITUCION-INGREDIENTES] Advertencia al verificar tabla ingredientes_sustituciones_log:', errSust.message);
         });
 
+    // Tablas carros_articulos_receta_overrides y carros_cambios_consumo_log (ajustes en caliente en carros internos, fast-path read-only)
+    const { asegurarEsquemaAjustesEnCalienteCarros } = require('./migrations/asegurarEsquemaAjustesEnCalienteCarros');
+    asegurarEsquemaAjustesEnCalienteCarros(db)
+        .then(resAj => {
+            console.log('✅ [STARTUP-AJUSTES-CARRO] Esquema verificado:', JSON.stringify(resAj));
+        })
+        .catch(errAj => {
+            console.warn('⚠️ [STARTUP-AJUSTES-CARRO] Advertencia al verificar tablas de ajustes en caliente:', errAj.message);
+        });
+
     // Columnas aditivas de Retiro en Depósito en entregas_eventos (fast-path read-only)
     const { asegurarEsquemaRetirosDeposito } = require('./services/retiroDepositoService');
     asegurarEsquemaRetirosDeposito(db)

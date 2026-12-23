@@ -686,10 +686,13 @@ async function crearReceta(req, res) {
 /**
  * Obtiene una receta específica por número de artículo
  */
-async function obtenerReceta(numero_articulo) {
+async function obtenerReceta(numero_articulo, opciones = {}) {
     const client = await pool.connect();
     
     try {
+        const carroIdRaw = opciones && opciones.carroId ? parseInt(opciones.carroId, 10) : null;
+        const carroId = Number.isInteger(carroIdRaw) && carroIdRaw > 0 ? carroIdRaw : null;
+
         // Obtener la receta base (con coincidencia exacta prioritaria + fallback case-insensitive y por código de barras)
         const recetaBaseQuery = `
             SELECT id, articulo_numero, descripcion, fecha_creacion, COALESCE(enlazado_externo, false) as enlazado_externo
@@ -740,18 +743,64 @@ async function obtenerReceta(numero_articulo) {
         
         const articulosResult = await client.query(articulosQuery, [recetaBase.id]);
 
+        const ingredientesMaestra = ingredientesResult.rows.map(row => ({
+            ingrediente_id: row.ingrediente_id,
+            nombre_ingrediente: row.nombre_ingrediente,
+            unidad_medida: row.unidad_medida,
+            cantidad: row.cantidad
+        }));
+
+        // Si se consulta en contexto de un carro interno, verificar si existe override puntual activo
+        let overrideCarro = null;
+        if (carroId) {
+            try {
+                const chkOv = await client.query(`SELECT to_regclass('public.carros_articulos_receta_overrides') IS NOT NULL AS existe`);
+                if (chkOv.rows[0]?.existe) {
+                    const ovRes = await client.query(
+                        `SELECT ingredientes_json, motivo, actualizado_en
+                         FROM public.carros_articulos_receta_overrides
+                         WHERE carro_id = $1 AND UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
+                         LIMIT 1`,
+                        [carroId, recetaBase.articulo_numero]
+                    );
+                    if (ovRes.rows.length > 0) {
+                        const rowOv = ovRes.rows[0];
+                        const listaOv = Array.isArray(rowOv.ingredientes_json)
+                            ? rowOv.ingredientes_json
+                            : (typeof rowOv.ingredientes_json === 'string' ? JSON.parse(rowOv.ingredientes_json || '[]') : []);
+                        if (listaOv.length > 0) {
+                            overrideCarro = {
+                                motivo: rowOv.motivo || null,
+                                actualizado_en: rowOv.actualizado_en || null,
+                                ingredientes: listaOv.map(it => ({
+                                    ingrediente_id: it.ingrediente_id ? Number(it.ingrediente_id) : null,
+                                    nombre_ingrediente: it.nombre_ingrediente || it.nombre || '',
+                                    unidad_medida: it.unidad_medida || (it.es_insumo ? 'unidades' : 'Kilo'),
+                                    cantidad: Number(it.cantidad || 0),
+                                    es_insumo: Boolean(it.es_insumo)
+                                }))
+                            };
+                        }
+                    }
+                }
+            } catch (ovErr) {
+                console.warn(`⚠️ [OBTENER-RECETA] Aviso leyendo override de carro #${carroId}:`, ovErr.message);
+            }
+        }
+
         // Estructurar la respuesta
         const receta = {
             articulo_numero: recetaBase.articulo_numero,
             descripcion: recetaBase.descripcion,
             fecha_creacion: recetaBase.fecha_creacion,
             enlazado_externo: recetaBase.enlazado_externo,
-            ingredientes: ingredientesResult.rows.map(row => ({
-                ingrediente_id: row.ingrediente_id,
-                nombre_ingrediente: row.nombre_ingrediente,
-                unidad_medida: row.unidad_medida,
-                cantidad: row.cantidad
-            })),
+            es_override_carro: Boolean(overrideCarro),
+            ...(overrideCarro ? {
+                override_motivo: overrideCarro.motivo,
+                override_actualizado_en: overrideCarro.actualizado_en,
+                receta_maestra_ingredientes: ingredientesMaestra
+            } : {}),
+            ingredientes: overrideCarro ? overrideCarro.ingredientes : ingredientesMaestra,
             articulos: articulosResult.rows.map(row => ({
                 articulo_numero: row.articulo_numero,
                 cantidad: row.cantidad,
@@ -1017,7 +1066,7 @@ async function actualizarReceta(req, res) {
  * @param {Set} procesados - Set de artículos ya procesados para evitar ciclos
  * @returns {Promise<Array>} Lista de ingredientes expandidos con cantidades
  */
-async function expandirIngredientes(numeroArticulo, cantidadBase = 1, procesados = new Set()) {
+async function expandirIngredientes(numeroArticulo, cantidadBase = 1, procesados = new Set(), opciones = {}) {
     // Evitar ciclos infinitos
     if (procesados.has(numeroArticulo)) {
         return [];
@@ -1025,7 +1074,9 @@ async function expandirIngredientes(numeroArticulo, cantidadBase = 1, procesados
     procesados.add(numeroArticulo);
 
     try {
-        const receta = await obtenerReceta(numeroArticulo);
+        const carroId = opciones && opciones.carroId ? parseInt(opciones.carroId, 10) : null;
+        const receta = await obtenerReceta(numeroArticulo, carroId ? { carroId } : {});
+        const esOverrideCarro = Boolean(receta.es_override_carro);
         let ingredientesExpandidos = [];
 
         for (const ingrediente of receta.ingredientes) {
@@ -1035,7 +1086,7 @@ async function expandirIngredientes(numeroArticulo, cantidadBase = 1, procesados
                 // Verificar si el ingrediente es un mix (tiene su propia receta)
                 const subReceta = await obtenerReceta(ingrediente.nombre_ingrediente);
                 
-                // Si es un mix, expandir recursivamente
+                // Si es un mix, expandir recursivamente (sin carroId en sub-recetas)
                 const subIngredientes = await expandirIngredientes(
                     ingrediente.nombre_ingrediente,
                     cantidadTotal,
@@ -1048,7 +1099,8 @@ async function expandirIngredientes(numeroArticulo, cantidadBase = 1, procesados
                     ingrediente_id: ingrediente.ingrediente_id,
                     nombre: ingrediente.nombre_ingrediente,
                     cantidad: cantidadTotal,
-                    unidad_medida: ingrediente.unidad_medida
+                    unidad_medida: ingrediente.unidad_medida,
+                    ...(esOverrideCarro ? { es_override_carro: true } : {})
                 });
             }
         }
@@ -1059,6 +1111,7 @@ async function expandirIngredientes(numeroArticulo, cantidadBase = 1, procesados
             const key = `${ing.nombre}-${ing.unidad_medida}`;
             if (consolidados[key]) {
                 consolidados[key].cantidad += ing.cantidad;
+                if (ing.es_override_carro) consolidados[key].es_override_carro = true;
             } else {
                 consolidados[key] = { ...ing };
             }
@@ -1077,6 +1130,8 @@ async function expandirIngredientes(numeroArticulo, cantidadBase = 1, procesados
 async function obtenerIngredientesExpandidos(req, res) {
     try {
         const numero_articulo = req.params.numero_articulo || req.query.codigo;
+        const carroIdRaw = req.query.carroId ? parseInt(req.query.carroId, 10) : null;
+        const carroId = Number.isInteger(carroIdRaw) && carroIdRaw > 0 ? carroIdRaw : null;
         
         // 🔧 CORRECCIÓN: Verificar primero si el artículo existe en la base de datos
         const articuloQuery = `
@@ -1093,8 +1148,8 @@ async function obtenerIngredientesExpandidos(req, res) {
             });
         }
         
-        // El artículo existe, intentar expandir ingredientes
-        const ingredientes = await expandirIngredientes(numero_articulo);
+        // El artículo existe, intentar expandir ingredientes (respetando override puntual del carro si se indicó carroId)
+        const ingredientes = await expandirIngredientes(numero_articulo, 1, new Set(), carroId ? { carroId } : {});
         
         // 🔧 CORRECCIÓN: Si el artículo existe pero no tiene ingredientes, devolver array vacío
         // Esto es válido para artículos como almendras tostadas que no se combinan con otros insumos
@@ -1433,5 +1488,9 @@ module.exports = {
     // Nuevos endpoints de sugerencias
     obtenerSugerencia,
     guardarSugerencia,
-    eliminarSugerencia
+    eliminarSugerencia,
+    // Helpers reutilizables por carroAjusteRecetaService
+    validarGuardrailRecetaCoherencia,
+    recalcularCostoTecnicoTrasReceta,
+    buscarIngredientePorNombre
 };

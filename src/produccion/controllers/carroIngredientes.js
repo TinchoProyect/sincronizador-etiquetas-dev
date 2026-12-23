@@ -429,28 +429,76 @@ async function obtenerIngredientesBaseCarro(carroId, usuarioId) {
             console.log(`  ${index + 1}. ${art.articulo_numero} - Cantidad: ${art.cantidad} `);
         });
 
-        // 2. Por cada artículo, obtener sus ingredientes
+        // Cargar overrides puntuales de receta para este carro (alcance 'SOLO_ESTE_CARRO')
+        let overridesMap = new Map();
+        try {
+            const { obtenerOverridesCarroMap } = require('../services/carroAjusteRecetaService');
+            overridesMap = await obtenerOverridesCarroMap(pool, carroId);
+        } catch (ovErr) {
+            console.warn(`⚠️ [CARRO-INGREDIENTES] Aviso cargando overrides de carro #${carroId}:`, ovErr.message);
+        }
+
+        // 2. Por cada artículo, obtener sus ingredientes (priorizando override puntual del carro si existe)
         let todosLosIngredientes = [];
         for (const articulo of articulosResult.rows) {
             console.log(`\n🔍 PROCESANDO ARTÍCULO: ${articulo.articulo_numero} `);
             console.log(`Cantidad solicitada: ${articulo.cantidad} `);
-            // Obtener la receta del artículo
-            const queryReceta = `
-        SELECT
-        ri.ingrediente_id,
-            CAST(ri.cantidad AS DECIMAL(20, 10)) as cantidad,
-            COALESCE(i.nombre, ri.nombre_ingrediente) as nombre_ingrediente,
-            COALESCE(i.unidad_medida, 'Kilo') as unidad_medida,
-            i.sector_id,
-            (SELECT descripcion FROM sectores_ingredientes WHERE id = i.sector_id LIMIT 1) as sector_descripcion,
-            (SELECT nombre FROM sectores_ingredientes WHERE id = i.sector_id LIMIT 1) as sector_nombre,
-            COALESCE(i.es_insumo, false) as es_insumo
-                FROM recetas r
-                JOIN receta_ingredientes ri ON r.id = ri.receta_id
-                LEFT JOIN ingredientes i ON i.id = ri.ingrediente_id
-                WHERE r.articulo_numero = $1
-            `;
-            const recetaResult = await pool.query(queryReceta, [articulo.articulo_numero]);
+
+            const keyArtNorm = String(articulo.articulo_numero || '').trim().toUpperCase();
+            let recetaRowsEfectivas = [];
+
+            if (overridesMap.has(keyArtNorm)) {
+                const ov = overridesMap.get(keyArtNorm);
+                const ovItems = Array.isArray(ov.ingredientes_json) ? ov.ingredientes_json : [];
+                const ovIds = ovItems.map(x => Number(x.ingrediente_id)).filter(n => Number.isInteger(n) && n > 0);
+                const metaOvMap = new Map();
+                if (ovIds.length > 0) {
+                    const metaOvRes = await pool.query(
+                        `SELECT i.id, i.nombre, i.unidad_medida, i.sector_id,
+                                (SELECT descripcion FROM sectores_ingredientes WHERE id = i.sector_id LIMIT 1) AS sector_descripcion,
+                                (SELECT nombre FROM sectores_ingredientes WHERE id = i.sector_id LIMIT 1) AS sector_nombre,
+                                COALESCE(i.es_insumo, false) AS es_insumo
+                         FROM ingredientes i
+                         WHERE i.id = ANY($1::int[])`,
+                        [ovIds]
+                    );
+                    for (const r of metaOvRes.rows) metaOvMap.set(Number(r.id), r);
+                }
+                recetaRowsEfectivas = ovItems.map(it => {
+                    const meta = metaOvMap.get(Number(it.ingrediente_id));
+                    return {
+                        ingrediente_id: it.ingrediente_id ? Number(it.ingrediente_id) : null,
+                        cantidad: Number(it.cantidad || 0),
+                        nombre_ingrediente: meta?.nombre || it.nombre_ingrediente || it.nombre || '',
+                        unidad_medida: it.unidad_medida || meta?.unidad_medida || (meta?.es_insumo ? 'unidades' : 'Kilo'),
+                        sector_id: meta?.sector_id || null,
+                        sector_descripcion: meta?.sector_descripcion || null,
+                        sector_nombre: meta?.sector_nombre || null,
+                        es_insumo: Boolean(meta?.es_insumo ?? it.es_insumo)
+                    };
+                });
+                console.log(`⚡ Override puntual activo en carro #${carroId} para ${articulo.articulo_numero}: ${recetaRowsEfectivas.length} item(s)`);
+            } else {
+                // Obtener la receta del artículo
+                const queryReceta = `
+            SELECT
+            ri.ingrediente_id,
+                CAST(ri.cantidad AS DECIMAL(20, 10)) as cantidad,
+                COALESCE(i.nombre, ri.nombre_ingrediente) as nombre_ingrediente,
+                COALESCE(i.unidad_medida, 'Kilo') as unidad_medida,
+                i.sector_id,
+                (SELECT descripcion FROM sectores_ingredientes WHERE id = i.sector_id LIMIT 1) as sector_descripcion,
+                (SELECT nombre FROM sectores_ingredientes WHERE id = i.sector_id LIMIT 1) as sector_nombre,
+                COALESCE(i.es_insumo, false) as es_insumo
+                    FROM recetas r
+                    JOIN receta_ingredientes ri ON r.id = ri.receta_id
+                    LEFT JOIN ingredientes i ON i.id = ri.ingrediente_id
+                    WHERE r.articulo_numero = $1
+                `;
+                const recetaResultDb = await pool.query(queryReceta, [articulo.articulo_numero]);
+                recetaRowsEfectivas = recetaResultDb.rows;
+            }
+            const recetaResult = { rows: recetaRowsEfectivas };
             console.log("🔎 recetaResult para", articulo.articulo_numero, recetaResult.rows);
 
             // Por cada ingrediente en la receta
@@ -506,13 +554,14 @@ async function obtenerIngredientesBaseCarro(carroId, usuarioId) {
                         }
                     } else {
                         console.log(`ℹ️ Ingrediente ${ing.nombre_ingrediente} (ID: ${ingredienteIdParaExpandir}) es un ingrediente simple - agregando directamente`);
-                        // Para ingredientes simples, agregar directamente
+                        // Para ingredientes simples, agregar directamente preservando es_insumo
                         todosLosIngredientes.push({
                             id: ingredienteIdParaExpandir,
                             nombre: ing.nombre_ingrediente,
                             unidad_medida: ing.unidad_medida,
                             cantidad: cantidadTotal,
-                            sector_letra: sectorLetra
+                            sector_letra: sectorLetra,
+                            es_insumo: Boolean(ing.es_insumo)
                         });
                     }
                 } else {
@@ -523,7 +572,8 @@ async function obtenerIngredientesBaseCarro(carroId, usuarioId) {
                         nombre: ing.nombre_ingrediente,
                         unidad_medida: ing.unidad_medida,
                         cantidad: cantidadTotal,
-                        sector_letra: sectorLetra
+                        sector_letra: sectorLetra,
+                        es_insumo: Boolean(ing.es_insumo)
                     });
                 }
             }
@@ -634,6 +684,7 @@ async function obtenerIngredientesBaseCarro(carroId, usuarioId) {
                                 SELECT
                                     i.stock_actual,
                                     COALESCE(i.stock_bultos, 0) as stock_bultos,
+                                    COALESCE(i.es_insumo, false) as es_insumo,
                                     i.nombre as ingrediente_nombre,
                                     i.articulo_vinculado_numero,
                                     COALESCE((
@@ -683,6 +734,7 @@ async function obtenerIngredientesBaseCarro(carroId, usuarioId) {
 
                             return {
                                 ...ingrediente,
+                                es_insumo: Boolean(stockResult.rows[0]?.es_insumo ?? ingrediente.es_insumo),
                                 stock_actual: Number(parseFloat(stockActual).toPrecision(10)),
                                 stock_bultos: parseFloat(stockResult.rows[0]?.stock_bultos || 0),
                                 articulo_vinculado_numero: stockResult.rows[0]?.articulo_vinculado_numero || null,

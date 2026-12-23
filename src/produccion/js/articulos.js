@@ -883,6 +883,13 @@ export function cerrarModalReceta() {
     limpiarAlertaModalReceta();
     const buscarIng = document.getElementById('buscar-ingrediente-receta');
     if (buscarIng) buscarIng.value = '';
+    const alcanceBox = document.getElementById('modal-receta-alcance-box');
+    if (alcanceBox) alcanceBox.style.display = 'none';
+    const motivoInput = document.getElementById('modal-receta-motivo');
+    if (motivoInput) motivoInput.value = '';
+    const radioMaestra = document.getElementById('modal-receta-alcance-maestra');
+    if (radioMaestra) radioMaestra.checked = true;
+    state.contextoCarroReceta = null;
     const cntContainer = document.getElementById('cantidad-container');
     if (cntContainer) cntContainer.style.display = 'none';
 
@@ -1247,7 +1254,7 @@ export function eliminarArticuloDeTabla(index) {
 }
 
 // Función para mostrar modal de receta
-export async function mostrarModalReceta(articulo_numero, articulo_nombre, modo = 'auto') {
+export async function mostrarModalReceta(articulo_numero, articulo_nombre, modo = 'auto', opciones = {}) {
     const modal = document.getElementById('modal-receta');
     if (modal) {
         try {
@@ -1261,8 +1268,10 @@ export async function mostrarModalReceta(articulo_numero, articulo_nombre, modo 
             document.getElementById('articulo_numero').value = articulo_numero;
             document.getElementById('articulo_descripcion').value = articulo_nombre || '';
 
-            // Detectar tipo y estado de carro para mostrar/ocultar sección de artículos y avisos
+            // Detectar tipo y estado de carro para mostrar/ocultar sección de artículos y selector de alcance
             const carroId = document.getElementById('workspace-container')?.dataset?.carroId || sessionStorage.getItem('carroActivo');
+            const desdeCarro = Boolean(opciones && opciones.desdeCarro && carroId);
+            const enCalienteSolicitado = Boolean(opciones && opciones.enCaliente);
             let tipoCarro = 'interna';
             let estadoCarro = 'en_preparacion';
 
@@ -1278,6 +1287,11 @@ export async function mostrarModalReceta(articulo_numero, articulo_nombre, modo 
                     console.warn('Error al obtener tipo de carro:', error);
                 }
             }
+
+            const usarFlujoCarroInterno = Boolean(desdeCarro && tipoCarro === 'interna' && estadoCarro !== 'confirmado');
+            state.contextoCarroReceta = usarFlujoCarroInterno
+                ? { carroId: parseInt(carroId, 10), estadoCarro, tipoCarro, enCaliente: estadoCarro === 'preparado' || enCalienteSolicitado, desdeCarro: true }
+                : null;
 
             // Mostrar/ocultar sección de artículos según tipo de carro
             const seccionArticulos = document.getElementById('seccion-articulos-receta');
@@ -1300,10 +1314,13 @@ export async function mostrarModalReceta(articulo_numero, articulo_nombre, modo 
             // Cargar ingredientes disponibles
             await cargarIngredientesDisponibles();
 
-            // Intentar obtener la receta existente
+            // Intentar obtener la receta existente (con ?carroId= si estamos en contexto de carro interno)
+            let esOverrideCarroActivo = false;
+            let overrideMotivo = '';
             if (modo !== 'crear') {
                 try {
-                    const response = await fetch(`/api/produccion/receta-detalle?codigo=${encodeURIComponent(articulo_numero)}`);
+                    const carroParam = usarFlujoCarroInterno ? `&carroId=${encodeURIComponent(carroId)}` : '';
+                    const response = await fetch(`/api/produccion/receta-detalle?codigo=${encodeURIComponent(articulo_numero)}${carroParam}`);
 
                     if (response.ok) {
                         const receta = await response.json();
@@ -1311,6 +1328,8 @@ export async function mostrarModalReceta(articulo_numero, articulo_nombre, modo 
                         state.ingredientesCargados = receta.ingredientes || [];
                         state.articulosReceta = receta.articulos || [];
                         state.existeReceta = true;
+                        esOverrideCarroActivo = Boolean(receta.es_override_carro);
+                        overrideMotivo = receta.override_motivo || '';
                     } else if (response.status === 404) {
                         document.getElementById('descripcion_receta').value = '';
                         state.ingredientesCargados = [];
@@ -1329,9 +1348,44 @@ export async function mostrarModalReceta(articulo_numero, articulo_nombre, modo 
                 state.articulosReceta = [];
             }
 
-            // Actualizar tablas y encabezado contextual
+            // Actualizar tablas, encabezado contextual y selector de alcance
             actualizarEncabezadoModalReceta(state.existeReceta);
-            if (estadoCarro === 'confirmado') {
+
+            const alcanceBox = document.getElementById('modal-receta-alcance-box');
+            const radioMaestra = document.getElementById('modal-receta-alcance-maestra');
+            const radioCarro = document.getElementById('modal-receta-alcance-carro');
+            const motivoInput = document.getElementById('modal-receta-motivo');
+            if (alcanceBox) {
+                if (usarFlujoCarroInterno) {
+                    alcanceBox.style.display = 'block';
+                    if (esOverrideCarroActivo && radioCarro) {
+                        radioCarro.checked = true;
+                    } else if (radioMaestra) {
+                        radioMaestra.checked = true;
+                    }
+                    if (motivoInput) motivoInput.value = overrideMotivo || '';
+                } else {
+                    alcanceBox.style.display = 'none';
+                    if (radioMaestra) radioMaestra.checked = true;
+                    if (motivoInput) motivoInput.value = '';
+                }
+            }
+
+            if (usarFlujoCarroInterno && estadoCarro === 'preparado') {
+                const titulo = document.getElementById('modal-receta-titulo') || document.querySelector('#modal-receta h2');
+                if (titulo) titulo.textContent = '🔧 Ajustar Insumo / Receta en Caliente';
+                const btnGuardar = document.getElementById('btn-guardar-receta');
+                if (btnGuardar) btnGuardar.textContent = '🔍 Previsualizar y Aplicar Ajuste';
+                mostrarAlertaModalReceta(
+                    '⚡ Este carro ya está en producción (insumos descontados). Antes de confirmar verás exactamente qué insumos se devuelven o descuentan del stock. Tu cronómetro no se detiene.',
+                    'warning'
+                );
+            } else if (usarFlujoCarroInterno && esOverrideCarroActivo) {
+                mostrarAlertaModalReceta(
+                    '⚡ Este artículo tiene un reemplazo puntual activo solo para este carro.',
+                    'info'
+                );
+            } else if (estadoCarro === 'confirmado') {
                 mostrarAlertaModalReceta(
                     'ℹ️ Este carro ya fue asentado. Los cambios que guardes actualizarán la receta maestra para futuros carros sin modificar este carro cerrado.',
                     'info'
@@ -1570,7 +1624,233 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnGuardarReceta) {
         const fmtPeso = (val) => Number(val || 0).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+        const manejarErroresGuardrail409 = async (response, errorData, errMsg, articulo_numero, reintentarFn) => {
+            if (response.status === 409 && errorData && errorData.codigo === 'DESCALCE_KILOS_RECETA_VS_FICHA') {
+                const kilosReceta = Number(errorData.kilos_receta_mp || 0).toFixed(2);
+                const kilosFicha = Number(errorData.kilos_ficha || 0).toFixed(2);
+                if (typeof Swal !== 'undefined') {
+                    const conf = await Swal.fire({
+                        icon: 'warning',
+                        title: '⚠️ Diferencia de kilos en la receta',
+                        html: `
+                            <div style="text-align:left;font-size:13.5px;line-height:1.5;">
+                                <p style="margin-bottom:8px;">La materia prima alimenticia de esta receta suma <strong>${escaparAtributoHtml(kilosReceta)} kg</strong>, pero la ficha del artículo <strong>${escaparAtributoHtml(errorData.articulo_numero || articulo_numero)}</strong> declara <strong>${escaparAtributoHtml(kilosFicha)} kg</strong>.</p>
+                                <p style="margin:0;color:#475569;">Podés volver a corregir las cantidades o guardar igualmente si esta diferencia es intencional.</p>
+                            </div>
+                        `,
+                        showCancelButton: true,
+                        confirmButtonText: '⚠️ Guardar igual',
+                        cancelButtonText: '🔍 Corregir cantidades',
+                        confirmButtonColor: '#d97706',
+                        cancelButtonColor: '#2563eb',
+                        reverseButtons: true,
+                        focusCancel: true
+                    });
+                    if (conf.isConfirmed) {
+                        return await reintentarFn({ forzar_descalce_kilos: true });
+                    }
+                    mostrarAlertaModalReceta(errMsg, 'warning');
+                    return { cancelado: true };
+                }
+                mostrarAlertaModalReceta(errMsg, 'warning');
+                return { cancelado: true };
+            }
+
+            if (response.status === 409 && errorData && errorData.codigo === 'BULTO_PRIMARIO_REQUIERE_CONFIRMACION_HIBRIDA') {
+                const ingNombre = errorData.ingrediente_vinculado?.nombre || 'materia prima';
+                if (typeof Swal !== 'undefined') {
+                    const conf = await Swal.fire({
+                        icon: 'warning',
+                        title: '⚠️ Bulto primario de compra directa',
+                        html: `
+                            <div style="text-align:left;font-size:13.5px;line-height:1.5;">
+                                <p style="margin-bottom:8px;">El artículo <strong>${escaparAtributoHtml(errorData.articulo_numero || articulo_numero)}</strong> es un bulto primario de compra directa vinculado al costo de <strong>${escaparAtributoHtml(ingNombre)}</strong>.</p>
+                                <p style="margin:0;color:#475569;">¿Confirmás que deseás habilitarlo como formato híbrido y crear esta receta?</p>
+                            </div>
+                        `,
+                        showCancelButton: true,
+                        confirmButtonText: 'Sí, habilitar formato híbrido',
+                        cancelButtonText: 'Cancelar',
+                        confirmButtonColor: '#d97706',
+                        cancelButtonColor: '#64748b',
+                        reverseButtons: true,
+                        focusCancel: true
+                    });
+                    if (conf.isConfirmed) {
+                        return await reintentarFn({ confirmar_formato_hibrido: true });
+                    }
+                    mostrarAlertaModalReceta(errMsg, 'warning');
+                    return { cancelado: true };
+                }
+                mostrarAlertaModalReceta(errMsg, 'warning');
+                return { cancelado: true };
+            }
+
+            return null;
+        };
+
+        const parsearRespuestaError = async (response, fallbackMsg) => {
+            const rawErr = await response.text();
+            let errorData = null;
+            let errMsg = fallbackMsg;
+            try {
+                errorData = JSON.parse(rawErr);
+                errMsg = errorData.error || errorData.detalle || errMsg;
+            } catch (_) {
+                if (rawErr && rawErr.trim() && !rawErr.trim().startsWith('<')) {
+                    errMsg = rawErr.trim();
+                }
+            }
+            return { errorData, errMsg };
+        };
+
+        const enviarAjusteCarroInterno = async (ctxCarro, flagsOverride = {}) => {
+            const articulo_numero = document.getElementById('articulo_numero').value.trim();
+            const descripcion = document.getElementById('descripcion_receta').value;
+            const alcanceSel = document.querySelector('input[name="modal_receta_alcance"]:checked')?.value || 'RECETA_MAESTRA';
+            const motivo = (document.getElementById('modal-receta-motivo')?.value || '').trim();
+            const colaboradorData = localStorage.getItem('colaboradorActivo');
+            const colaborador = colaboradorData ? JSON.parse(colaboradorData) : null;
+
+            if (!colaborador?.id) {
+                throw new Error('No hay colaborador activo seleccionado.');
+            }
+            if (!articulo_numero) {
+                throw new Error('El código de artículo es requerido');
+            }
+            if (state.ingredientesCargados.length === 0) {
+                throw new Error('Debe incluir al menos un ingrediente o insumo.');
+            }
+
+            const basePayload = {
+                usuarioId: colaborador.id,
+                articulo_numero,
+                descripcion,
+                alcance: alcanceSel,
+                motivo: motivo || null,
+                ingredientes: state.ingredientesCargados.map(ing => ({
+                    ingrediente_id: ing.ingrediente_id,
+                    nombre_ingrediente: ing.nombre_ingrediente,
+                    unidad_medida: ing.unidad_medida,
+                    cantidad: Number(ing.cantidad)
+                })),
+                ...flagsOverride
+            };
+
+            if (ctxCarro.estadoCarro === 'preparado') {
+                // Paso 1: Previsualizar impacto de stock en modo solo lectura
+                const prevRes = await fetch(`/api/produccion/carro/${ctxCarro.carroId}/ajustar-receta/previsualizar`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(basePayload)
+                });
+                if (!prevRes.ok) {
+                    const { errorData, errMsg } = await parsearRespuestaError(prevRes, `Error HTTP ${prevRes.status} al previsualizar ajuste`);
+                    const manejado = await manejarErroresGuardrail409(prevRes, errorData, errMsg, articulo_numero, (extra) => enviarAjusteCarroInterno(ctxCarro, { ...flagsOverride, ...extra }));
+                    if (manejado) return manejado;
+                    throw new Error(errMsg);
+                }
+
+                const prevData = await prevRes.json();
+                const deltas = Array.isArray(prevData.deltas_stock) ? prevData.deltas_stock : [];
+                const alertasNeg = Array.isArray(prevData.alertas_stock_negativo) ? prevData.alertas_stock_negativo : [];
+                const advs = Array.isArray(prevData.advertencias) ? prevData.advertencias : [];
+
+                if (deltas.length === 0 && alcanceSel === 'SOLO_ESTE_CARRO') {
+                    mostrarAlertaModalReceta('ℹ️ No hay diferencias de consumo respecto de lo ya descontado en este carro.', 'info');
+                    return { cancelado: true };
+                }
+
+                const filasDeltasHtml = deltas.length > 0
+                    ? deltas.map(d => {
+                        const esDevolucion = Number(d.delta_stock_sistema) > 0;
+                        const color = esDevolucion ? '#15803d' : '#b91c1c';
+                        const badge = esDevolucion
+                            ? `<span style="background:#dcfce7;color:#15803d;padding:1px 6px;border-radius:4px;font-weight:700;">+${Number(d.delta_stock_sistema)} ${escaparAtributoHtml(d.unidad_medida)} (devuelve)</span>`
+                            : `<span style="background:#fee2e2;color:#b91c1c;padding:1px 6px;border-radius:4px;font-weight:700;">${Number(d.delta_stock_sistema)} ${escaparAtributoHtml(d.unidad_medida)} (descuenta)</span>`;
+                        return `
+                            <li style="margin-bottom:6px;">
+                                <strong>${escaparAtributoHtml(d.nombre)}</strong>: ${badge}
+                                <div style="font-size:11.5px;color:#475569;">
+                                    Carro: ${Number(d.descontado_actual)} → ${Number(d.nuevo_requerido)} ${escaparAtributoHtml(d.unidad_medida)}
+                                    · Stock: ${Number(d.stock_actual)} → <strong style="color:${Number(d.stock_proyectado) < 0 ? '#dc2626' : color};">${Number(d.stock_proyectado)}</strong>
+                                </div>
+                            </li>
+                        `;
+                    }).join('')
+                    : '<li style="color:#475569;">Sin cambios de stock en este carro (solo actualiza receta/costo técnico).</li>';
+
+                const costoPrev = prevData.costo_tecnico_preview;
+                const costoHtml = alcanceSel === 'RECETA_MAESTRA' && costoPrev
+                    ? `<div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;padding:8px 10px;margin-top:8px;font-size:12.5px;color:#1e40af;">
+                         📌 <strong>Receta definitiva:</strong> actualiza costo técnico de <strong>${escaparAtributoHtml(costoPrev.articulo_id)}</strong>:
+                         $${fmtPeso(costoPrev.costo_base_anterior)} → <strong>$${fmtPeso(costoPrev.costo_base_nuevo)}</strong>
+                         (precios comerciales sin cambios).
+                       </div>`
+                    : `<div style="background:#fef3c7;border:1px solid #fde68a;border-radius:6px;padding:8px 10px;margin-top:8px;font-size:12.5px;color:#92400e;">
+                         ⚡ <strong>Reemplazo puntual:</strong> solo aplica a este carro. Sin cambios en receta maestra ni costos.
+                       </div>`;
+
+                const negHtml = alertasNeg.length > 0
+                    ? `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:6px;padding:8px 10px;margin-top:8px;font-size:12px;color:#991b1b;">
+                         ⚠️ <strong>Atención stock negativo:</strong> ${alertasNeg.map(a => `${escaparAtributoHtml(a.nombre)} quedará en ${Number(a.stock_proyectado)} ${escaparAtributoHtml(a.unidad_medida)}`).join(' · ')}. Podés registrar un ingreso manual luego si corresponde.
+                       </div>`
+                    : '';
+
+                const advHtml = advs.length > 0
+                    ? `<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:8px 10px;margin-top:8px;font-size:12px;color:#92400e;">
+                         ${advs.map(a => `<div>• ${escaparAtributoHtml(a.mensaje)}</div>`).join('')}
+                       </div>`
+                    : '';
+
+                if (typeof Swal !== 'undefined') {
+                    const conf = await Swal.fire({
+                        title: '🔧 Confirmar ajuste en caliente',
+                        html: `
+                            <div style="text-align:left;font-size:13px;line-height:1.45;">
+                                <div style="margin-bottom:6px;">Artículo: <strong>${escaparAtributoHtml(prevData.articulo_numero)}</strong> (${Number(prevData.cantidad_articulo_en_carro)} u en carro #${prevData.carro_id})</div>
+                                <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:10px 12px 10px 24px;margin:0;max-height:220px;overflow-y:auto;">
+                                    ${filasDeltasHtml}
+                                </ul>
+                                ${costoHtml}
+                                ${negHtml}
+                                ${advHtml}
+                            </div>
+                        `,
+                        showCancelButton: true,
+                        confirmButtonText: alertasNeg.length > 0 ? '✅ Aplicar igual' : '✅ Confirmar y ajustar stock',
+                        cancelButtonText: 'Volver a editar',
+                        confirmButtonColor: '#d97706',
+                        cancelButtonColor: '#64748b',
+                        reverseButtons: true,
+                        width: '560px'
+                    });
+                    if (!conf.isConfirmed) return { cancelado: true };
+                }
+            }
+
+            // Paso 2: Aplicar ajuste atómico
+            const aplRes = await fetch(`/api/produccion/carro/${ctxCarro.carroId}/ajustar-receta/aplicar`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(basePayload)
+            });
+            if (!aplRes.ok) {
+                const { errorData, errMsg } = await parsearRespuestaError(aplRes, `Error HTTP ${aplRes.status} al aplicar ajuste`);
+                const manejado = await manejarErroresGuardrail409(aplRes, errorData, errMsg, articulo_numero, (extra) => enviarAjusteCarroInterno(ctxCarro, { ...flagsOverride, ...extra }));
+                if (manejado) return manejado;
+                throw new Error(errMsg);
+            }
+
+            const respData = await aplRes.json().catch(() => ({}));
+            return { ok: true, articulo_numero, respData, desdeAjusteCarro: true };
+        };
+
         const enviarGuardadoReceta = async (flagsOverride = {}) => {
+            if (state.contextoCarroReceta && state.contextoCarroReceta.desdeCarro && state.contextoCarroReceta.tipoCarro === 'interna' && state.contextoCarroReceta.estadoCarro !== 'confirmado') {
+                return await enviarAjusteCarroInterno(state.contextoCarroReceta, flagsOverride);
+            }
+
             const articulo_numero = document.getElementById('articulo_numero').value.trim();
             const descripcion = document.getElementById('descripcion_receta').value;
 
@@ -1637,82 +1917,10 @@ document.addEventListener('DOMContentLoaded', () => {
             });
 
             if (!response.ok) {
-                const rawErr = await response.text();
-                let errorData = null;
-                let errMsg = `Error HTTP ${response.status} al guardar la receta`;
-                try {
-                    errorData = JSON.parse(rawErr);
-                    errMsg = errorData.error || errorData.detalle || errMsg;
-                } catch (_) {
-                    if (rawErr && rawErr.trim() && !rawErr.trim().startsWith('<')) {
-                        errMsg = rawErr.trim();
-                    }
-                }
-
-                if (response.status === 409 && errorData && errorData.codigo === 'DESCALCE_KILOS_RECETA_VS_FICHA') {
-                    const kilosReceta = Number(errorData.kilos_receta_mp || 0).toFixed(2);
-                    const kilosFicha = Number(errorData.kilos_ficha || 0).toFixed(2);
-                    if (typeof Swal !== 'undefined') {
-                        const conf = await Swal.fire({
-                            icon: 'warning',
-                            title: '⚠️ Diferencia de kilos en la receta',
-                            html: `
-                                <div style="text-align:left;font-size:13.5px;line-height:1.5;">
-                                    <p style="margin-bottom:8px;">La materia prima alimenticia de esta receta suma <strong>${escaparAtributoHtml(kilosReceta)} kg</strong>, pero la ficha del artículo <strong>${escaparAtributoHtml(errorData.articulo_numero || articulo_numero)}</strong> declara <strong>${escaparAtributoHtml(kilosFicha)} kg</strong>.</p>
-                                    <p style="margin:0;color:#475569;">Podés volver a corregir las cantidades o guardar igualmente si esta diferencia es intencional.</p>
-                                </div>
-                            `,
-                            showCancelButton: true,
-                            confirmButtonText: '⚠️ Guardar igual',
-                            cancelButtonText: '🔍 Corregir cantidades',
-                            confirmButtonColor: '#d97706',
-                            cancelButtonColor: '#2563eb',
-                            reverseButtons: true,
-                            focusCancel: true
-                        });
-                        if (conf.isConfirmed) {
-                            return await enviarGuardadoReceta({ ...flagsOverride, forzar_descalce_kilos: true });
-                        }
-                        mostrarAlertaModalReceta(errMsg, 'warning');
-                        return { cancelado: true };
-                    }
-                    mostrarAlertaModalReceta(errMsg, 'warning');
-                    return { cancelado: true };
-                }
-
-                if (response.status === 409 && errorData && errorData.codigo === 'BULTO_PRIMARIO_REQUIERE_CONFIRMACION_HIBRIDA') {
-                    const ingNombre = errorData.ingrediente_vinculado?.nombre || 'materia prima';
-                    if (typeof Swal !== 'undefined') {
-                        const conf = await Swal.fire({
-                            icon: 'warning',
-                            title: '⚠️ Bulto primario de compra directa',
-                            html: `
-                                <div style="text-align:left;font-size:13.5px;line-height:1.5;">
-                                    <p style="margin-bottom:8px;">El artículo <strong>${escaparAtributoHtml(errorData.articulo_numero || articulo_numero)}</strong> es un bulto primario de compra directa vinculado al costo de <strong>${escaparAtributoHtml(ingNombre)}</strong>.</p>
-                                    <p style="margin:0;color:#475569;">¿Confirmás que deseás habilitarlo como formato híbrido y crear esta receta?</p>
-                                </div>
-                            `,
-                            showCancelButton: true,
-                            confirmButtonText: 'Sí, habilitar formato híbrido',
-                            cancelButtonText: 'Cancelar',
-                            confirmButtonColor: '#d97706',
-                            cancelButtonColor: '#64748b',
-                            reverseButtons: true,
-                            focusCancel: true
-                        });
-                        if (conf.isConfirmed) {
-                            return await enviarGuardadoReceta({ ...flagsOverride, confirmar_formato_hibrido: true });
-                        }
-                        mostrarAlertaModalReceta(errMsg, 'warning');
-                        return { cancelado: true };
-                    }
-                    mostrarAlertaModalReceta(errMsg, 'warning');
-                    return { cancelado: true };
-                }
-
-                const err = new Error(errMsg);
-                err.yaMostrado = false;
-                throw err;
+                const { errorData, errMsg } = await parsearRespuestaError(response, `Error HTTP ${response.status} al guardar la receta`);
+                const manejado = await manejarErroresGuardrail409(response, errorData, errMsg, articulo_numero, (extra) => enviarGuardadoReceta({ ...flagsOverride, ...extra }));
+                if (manejado) return manejado;
+                throw new Error(errMsg);
             }
 
             const respData = await response.json().catch(() => ({}));
@@ -1742,11 +1950,19 @@ document.addEventListener('DOMContentLoaded', () => {
                 cerrarModalReceta();
 
                 const artPrincipal = respData?.costo_tecnico?.articulo_principal;
-                let msgExito = '✅ Receta guardada correctamente.';
+                const deltasStock = Array.isArray(respData?.deltas_stock) ? respData.deltas_stock : [];
+                let msgExito = respData?.alcance === 'SOLO_ESTE_CARRO'
+                    ? '⚡ Reemplazo puntual guardado solo para este carro (receta maestra intacta).'
+                    : '✅ Receta guardada correctamente.';
                 let duracionToast = 4500;
+                if (deltasStock.length > 0) {
+                    const resumenDeltas = deltasStock.map(d => `${d.nombre}: ${Number(d.delta_stock_sistema) > 0 ? '+' : ''}${Number(d.delta_stock_sistema)} ${d.unidad_medida}`).join(' · ');
+                    msgExito += `\nStock ajustado: ${resumenDeltas}`;
+                    duracionToast = 6500;
+                }
                 if (artPrincipal && Number.isFinite(Number(artPrincipal.costo_base_nuevo))) {
-                    msgExito = `✅ Receta guardada. Costo técnico actualizado: $${fmtPeso(artPrincipal.costo_base_anterior)} → $${fmtPeso(artPrincipal.costo_base_nuevo)} (precios comerciales sin cambios).`;
-                    duracionToast = 5500;
+                    msgExito += `\nCosto técnico: $${fmtPeso(artPrincipal.costo_base_anterior)} → $${fmtPeso(artPrincipal.costo_base_nuevo)} (precios comerciales sin cambios).`;
+                    duracionToast = 6500;
                 }
 
                 const successDiv = document.createElement('div');
@@ -1764,7 +1980,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     font-size: 13.5px;
                     font-weight: 600;
                     line-height: 1.4;
-                    max-width: 480px;
+                    max-width: 500px;
+                    white-space: pre-line;
                     z-index: 100050;
                 `;
                 document.body.appendChild(successDiv);
@@ -1912,7 +2129,9 @@ document.addEventListener('DOMContentLoaded', () => {
             const articulo_numero = btnEditarReceta.dataset.numero;
             const articulo_nombre = btnEditarReceta.dataset.nombre || '';
             const modo = btnEditarReceta.dataset.modo;
-            mostrarModalReceta(articulo_numero, articulo_nombre, modo);
+            const desdeCarro = btnEditarReceta.dataset.desdeCarro === 'true';
+            const enCaliente = btnEditarReceta.dataset.modoEnCaliente === 'true';
+            mostrarModalReceta(articulo_numero, articulo_nombre, modo, { desdeCarro, enCaliente });
         }
 
         const btnDesvincularReceta = e.target.closest('.btn-desvincular-receta');

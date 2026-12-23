@@ -1387,13 +1387,41 @@ function escaparAtributoHtml(valor) {
  */
 function construirBotonEditarRecetaHtml(numero, nombre, modo = 'editar', contexto = {}) {
     const estadoCarro = contexto.estadoCarro || window._carroActivoInfo?.estado || 'en_preparacion';
+    const tipoCarro = contexto.tipoCarro || window._carroActivoInfo?.tipo_carro || 'interna';
+    const tieneOverride = Boolean(contexto.tieneOverride);
     const esCrear = modo === 'crear';
 
+    const badgeOverrideHtml = tieneOverride
+        ? `<span style="display:inline-flex;align-items:center;gap:4px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;border-radius:9999px;padding:2px 8px;font-size:11.5px;font-weight:700;">⚡ Reemplazo puntual en este carro</span>`
+        : '';
+
     if (estadoCarro === 'preparado') {
+        if (tipoCarro === 'interna') {
+            return `
+                <div style="margin-top: 10px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px;">
+                    <div style="width: 100%; background: #fffbeb; border: 1px solid #fde68a; border-left: 3px solid #f59e0b; border-radius: 5px; padding: 6px 10px; font-size: 12px; color: #92400e; text-align: left;">
+                        ⚡ Carro en producción: los cambios ajustan automáticamente el stock descontado sin detener tu medición.
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end;">
+                        ${badgeOverrideHtml}
+                        <button class="btn btn-warning btn-editar-receta"
+                                data-numero="${escaparAtributoHtml(numero)}"
+                                data-nombre="${escaparAtributoHtml(nombre)}"
+                                data-modo="${escaparAtributoHtml(modo)}"
+                                data-desde-carro="true"
+                                data-modo-en-caliente="true"
+                                style="background: #f59e0b; color: #ffffff; border: 1px solid #d97706; font-weight: 700;">
+                            🔧 Ajustar insumo / receta en caliente
+                        </button>
+                    </div>
+                </div>
+            `;
+        }
+
         return `
             <div style="margin-top: 10px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px;">
                 <div style="width: 100%; background: #fffbeb; border: 1px solid #fde68a; border-left: 3px solid #f59e0b; border-radius: 5px; padding: 6px 10px; font-size: 12px; color: #92400e; text-align: left;">
-                    🔒 Insumos descontados en este carro — para editar la receta sin desfasar stock, revertí primero a edición.
+                    🔒 Insumos descontados en este carro externo — para editar la receta sin desfasar stock, revertí primero a edición.
                 </div>
                 <button class="btn btn-warning btn-editar-receta"
                         data-numero="${escaparAtributoHtml(numero)}"
@@ -1410,6 +1438,7 @@ function construirBotonEditarRecetaHtml(numero, nombre, modo = 'editar', context
     if (estadoCarro === 'confirmado') {
         return `
             <div style="margin-top: 10px; display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap;">
+                ${badgeOverrideHtml}
                 <span style="font-size: 11.5px; color: #475569;">✅ Carro cerrado: editar solo actualiza la receta para próximos carros.</span>
                 <button class="btn btn-secondary btn-editar-receta"
                         data-numero="${escaparAtributoHtml(numero)}"
@@ -1424,8 +1453,13 @@ function construirBotonEditarRecetaHtml(numero, nombre, modo = 'editar', context
     const claseBtn = esCrear ? 'btn btn-primary btn-editar-receta' : 'btn btn-secondary btn-editar-receta';
     const etiqueta = esCrear ? 'Crear Receta' : 'Editar Receta';
     return `
-        <div style="margin-top: 10px; text-align: right;">
-            <button class="${claseBtn}" data-numero="${escaparAtributoHtml(numero)}" data-nombre="${escaparAtributoHtml(nombre)}" data-modo="${escaparAtributoHtml(modo)}">${etiqueta}</button>
+        <div style="margin-top: 10px; display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap;">
+            ${badgeOverrideHtml}
+            <button class="${claseBtn}"
+                    data-numero="${escaparAtributoHtml(numero)}"
+                    data-nombre="${escaparAtributoHtml(nombre)}"
+                    data-modo="${escaparAtributoHtml(modo)}"
+                    data-desde-carro="true">${etiqueta}</button>
         </div>
     `;
 }
@@ -1472,8 +1506,9 @@ async function actualizarIngredientesArticulo(numeroArticulo, nuevaCantidad) {
             || '';
         const modoReceta = btnRecetaPrevio?.dataset?.modo || 'editar';
 
-        // Obtener ingredientes actualizados
-        const ingredientes = await obtenerIngredientesExpandidos(numeroArticulo);
+        // Obtener ingredientes actualizados (respetando override puntual del carro si aplica)
+        const carroIdActivo = document.getElementById('workspace-container')?.dataset?.carroId || sessionStorage.getItem('carroActivo');
+        const ingredientes = await obtenerIngredientesExpandidos(numeroArticulo, carroIdActivo);
 
         if (ingredientes && ingredientes.length > 0) {
             // Generar nuevo HTML para la tabla de ingredientes
@@ -3322,10 +3357,11 @@ async function obtenerArticulosDeRecetas(carroId, usuarioId) {
 }
 
 // Función para obtener ingredientes expandidos de un artículo
-async function obtenerIngredientesExpandidos(numeroArticulo) {
+async function obtenerIngredientesExpandidos(numeroArticulo, carroId = null) {
     try {
         const numeroArticuloEncoded = encodeURIComponent(numeroArticulo);
-        const response = await fetch(`http://localhost:3002/api/produccion/receta-expandida?codigo=${numeroArticuloEncoded}`);
+        const carroParam = carroId ? `&carroId=${encodeURIComponent(carroId)}` : '';
+        const response = await fetch(`http://localhost:3002/api/produccion/receta-expandida?codigo=${numeroArticuloEncoded}${carroParam}`);
         if (!response.ok) throw new Error('No se encontraron ingredientes');
         const ingredientes = await response.json();
 
@@ -3451,9 +3487,9 @@ export async function mostrarArticulosDelCarro() {
             actualizarTopbarEstimacion(estimacionCarro);
         }
 
-        // Ejecutar en paralelo: estado de recetas, relaciones externas, artículos receta UP e ingredientes expandidos
+        // Ejecutar en paralelo: estado de recetas, relaciones externas, artículos receta UP, ajustes/overrides e ingredientes expandidos
         const articulosNumeros = articulos.map(art => art.numero);
-        const [estadoRecetas, relacionesExistentes, articulosRecetaUpGlobal, ingredientesExpandidosPorArticulo] = await Promise.all([
+        const [estadoRecetas, relacionesExistentes, articulosRecetaUpGlobal, ajustesCarroData, ingredientesExpandidosPorArticulo] = await Promise.all([
             (async () => {
                 if (articulosNumeros.length === 0) return {};
                 try {
@@ -3496,8 +3532,61 @@ export async function mostrarArticulosDelCarro() {
                     return [];
                 }
             })(),
-            Promise.all(articulos.map(art => obtenerIngredientesExpandidos(art.numero).catch(() => [])))
+            (async () => {
+                if (tipoCarro !== 'interna') return { overrides: [], historial: [] };
+                try {
+                    const rAj = await fetch(`/api/produccion/carro/${carroId}/ajustes-receta`);
+                    if (rAj.ok) return await rAj.json();
+                } catch (errAj) {
+                    console.warn('No se pudieron obtener ajustes/overrides del carro:', errAj);
+                }
+                return { overrides: [], historial: [] };
+            })(),
+            Promise.all(articulos.map(art => obtenerIngredientesExpandidos(art.numero, tipoCarro === 'interna' ? carroId : null).catch(() => [])))
         ]);
+
+        const overridesPorSku = new Map();
+        (ajustesCarroData?.overrides || []).forEach(ov => {
+            overridesPorSku.set(String(ov.articulo_numero || '').trim().toUpperCase(), ov);
+        });
+        const historialAjustesCarro = Array.isArray(ajustesCarroData?.historial) ? ajustesCarroData.historial : [];
+        window._historialAjustesCarroActual = historialAjustesCarro;
+        window.verHistorialAjustesCarro = () => {
+            const lista = window._historialAjustesCarroActual || [];
+            if (typeof Swal === 'undefined' || lista.length === 0) return;
+            const filas = lista.map(h => {
+                const fStr = h.creado_en ? new Date(h.creado_en).toLocaleString('es-AR') : '';
+                const alcTxt = h.alcance === 'SOLO_ESTE_CARRO'
+                    ? '<span style="background:#fef3c7;color:#92400e;padding:2px 6px;border-radius:4px;font-weight:700;font-size:11px;">⚡ Solo este carro</span>'
+                    : '<span style="background:#dbeafe;color:#1e40af;padding:2px 6px;border-radius:4px;font-weight:700;font-size:11px;">📌 Receta definitiva</span>';
+                const deltasArr = Array.isArray(h.deltas_stock_json) ? h.deltas_stock_json : [];
+                const deltasHtml = deltasArr.length > 0
+                    ? deltasArr.map(d => {
+                        const signo = Number(d.delta_stock_sistema) > 0 ? '+' : '';
+                        const col = Number(d.delta_stock_sistema) > 0 ? '#15803d' : '#b91c1c';
+                        return `<div style="font-size:11.5px;">• <strong>${escaparAtributoHtml(d.nombre)}</strong>: <span style="color:${col};font-weight:700;">${signo}${Number(d.delta_stock_sistema)} ${escaparAtributoHtml(d.unidad_medida || '')}</span> (carro: ${Number(d.descontado_actual)} → ${Number(d.nuevo_requerido)})</div>`;
+                    }).join('')
+                    : '<div style="font-size:11.5px;color:#64748b;">Sin ajuste de stock (carro en preparación)</div>';
+                const motivoHtml = h.motivo ? `<div style="font-size:11.5px;color:#475569;margin-top:3px;">Motivo: <em>${escaparAtributoHtml(h.motivo)}</em></div>` : '';
+                return `
+                    <div style="border:1px solid #e2e8f0;border-radius:6px;padding:8px 10px;margin-bottom:8px;text-align:left;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+                            <span><strong>${escaparAtributoHtml(h.articulo_numero)}</strong> ${alcTxt}</span>
+                            <span style="font-size:11px;color:#64748b;">${escaparAtributoHtml(fStr)} · ${escaparAtributoHtml(h.estado_carro)}</span>
+                        </div>
+                        ${deltasHtml}
+                        ${motivoHtml}
+                    </div>
+                `;
+            }).join('');
+            Swal.fire({
+                title: `📝 Ajustes de insumo/receta (${lista.length})`,
+                html: `<div style="max-height:380px;overflow-y:auto;">${filas}</div>`,
+                width: '620px',
+                confirmButtonText: 'Cerrar',
+                confirmButtonColor: '#2563eb'
+            });
+        };
 
         // Badge de estado dinámico
         let badgeEstadoHtml = '';
@@ -3638,7 +3727,13 @@ export async function mostrarArticulosDelCarro() {
                     Artículos en el carro
                     ${badgeEstadoHtml}
                 </h3>
-
+                ${historialAjustesCarro.length > 0 ? `
+                    <button type="button"
+                            onclick="window.verHistorialAjustesCarro()"
+                            style="background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;border-radius:9999px;padding:4px 10px;font-size:12px;font-weight:700;cursor:pointer;">
+                        📝 ${historialAjustesCarro.length} ajuste(s) de insumo/receta en este carro
+                    </button>
+                ` : ''}
             </div>
 
             ${resumenExternoCardHtml}
@@ -3693,12 +3788,14 @@ export async function mostrarArticulosDelCarro() {
             }
 
             const claseSegundoPlano = (tipoCarro === 'externa' && esPreparado && !esConfirmado) ? ' segundo-plano' : '';
+            const overrideArt = overridesPorSku.get(String(art.numero || '').trim().toUpperCase()) || null;
             html += `
                 <div class="articulo-container${claseSegundoPlano}" data-numero="${art.numero}" style="flex-direction: column; align-items: stretch; gap: 6px;">
                     <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
                         <div class="articulo-info">
                             <span class="articulo-codigo">${art.numero}</span>
                             <span class="articulo-descripcion">${art.descripcion}</span>
+                            ${overrideArt ? `<span style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;border-radius:9999px;padding:1px 7px;font-size:11px;font-weight:700;margin-left:6px;white-space:nowrap;" title="${escaparAtributoHtml(overrideArt.motivo || 'Reemplazo puntual para este carro')}">⚡ Reemplazo puntual en este carro</span>` : ''}
                         </div>
                         <div class="articulo-actions">
                             ${esConfirmado ? `
@@ -3938,7 +4035,7 @@ export async function mostrarArticulosDelCarro() {
                 html += `
                                 </tbody>
                             </table>
-                            ${construirBotonEditarRecetaHtml(art.numero, art.descripcion, 'editar', { estadoCarro, tipoCarro })}
+                            ${construirBotonEditarRecetaHtml(art.numero, art.descripcion, 'editar', { estadoCarro, tipoCarro, tieneOverride: Boolean(overrideArt) })}
                         </div>
                     </div>
                 `;
@@ -3948,7 +4045,7 @@ export async function mostrarArticulosDelCarro() {
                         <div class="ingredientes-expandidos hidden" data-numero="${escaparAtributoHtml(art.numero)}">
                             <div style="text-align: center; padding: 15px; background-color: #f8f9fa; border-radius: 4px; margin-top: 10px;">
                                 <p style="margin-bottom: 10px; color: #6c757d; font-weight: bold;">Este artículo no tiene una receta configurada.</p>
-                                ${construirBotonEditarRecetaHtml(art.numero, art.descripcion, 'crear', { estadoCarro, tipoCarro })}
+                                ${construirBotonEditarRecetaHtml(art.numero, art.descripcion, 'crear', { estadoCarro, tipoCarro, tieneOverride: Boolean(overrideArt) })}
                             </div>
                         </div>
                     `;

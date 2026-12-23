@@ -1019,6 +1019,37 @@
                     </table>
                 </div>
 
+                <!-- Selector de alcance (visible solo al editar receta desde un carro interno abierto) -->
+                <div id="modal-receta-alcance-box" style="display: none; background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin-top: 8px;">
+                    <div style="font-weight: 700; font-size: 13px; color: #0f172a; margin-bottom: 8px;">
+                        ¿A qué alcance querés aplicar este cambio?
+                    </div>
+                    <div style="display: flex; flex-direction: column; gap: 8px;">
+                        <label style="display: flex; align-items: flex-start; gap: 10px; background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; cursor: pointer;">
+                            <input type="radio" name="modal_receta_alcance" id="modal-receta-alcance-maestra" value="RECETA_MAESTRA" checked style="margin-top: 3px;">
+                            <div>
+                                <div style="font-weight: 700; font-size: 13px; color: #1e293b;">📌 Corregir receta definitiva (este carro y próximos)</div>
+                                <div style="font-size: 12px; color: #475569;">Actualiza la receta maestra y su costo técnico (sin alterar precios comerciales).</div>
+                            </div>
+                        </label>
+                        <label style="display: flex; align-items: flex-start; gap: 10px; background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; cursor: pointer;">
+                            <input type="radio" name="modal_receta_alcance" id="modal-receta-alcance-carro" value="SOLO_ESTE_CARRO" style="margin-top: 3px;">
+                            <div>
+                                <div style="font-weight: 700; font-size: 13px; color: #92400e;">⚡ Reemplazo puntual (solo para este carro)</div>
+                                <div style="font-size: 12px; color: #475569;">No modifica la receta maestra ni los costos; aplica únicamente a este carro.</div>
+                            </div>
+                        </label>
+                    </div>
+                    <div style="margin-top: 10px;">
+                        <label for="modal-receta-motivo" style="display: block; font-size: 12px; font-weight: 600; color: #334155; margin-bottom: 4px;">
+                            Motivo / observación (opcional):
+                        </label>
+                        <input type="text" id="modal-receta-motivo" maxlength="240"
+                            placeholder="Ej: Bolsa 20x30 chica para 2kg / faltante puntual del día"
+                            style="width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 12.5px; box-sizing: border-box;">
+                    </div>
+                </div>
+
                 <div class="form-actions">
                     <button type="button" class="btn btn-success" id="btn-guardar-receta">
                         Guardar Receta
