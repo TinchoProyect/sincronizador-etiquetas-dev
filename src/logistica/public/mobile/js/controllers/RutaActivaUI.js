@@ -152,9 +152,14 @@ function renderizarEntregas() {
         let headerActionsHTML = '';
         const enPausaHeader = Boolean(state.ruta.en_pausa);
         const btnRetiroEnRutaHTML = `
-                <button id="btn-cargar-retiro-ruta" onclick="window.abrirRetiroEnRuta()" ${enPausaHeader ? 'disabled' : ''} style="background: ${enPausaHeader ? '#cbd5e1' : '#d97706'}; color: ${enPausaHeader ? '#64748b' : 'white'}; padding: 11px 16px; border: none; border-radius: 8px; font-weight: 800; font-size: 0.98rem; box-shadow: 0 2px 5px rgba(217,119,6,0.28); width: 100%; cursor: ${enPausaHeader ? 'not-allowed' : 'pointer'};">
-                    📦 Cargar Retiro / Devolución
-                </button>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%;">
+                    <button id="btn-cargar-retiro-ruta" onclick="window.abrirRetiroEnRuta()" ${enPausaHeader ? 'disabled' : ''} style="background: ${enPausaHeader ? '#cbd5e1' : '#d97706'}; color: ${enPausaHeader ? '#64748b' : 'white'}; padding: 10px 10px; border: none; border-radius: 8px; font-weight: 800; font-size: 0.88rem; box-shadow: 0 2px 5px rgba(217,119,6,0.28); width: 100%; cursor: ${enPausaHeader ? 'not-allowed' : 'pointer'};">
+                        📦 Cargar Retiro
+                    </button>
+                    <button id="btn-levantar-sobre-ruta" onclick="window.abrirLevantarSobreEnRuta()" ${enPausaHeader ? 'disabled' : ''} style="background: ${enPausaHeader ? '#cbd5e1' : '#7c3aed'}; color: ${enPausaHeader ? '#64748b' : 'white'}; padding: 10px 10px; border: none; border-radius: 8px; font-weight: 800; font-size: 0.88rem; box-shadow: 0 2px 5px rgba(124,58,237,0.28); width: 100%; cursor: ${enPausaHeader ? 'not-allowed' : 'pointer'};">
+                        💵 Levantar Sobre
+                    </button>
+                </div>
         `;
         if (ruta100Porciento) {
             headerActionsHTML = `
@@ -1149,7 +1154,8 @@ async function despacharWhatsAppSobreRetiradoMovil(idSobreReal, codigoSobre) {
         return { enviado: false, destinatarios: [], error: 'El cliente no tiene número de WhatsApp configurado.' };
     }
 
-    const mensajeTexto = `💵 *Sobre Retirado*\n\nHola *${nombreCliente}*, te avisamos que ya fue retirado el sobre *#${codFinal}*.\n\n¡Muchas gracias!\n*LAMDA*`;
+    const codNorm = String(codFinal || '').trim().replace(/^#+/, '');
+    const mensajeTexto = codNorm ? `Sobre #${codNorm} retirado.\nMuchas gracias.` : 'Sobre retirado.\nMuchas gracias.';
     let enviados = 0;
     const errores = [];
 
@@ -1181,15 +1187,16 @@ async function despacharWhatsAppSobreRetiradoMovil(idSobreReal, codigoSobre) {
     };
 }
 
-window.confirmarRetiroSobreEnRuta = async (idSobreReal, codigoSobre) => {
+window.confirmarRetiroSobreEnRuta = async (idSobreReal, codigoSobre, domicilioIdOpcional = null) => {
+    const codDisplay = String(codigoSobre || idSobreReal || '').trim().replace(/^#+/, '');
     const resConfirm = await Swal.fire({
-        title: `💵 Retirar Sobre #${codigoSobre}`,
+        title: `💵 Retirar Sobre #${escRetiroHtml(codDisplay)}`,
         html: `
             <div style="text-align: left; font-size: 0.9rem; color: #334155;">
-                <p style="margin: 0 0 10px 0;">¿Confirma que recibió el sobre físico de efectivo en el domicilio del cliente?</p>
-                <div style="background: #f5f3ff; border: 1px dashed #c4b5fd; border-radius: 6px; padding: 8px 10px; font-size: 0.8rem; color: #5b21b6;">
-                    📲 <strong>Aviso corto por WhatsApp:</strong><br>
-                    <em>"💵 Sobre Retirado — Hola, te avisamos que ya fue retirado el sobre #${codigoSobre}. ¡Muchas gracias! LAMDA"</em>
+                <p style="margin: 0 0 10px 0;">¿Confirma que recibió el sobre físico cerrado en el domicilio del cliente?</p>
+                <div style="background: #f5f3ff; border: 1px dashed #c4b5fd; border-radius: 6px; padding: 8px 10px; font-size: 0.82rem; color: #5b21b6;">
+                    <strong>Aviso corto por WhatsApp (sin montos):</strong><br>
+                    <span style="font-family: inherit; color: #334155;">Sobre #${escRetiroHtml(codDisplay)} retirado.<br>Muchas gracias.</span>
                 </div>
             </div>
         `,
@@ -1214,20 +1221,31 @@ window.confirmarRetiroSobreEnRuta = async (idSobreReal, codigoSobre) => {
     });
 
     try {
-        const response = await fetch(`${API_BASE_URL}/api/logistica/movil/sobres-efectivo/${idSobreReal}/retirar`, {
+        const response = await fetch(`${API_BASE_URL}/api/logistica/movil/sobres-efectivo/${encodeURIComponent(idSobreReal)}/retirar`, {
             method: 'POST',
             headers: {
                 'Authorization': `Bearer ${state.sesion.token}`,
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ notificar: notificarWa })
+            body: JSON.stringify({
+                notificar: notificarWa,
+                id_ruta: state.ruta ? state.ruta.id : null,
+                id_domicilio_entrega: domicilioIdOpcional || null
+            })
         });
         const data = await response.json();
+        if (response.status === 409 && data.code === 'SOBRE_PENDIENTE_ENSOBRADO') {
+            Swal.close();
+            await window.mostrarQrLinkSobrePendienteChofer(idSobreReal, data.codigo_sobre || codDisplay);
+            return;
+        }
         if (data.success) {
+            const codReal = data.sobre?.codigo_sobre || codDisplay;
+            const idNumReal = data.sobre?.id || idSobreReal;
             let waOk = Boolean(data.whatsapp_enviado);
             let waErr = (data.whatsapp_errores || []).join(', ');
             if (notificarWa && data.whatsapp_enviado === undefined) {
-                const fallbackWa = await despacharWhatsAppSobreRetiradoMovil(idSobreReal, codigoSobre);
+                const fallbackWa = await despacharWhatsAppSobreRetiradoMovil(idNumReal, codReal);
                 waOk = fallbackWa.enviado;
                 waErr = fallbackWa.error || '';
             }
@@ -1236,16 +1254,16 @@ window.confirmarRetiroSobreEnRuta = async (idSobreReal, codigoSobre) => {
                 title: '💵 ¡Sobre Retirado!',
                 text: notificarWa
                     ? (waOk
-                        ? `El sobre #${codigoSobre} quedó retirado y se envió el aviso por WhatsApp al cliente.`
-                        : `El sobre #${codigoSobre} quedó retirado (no se pudo enviar WhatsApp: ${waErr || 'sin número'}).`)
-                    : `El sobre #${codigoSobre} quedó registrado como retirado en ruta.`,
+                        ? `Sobre #${codReal} vinculado a la ruta y aviso corto enviado por WhatsApp.`
+                        : `Sobre #${codReal} vinculado a la ruta (no se pudo enviar WhatsApp: ${waErr || 'sin número'}).`)
+                    : `Sobre #${codReal} registrado como retirado en esta Hoja de Ruta.`,
                 timer: 2300,
                 showConfirmButton: false
             });
             await cargarRutaActiva();
-            await window.verificarPendientesMismaParada(`SOB-${idSobreReal}`);
+            await window.verificarPendientesMismaParada(`SOB-${idNumReal}`);
         } else {
-            Swal.fire('Error', data.error || 'No se pudo registrar el retiro del sobre.', 'error');
+            Swal.fire('Atención', data.error || 'No se pudo registrar el retiro del sobre.', 'warning');
         }
     } catch (err) {
         console.error('[SOBRE] Error al retirar sobre:', err);
@@ -1254,15 +1272,15 @@ window.confirmarRetiroSobreEnRuta = async (idSobreReal, codigoSobre) => {
 };
 
 window.enviarAvisoSobreRetirado = async (idSobreReal, codigoSobre) => {
+    const codDisplay = String(codigoSobre || idSobreReal || '').trim().replace(/^#+/, '');
     const resConfirm = await Swal.fire({
         title: `📲 Avisar Sobre Retirado`,
         html: `
             <div style="text-align: left; font-size: 0.9rem; color: #334155;">
-                <p style="margin: 0 0 10px 0;">Se enviará el aviso corto por WhatsApp al cliente confirmando el retiro del sobre <strong>#${codigoSobre}</strong> (sin mencionar montos):</p>
-                <div style="background: #ecfdf5; border: 1px solid #6ee7b7; border-radius: 6px; padding: 10px; font-size: 0.85rem; color: #065f46;">
-                    💵 <strong>Sobre Retirado</strong><br>
-                    Hola, te avisamos que ya fue retirado el sobre <strong>#${codigoSobre}</strong>.<br>
-                    ¡Muchas gracias! <strong>LAMDA</strong>
+                <p style="margin: 0 0 10px 0;">Se enviará el aviso corto por WhatsApp al cliente (sin mencionar montos):</p>
+                <div style="background: #ecfdf5; border: 1px solid #6ee7b7; border-radius: 6px; padding: 10px; font-size: 0.86rem; color: #065f46;">
+                    Sobre <strong>#${escRetiroHtml(codDisplay)}</strong> retirado.<br>
+                    Muchas gracias.
                 </div>
             </div>
         `,
@@ -1282,12 +1300,12 @@ window.enviarAvisoSobreRetirado = async (idSobreReal, codigoSobre) => {
     });
 
     try {
-        const resultadoWa = await despacharWhatsAppSobreRetiradoMovil(idSobreReal, codigoSobre);
+        const resultadoWa = await despacharWhatsAppSobreRetiradoMovil(idSobreReal, codDisplay);
         if (resultadoWa.enviado) {
             await Swal.fire({
                 icon: 'success',
                 title: '📲 ¡WhatsApp Enviado!',
-                text: `Se envió el aviso de Sobre Retirado (#${codigoSobre}) a ${(resultadoWa.destinatarios || []).join(', ')}.`,
+                text: `Se envió la confirmación de retiro (#${codDisplay}) a ${(resultadoWa.destinatarios || []).join(', ')}.`,
                 timer: 2200,
                 showConfirmButton: false
             });
@@ -1298,6 +1316,397 @@ window.enviarAvisoSobreRetirado = async (idSobreReal, codigoSobre) => {
         console.error('[SOBRE-WA] Error al enviar aviso:', err);
         Swal.fire('Error de Red', 'No se pudo conectar con el servidor.', 'error');
     }
+};
+
+window.mostrarQrLinkSobrePendienteChofer = async (idSobreOrCodigo, codigoSobreLabel = '') => {
+    Swal.fire({
+        title: 'Cargando enlace del sobre...',
+        allowOutsideClick: false,
+        didOpen: () => Swal.showLoading()
+    });
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/logistica/movil/sobres-efectivo/${encodeURIComponent(idSobreOrCodigo)}/qr-link`, {
+            headers: { 'Authorization': `Bearer ${state.sesion.token}` }
+        });
+        const info = await res.json();
+        if (!res.ok || !info.success) {
+            Swal.fire('Atención', info.error || 'No se pudo obtener el enlace del sobre.', 'warning');
+            return;
+        }
+
+        const tieneWa = Array.isArray(info.destinatarios_whatsapp) && info.destinatarios_whatsapp.length > 0;
+
+        const modalRes = await Swal.fire({
+            title: `🟡 ${escRetiroHtml(info.codigo_sobre || codigoSobreLabel)} sin cerrar`,
+            html: `
+                <div style="text-align: center; font-size: 0.88rem; color: #334155;">
+                    <div style="background: #fffbeb; border: 1px solid #f59e0b; border-radius: 8px; padding: 8px 10px; color: #92400e; font-weight: 700; margin-bottom: 10px; text-align: left;">
+                        🔒 Política LAMDA: Para levantar el sobre, <strong>${escRetiroHtml(info.cliente_nombre || 'el cliente')}</strong> primero debe completar el conteo y las 2 fotos.
+                    </div>
+                    ${info.qr_data_url ? `
+                        <div style="display: inline-block; background: #ffffff; padding: 8px; border: 1px solid #cbd5e1; border-radius: 10px; margin-bottom: 8px;">
+                            <img src="${info.qr_data_url}" alt="QR Sobre" style="width: 200px; height: 200px; display: block;" />
+                        </div>
+                        <div style="font-size: 0.76rem; color: #64748b; margin-bottom: 10px;">Mostrale este QR al cliente para que lo cierre ahora en su celular</div>
+                    ` : ''}
+                    <div style="display: flex; gap: 6px; justify-content: center; flex-wrap: wrap;">
+                        <button type="button" id="btn-copy-link-sobre-pend" style="background: #334155; color: #fff; border: none; border-radius: 6px; padding: 7px 11px; font-size: 0.78rem; font-weight: 700; cursor: pointer;">
+                            📋 Copiar Link
+                        </button>
+                        ${tieneWa ? `
+                            <button type="button" id="btn-send-wa-sobre-pend" style="background: #059669; color: #fff; border: none; border-radius: 6px; padding: 7px 11px; font-size: 0.78rem; font-weight: 700; cursor: pointer;">
+                                📲 Enviar Link por WhatsApp LAMDA
+                            </button>
+                        ` : ''}
+                    </div>
+                    <div id="msg-feedback-sobre-pend" style="font-size: 0.76rem; color: #059669; font-weight: 700; margin-top: 6px; min-height: 16px;"></div>
+                </div>
+            `,
+            showCancelButton: true,
+            confirmButtonText: '🔄 Ya lo cerró · Verificar y Levantar',
+            cancelButtonText: 'Cerrar',
+            confirmButtonColor: '#7c3aed',
+            cancelButtonColor: '#64748b',
+            didOpen: () => {
+                const msgEl = document.getElementById('msg-feedback-sobre-pend');
+                const btnCopy = document.getElementById('btn-copy-link-sobre-pend');
+                const btnWa = document.getElementById('btn-send-wa-sobre-pend');
+                if (btnCopy) {
+                    btnCopy.onclick = () => {
+                        navigator.clipboard?.writeText(info.url_ensobrado);
+                        if (msgEl) msgEl.textContent = '✅ Enlace copiado al portapapeles.';
+                    };
+                }
+                if (btnWa) {
+                    btnWa.onclick = async () => {
+                        btnWa.disabled = true;
+                        btnWa.textContent = 'Enviando...';
+                        try {
+                            const rWa = await fetch(`${API_BASE_URL}/api/logistica/pagos-efectivo/enviar-solicitud-omnicanal`, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    codigo_sobre: info.codigo_sobre,
+                                    url_ensobrado: info.url_ensobrado,
+                                    qr_data_url: info.qr_data_url,
+                                    cliente_nombre: info.cliente_nombre,
+                                    canales: { whatsapp: true, email: false },
+                                    destinatarios_whatsapp: info.destinatarios_whatsapp,
+                                    adjuntar_qr_wa: true,
+                                    mensaje_whatsapp: `Enlace para completar el sobre #${info.codigo_sobre}: ${info.url_ensobrado}\nMuchas gracias.`
+                                })
+                            });
+                            const dWa = await rWa.json();
+                            if (rWa.ok && dWa.success && dWa.resultados?.whatsapp?.success !== false) {
+                                if (msgEl) msgEl.textContent = `✅ Link enviado por WhatsApp a ${info.destinatarios_whatsapp.join(', ')}.`;
+                            } else {
+                                if (msgEl) msgEl.textContent = `⚠️ ${dWa.resultados?.whatsapp?.error || dWa.error || 'No se pudo enviar'}`;
+                            }
+                        } catch (e) {
+                            if (msgEl) msgEl.textContent = `⚠️ ${e.message}`;
+                        } finally {
+                            btnWa.disabled = false;
+                            btnWa.textContent = '📲 Enviar Link por WhatsApp LAMDA';
+                        }
+                    };
+                }
+            }
+        });
+
+        if (modalRes.isConfirmed) {
+            Swal.fire({ title: 'Verificando con Portal B2B...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+            const rCheck = await fetch(`${API_BASE_URL}/api/logistica/movil/sobres-efectivo/disponibles-ruta?id_ruta=${state.ruta?.id || ''}&q=${encodeURIComponent(info.codigo_sobre)}&sync=1`, {
+                headers: { 'Authorization': `Bearer ${state.sesion.token}` }
+            });
+            const dCheck = await rCheck.json();
+            await cargarRutaActiva();
+            const match = (dCheck.sobres || []).find(s => String(s.codigo_sobre).toUpperCase() === String(info.codigo_sobre).toUpperCase());
+            if (match && match.listo_para_levantar) {
+                await window.confirmarRetiroSobreEnRuta(match.id, match.codigo_sobre);
+            } else {
+                await Swal.fire('Aún pendiente', `El sobre ${info.codigo_sobre} todavía figura sin cerrar por el cliente.`, 'info');
+            }
+        }
+    } catch (err) {
+        Swal.fire('Error de Red', err.message || 'No se pudo consultar el sobre.', 'error');
+    }
+};
+
+window.generarSobreNuevoDesdeRutaChofer = async (codigoCliente, nombreCliente) => {
+    Swal.fire({ title: 'Generando sobre...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/logistica/pagos-efectivo/crear-sobre-derivado`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${state.sesion.token}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                cliente_id: codigoCliente,
+                monto_declarado: null,
+                colaborador_nombre: nombreCliente,
+                derivado_por: 'Chofer / Móvil LAMDA'
+            })
+        });
+        const data = await res.json();
+        if (res.ok && data.success && data.sobre?.id) {
+            await window.mostrarQrLinkSobrePendienteChofer(data.sobre.id, data.codigo_sobre);
+        } else {
+            Swal.fire('Error', data.error || 'No se pudo generar el sobre.', 'error');
+        }
+    } catch (err) {
+        Swal.fire('Error de Red', err.message, 'error');
+    }
+};
+
+window.abrirLevantarSobreEnRuta = async () => {
+    if (!state.ruta) {
+        Swal.fire('Atención', 'No hay una Hoja de Ruta activa seleccionada.', 'warning');
+        return;
+    }
+    if (state.ruta.en_pausa) {
+        Swal.fire('Ruta en Pausa', 'Reanudá la ruta antes de levantar un sobre.', 'warning');
+        return;
+    }
+
+    Swal.fire({
+        title: 'Sincronizando sobres...',
+        html: '<div style="font-size:0.88rem; color:#64748b;">Consultando sobres cerrados en el Portal B2B...</div>',
+        allowOutsideClick: false,
+        didOpen: () => Swal.showLoading()
+    });
+
+    let payloadInicial = { sobres: [], clientes_ruta: [] };
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/logistica/movil/sobres-efectivo/disponibles-ruta?id_ruta=${state.ruta.id}&sync=1`, {
+            headers: { 'Authorization': `Bearer ${state.sesion.token}` }
+        });
+        const data = await res.json();
+        if (data.success) payloadInicial = data;
+        await cargarRutaActiva();
+    } catch (err) {
+        Swal.fire('Error de Red', 'No se pudo consultar los sobres disponibles.', 'error');
+        return;
+    }
+
+    const renderSobresBoxHtml = (listaSobres) => {
+        if (!Array.isArray(listaSobres) || listaSobres.length === 0) {
+            return `<div style="padding: 12px; text-align: center; color: #64748b; font-size: 0.84rem; background: #f8fafc; border-radius: 8px; border: 1px dashed #cbd5e1;">No hay sobres pendientes detectados con ese filtro.</div>`;
+        }
+        return listaSobres.map(s => {
+            const montoStr = s.monto_declarado ? `$${Number(s.monto_declarado).toLocaleString('es-AR', { minimumFractionDigits: 2 })}` : 'Monto a definir';
+            const tagRuta = s.es_cliente_ruta
+                ? `<span style="background:#ede9fe; color:#5b21b6; font-size:0.68rem; font-weight:800; padding:1px 6px; border-radius:4px;">En esta ruta</span>`
+                : '';
+            if (s.listo_para_levantar) {
+                return `
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:10px; background:#f5f3ff; border:1.5px solid #c4b5fd; border-left:4px solid #7c3aed; border-radius:8px; margin-bottom:7px;">
+                        <div style="min-width:0; flex:1;">
+                            <div style="font-weight:800; color:#4c1d95; font-size:0.9rem; display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                                <span>🟢 ${escRetiroHtml(s.codigo_sobre)}</span>
+                                ${tagRuta}
+                            </div>
+                            <div style="font-size:0.82rem; font-weight:700; color:#1e293b; margin-top:2px;">${escRetiroHtml(s.cliente_nombre)}</div>
+                            <div style="font-size:0.78rem; color:#6d28d9; font-weight:800; margin-top:2px;">💰 ${montoStr} · 📸 Fotos OK</div>
+                        </div>
+                        <button type="button" class="btn-pick-sobre-listo" data-id="${s.id}" data-cod="${escRetiroHtml(s.codigo_sobre)}"
+                                style="background:#7c3aed; color:#fff; border:none; border-radius:7px; padding:9px 12px; font-weight:800; font-size:0.82rem; cursor:pointer; flex-shrink:0;">
+                            💵 Levantar
+                        </button>
+                    </div>
+                `;
+            }
+            return `
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:10px; background:#fffbeb; border:1px solid #fcd34d; border-left:4px solid #f59e0b; border-radius:8px; margin-bottom:7px;">
+                    <div style="min-width:0; flex:1;">
+                        <div style="font-weight:800; color:#92400e; font-size:0.88rem; display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                            <span>🟡 ${escRetiroHtml(s.codigo_sobre)}</span>
+                            <span style="font-size:0.68rem; background:#fef3c7; color:#b45309; padding:1px 5px; border-radius:4px;">Sin cerrar</span>
+                            ${tagRuta}
+                        </div>
+                        <div style="font-size:0.82rem; font-weight:700; color:#1e293b; margin-top:2px;">${escRetiroHtml(s.cliente_nombre)}</div>
+                        <div style="font-size:0.75rem; color:#b45309; margin-top:2px;">Faltan conteo y fotos del cliente</div>
+                    </div>
+                    <button type="button" class="btn-qr-sobre-pend" data-id="${s.id}" data-cod="${escRetiroHtml(s.codigo_sobre)}"
+                            style="background:#d97706; color:#fff; border:none; border-radius:7px; padding:8px 10px; font-weight:800; font-size:0.78rem; cursor:pointer; flex-shrink:0;">
+                        📲 Link / QR
+                    </button>
+                </div>
+            `;
+        }).join('');
+    };
+
+    const clientesRuta = payloadInicial.clientes_ruta || [];
+    const clientesNuevoSobreHtml = clientesRuta.length > 0 ? `
+        <details style="margin-top: 10px; border-top: 1px dashed #cbd5e1; padding-top: 8px;">
+            <summary style="cursor: pointer; font-size: 0.78rem; font-weight: 800; color: #475569;">
+                ➕ ¿El cliente no creó el sobre aún? Generar QR nuevo
+            </summary>
+            <div style="display: flex; flex-direction: column; gap: 5px; margin-top: 8px; max-height: 150px; overflow-y: auto;">
+                ${clientesRuta.map(c => `
+                    <button type="button" class="btn-new-sobre-cli"
+                            data-cod="${escRetiroHtml(c.codigo_bunker_cliente || c.cliente_id)}"
+                            data-nom="${encodeURIComponent(c.cliente_nombre)}"
+                            style="text-align:left; padding:8px 10px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; font-size:0.82rem; font-weight:700; color:#1e293b; cursor:pointer;">
+                        📲 Generar QR para <strong>${escRetiroHtml(c.cliente_nombre)}</strong> <span style="color:#64748b; font-weight:normal;">(${escRetiroHtml(c.codigo_bunker_cliente || c.cliente_id)})</span>
+                    </button>
+                `).join('')}
+            </div>
+        </details>
+    ` : '';
+
+    Swal.fire({
+        title: '💵 Levantar Sobre en Ruta',
+        html: `
+            <div style="text-align: left;">
+                <div style="display: flex; gap: 6px; margin-bottom: 10px;">
+                    <input id="swal-buscar-sobre-ruta" type="text" placeholder="Buscar N° sobre (ej: 252326) o cliente..."
+                           style="flex:1; padding:9px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.9rem; box-sizing:border-box;" autocomplete="off">
+                    <button type="button" id="btn-resync-sobres-ruta" title="Sincronizar con Portal B2B"
+                            style="background:#0d9488; color:#fff; border:none; border-radius:8px; padding:9px 12px; font-weight:800; cursor:pointer;">
+                        🔄
+                    </button>
+                </div>
+                <div id="swal-lista-sobres-ruta" style="max-height: 290px; overflow-y: auto;">
+                    ${renderSobresBoxHtml(payloadInicial.sobres)}
+                </div>
+                ${clientesNuevoSobreHtml}
+            </div>
+        `,
+        showCancelButton: true,
+        showConfirmButton: false,
+        cancelButtonText: 'Cerrar',
+        didOpen: () => {
+            const box = document.getElementById('swal-lista-sobres-ruta');
+            const inp = document.getElementById('swal-buscar-sobre-ruta');
+            const btnSync = document.getElementById('btn-resync-sobres-ruta');
+
+            const bindBotonesLista = () => {
+                if (!box) return;
+                box.querySelectorAll('.btn-pick-sobre-listo').forEach(btn => {
+                    btn.onclick = () => {
+                        const idSob = btn.getAttribute('data-id');
+                        const codSob = btn.getAttribute('data-cod');
+                        Swal.close();
+                        window.confirmarRetiroSobreEnRuta(idSob, codSob);
+                    };
+                });
+                box.querySelectorAll('.btn-qr-sobre-pend').forEach(btn => {
+                    btn.onclick = () => {
+                        const idSob = btn.getAttribute('data-id');
+                        const codSob = btn.getAttribute('data-cod');
+                        Swal.close();
+                        window.mostrarQrLinkSobrePendienteChofer(idSob, codSob);
+                    };
+                });
+            };
+            bindBotonesLista();
+
+            document.querySelectorAll('.btn-new-sobre-cli').forEach(btn => {
+                btn.onclick = () => {
+                    const codCli = btn.getAttribute('data-cod');
+                    const nomCli = decodeURIComponent(btn.getAttribute('data-nom') || '');
+                    Swal.close();
+                    window.generarSobreNuevoDesdeRutaChofer(codCli, nomCli);
+                };
+            });
+
+            let timerSearch;
+            const consultar = async (forzarSync = false) => {
+                if (!box) return;
+                const q = (inp?.value || '').trim();
+                box.innerHTML = `<div style="padding:12px; text-align:center; color:#64748b; font-size:0.84rem;">${forzarSync ? '🔄 Sincronizando con Portal B2B...' : 'Buscando...'}</div>`;
+                try {
+                    const r = await fetch(`${API_BASE_URL}/api/logistica/movil/sobres-efectivo/disponibles-ruta?id_ruta=${state.ruta.id}&q=${encodeURIComponent(q)}&sync=${forzarSync ? '1' : '0'}`, {
+                        headers: { 'Authorization': `Bearer ${state.sesion.token}` }
+                    });
+                    const d = await r.json();
+                    if (d.success) {
+                        box.innerHTML = renderSobresBoxHtml(d.sobres);
+                        bindBotonesLista();
+                        if (forzarSync) cargarRutaActiva();
+                    }
+                } catch (_) {
+                    box.innerHTML = `<div style="padding:12px; text-align:center; color:#dc2626; font-size:0.84rem;">Error de conexión</div>`;
+                }
+            };
+
+            if (inp) {
+                inp.addEventListener('input', () => {
+                    clearTimeout(timerSearch);
+                    timerSearch = setTimeout(() => consultar(false), 280);
+                });
+            }
+            if (btnSync) {
+                btnSync.onclick = () => consultar(true);
+            }
+        }
+    });
+};
+
+window.verificarSobresSueltosPostEntrega = async (sobresPendientes, clienteNombre = 'este cliente') => {
+    if (!Array.isArray(sobresPendientes) || sobresPendientes.length === 0) return false;
+    const sobresYaRetiradosEnRuta = new Set(
+        (state.entregas || [])
+            .filter(e => (e.es_sobre_efectivo || String(e.id_presupuesto).startsWith('SOB-')) && e.estado_logistico === 'RETIRADO')
+            .map(e => String(e.codigo_sobre || '').toUpperCase())
+    );
+    const candidatos = sobresPendientes.filter(s => !sobresYaRetiradosEnRuta.has(String(s.codigo_sobre || '').toUpperCase()));
+    if (candidatos.length === 0) return false;
+
+    const sobListo = candidatos.find(s => s.estado === 'PREPARADO' && s.tiene_fotos_completas !== false);
+    if (sobListo) {
+        const montoStr = sobListo.monto_declarado ? `$${Number(sobListo.monto_declarado).toLocaleString('es-AR', { minimumFractionDigits: 2 })}` : '';
+        const resPrompt = await Swal.fire({
+            title: `💵 Sobre ${escRetiroHtml(sobListo.codigo_sobre)} Detectado`,
+            html: `
+                <div style="text-align: left; font-size: 0.92rem; color: #334155;">
+                    <p style="margin: 0 0 8px 0;"><strong>${escRetiroHtml(clienteNombre)}</strong> tiene un sobre cerrado listo para retirar por chofer:</p>
+                    <div style="background: #f5f3ff; border-left: 4px solid #7c3aed; padding: 10px; border-radius: 6px;">
+                        <strong>${escRetiroHtml(sobListo.codigo_sobre)}</strong> ${montoStr ? `· <strong>${montoStr}</strong>` : ''}<br>
+                        <span style="font-size: 0.8rem; color: #6d28d9;">✅ Conteo y fotografías verificadas por el cliente</span>
+                    </div>
+                    <p style="margin: 10px 0 0 0;">¿Te entregó el sobre físico ahora mismo?</p>
+                </div>
+            `,
+            icon: 'info',
+            showCancelButton: true,
+            confirmButtonColor: '#7c3aed',
+            cancelButtonColor: '#64748b',
+            confirmButtonText: `💵 Levantar ${sobListo.codigo_sobre}`,
+            cancelButtonText: 'Más tarde'
+        });
+        if (resPrompt.isConfirmed) {
+            await window.confirmarRetiroSobreEnRuta(sobListo.id, sobListo.codigo_sobre);
+        }
+        return true;
+    }
+
+    const sobSinCerrar = candidatos.find(s => s.estado === 'PENDIENTE_ENSOBRADO');
+    if (sobSinCerrar) {
+        const resPend = await Swal.fire({
+            title: `🟡 Sobre ${escRetiroHtml(sobSinCerrar.codigo_sobre)} sin cerrar`,
+            html: `
+                <div style="text-align: left; font-size: 0.9rem; color: #334155;">
+                    <p style="margin: 0 0 8px 0;"><strong>${escRetiroHtml(clienteNombre)}</strong> tiene iniciado el sobre <strong>${escRetiroHtml(sobSinCerrar.codigo_sobre)}</strong>, pero aún no cargó el conteo y las 2 fotos.</p>
+                    <p style="margin: 0; font-size: 0.82rem; color: #92400e;">Si te quiere entregar efectivo ahora, mostrale el QR/enlace para que lo cierre primero.</p>
+                </div>
+            `,
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonColor: '#d97706',
+            cancelButtonColor: '#64748b',
+            confirmButtonText: '📲 Mostrar QR / Link',
+            cancelButtonText: 'Cerrar'
+        });
+        if (resPend.isConfirmed) {
+            await window.mostrarQrLinkSobrePendienteChofer(sobSinCerrar.id, sobSinCerrar.codigo_sobre);
+        }
+        return true;
+    }
+
+    return false;
 };
 
 window.registrarVisitaNoConcretadaEnRuta = async (idProspectoReal) => {
@@ -4595,6 +5004,11 @@ async function onScanSuccess(decodedText, decodedResult) {
                         window.abrirValidarRetiro(idOrden, mockRetiro);
                     }
                 }
+            } else if (!yaMostroIntraParada && Array.isArray(resData.sobresEfectivoPendientes) && resData.sobresEfectivoPendientes.length > 0) {
+                await window.verificarSobresSueltosPostEntrega(
+                    resData.sobresEfectivoPendientes,
+                    resData.cliente_nombre || foundEntrega?.cliente?.nombre || 'este cliente'
+                );
             }
         } else {
             Swal.fire("Error al Confirmar", resData.error || "No se pudo procesar el código QR.", "error");

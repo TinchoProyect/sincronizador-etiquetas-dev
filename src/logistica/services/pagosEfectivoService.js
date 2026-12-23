@@ -1360,6 +1360,14 @@ class PagosEfectivoService {
             );
 
             const actualizado = upd.rows[0];
+            if (modalidad === 'CHOFER') {
+                try {
+                    const { acoplarSobresPreparadosARutasActivas } = require('./sobresRutaHelper');
+                    await acoplarSobresPreparadosARutasActivas(client, { codigoSobre: actualizado.codigo_sobre });
+                } catch (errAcoplePub) {
+                    console.warn('⚠️ [PAGOS-EFECTIVO-SERVICE] Advertencia auto-acoplando sobre completado a ruta activa:', errAcoplePub.message);
+                }
+            }
             return {
                 ok: true,
                 rol_acceso: rol,

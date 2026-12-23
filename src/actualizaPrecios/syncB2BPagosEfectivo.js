@@ -366,6 +366,15 @@ async function sincronizarPagosEfectivo(opts = {}) {
       console.log(`🎉 [SYNC-PAGOS-EFECTIVO] Resumen -> Subidos: ${subidosCount} | Bajados/Recuperados: ${bajadosCount}`);
     }
 
+    if (bajadosCount > 0) {
+      try {
+        const { acoplarSobresPreparadosARutasActivas } = require('../logistica/services/sobresRutaHelper');
+        await acoplarSobresPreparadosARutasActivas(localClient);
+      } catch (errAcople) {
+        console.warn('⚠️ [SYNC-PAGOS-EFECTIVO] Advertencia en auto-acople de sobres a rutas activas:', errAcople.message);
+      }
+    }
+
     return {
       success: true,
       skipped: false,

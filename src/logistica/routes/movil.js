@@ -68,6 +68,13 @@ const {
     enviarAvisoWhatsAppRetiroTratamiento,
     enviarAvisoWhatsAppOrdenRetiroComercial
 } = require('../services/retirosNotificacionService');
+const {
+    construirUrlPublicaSobre,
+    obtenerSobresPendientesCliente,
+    acoplarSobresPreparadosARutasActivas,
+    listarSobresDisponiblesParaLevantarEnRuta,
+    vincularYRetirarSobreEnRuta
+} = require('../services/sobresRutaHelper');
 
 /**
  * Helper: envía un aviso corto por WhatsApp al cliente confirmando que su sobre fue retirado por el chofer.
@@ -94,7 +101,9 @@ async function enviarAvisoWhatsAppSobreRetirado(dbPool, sobre) {
             return { enviado: false, destinatarios: [], errores: ['El cliente no tiene número de WhatsApp configurado'] };
         }
 
-        const mensajeTexto = `Sobre #${sobre.codigo_sobre} retirado.\nMuchas gracias.`;
+        const mensajeTexto = whatsappMensajesService.construirMensajeSobreRetirado({
+            codigoSobre: sobre.codigo_sobre
+        });
 
         const facturacionUrl = process.env.FACTURACION_API_URL || 'http://localhost:3004';
         let enviados = 0;
@@ -802,6 +811,12 @@ router.get('/ruta-activa', async (req, res) => {
 
         console.log(`[MOVIL] ✅ Retiros de Mantenimiento encontrados: ${retirosMantenimiento.length}`);
 
+        // Sincronización liviana con Portal B2B + auto-acople de sobres PREPARADO (CHOFER) de clientes con parada pendiente en esta ruta
+        await PagosEfectivoService.sincronizarConSupabase({ force: false, timeoutMs: 2200 }).catch(() => {});
+        await acoplarSobresPreparadosARutasActivas(req.db, { idRuta: ruta.id }).catch((errAc) => {
+            console.warn('[MOVIL] ⚠️ Advertencia en auto-acople de sobres en GET /ruta-activa:', errAc.message);
+        });
+
         // INYECCIÓN DE SOBRES DE EFECTIVO ASIGNADOS A LA RUTA (FASE 4)
         const querySobres = `
             SELECT 
@@ -828,21 +843,29 @@ router.get('/ruta-activa', async (req, res) => {
                 cd.latitud as domicilio_latitud,
                 cd.longitud as domicilio_longitud
             FROM public.factura_pagos_efectivo s
-            LEFT JOIN public.bunker_clientes bc ON bc.codigo_bunker_cliente = s.cliente_id OR bc.lomas_soft_id = s.cliente_id
-            LEFT JOIN public.clientes c ON (bc.lomas_soft_id IS NOT NULL AND c.cliente_id::text = ltrim(bc.lomas_soft_id, '0'))
-                                        OR (bc.id IS NULL AND c.cliente_id::text = ltrim(s.cliente_id, '0'))
+            LEFT JOIN public.bunker_clientes bc
+              ON UPPER(TRIM(bc.codigo_bunker_cliente)) = UPPER(TRIM(s.cliente_id))
+              OR (bc.lomas_soft_id IS NOT NULL AND ltrim(TRIM(bc.lomas_soft_id), '0') = ltrim(TRIM(s.cliente_id), '0'))
+            LEFT JOIN public.clientes c ON (bc.lomas_soft_id IS NOT NULL AND c.cliente_id::text = ltrim(TRIM(bc.lomas_soft_id), '0'))
+                                        OR (bc.id IS NULL AND c.cliente_id::text = ltrim(TRIM(s.cliente_id), '0'))
             LEFT JOIN public.clientes_domicilios cd ON cd.id = COALESCE(
                 s.id_domicilio_entrega,
                 (
                     SELECT cd_sub.id 
                     FROM public.clientes_domicilios cd_sub
                     WHERE (
-                        cd_sub.id_cliente = bc.id
-                        OR cd_sub.id_cliente = c.id
-                        OR cd_sub.id_cliente::text = bc.lomas_soft_id
-                        OR cd_sub.id_cliente::text = c.cliente_id::text
+                        (bc.id IS NOT NULL AND cd_sub.bunker_cliente_id = bc.id)
+                        OR (
+                            cd_sub.bunker_cliente_id IS NULL
+                            AND (
+                                cd_sub.id_cliente = bc.id
+                                OR cd_sub.id_cliente = c.id
+                                OR cd_sub.id_cliente::text = bc.lomas_soft_id
+                                OR cd_sub.id_cliente::text = c.cliente_id::text
+                            )
+                        )
                     ) AND cd_sub.activo = true
-                    ORDER BY cd_sub.es_predeterminado DESC, cd_sub.fecha_creacion ASC, cd_sub.id ASC
+                    ORDER BY (bc.id IS NOT NULL AND cd_sub.bunker_cliente_id = bc.id) DESC, cd_sub.es_predeterminado DESC, cd_sub.fecha_creacion ASC, cd_sub.id ASC
                     LIMIT 1
                 )
             )
@@ -1519,25 +1542,14 @@ router.post('/entregas/escanear-qr', async (req, res) => {
                 detalles: r.detalles || []
             }));
 
-            // 5.b Buscar sobres de efectivo ensobrado pendientes para este cliente (Modalidad CHOFER)
+            // 5.b Buscar sobres de efectivo ensobrado pendientes para este cliente (Modalidad CHOFER, cruce canónico Búnker + Lomasoft)
             let sobresEfectivoPendientes = [];
             try {
-                const resSobres = await client.query(`
-                    SELECT id, codigo_sobre, monto_declarado, estado, foto_frente_url, foto_dorso_url
-                    FROM public.factura_pagos_efectivo
-                    WHERE (cliente_id = $1 OR cliente_id = ('CB-' || LPAD($1, 4, '0')) OR cliente_id = LTRIM($1, '0'))
-                      AND estado IN ('PREPARADO', 'EN_TRANSITO')
-                      AND modalidad_entrega = 'CHOFER'
-                    ORDER BY id ASC
-                `, [clientQueryId]);
-
-                sobresEfectivoPendientes = resSobres.rows.map(s => ({
-                    id: s.id,
-                    codigo_sobre: s.codigo_sobre,
-                    monto_declarado: parseFloat(s.monto_declarado),
-                    estado: s.estado,
-                    foto_frente_url: s.foto_frente_url
-                }));
+                await PagosEfectivoService.sincronizarConSupabase({ force: false, timeoutMs: 2000 }).catch(() => {});
+                await acoplarSobresPreparadosARutasActivas(client).catch(() => {});
+                sobresEfectivoPendientes = await obtenerSobresPendientesCliente(client, p.id_cliente, {
+                    incluirPendienteEnsobrado: true
+                });
             } catch (eSob) {
                 console.warn('[MOVIL] ⚠️ Error al consultar sobres de efectivo (no bloqueante):', eSob.message);
             }
@@ -2239,7 +2251,7 @@ router.post('/entregas/confirmar', async (req, res) => {
             await client.query('BEGIN');
 
             const presRes = await client.query(
-                `SELECT id, tipo_comprobante, estado, estado_logistico FROM public.presupuestos WHERE id = $1 FOR UPDATE`,
+                `SELECT id, id_cliente, tipo_comprobante, estado, estado_logistico FROM public.presupuestos WHERE id = $1 FOR UPDATE`,
                 [id_presupuesto]
             );
             if (presRes.rowCount === 0) {
@@ -2327,6 +2339,17 @@ router.post('/entregas/confirmar', async (req, res) => {
                 resultadoWaRetiro = await enviarAvisoWhatsAppOrdenRetiroComercial(req.db, id_presupuesto);
             }
 
+            let sobresEfectivoPendientes = [];
+            if (!esRechazo && presRow.id_cliente) {
+                try {
+                    await PagosEfectivoService.sincronizarConSupabase({ force: false, timeoutMs: 2000 }).catch(() => {});
+                    await acoplarSobresPreparadosARutasActivas(req.db).catch(() => {});
+                    sobresEfectivoPendientes = await obtenerSobresPendientesCliente(req.db, presRow.id_cliente, {
+                        incluirPendienteEnsobrado: true
+                    });
+                } catch (_) {}
+            }
+
             console.log(`[MOVIL] ✅ ${estadoFinal === 'RETIRADO' ? 'Retiro confirmado' : 'Entrega confirmada'} exitosamente`);
 
             res.json({
@@ -2335,6 +2358,7 @@ router.post('/entregas/confirmar', async (req, res) => {
                 whatsapp_enviado: resultadoWaRetiro.enviado,
                 destinatarios: resultadoWaRetiro.destinatarios,
                 whatsapp_errores: resultadoWaRetiro.errores,
+                sobresEfectivoPendientes,
                 message: estadoFinal === 'RETIRADO' ? 'Retiro confirmado correctamente' : 'Entrega confirmada correctamente'
             });
 
@@ -3372,14 +3396,98 @@ router.delete('/retiros/:id', async (req, res) => {
 });
 
 /**
+ * @route GET /api/logistica/movil/sobres-efectivo/disponibles-ruta
+ * @desc Sincroniza con el Portal B2B, auto-acopla sobres PREPARADO de paradas pendientes y devuelve
+ *       los sobres candidatos + clientes de la ruta activa para el flujo rápido "💵 Levantar Sobre".
+ * @access Privado
+ */
+router.get('/sobres-efectivo/disponibles-ruta', async (req, res) => {
+    try {
+        if (!extraerChoferIdDeRequest(req) && (!req.headers.authorization || !req.headers.authorization.startsWith('Bearer '))) {
+            return res.status(401).json({ success: false, error: 'Token no proporcionado' });
+        }
+
+        const idRuta = req.query.id_ruta ? parseInt(req.query.id_ruta, 10) : null;
+        const q = String(req.query.q || '').trim();
+        const forzarSync = req.query.sync !== '0' && req.query.sync !== 'false';
+
+        await PagosEfectivoService.sincronizarConSupabase({ force: forzarSync, timeoutMs: 4500 }).catch(() => {});
+        await acoplarSobresPreparadosARutasActivas(req.db, { idRuta }).catch(() => {});
+
+        const listado = await listarSobresDisponiblesParaLevantarEnRuta(req.db, { idRuta, q });
+        res.json({
+            success: true,
+            ...listado
+        });
+    } catch (error) {
+        console.error('❌ [MOVIL] Error listando sobres disponibles en ruta:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+/**
+ * @route GET /api/logistica/movil/sobres-efectivo/:id/qr-link
+ * @desc Devuelve el enlace público y QR PNG de un sobre PENDIENTE_ENSOBRADO para que el cliente
+ *       complete el conteo y las 2 fotos en el momento, más contactos WhatsApp de Búnker.
+ * @access Privado
+ */
+router.get('/sobres-efectivo/:id/qr-link', async (req, res) => {
+    try {
+        const raw = String(req.params.id || '').trim();
+        const isNum = /^\d+$/.test(raw);
+        const codCand = isNum ? `SOB-${raw}` : raw.toUpperCase();
+        const sRes = await req.db.query(
+            `SELECT *
+             FROM public.factura_pagos_efectivo
+             WHERE ($1::int IS NOT NULL AND id = $1)
+                OR UPPER(TRIM(codigo_sobre)) = $2
+             ORDER BY ($1::int IS NOT NULL AND id = $1) DESC
+             LIMIT 1`,
+            [isNum ? parseInt(raw, 10) : null, codCand]
+        );
+        if (sRes.rowCount === 0) {
+            return res.status(404).json({ success: false, error: 'Sobre no encontrado.' });
+        }
+        const sobre = sRes.rows[0];
+        const urlEnsobrado = construirUrlPublicaSobre(sobre.token_publico);
+        if (!urlEnsobrado) {
+            return res.status(400).json({ success: false, error: 'Este sobre no tiene enlace público de ensobrado asociado.' });
+        }
+        const QRCode = require('qrcode');
+        const qrDataUrl = await QRCode.toDataURL(urlEnsobrado, { width: 260, margin: 2, errorCorrectionLevel: 'M' });
+        const contactInfo = await obtenerClienteUnificado(req.db, sobre.cliente_id);
+        const destObjs = contactInfo ? resolverDestinatariosAlertaEntrega(contactInfo) : [];
+        const telefonos = destObjs.map(d => d.numero).filter(Boolean);
+        if (telefonos.length === 0 && sobre.colaborador_telefono) {
+            const dig = String(sobre.colaborador_telefono).replace(/\D/g, '');
+            if (dig.length >= 8) telefonos.push(dig);
+        }
+        res.json({
+            success: true,
+            id: sobre.id,
+            codigo_sobre: sobre.codigo_sobre,
+            estado: sobre.estado,
+            cliente_nombre: sobre.cliente_nombre_snapshot || contactInfo?.cliente_nombre || sobre.cliente_id,
+            url_ensobrado: urlEnsobrado,
+            qr_data_url: qrDataUrl,
+            destinatarios_whatsapp: telefonos
+        });
+    } catch (error) {
+        console.error('❌ [MOVIL] Error obteniendo QR de sobre:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+/**
  * @route POST /api/logistica/movil/sobres-efectivo/:id/retirar
- * @desc El Chofer confirma que retiró físicamente el sobre de efectivo en la dirección del cliente
+ * @desc El Chofer confirma que retiró físicamente el sobre de efectivo en la dirección del cliente,
+ *       exigiendo estado PREPARADO con conteo y fotos, asociando trazabilidad a la ruta activa y avisando por WhatsApp.
  * @access Privado
  */
 router.post('/sobres-efectivo/:id/retirar', async (req, res) => {
     try {
         const { id } = req.params;
-        const { chofer_nombre, notificar } = req.body || {};
+        const { chofer_nombre, notificar, id_ruta, id_domicilio_entrega } = req.body || {};
 
         let choferResuelto = chofer_nombre || null;
         if (!choferResuelto) {
@@ -3392,16 +3500,18 @@ router.post('/sobres-efectivo/:id/retirar', async (req, res) => {
             } catch (e) {}
         }
 
-        const sobreActualizado = await PagosEfectivoService.actualizarEstado({
+        const { sobre: sobreActualizado } = await vincularYRetirarSobreEnRuta(req.db, {
             sobreId: id,
-            nuevoEstado: 'EN_TRANSITO',
-            choferNombre: choferResuelto || 'Chofer LAMDA'
+            idRuta: id_ruta || null,
+            idDomicilioEntrega: id_domicilio_entrega || null,
+            choferNombre: choferResuelto || 'Chofer LAMDA',
+            pagosEfectivoService: PagosEfectivoService
         });
 
-        console.log(`[MOVIL] 🚚 Chofer ${choferResuelto || 'LAMDA'} confirmó retiro del sobre ${sobreActualizado.codigo_sobre}`);
+        console.log(`[MOVIL] 🚚 Chofer ${choferResuelto || 'LAMDA'} confirmó retiro del sobre ${sobreActualizado.codigo_sobre} (Ruta #${sobreActualizado.id_ruta || 'S/R'})`);
 
         let resultadoWa = { enviado: false, destinatarios: [], errores: [] };
-        if (notificar !== false) {
+        if (notificar !== false && notificar !== 'false') {
             resultadoWa = await enviarAvisoWhatsAppSobreRetirado(req.db, sobreActualizado);
         }
 
@@ -3414,8 +3524,15 @@ router.post('/sobres-efectivo/:id/retirar', async (req, res) => {
             whatsapp_errores: resultadoWa.errores
         });
     } catch (error) {
-        console.error('❌ [MOVIL] Error al confirmar retiro de sobre:', error);
-        res.status(500).json({ success: false, error: error.message });
+        console.error('❌ [MOVIL] Error al confirmar retiro de sobre:', error.message);
+        const status = error.statusCode || 500;
+        res.status(status).json({
+            success: false,
+            code: error.code || null,
+            codigo_sobre: error.codigo_sobre || null,
+            url_ensobrado: error.url_ensobrado || null,
+            error: error.message
+        });
     }
 });
 

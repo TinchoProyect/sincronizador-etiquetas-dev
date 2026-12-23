@@ -186,6 +186,9 @@ function filtrarSobres() {
                 ${s.cliente_razon_social || ''} 
                 ${s.cliente_nombre_fantasia || ''} 
                 ${s.cliente_cuit || ''}
+                ${s.chofer_nombre || ''}
+                ${s.id_ruta ? 'ruta ' + s.id_ruta : ''}
+                ${s.ruta_nombre || ''}
             `.toLowerCase();
 
             const coincideTodos = terminos.every(term => bolsaTexto.includes(term));
@@ -264,6 +267,12 @@ function renderizarTabla(sobres) {
                     <span style="font-size: 0.8rem; display: flex; align-items: center; gap: 4px; font-weight: 600;">
                         ${s.modalidad_entrega === 'CHOFER' ? '🚚 Chofer' : '🏬 Local'}
                     </span>
+                    ${(s.chofer_nombre || s.id_ruta) ? `
+                        <div style="margin-top: 3px; font-size: 0.72rem; color: #475569; line-height: 1.35;">
+                            ${s.chofer_nombre ? `<div>👤 <strong>${s.chofer_nombre}</strong></div>` : ''}
+                            ${s.id_ruta ? `<div style="color: #6d28d9; font-weight: 700;">🛣️ Ruta #${s.id_ruta}${s.fecha_retiro_chofer ? ' · ' + new Date(s.fecha_retiro_chofer).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''}</div>` : ''}
+                        </div>
+                    ` : ''}
                 </td>
                 <td style="text-align: right;">
                     <div style="display: inline-block; background: ${s.estado === 'ACREDITADO' && s.monto_auditado && Math.abs(parseFloat(s.monto_auditado) - parseFloat(s.monto_declarado)) >= 0.01 ? '#fffbeb' : '#ecfdf5'}; border: 1px solid ${s.estado === 'ACREDITADO' && s.monto_auditado && Math.abs(parseFloat(s.monto_auditado) - parseFloat(s.monto_declarado)) >= 0.01 ? '#fde68a' : '#a7f3d0'}; border-radius: 6px; padding: 4px 10px; text-align: right;">
@@ -447,6 +456,20 @@ async function abrirModalAuditoria(codigoSobre) {
                         <span style="font-size: 0.75rem; color: #64748b;">Modalidad: <strong>${sobre.modalidad_entrega === 'CHOFER' ? '🚚 Chofer' : '🏬 Mostrador / Depósito LAMDA'}</strong></span>
                     </div>
                 </div>
+
+                ${(sobre.modalidad_entrega === 'CHOFER' || sobre.chofer_nombre || sobre.id_ruta) ? `
+                    <div style="background: #f5f3ff; border: 1px solid #ddd6fe; border-left: 4px solid #7c3aed; border-radius: 8px; padding: 9px 12px; margin-bottom: 14px; font-size: 0.8rem; color: #4c1d95; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                        <div>
+                            <strong>🚚 Trazabilidad de Custodia en Ruta:</strong>
+                            ${(sobre.chofer_nombre || sobre.id_ruta)
+                                ? `Retirado por <strong>${sobre.chofer_nombre || 'Chofer LAMDA'}</strong>${sobre.id_ruta ? ` · <strong>Ruta #${sobre.id_ruta}</strong>${sobre.ruta_nombre ? ` (${sobre.ruta_nombre})` : ''}` : ''}${sobre.fecha_retiro_chofer ? ` · ${new Date(sobre.fecha_retiro_chofer).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })} hs` : ''}`
+                                : 'Pendiente de retiro por chofer en domicilio del cliente'}
+                        </div>
+                        <span style="background: #ede9fe; color: #5b21b6; border: 1px solid #c4b5fd; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 800;">
+                            ${sobre.estado === 'EN_TRANSITO' ? '🚚 EN CAMIÓN' : (sobre.estado === 'RECIBIDO_LOCAL' ? '🏢 RECIBIDO EN DEPÓSITO' : (sobre.estado === 'ACREDITADO' ? '✅ AUDITADO Y ACREDITADO' : sobre.estado))}
+                        </span>
+                    </div>
+                ` : ''}
 
                 <!-- Layout 2 Columnas Responsivo: Fotos y Desglose Editable -->
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 16px;">

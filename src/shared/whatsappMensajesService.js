@@ -374,6 +374,14 @@ function construirMensajeRetiroConfirmado({
     return `${prefijo}.\nMuchas gracias.`;
 }
 
+function construirMensajeSobreRetirado({ codigoSobre = '' } = {}) {
+    const codClean = sanitizarTextoSobrioWa(String(codigoSobre || '').replace(/^#+/, ''), 36);
+    if (codClean) {
+        return `Sobre #${codClean} retirado.\nMuchas gracias.`;
+    }
+    return 'Sobre retirado.\nMuchas gracias.';
+}
+
 function construirMensajeCambioTitularidadFiscal({ razonSocial = '', cuit = '' } = {}) {
     const rs = String(razonSocial || '').trim();
     const cuitFmt = formatearCuitAR(cuit);
@@ -397,6 +405,7 @@ module.exports = {
     construirMensajeInicioRuta,
     construirMensajeEntregaConfirmada,
     construirMensajeRetiroConfirmado,
+    construirMensajeSobreRetirado,
     construirMensajeRetiroDeposito,
     construirMensajePedidoListoRetiro,
     construirMensajeCambioTitularidadFiscal
