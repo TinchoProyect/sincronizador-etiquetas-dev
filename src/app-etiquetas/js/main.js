@@ -983,7 +983,7 @@ async function actualizarAlertasPizarra({ force = false } = {}) {
 
     // Tramo 1: Todas las lecturas locales rápidas en paralelo en un único RTT
     const resumenUrl = `/api/pizarra/resumen_operativo?modo=rapido${force ? '&force=1' : ''}`;
-    const [rProd, rCarpas, rPiz, rWa, rCrm, rMamus, rConsultasWeb] = await Promise.all([
+    const [rProd, rCarpas, rPiz, rWa, rCrm, rMamus, rConsultasWeb, rRecordatoriosOp] = await Promise.all([
       fetchJsonSafe('/api/pizarra/resumen_faltantes_parciales'),
       fetchJsonSafe('/api/pizarra/mantenimiento_carpas'),
       fetchJsonSafe(resumenUrl),
@@ -996,6 +996,9 @@ async function actualizarAlertasPizarra({ force = false } = {}) {
       fetchJsonSafe('/api/produccion/ingredientes/retiros-mamus'),
       typeof window.consultarConsultasWebPizarra === 'function'
         ? window.consultarConsultasWebPizarra().catch((errWeb) => { console.warn('Error consultas web Pizarra:', errWeb); return null; })
+        : Promise.resolve(null),
+      typeof window.consultarRecordatoriosOperativosPizarra === 'function'
+        ? window.consultarRecordatoriosOperativosPizarra().catch((errRec) => { console.warn('Error recordatorios operativos Pizarra:', errRec); return null; })
         : Promise.resolve(null)
     ]);
 
@@ -1019,6 +1022,7 @@ async function actualizarAlertasPizarra({ force = false } = {}) {
     const alertasWaEntrantes = rWa || { alertas: [], contadores: {} };
     const seguimientosCrmResumen = rCrm || { hoy: [], proximos: [] };
     const consultasWebPizarra = rConsultasWeb || null;
+    const recordatoriosOperativosPizarra = rRecordatoriosOp || null;
     const dataMamus = rMamus.data || {};
     const retirosMamusRecientes = (rMamus.ok && Array.isArray(dataMamus.retiros)) ? dataMamus.retiros : [];
 
@@ -1542,6 +1546,13 @@ async function actualizarAlertasPizarra({ force = false } = {}) {
 
     // 9. Construir y Renderizar HTML
     let html = '';
+
+    // Slot superior dedicado para Recordatorios y Notas Operativas (resguardos cíclicos críticos y avisos puntuales)
+    html += `<div id="pizarra-slot-recordatorios-op">${
+      typeof window.construirHtmlRecordatoriosOperativosPizarra === 'function'
+        ? window.construirHtmlRecordatoriosOperativosPizarra(recordatoriosOperativosPizarra)
+        : ''
+    }</div>`;
 
     // Renderizar sección de Retiros de Mamus (visibles durante 3 horas para confirmación visual en Pizarra Principal)
     if (totalMamusCount > 0) {

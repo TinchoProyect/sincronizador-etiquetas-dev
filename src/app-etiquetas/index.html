@@ -259,11 +259,15 @@
             <div id="pizarra-time" class="pizarra-time">--:--:--</div>
             <div id="pizarra-date" class="pizarra-date">Cargando fecha...</div>
           </div>
-          <!-- Derecha: Botón austero de revisión rápida de pedidos B2B + Pill Ingresos 24h + Limpieza Pizarra + Crédito IA -->
+          <!-- Derecha: Botón austero de revisión rápida de pedidos B2B + Pill Ingresos 24h + Recordatorios + Limpieza Pizarra + Crédito IA -->
           <div class="pizarra-top-actions" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto;">
             <button id="btn-ingresos-24h-pizarra" type="button" onclick="if (window.abrirModalIngresos24hPizarra) window.abrirModalIngresos24hPizarra()" title="Ver ingresos de mercadería registrados en las últimas 24 horas" style="display: none;" class="btn-ingresos-24h-pill">
               <span>📥</span>
               <span id="lbl-ingresos-24h-pizarra">Ingresos 24h</span>
+            </button>
+            <button id="btn-pizarra-recordatorios-op" type="button" onclick="if (window.onClickBotonRecordatoriosPizarra) window.onClickBotonRecordatoriosPizarra()" title="Recordatorios y Notas Operativas" class="btn-recordatorios-pizarra-pill">
+              <span id="icon-pizarra-recordatorios-op">📌</span>
+              <span id="lbl-pizarra-recordatorios-op">Recordatorios</span>
             </button>
             <button id="btn-sync-pedidos-rapido" type="button" onclick="if (window.actualizarPedidosPortalRapido) window.actualizarPedidosPortalRapido()" title="Revisar si ingresó algún pedido nuevo, pedido en Standby o actualización de orden desde el Portal B2B" style="background: #f8fafc; color: #475569; border: 1px solid #cbd5e1; border-radius: 7px; padding: 4px 9px; font-size: 0.75rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; line-height: 1.2; transition: all 0.15s ease;">
               <span id="icon-sync-pedidos-rapido" style="display: inline-block; font-size: 0.78rem;">🔄</span>
@@ -294,6 +298,14 @@
       <div class="sidebar-content">
         <!-- Árbol de Navegación (5 Bloques Operativos) -->
         <ul class="nav-tree">
+          <!-- Acceso directo superior: Recordatorios y Notas Operativas -->
+          <li class="tree-item tree-direct-highlight">
+            <a href="javascript:void(0)" onclick="if (window.abrirModalRecordatoriosOperativos) window.abrirModalRecordatoriosOperativos(); closeSidebar();" class="tree-branch-header tree-direct-link" title="Agenda de recordatorios cíclicos críticos y notas operativas puntuales">
+              <span class="tree-icon">📌</span>
+              <span style="flex:1;">Recordatorios y Notas Operativas</span>
+              <span id="sidebar-recordatorios-badge" class="sidebar-rec-badge" style="display:none;">0</span>
+            </a>
+          </li>
           <!-- 1. Costos, Precios y Catálogo -->
           <li class="tree-item branch">
             <div class="tree-branch-header" onclick="toggleBranch(this)">
@@ -610,16 +622,17 @@
     </footer>
   </div>
 
-  <script src="js/main.js?v=20261220_consultas_web_v1"></script>
+  <script src="js/main.js?v=20261223_rec_op_v1"></script>
 
 <!-- CDN SweetAlert2 -->
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <script src="js/modal-gestion-demanda.js?v=1.0"></script>
 <script src="js/crm-seguimientos-wa.js?v=3.2"></script>
 <script src="/shared/politica-comercial-texto-helper.js?v=20261211_politica_neta_v1"></script>
-<script src="js/crm-whatsapp-mesa-agentes.js?v=20261220_v2"></script>
+<script src="js/crm-whatsapp-mesa-agentes.js?v=20261223_rec_op_v1"></script>
 <script src="js/crm-whatsapp-hub.js?v=20261220_deeplink2"></script>
 <script src="js/pizarra-consultas-web.js?v=20261220_v3"></script>
+<script src="js/pizarra-recordatorios-operativos.js?v=20261223_rec_op_v1"></script>
 <script src="js/retiro-mamus.js?v=5"></script>
 <script>
 window.iniciarTrasladoGlobal = async function() {
