@@ -13,6 +13,7 @@ const {
     formatearTelefonoPublicoNodo,
     construirDireccionReceptorNodo
 } = require('../../facturacion/services/nodoB2cFacturaHelper');
+const { resolverClienteBunkerComercial } = require('../../shared/clienteIdentidadHelper');
 
 const round2Presu = (v) => Math.round((Number(v) || 0) * 100) / 100;
 
@@ -1516,26 +1517,11 @@ const obtenerSugerenciasArticulos = async (req, res) => {
         let clienteIdParaOfertas = clienteId > 0 ? clienteId : qClienteRaw;
 
         if (!esProspectoQuery && (clienteId > 0 || qClienteRaw.length > 0)) {
-            const clientPId = clienteId > 0 ? String(clienteId).padStart(4, '0') : null;
-            const clientIntId = clienteId > 0 ? clienteId : null;
-
             try {
-                const rBunkerCliente = await req.db.query(`
-                    SELECT bc.lomas_soft_id, bclp.bunker_lista_precio_id
-                    FROM public.bunker_clientes bc
-                    LEFT JOIN public.bunker_cliente_listas_precios bclp ON bclp.bunker_cliente_id = bc.id
-                    WHERE UPPER(TRIM(COALESCE(bc.codigo_bunker_cliente, ''))) = UPPER($1)
-                       OR bc.lomas_soft_id = $1
-                       OR ($2::text IS NOT NULL AND bc.lomas_soft_id = $2)
-                       OR ($3::integer IS NOT NULL AND bc.id = $3::integer)
-                    ORDER BY (bclp.bunker_lista_precio_id IS NOT NULL) DESC
-                    LIMIT 1
-                `, [qClienteRaw, clientPId, clientIntId]);
-
-                if (rBunkerCliente.rows.length > 0) {
-                    const rowBc = rBunkerCliente.rows[0];
-                    if (usarBunker && !listaBunkerId && rowBc.bunker_lista_precio_id) {
-                        listaBunkerId = parseInt(rowBc.bunker_lista_precio_id, 10);
+                const rowBc = await resolverClienteBunkerComercial(req.db, qClienteRaw, { incluirLista: true });
+                if (rowBc) {
+                    if (usarBunker && !listaBunkerId && rowBc.lista_id) {
+                        listaBunkerId = parseInt(rowBc.lista_id, 10);
                     }
                     if (clienteId === 0 && rowBc.lomas_soft_id && /^\d+$/.test(String(rowBc.lomas_soft_id).trim())) {
                         clienteId = parseInt(String(rowBc.lomas_soft_id).trim(), 10);
@@ -2085,26 +2071,13 @@ const obtenerPrecioArticuloCliente = async (req, res) => {
         let listaId = req.query.lista_id ? parseInt(req.query.lista_id, 10) : null;
         if (idCliente > 0 || rawClienteId.length > 0) {
             try {
-                const paddedId = idCliente > 0 ? String(idCliente).padStart(4, '0') : null;
-                const intId = idCliente > 0 ? idCliente : null;
-                const queryList = `
-                    SELECT bc.lomas_soft_id, bclp.bunker_lista_precio_id 
-                    FROM public.bunker_clientes bc
-                    LEFT JOIN public.bunker_cliente_listas_precios bclp ON bclp.bunker_cliente_id = bc.id
-                    WHERE UPPER(TRIM(COALESCE(bc.codigo_bunker_cliente, ''))) = UPPER($1)
-                       OR bc.lomas_soft_id = $1
-                       OR ($2::text IS NOT NULL AND bc.lomas_soft_id = $2)
-                       OR ($3::integer IS NOT NULL AND bc.id = $3::integer)
-                    ORDER BY (bclp.bunker_lista_precio_id IS NOT NULL) DESC
-                    LIMIT 1
-                `;
-                const rList = await req.db.query(queryList, [rawClienteId, paddedId, intId]);
-                if (rList.rows.length > 0) {
-                    if (!listaId && rList.rows[0].bunker_lista_precio_id) {
-                        listaId = rList.rows[0].bunker_lista_precio_id;
+                const rowBc = await resolverClienteBunkerComercial(req.db, rawClienteId, { incluirLista: true });
+                if (rowBc) {
+                    if (!listaId && rowBc.lista_id) {
+                        listaId = parseInt(rowBc.lista_id, 10);
                     }
-                    if (idCliente === 0 && rList.rows[0].lomas_soft_id && /^\d+$/.test(String(rList.rows[0].lomas_soft_id).trim())) {
-                        idCliente = parseInt(String(rList.rows[0].lomas_soft_id).trim(), 10);
+                    if (idCliente === 0 && rowBc.lomas_soft_id && /^\d+$/.test(String(rowBc.lomas_soft_id).trim())) {
+                        idCliente = parseInt(String(rowBc.lomas_soft_id).trim(), 10);
                     }
                 }
             } catch (errList) {
@@ -5255,7 +5228,8 @@ const obtenerAuditoriaRentabilidadBunker = async (req, res) => {
         req.db = db;
         const body = req.body || {};
         const presupuestoId = body.presupuesto_id || null;
-        const idCliente = parseInt(body.cliente_id || body.id_cliente, 10) || 0;
+        const rawClienteIdBody = String(body.cliente_id ?? body.id_cliente ?? '').trim();
+        const idCliente = /^[0-9]+$/.test(rawClienteIdBody) ? (parseInt(rawClienteIdBody, 10) || 0) : 0;
         const tipoComprobante = body.tipo_comprobante || 'Factura';
         const rawDescGen = body.descuento_general !== undefined ? body.descuento_general : body.descuento_general_pct;
         const descGenPct = Math.max(0, Math.min(100, parseFloat(rawDescGen) || 0));
@@ -5267,33 +5241,27 @@ const obtenerAuditoriaRentabilidadBunker = async (req, res) => {
         let listaNombre = 'Lista Patrón / General';
         let clienteNombre = body.cliente_nombre || '';
 
-        if (idCliente > 0) {
+        if (idCliente > 0 || rawClienteIdBody) {
             try {
-                const rCli = await req.db.query(`
-                    SELECT COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, '') as nombre_completo
-                    FROM public.clientes c
-                    WHERE c.cliente_id = $1
-                    LIMIT 1
-                `, [idCliente]);
-                if (rCli.rows.length > 0 && rCli.rows[0].nombre_completo.trim()) {
-                    clienteNombre = rCli.rows[0].nombre_completo.trim();
+                if (idCliente > 0) {
+                    const rCli = await req.db.query(`
+                        SELECT COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, '') as nombre_completo
+                        FROM public.clientes c
+                        WHERE c.cliente_id = $1
+                        LIMIT 1
+                    `, [idCliente]);
+                    if (rCli.rows.length > 0 && rCli.rows[0].nombre_completo.trim()) {
+                        clienteNombre = rCli.rows[0].nombre_completo.trim();
+                    }
                 }
 
-                const queryList = `
-                    SELECT bclp.bunker_lista_precio_id, blp.nombre as lista_nombre, bc.razon_social
-                    FROM public.bunker_cliente_listas_precios bclp
-                    JOIN public.bunker_clientes bc ON bc.id = bclp.bunker_cliente_id
-                    LEFT JOIN public.bunker_listas_precios blp ON blp.id = bclp.bunker_lista_precio_id
-                    WHERE bc.lomas_soft_id = LPAD($1, 4, '0')
-                       OR bc.lomas_soft_id = $1
-                       OR (CASE WHEN $1 ~ '^[0-9]+$' AND LENGTH($1) < 10 THEN bc.id = $1::integer ELSE false END)
-                    LIMIT 1
-                `;
-                const rList = await req.db.query(queryList, [String(idCliente)]);
-                if (rList.rows.length > 0) {
-                    if (!listaId) listaId = rList.rows[0].bunker_lista_precio_id;
-                    if (rList.rows[0].lista_nombre) listaNombre = rList.rows[0].lista_nombre;
-                    if (!clienteNombre && rList.rows[0].razon_social) clienteNombre = rList.rows[0].razon_social;
+                const rowBc = await resolverClienteBunkerComercial(req.db, rawClienteIdBody || String(idCliente), { incluirLista: true });
+                if (rowBc) {
+                    if (!listaId && rowBc.lista_id) listaId = parseInt(rowBc.lista_id, 10);
+                    if (rowBc.lista_nombre) listaNombre = rowBc.lista_nombre;
+                    if (!clienteNombre && (rowBc.razon_social || rowBc.cliente_nombre)) {
+                        clienteNombre = rowBc.razon_social || rowBc.cliente_nombre;
+                    }
                 }
             } catch (errCli) {
                 console.warn('⚠️ [AUDITORIA-RENTABILIDAD] Error resolviendo cliente/lista:', errCli.message);

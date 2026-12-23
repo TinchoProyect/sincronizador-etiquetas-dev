@@ -3,6 +3,10 @@
 
 const { pool } = require('../config/database');
 const PoliticaComercialTextoHelper = require('../../shared/politicaComercialTextoHelper');
+const {
+    resolverClienteBunkerComercial,
+    normalizarIdentificadorComercialCliente
+} = require('../../shared/clienteIdentidadHelper');
 
 /**
  * Servicio Centralizado de Políticas Comerciales y Descuentos Escalonados (LAMDA)
@@ -203,16 +207,34 @@ class PoliticasDescuentoService {
     }
 
     /**
-     * Resuelve la lista de precios asignada a un cliente y retorna su política activa (si existe)
+     * Resuelve la lista de precios asignada a un cliente y retorna su política activa (si existe).
+     * Acepta identificador comercial escalar (ej: '15', '0015', 'CB-0070', 'prospecto')
+     * u objeto tipado { bunkerClienteId, codigoBunkerCliente, clienteIdLegacy, clienteId }.
+     * NUNCA cruza un entero escalar/legacy contra `bunker_clientes.id`.
      */
-    static async obtenerPoliticaPorCliente(clienteId, db = pool) {
-        if (!clienteId) return null;
+    static async obtenerPoliticaPorCliente(clienteIdInput, db = pool) {
+        if (!clienteIdInput) return null;
 
-        const strId = String(clienteId).trim();
-        const strLower = strId.toLowerCase();
+        const esObjetoTipado = typeof clienteIdInput === 'object';
+        const refEscalar = esObjetoTipado
+            ? (clienteIdInput.codigoBunkerCliente || clienteIdInput.clienteIdLegacy || clienteIdInput.clienteId || clienteIdInput.bunkerClienteId || '')
+            : clienteIdInput;
+        const infoEscalar = normalizarIdentificadorComercialCliente(
+            esObjetoTipado ? (clienteIdInput.clienteIdLegacy ?? clienteIdInput.clienteId ?? '') : clienteIdInput
+        );
+        const esSoloBunkerPk = esObjetoTipado
+            && !String(clienteIdInput.codigoBunkerCliente || '').trim()
+            && Number.isInteger(parseInt(clienteIdInput.bunkerClienteId, 10))
+            && parseInt(clienteIdInput.bunkerClienteId, 10) > 0
+            && (clienteIdInput.clienteIdLegacy === undefined || clienteIdInput.clienteIdLegacy === null || String(clienteIdInput.clienteIdLegacy).trim() === '')
+            && (clienteIdInput.clienteId === undefined || clienteIdInput.clienteId === null || String(clienteIdInput.clienteId).trim() === '');
 
         // Caso especial: prospecto o cotización libre sin cliente registrado
-        if (strLower === 'prospecto' || strLower === 'libre') {
+        if (
+            (!esObjetoTipado && infoEscalar.esProspecto) ||
+            (esObjetoTipado && String(refEscalar).trim().toLowerCase() === 'prospecto') ||
+            (esObjetoTipado && String(refEscalar).trim().toLowerCase() === 'libre')
+        ) {
             return {
                 cliente_id: 'prospecto',
                 lista_id: 5,
@@ -225,63 +247,46 @@ class PoliticasDescuentoService {
             };
         }
 
-        const numId = parseInt(strId, 10);
-        const cleanId = (!isNaN(numId) && numId > 0) ? numId : null;
+        // 1. Resolver asignación Búnker oficial vía helper canónico SSOT (sin colisión bc.id vs cliente_id)
+        const resBunker = await resolverClienteBunkerComercial(db, clienteIdInput, { incluirLista: true });
 
-        // 1. Resolver asignación Búnker oficial (busca por código Búnker, lomas_soft_id o ID numérico)
         let listaId = null;
         let listaNombre = null;
-        let resolvedClienteId = cleanId;
+        let codigoBunkerCliente = null;
+        let legacyClienteId = !esSoloBunkerPk ? infoEscalar.numeroEntero : null;
 
-        const resBunker = await db.query(`
-            SELECT 
-                blp.id AS lista_id, 
-                blp.nombre AS lista_nombre,
-                COALESCE(c.cliente_id, bc.id) as resolved_cliente_id,
-                bc.id as bunker_cliente_id,
-                bc.codigo_bunker_cliente,
-                bc.lomas_soft_id
-            FROM public.bunker_clientes bc
-            LEFT JOIN public.clientes c ON (
-                bc.lomas_soft_id = LPAD(c.cliente_id::text, 4, '0') 
-                OR bc.lomas_soft_id = c.cliente_id::text 
-                OR bc.id = c.cliente_id
-            )
-            LEFT JOIN public.bunker_cliente_listas_precios bclp ON bclp.bunker_cliente_id = bc.id
-            LEFT JOIN public.bunker_listas_precios blp ON blp.id = bclp.bunker_lista_precio_id
-            WHERE bc.codigo_bunker_cliente ILIKE $1
-               OR bc.lomas_soft_id = $1
-               OR bc.lomas_soft_id = LPAD($1, 4, '0')
-               OR ($2::integer IS NOT NULL AND (bc.id = $2::integer OR c.cliente_id = $2::integer))
-            LIMIT 1
-        `, [strId, cleanId]);
-
-        if (resBunker.rows.length > 0) {
-            listaId = resBunker.rows[0].lista_id;
-            listaNombre = resBunker.rows[0].lista_nombre;
-            resolvedClienteId = resBunker.rows[0].resolved_cliente_id || resBunker.rows[0].bunker_cliente_id || cleanId;
+        if (resBunker) {
+            listaId = resBunker.lista_id || null;
+            listaNombre = resBunker.lista_nombre || null;
+            codigoBunkerCliente = resBunker.codigo_bunker_cliente || null;
+            if (resBunker.legacy_cliente_id !== null && resBunker.legacy_cliente_id !== undefined) {
+                legacyClienteId = parseInt(resBunker.legacy_cliente_id, 10) || legacyClienteId;
+            } else if (resBunker.lomas_soft_id && /^[0-9]+$/.test(String(resBunker.lomas_soft_id).trim())) {
+                const parsedLomas = parseInt(String(resBunker.lomas_soft_id).trim(), 10);
+                if (Number.isInteger(parsedLomas) && parsedLomas > 0) {
+                    legacyClienteId = parsedLomas;
+                }
+            }
         }
 
         let saldoCuentaCorriente = 0;
-        let codigoBunkerCliente = null;
-        if (resBunker.rows.length > 0) {
-            codigoBunkerCliente = resBunker.rows[0].codigo_bunker_cliente;
-        }
         if (codigoBunkerCliente) {
             const resCC = await db.query(`
                 SELECT COALESCE(saldo, 0.00) as saldo FROM public.factura_cuentas_corrientes 
-                WHERE codigo_bunker_cliente = $1 LIMIT 1
+                WHERE codigo_bunker_cliente = $1
+                  AND COALESCE(estado, 'ACTIVA') <> 'ARCHIVADA_UNIFICADA'
+                LIMIT 1
             `, [codigoBunkerCliente]);
             if (resCC.rows.length > 0) {
                 saldoCuentaCorriente = parseFloat(resCC.rows[0].saldo) || 0;
             }
         }
 
-        // Intento B: Si aún no tiene lista y hay cleanId, buscar en tabla legacy clientes
-        if (!listaId && cleanId) {
+        // Intento B: Si aún no tiene lista y hay ID comercial legacy (no lookup exclusivo por PK Búnker), buscar en tabla legacy clientes
+        if (!listaId && legacyClienteId) {
             const resLegacy = await db.query(`
                 SELECT lista_precios FROM public.clientes WHERE cliente_id = $1 LIMIT 1
-            `, [cleanId]);
+            `, [legacyClienteId]);
             if (resLegacy.rows.length > 0 && resLegacy.rows[0].lista_precios) {
                 const rawLista = String(resLegacy.rows[0].lista_precios).trim();
                 const num = parseInt(rawLista, 10);
@@ -301,9 +306,11 @@ class PoliticasDescuentoService {
             }
         }
 
+        const clienteIdRespuesta = codigoBunkerCliente || legacyClienteId || refEscalar;
+
         if (!listaId) {
             return {
-                cliente_id: clienteId,
+                cliente_id: clienteIdRespuesta,
                 codigo_bunker_cliente: codigoBunkerCliente,
                 saldo_cuenta_corriente: saldoCuentaCorriente,
                 lista_id: null,
@@ -318,7 +325,7 @@ class PoliticasDescuentoService {
         const politica = await this.obtenerPoliticaPorLista(listaId, db);
         if (!politica) {
             return {
-                cliente_id: clienteId,
+                cliente_id: clienteIdRespuesta,
                 codigo_bunker_cliente: codigoBunkerCliente,
                 saldo_cuenta_corriente: saldoCuentaCorriente,
                 lista_id: listaId,
@@ -330,14 +337,13 @@ class PoliticasDescuentoService {
             };
         }
 
-        // Verificar excepción cruzando por cleanId y resolvedClienteId
-        const excepcion = politica.excepciones.find(e => 
-            (cleanId && e.cliente_id === cleanId) || 
-            (resolvedClienteId && e.cliente_id === resolvedClienteId)
-        ) || null;
+        // Verificar excepción estrictamente por clientes.cliente_id (legacyClienteId), nunca contra bunker_cliente_id
+        const excepcion = legacyClienteId
+            ? (politica.excepciones.find(e => Number(e.cliente_id) === Number(legacyClienteId)) || null)
+            : null;
 
         return {
-            cliente_id: clienteId,
+            cliente_id: clienteIdRespuesta,
             codigo_bunker_cliente: codigoBunkerCliente,
             saldo_cuenta_corriente: saldoCuentaCorriente,
             lista_id: listaId,
@@ -523,11 +529,26 @@ class PoliticasDescuentoService {
      * @param {Object} params - { clienteId, listaPrecioId, subtotalNeto, subtotalBruto, subtotalOfertasNeto, subtotalOfertasBruto }
      * @returns {Object} Evaluación detallada con porcentaje sugerido, tramo activo y avance al siguiente escalón
      */
-    static async evaluarDescuento({ clienteId, listaPrecioId, subtotalNeto = 0, subtotalBruto = 0, subtotalOfertasNeto = 0, subtotalOfertasBruto = 0, esRetiro = false, esPagoAnticipado = false }, db = pool) {
+    static async evaluarDescuento({ clienteId, bunkerClienteId, codigoBunkerCliente, clienteIdLegacy, listaPrecioId, subtotalNeto = 0, subtotalBruto = 0, subtotalOfertasNeto = 0, subtotalOfertasBruto = 0, esRetiro = false, esPagoAnticipado = false }, db = pool) {
         let infoCliente = null;
         let politica = null;
 
-        if (clienteId) {
+        const tieneIdentidadTipada = Boolean(
+            (bunkerClienteId !== undefined && bunkerClienteId !== null && String(bunkerClienteId).trim() !== '') ||
+            (codigoBunkerCliente !== undefined && codigoBunkerCliente !== null && String(codigoBunkerCliente).trim() !== '') ||
+            (clienteIdLegacy !== undefined && clienteIdLegacy !== null && String(clienteIdLegacy).trim() !== '')
+        );
+
+        if (tieneIdentidadTipada) {
+            infoCliente = await this.obtenerPoliticaPorCliente({
+                bunkerClienteId,
+                codigoBunkerCliente,
+                clienteIdLegacy
+            }, db);
+            if (infoCliente && infoCliente.tiene_politica) {
+                politica = await this.obtenerPoliticaPorLista(infoCliente.lista_id, db);
+            }
+        } else if (clienteId) {
             infoCliente = await this.obtenerPoliticaPorCliente(clienteId, db);
             if (infoCliente && infoCliente.tiene_politica) {
                 politica = await this.obtenerPoliticaPorLista(infoCliente.lista_id, db);

@@ -7,6 +7,11 @@
  * de insumos a granel / producciones de carros externos (UP / Matías).
  */
 
+const {
+    sqlJoinClientesDesdePresupuesto,
+    sqlLateralBunkerDesdePresupuesto
+} = require('../../shared/clienteIdentidadHelper');
+
 /**
  * Obtiene los artículos con demanda no satisfecha y calcula su disponibilidad en tiempo real
  * @param {object} pool - Pool de PostgreSQL
@@ -80,8 +85,8 @@ async function obtenerDemandaFaltantes(pool, opciones = {}) {
             ) as stock_granel_disponible
         FROM public.presupuestos_articulos_sin_stock s
         JOIN public.presupuestos p ON s.id_presupuesto = p.id
-        LEFT JOIN public.clientes c ON c.cliente_id = (CASE WHEN p.id_cliente ~ '^[0-9]+$' THEN p.id_cliente::integer ELSE NULL END)
-        LEFT JOIN public.bunker_clientes bc ON (CASE WHEN bc.lomas_soft_id ~ '^[0-9]+$' THEN bc.lomas_soft_id::integer ELSE NULL END) = (CASE WHEN p.id_cliente ~ '^[0-9]+$' THEN p.id_cliente::integer ELSE NULL END)
+        ${sqlJoinClientesDesdePresupuesto('p', 'c')}
+        ${sqlLateralBunkerDesdePresupuesto('p', 'c', 'bc')}
         LEFT JOIN stock_directo sd ON (sd.codigo_art = s.articulo OR sd.codigo_barras = s.articulo)
         LEFT JOIN stock_granel sg ON (sg.fraccion_codigo = sd.codigo_art)
         LEFT JOIN produccion_externa pe ON (pe.articulo_kilo_codigo = sd.codigo_art OR pe.articulo_produccion_codigo = sd.codigo_art)

@@ -1,5 +1,11 @@
 const express = require('express');
 const router = express.Router();
+const {
+    sqlJoinClientesDesdePresupuesto,
+    sqlLateralBunkerDesdePresupuesto,
+    resolverClienteBunkerComercial,
+    validarCoherenciaFiscalCliente
+} = require('../../shared/clienteIdentidadHelper');
 
 console.log('🔍 [PRESUPUESTOS] Configurando rutas del módulo...');
 
@@ -739,27 +745,12 @@ const resolverInfoComercialCliente = async (req, res) => {
         const OfertasDinamicasService = require('../services/ofertasDinamicasService');
         const salvavidasService = require('../../logistica/services/salvavidasService');
 
-        // 1. Resolver cliente
-        const qCli = `
-            SELECT bc.id as bunker_cliente_id, bc.codigo_bunker_cliente, bc.cliente_nombre, bc.razon_social,
-                   COALESCE(clp.bunker_lista_precio_id::text, c.lista_precios) as lista_precio_id,
-                   bc.salvavidas_modo, bc.salvavidas_tasa_tem, bc.salvavidas_dias_estandar, bc.salvavidas_dias_cortesia
-            FROM public.bunker_clientes bc
-            LEFT JOIN public.clientes c ON (
-                bc.lomas_soft_id = LPAD(c.cliente_id::text, 4, '0') OR bc.lomas_soft_id = c.cliente_id::text OR bc.id = c.cliente_id
-            )
-            LEFT JOIN public.bunker_cliente_listas_precios clp ON clp.bunker_cliente_id = bc.id
-            WHERE bc.codigo_bunker_cliente = $1 
-               OR bc.lomas_soft_id = $1 
-               OR bc.lomas_soft_id = LPAD($1, 4, '0')
-               OR (CASE WHEN $1 ~ '^[0-9]+$' THEN bc.id = CAST($1 AS integer) ELSE false END)
-            LIMIT 1
-        `;
-        const resCli = await req.db.query(qCli, [clienteId]);
-        const cliente = resCli.rows[0];
+        // 1. Resolver cliente Búnker por código comercial / lomas_soft_id (nunca contra bc.id)
+        const cliente = await resolverClienteBunkerComercial(req.db, clienteId, { incluirLista: true });
+        const listaPrecioIdResuelta = cliente?.lista_id ? String(cliente.lista_id) : (cliente?.legacy_lista_precios || null);
 
         const numClienteId = cliente ? cliente.bunker_cliente_id : null;
-        const numListaId = cliente && cliente.lista_precio_id ? parseInt(cliente.lista_precio_id, 10) : null;
+        const numListaId = listaPrecioIdResuelta ? parseInt(listaPrecioIdResuelta, 10) : null;
 
         // 2. Ofertas Dinámicas Activas para este cliente / lista
         let ofertasAplicables = [];
@@ -802,8 +793,11 @@ const resolverInfoComercialCliente = async (req, res) => {
         // 3. Política Comercial de Bonificación por Volumen (con saldo en tiempo real)
         let politicaComercial = null;
         try {
-            if (numClienteId) {
-                const infoPol = await PoliticasDescuentoService.obtenerPoliticaPorCliente(numClienteId, req.db);
+            if (cliente?.codigo_bunker_cliente || cliente?.bunker_cliente_id) {
+                const infoPol = await PoliticasDescuentoService.obtenerPoliticaPorCliente({
+                    bunkerClienteId: cliente.bunker_cliente_id,
+                    codigoBunkerCliente: cliente.codigo_bunker_cliente
+                }, req.db);
                 if (infoPol && infoPol.tiene_politica && infoPol.politica && infoPol.politica.tramos && infoPol.politica.tramos.length > 0) {
                     politicaComercial = {
                         id: infoPol.politica.id,
@@ -838,6 +832,25 @@ const resolverInfoComercialCliente = async (req, res) => {
                         saldo_cuenta_corriente: 0,
                         tramos: polDirecta.tramos || [],
                         excepcion: null
+                    };
+                }
+            } else if (/^\d+$/.test(String(clienteId || '').trim())) {
+                const infoPol = await PoliticasDescuentoService.obtenerPoliticaPorCliente({ clienteIdLegacy: String(clienteId).trim() }, req.db);
+                if (infoPol && infoPol.tiene_politica && infoPol.politica && infoPol.politica.tramos && infoPol.politica.tramos.length > 0) {
+                    politicaComercial = {
+                        id: infoPol.politica.id,
+                        nombre: infoPol.politica.nombre,
+                        descripcion: infoPol.politica.descripcion,
+                        lista_id: infoPol.lista_id,
+                        lista_nombre: infoPol.lista_nombre || 'General',
+                        tipo_calculo: infoPol.politica.tipo_calculo,
+                        aplica_sobre: infoPol.politica.aplica_sobre,
+                        exige_saldo_cero: infoPol.politica.exige_saldo_cero !== false,
+                        tolerancia_saldo: Number.isFinite(parseFloat(infoPol.politica.tolerancia_saldo)) ? parseFloat(infoPol.politica.tolerancia_saldo) : 500.00,
+                        no_acumulable: infoPol.politica.no_acumulable !== false,
+                        saldo_cuenta_corriente: infoPol.saldo_cuenta_corriente || 0,
+                        tramos: infoPol.politica.tramos || [],
+                        excepcion: infoPol.excepcion
                     };
                 }
             }
@@ -920,7 +933,7 @@ const resolverInfoComercialCliente = async (req, res) => {
                     codigo_bunker_cliente: cliente.codigo_bunker_cliente,
                     cliente_nombre: cliente.cliente_nombre,
                     razon_social: cliente.razon_social,
-                    lista_id: cliente.lista_precio_id
+                    lista_id: listaPrecioIdResuelta
                 } : null,
                 promos: ofertasAplicables,
                 politica_comercial: politicaComercial,
@@ -1048,28 +1061,37 @@ router.get('/:id/impresion-extras', validatePermissions('presupuestos.read'), va
         const OfertasDinamicasService = require('../services/ofertasDinamicasService');
         const salvavidasService = require('../../logistica/services/salvavidasService');
 
-        // 1. Obtener presupuesto y vinculación de cliente
+        // 1. Obtener presupuesto y vinculación de cliente (SSOT sin colisión bc.id vs cliente_id)
         const qPresu = `
             SELECT p.id, p.id_cliente, bc.id as bunker_cliente_id, bc.codigo_bunker_cliente,
+                   bc.cuit_cuil, c.cuit as legacy_cuit,
                    COALESCE(bc.cliente_nombre, c.nombre || ' ' || COALESCE(c.apellido, '')) as cliente_nombre,
                    COALESCE(clp.bunker_lista_precio_id::text, c.lista_precios) as lista_precio_id
             FROM public.presupuestos p
-            LEFT JOIN public.clientes c ON (
-                CASE WHEN p.id_cliente ~ '^[0-9]+$' THEN c.cliente_id = CAST(p.id_cliente AS integer) ELSE false END
-            )
-            LEFT JOIN public.bunker_clientes bc ON (
-                (c.cliente_id IS NOT NULL AND (bc.lomas_soft_id = LPAD(c.cliente_id::text, 4, '0') OR bc.lomas_soft_id = c.cliente_id::text OR bc.id = c.cliente_id))
-                OR (p.id_cliente ~ '^[0-9]+$' AND (bc.lomas_soft_id = LPAD(p.id_cliente, 4, '0') OR bc.lomas_soft_id = p.id_cliente))
-                OR bc.codigo_bunker_cliente = p.id_cliente
-            )
-            LEFT JOIN public.bunker_cliente_listas_precios clp ON clp.bunker_cliente_id = bc.id
+            ${sqlJoinClientesDesdePresupuesto('p', 'c')}
+            ${sqlLateralBunkerDesdePresupuesto('p', 'c', 'bc')}
+            LEFT JOIN LATERAL (
+                SELECT clp_i.bunker_lista_precio_id
+                FROM public.bunker_cliente_listas_precios clp_i
+                WHERE clp_i.bunker_cliente_id = bc.id
+                ORDER BY clp_i.id ASC
+                LIMIT 1
+            ) clp ON true
             WHERE p.id = $1
+            LIMIT 1
         `;
         const resPresu = await req.db.query(qPresu, [parseInt(id)]);
         if (resPresu.rows.length === 0) {
             return res.status(404).json({ success: false, error: 'Presupuesto no encontrado' });
         }
         const presupuesto = resPresu.rows[0];
+        if (presupuesto.codigo_bunker_cliente) {
+            validarCoherenciaFiscalCliente(
+                presupuesto.legacy_cuit,
+                presupuesto.cuit_cuil,
+                `impresion-extras:#${id} (id_cliente=${presupuesto.id_cliente} -> ${presupuesto.codigo_bunker_cliente})`
+            );
+        }
 
         // 2. Ofertas Dinámicas Activas aplicables a este cliente
         let ofertasAplicables = [];
@@ -1114,12 +1136,18 @@ router.get('/:id/impresion-extras', validatePermissions('presupuestos.read'), va
         // 2b. Política Comercial de Bonificación por Volumen (Escala Comercial)
         let politicaComercial = null;
         try {
-            const numClienteId = presupuesto.bunker_cliente_id || (presupuesto.id_cliente ? parseInt(presupuesto.id_cliente, 10) : null);
             const numListaId = presupuesto.lista_precio_id ? parseInt(presupuesto.lista_precio_id, 10) : null;
             
             let infoPol = null;
-            if (numClienteId) {
-                infoPol = await PoliticasDescuentoService.obtenerPoliticaPorCliente(numClienteId, req.db);
+            if (presupuesto.bunker_cliente_id || presupuesto.codigo_bunker_cliente) {
+                infoPol = await PoliticasDescuentoService.obtenerPoliticaPorCliente({
+                    bunkerClienteId: presupuesto.bunker_cliente_id,
+                    codigoBunkerCliente: presupuesto.codigo_bunker_cliente
+                }, req.db);
+            } else if (presupuesto.id_cliente) {
+                infoPol = await PoliticasDescuentoService.obtenerPoliticaPorCliente({
+                    clienteIdLegacy: presupuesto.id_cliente
+                }, req.db);
             } else if (numListaId) {
                 const polDirecta = await PoliticasDescuentoService.obtenerPoliticaPorLista(numListaId, req.db);
                 if (polDirecta) {

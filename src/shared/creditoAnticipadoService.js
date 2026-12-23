@@ -17,6 +17,11 @@ const {
     resolverDestinoContableClienteBunker,
     obtenerOCrearCuentaPrincipalBunker
 } = require('./nodosCuentaUnificadaHelper');
+const {
+    sqlJoinClientesDesdePresupuesto,
+    sqlLateralBunkerDesdePresupuesto,
+    validarCoherenciaFiscalCliente
+} = require('./clienteIdentidadHelper');
 
 // === Constantes rectoras del Doble Candado Adaptativo (calibradas con la cartera real 180d) ===
 const MULTIPLICADOR_VOLUMEN_MENSUAL = 1.5;
@@ -429,33 +434,11 @@ async function obtenerContextoPresupuestoCredito(presupuestoId, db) {
                 p.tipo_comprobante, p.descuento, p.factura_id, p.activo,
                 p.bloqueo_entrega, p.modalidad_cobro, p.estado_liberacion_credito, p.liberacion_credito_meta,
                 bc.id AS bunker_cliente_id, bc.codigo_bunker_cliente, bc.cliente_nombre, bc.razon_social,
+                bc.cuit_cuil, c.cuit AS legacy_cuit,
                 bc.limite_credito_manual, bc.excepcion_corte_credito, bc.motivo_excepcion_credito
          FROM public.presupuestos p
-         LEFT JOIN public.clientes c ON (
-             CASE WHEN TRIM(p.id_cliente) ~ '^[0-9]+$' AND LENGTH(TRIM(p.id_cliente)) < 10
-                  THEN c.cliente_id = CAST(TRIM(p.id_cliente) AS integer)
-                  ELSE false END
-         )
-         LEFT JOIN LATERAL (
-             SELECT bc_inner.*
-             FROM public.bunker_clientes bc_inner
-             WHERE (
-                 c.cliente_id IS NOT NULL AND (
-                     bc_inner.lomas_soft_id = LPAD(c.cliente_id::text, 4, '0')
-                     OR bc_inner.lomas_soft_id = c.cliente_id::text
-                     OR bc_inner.id = c.cliente_id
-                 )
-             )
-             OR (
-                 TRIM(p.id_cliente) ~ '^[0-9]+$' AND LENGTH(TRIM(p.id_cliente)) < 10 AND (
-                     bc_inner.lomas_soft_id = LPAD(TRIM(p.id_cliente), 4, '0')
-                     OR bc_inner.lomas_soft_id = TRIM(p.id_cliente)
-                 )
-             )
-             OR bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)
-             ORDER BY (bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)) DESC, bc_inner.id ASC
-             LIMIT 1
-         ) bc ON true
+         ${sqlJoinClientesDesdePresupuesto('p', 'c')}
+         ${sqlLateralBunkerDesdePresupuesto('p', 'c', 'bc')}
          WHERE p.id = $1
          LIMIT 1`,
         [pid]
@@ -466,6 +449,13 @@ async function obtenerContextoPresupuestoCredito(presupuestoId, db) {
         throw err;
     }
     const p = resP.rows[0];
+    if (p.codigo_bunker_cliente) {
+        validarCoherenciaFiscalCliente(
+            p.legacy_cuit,
+            p.cuit_cuil,
+            `creditoAnticipado:#${pid} (id_cliente=${p.id_cliente} -> ${p.codigo_bunker_cliente})`
+        );
+    }
     const detRes = await db.query(
         `SELECT id, cantidad, valor1, camp2, descuento_adicional
          FROM public.presupuestos_detalles
@@ -566,7 +556,9 @@ async function evaluarBeneficioPagoAnticipadoPresupuesto(presupuestoIdOrRow, det
 
     const PoliticasDescuentoService = getPoliticasDescuentoService();
     const evalPol = await PoliticasDescuentoService.evaluarDescuento({
-        clienteId: p.bunker_cliente_id,
+        bunkerClienteId: p.bunker_cliente_id || null,
+        codigoBunkerCliente: p.codigo_bunker_cliente || null,
+        clienteIdLegacy: p.id_cliente || null,
         subtotalNeto: normales.subtotal_neto_base,
         subtotalBruto: normales.final_total,
         subtotalOfertasNeto: normalizarMonto2Dec(subtotalOfertasNeto),
@@ -1436,31 +1428,8 @@ async function listarPedidosPendientesLiberacionParaBanco(db) {
                     WHERE ca.presupuesto_id = p.id AND ca.estado = 'APLICADO'
                 ), 0)::numeric(14,2) AS monto_anticipado_aplicado
          FROM public.presupuestos p
-         LEFT JOIN public.clientes c ON (
-             CASE WHEN TRIM(p.id_cliente) ~ '^[0-9]+$' AND LENGTH(TRIM(p.id_cliente)) < 10
-                  THEN c.cliente_id = CAST(TRIM(p.id_cliente) AS integer)
-                  ELSE false END
-         )
-         LEFT JOIN LATERAL (
-             SELECT bc_inner.*
-             FROM public.bunker_clientes bc_inner
-             WHERE (
-                 c.cliente_id IS NOT NULL AND (
-                     bc_inner.lomas_soft_id = LPAD(c.cliente_id::text, 4, '0')
-                     OR bc_inner.lomas_soft_id = c.cliente_id::text
-                     OR bc_inner.id = c.cliente_id
-                 )
-             )
-             OR (
-                 TRIM(p.id_cliente) ~ '^[0-9]+$' AND LENGTH(TRIM(p.id_cliente)) < 10 AND (
-                     bc_inner.lomas_soft_id = LPAD(TRIM(p.id_cliente), 4, '0')
-                     OR bc_inner.lomas_soft_id = TRIM(p.id_cliente)
-                 )
-             )
-             OR bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)
-             ORDER BY (bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)) DESC, bc_inner.id ASC
-             LIMIT 1
-         ) bc ON true
+         ${sqlJoinClientesDesdePresupuesto('p', 'c')}
+         ${sqlLateralBunkerDesdePresupuesto('p', 'c', 'bc')}
          WHERE p.activo = true
            AND p.estado_liberacion_credito = 'PENDIENTE_LIBERACION'
            AND NOT (COALESCE(p.estado, '') ~* 'anulado')

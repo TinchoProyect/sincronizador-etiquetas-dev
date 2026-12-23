@@ -4,6 +4,10 @@ const os = require('os');
 const puppeteer = require('puppeteer');
 const whatsappMensajesService = require('../../shared/whatsappMensajesService');
 const { sanitizarSinLamda, formatearTelefonoPublicoNodo } = require('../../facturacion/services/nodoB2cFacturaHelper');
+const {
+    sqlJoinClientesDesdePresupuesto,
+    sqlLateralBunkerDesdePresupuesto
+} = require('../../shared/clienteIdentidadHelper');
 
 function resolverChromeExecutableFallback() {
     try {
@@ -415,10 +419,8 @@ async function enviarPDFPresupuestoEmail(req, res) {
                 bc.codigo_bunker_cliente,
                 bc.razon_social
             FROM public.presupuestos p
-            LEFT JOIN public.clientes c ON 
-                (CASE WHEN p.id_cliente ~ '^[0-9]+$' THEN p.id_cliente::integer ELSE NULL END) = c.cliente_id
-            LEFT JOIN public.bunker_clientes bc ON 
-                (CASE WHEN bc.lomas_soft_id ~ '^[0-9]+$' THEN bc.lomas_soft_id::integer ELSE NULL END) = (CASE WHEN p.id_cliente ~ '^[0-9]+$' THEN p.id_cliente::integer ELSE NULL END)
+            ${sqlJoinClientesDesdePresupuesto('p', 'c')}
+            ${sqlLateralBunkerDesdePresupuesto('p', 'c', 'bc')}
             WHERE p.id = $1
             LIMIT 1
         `;

@@ -30,6 +30,11 @@ const {
     asegurarEsquemaCreditoAnticipado
 } = require('../../shared/creditoAnticipadoSchemaHelper');
 const creditoAnticipadoService = require('../../shared/creditoAnticipadoService');
+const {
+    sqlJoinClientesDesdePresupuesto,
+    sqlLateralBunkerDesdePresupuesto,
+    validarCoherenciaFiscalCliente
+} = require('../../shared/clienteIdentidadHelper');
 
 function limpiarDescripcionComprobanteCliente(descRaw = '') {
     let desc = String(descRaw || 'Comprobante').replace(/\r/g, '').trim();
@@ -191,33 +196,11 @@ async function obtenerEstadoCuentaParaPresupuesto(presupuestoId, db = pool, opci
                bc.limite_credito_manual,
                bc.excepcion_corte_credito,
                bc.motivo_excepcion_credito,
+               c.cuit AS legacy_cuit,
                npv.id AS nodo_pedido_id
         FROM public.presupuestos p
-        LEFT JOIN public.clientes c ON (
-            CASE WHEN TRIM(p.id_cliente) ~ '^[0-9]+$' AND LENGTH(TRIM(p.id_cliente)) < 10
-                 THEN c.cliente_id = CAST(TRIM(p.id_cliente) AS integer)
-                 ELSE false END
-        )
-        LEFT JOIN LATERAL (
-            SELECT bc_inner.*
-            FROM public.bunker_clientes bc_inner
-            WHERE (
-                c.cliente_id IS NOT NULL AND (
-                    bc_inner.lomas_soft_id = LPAD(c.cliente_id::text, 4, '0')
-                    OR bc_inner.lomas_soft_id = c.cliente_id::text
-                    OR bc_inner.id = c.cliente_id
-                )
-            )
-            OR (
-                TRIM(p.id_cliente) ~ '^[0-9]+$' AND LENGTH(TRIM(p.id_cliente)) < 10 AND (
-                    bc_inner.lomas_soft_id = LPAD(TRIM(p.id_cliente), 4, '0')
-                    OR bc_inner.lomas_soft_id = TRIM(p.id_cliente)
-                )
-            )
-            OR bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)
-            ORDER BY (bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)) DESC, bc_inner.id ASC
-            LIMIT 1
-        ) bc ON true
+        ${sqlJoinClientesDesdePresupuesto('p', 'c')}
+        ${sqlLateralBunkerDesdePresupuesto('p', 'c', 'bc')}
         LEFT JOIN public.nodos_pedidos_vecinos npv
             ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
         WHERE p.id = $1
@@ -231,6 +214,13 @@ async function obtenerEstadoCuentaParaPresupuesto(presupuestoId, db = pool, opci
         };
     }
     const p = resP.rows[0];
+    if (p.codigo_bunker_cliente) {
+        validarCoherenciaFiscalCliente(
+            p.legacy_cuit,
+            p.cuit_cuil,
+            `estadoCuentaPresupuesto:#${pid} (id_cliente=${p.id_cliente} -> ${p.codigo_bunker_cliente})`
+        );
+    }
 
     const idCliStr = String(p.id_cliente || '').trim().toLowerCase();
     if (!p.codigo_bunker_cliente || !idCliStr || idCliStr === '0' || idCliStr.includes('prospecto')) {
