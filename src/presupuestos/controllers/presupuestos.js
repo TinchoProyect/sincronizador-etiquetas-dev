@@ -1662,6 +1662,10 @@ const obtenerSugerenciasArticulos = async (req, res) => {
           COALESCE(res_art.cantidad_reservada, 0) AS raw_res_art,
           COALESCE(res_hijo.cantidad_reservada, 0) AS raw_res_hijo,
           COALESCE(rp1.reservado_en_packs, 0) + COALESCE(rp2.reservado_en_packs, 0) AS raw_res_padres,
+          COALESCE(rdh.packs_comprometidos_desarme, 0) AS raw_res_desarme,
+          NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, src1.origen_desarme_pack_codigo, src2.origen_desarme_pack_codigo, '')), '') AS origen_desarme_pack_codigo,
+          COALESCE(ba.origen_desarme_unidades, src1.origen_desarme_unidades, src2.origen_desarme_unidades, 0) AS origen_desarme_unidades,
+          FLOOR(GREATEST(0, COALESCE(src_pack_or.stock_consolidado, 0) - COALESCE(res_pack_or.cantidad_reservada, 0))) AS raw_packs_origen_disp,
           COALESCE(src1.es_pack, src2.es_pack, ba.es_pack, false) AS es_pack,
           COALESCE(src1.pack_unidades, src2.pack_unidades, ba.pack_unidades, 1) AS pack_unidades,
           COALESCE(src1.pack_hijo_codigo, src2.pack_hijo_codigo, ba.pack_hijo_codigo) AS pack_hijo_codigo,
@@ -1695,12 +1699,16 @@ const obtenerSugerenciasArticulos = async (req, res) => {
         LEFT JOIN reservas_padres rp1 ON rp1.pack_hijo_codigo = COALESCE(ba.articulo_id, src1.articulo_numero, src2.articulo_numero, bla.articulo_numero)
         LEFT JOIN reservas_padres rp2 ON rp2.pack_hijo_codigo = COALESCE(src1.codigo_barras, src2.codigo_barras)
                                       AND COALESCE(src1.codigo_barras, src2.codigo_barras) <> COALESCE(ba.articulo_id, src1.articulo_numero, src2.articulo_numero, bla.articulo_numero)
+        LEFT JOIN public.stock_real_consolidado src_pack_or ON UPPER(BTRIM(src_pack_or.articulo_numero)) = UPPER(BTRIM(NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, src1.origen_desarme_pack_codigo, src2.origen_desarme_pack_codigo, '')), '')))
+        LEFT JOIN reservas_crudas res_pack_or ON UPPER(BTRIM(res_pack_or.articulo_numero)) = UPPER(BTRIM(NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, src1.origen_desarme_pack_codigo, src2.origen_desarme_pack_codigo, '')), '')))
+        LEFT JOIN reservas_desarme_hijos rdh ON rdh.pack_sku_key = UPPER(BTRIM(COALESCE(ba.articulo_id, src1.articulo_numero, src2.articulo_numero, bla.articulo_numero)))
         ${whereClause}
       ),
       calc_bunker AS (
         SELECT
           *,
-          (es_pack = true OR pack_hijo_codigo IS NOT NULL) AND pack_unidades > 1 AS es_pack_eff
+          (pack_hijo_codigo IS NOT NULL AND BTRIM(pack_hijo_codigo) <> '' AND pack_unidades > 1) AS es_pack_eff,
+          (origen_desarme_pack_codigo IS NOT NULL AND origen_desarme_unidades >= 2) AS es_desarme_eff
         FROM base_bunker
       ),
       res_bunker AS (
@@ -1709,11 +1717,14 @@ const obtenerSugerenciasArticulos = async (req, res) => {
           articulo_numero,
           descripcion,
           CASE WHEN es_pack_eff THEN raw_stock_base + FLOOR(raw_stock_hijo / pack_unidades) ELSE raw_stock_base END AS stock_fisico,
-          CASE WHEN es_pack_eff THEN raw_res_art + CEIL(raw_res_hijo / pack_unidades::numeric) ELSE raw_res_art + raw_res_padres END AS stock_reservado,
-          CASE WHEN es_pack_eff THEN
-            GREATEST(0, raw_stock_base - raw_res_art) + FLOOR(GREATEST(0, raw_stock_hijo - (raw_res_hijo + (raw_res_art * pack_unidades))) / pack_unidades)
-          ELSE
-            GREATEST(0, raw_stock_base - (raw_res_art + raw_res_padres))
+          CASE WHEN es_pack_eff THEN raw_res_art + raw_res_desarme + CEIL(raw_res_hijo / pack_unidades::numeric) ELSE raw_res_art + raw_res_padres + raw_res_desarme END AS stock_reservado,
+          CASE
+            WHEN es_pack_eff THEN
+              GREATEST(0, raw_stock_base - raw_res_art - raw_res_desarme) + FLOOR(GREATEST(0, raw_stock_hijo - (raw_res_hijo + (raw_res_art * pack_unidades))) / pack_unidades)
+            WHEN es_desarme_eff THEN
+              GREATEST(0, raw_stock_base + (raw_packs_origen_disp * origen_desarme_unidades) - (raw_res_art + raw_res_padres))
+            ELSE
+              GREATEST(0, raw_stock_base - (raw_res_art + raw_res_padres + raw_res_desarme))
           END AS stock_disponible,
           en_suspenso, motivo_suspenso, bunker_lista_id, bunker_lista_nombre,
           precio_venta, precio_final, iva, kilos_unidad,
@@ -1743,6 +1754,10 @@ const obtenerSugerenciasArticulos = async (req, res) => {
           COALESCE(res_art.cantidad_reservada, 0) AS raw_res_art,
           COALESCE(res_hijo.cantidad_reservada, 0) AS raw_res_hijo,
           COALESCE(rp1.reservado_en_packs, 0) + COALESCE(rp2.reservado_en_packs, 0) AS raw_res_padres,
+          COALESCE(rdh.packs_comprometidos_desarme, 0) AS raw_res_desarme,
+          NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, src.origen_desarme_pack_codigo, '')), '') AS origen_desarme_pack_codigo,
+          COALESCE(ba.origen_desarme_unidades, src.origen_desarme_unidades, 0) AS origen_desarme_unidades,
+          FLOOR(GREATEST(0, COALESCE(src_pack_or.stock_consolidado, 0) - COALESCE(res_pack_or.cantidad_reservada, 0))) AS raw_packs_origen_disp,
           COALESCE(src.es_pack, ba.es_pack, false) AS es_pack,
           COALESCE(src.pack_unidades, ba.pack_unidades, 1) AS pack_unidades,
           COALESCE(src.pack_hijo_codigo, ba.pack_hijo_codigo) AS pack_hijo_codigo,
@@ -1769,12 +1784,16 @@ const obtenerSugerenciasArticulos = async (req, res) => {
         LEFT JOIN reservas_padres rp1 ON rp1.pack_hijo_codigo = COALESCE(ba.articulo_id, src.articulo_numero)
         LEFT JOIN reservas_padres rp2 ON rp2.pack_hijo_codigo = src.codigo_barras
                                       AND src.codigo_barras <> COALESCE(ba.articulo_id, src.articulo_numero)
+        LEFT JOIN public.stock_real_consolidado src_pack_or ON UPPER(BTRIM(src_pack_or.articulo_numero)) = UPPER(BTRIM(NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, src.origen_desarme_pack_codigo, '')), '')))
+        LEFT JOIN reservas_crudas res_pack_or ON UPPER(BTRIM(res_pack_or.articulo_numero)) = UPPER(BTRIM(NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, src.origen_desarme_pack_codigo, '')), '')))
+        LEFT JOIN reservas_desarme_hijos rdh ON rdh.pack_sku_key = UPPER(BTRIM(COALESCE(ba.articulo_id, src.articulo_numero)))
         ${whereClause}
       ),
       calc_legacy AS (
         SELECT
           *,
-          (es_pack = true OR pack_hijo_codigo IS NOT NULL) AND pack_unidades > 1 AS es_pack_eff
+          (pack_hijo_codigo IS NOT NULL AND BTRIM(pack_hijo_codigo) <> '' AND pack_unidades > 1) AS es_pack_eff,
+          (origen_desarme_pack_codigo IS NOT NULL AND origen_desarme_unidades >= 2) AS es_desarme_eff
         FROM base_legacy
       ),
       res_legacy AS (
@@ -1783,11 +1802,14 @@ const obtenerSugerenciasArticulos = async (req, res) => {
           articulo_numero,
           descripcion,
           CASE WHEN es_pack_eff THEN raw_stock_base + FLOOR(raw_stock_hijo / pack_unidades) ELSE raw_stock_base END AS stock_fisico,
-          CASE WHEN es_pack_eff THEN raw_res_art + CEIL(raw_res_hijo / pack_unidades::numeric) ELSE raw_res_art + raw_res_padres END AS stock_reservado,
-          CASE WHEN es_pack_eff THEN
-            GREATEST(0, raw_stock_base - raw_res_art) + FLOOR(GREATEST(0, raw_stock_hijo - (raw_res_hijo + (raw_res_art * pack_unidades))) / pack_unidades)
-          ELSE
-            GREATEST(0, raw_stock_base - (raw_res_art + raw_res_padres))
+          CASE WHEN es_pack_eff THEN raw_res_art + raw_res_desarme + CEIL(raw_res_hijo / pack_unidades::numeric) ELSE raw_res_art + raw_res_padres + raw_res_desarme END AS stock_reservado,
+          CASE
+            WHEN es_pack_eff THEN
+              GREATEST(0, raw_stock_base - raw_res_art - raw_res_desarme) + FLOOR(GREATEST(0, raw_stock_hijo - (raw_res_hijo + (raw_res_art * pack_unidades))) / pack_unidades)
+            WHEN es_desarme_eff THEN
+              GREATEST(0, raw_stock_base + (raw_packs_origen_disp * origen_desarme_unidades) - (raw_res_art + raw_res_padres))
+            ELSE
+              GREATEST(0, raw_stock_base - (raw_res_art + raw_res_padres + raw_res_desarme))
           END AS stock_disponible,
           precio_venta, iva, kilos_unidad,
           es_pack, pack_unidades, pack_hijo_codigo,

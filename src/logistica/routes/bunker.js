@@ -36,8 +36,11 @@ router.get('/legacy-con-stock-pendientes', bunkerController.obtenerLegacyConStoc
 // Buscar cotizaciones en la Tabla Maestra de Supabase (Proveedores) en vivo
 router.get('/buscar-tabla-maestra', bunkerController.buscarTablaMaestra);
 
-// Buscar artículos candidatos para hijo
+// Buscar artículos candidatos para hijo (Pack Virtual Bottom-Up)
 router.get('/buscar-hijos', bunkerController.buscarArticulosHijos);
+
+// Buscar packs/bultos cerrados candidatos como origen de desarme Top-Down
+router.get('/buscar-packs-origen', bunkerController.buscarPacksOrigen);
 
 // Obtener tarifa de rendimiento activa de colaborador
 router.get('/colaboradores/tarifa-rendimiento', bunkerController.obtenerTarifaRendimiento);

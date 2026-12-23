@@ -881,11 +881,30 @@
                 const completo = item.bolsas_pendientes === 0;
                 const vecinosStr = item.vecinos_detalle.map(v => `${esc(v.vecino_nombre)} (${v.cantidad})`).join(', ');
                 const etiquetaOficial = formatearEtiquetaOficialItem(item);
+                const tienePackSug = Number(item.packs_sugeridos_abrir || 0) > 0 && item.origen_desarme_pack_codigo;
+                const btnAbrirPackHtml = tienePackSug
+                    ? `<div style="display:flex; flex-direction:column; gap:5px; align-items:flex-start;">
+                        <span class="badge" style="background:rgba(56,189,248,0.18); color:#bae6fd; border:1px solid #38bdf8;">📦 Abrir ${item.packs_sugeridos_abrir} pack${item.packs_sugeridos_abrir > 1 ? 's' : ''} de [${esc(item.origen_desarme_pack_codigo)}] (+${item.unidades_por_apertura} u. · remanente ${item.remanente_suelto_post_apertura} u.)</span>
+                        <button type="button" class="btn-action" style="padding:4px 10px; font-size:0.75rem; background:#0284c7; color:#fff; border:1px solid #38bdf8;"
+                            onclick="abrirPackDesdeMesaArmado(${JSON.stringify({
+                                sku_unidad: item.sku_nodo,
+                                nombre_unidad: etiquetaOficial,
+                                codigo_pack: item.origen_desarme_pack_codigo,
+                                nombre_pack: item.origen_desarme_pack_descripcion || item.origen_desarme_pack_codigo,
+                                unidades_por_pack: item.origen_desarme_unidades,
+                                packs_sugeridos: item.packs_sugeridos_abrir,
+                                packs_disponibles: item.stock_packs_origen_disponibles,
+                                stock_suelto: item.stock_consolidado_actual,
+                                requeridas: item.bolsas_pendientes > 0 ? item.bolsas_pendientes : item.bolsas_totales,
+                                lotes: item.lotes_pack_origen || []
+                            }).replace(/"/g, '&quot;')})">🔓 Abrir pack ahora</button>
+                       </div>`
+                    : '';
                 return `
                     <tr>
                         <td>
                             <div style="font-weight:800; color:#f8fafc;">${esc(etiquetaOficial)}</div>
-                            <div style="font-size:0.72rem; color:#94a3b8;">SKU Oficial: <code>${esc(item.sku_nodo)}</code> · Vecinos: ${vecinosStr}</div>
+                            <div style="font-size:0.72rem; color:#94a3b8;">SKU Oficial: <code>${esc(item.sku_nodo)}</code> · Vecinos: ${vecinosStr}${item.stock_consolidado_actual !== undefined ? ` · Suelto: <strong>${item.stock_consolidado_actual} u.</strong>` : ''}</div>
                         </td>
                         <td>
                             <span class="badge" style="background:rgba(255,255,255,0.06); color:#cbd5e1;">
@@ -899,11 +918,11 @@
                             ${fmtKilos(item.kilos_totales)}
                         </td>
                         <td>
-                            ${item.es_envasado_origen
+                            ${btnAbrirPackHtml || (item.es_envasado_origen
                                 ? `<span class="badge" style="background:rgba(56,189,248,0.18); color:#bae6fd; border:1px solid #38bdf8;">📦 Envasado de origen · Picking directo (${item.bolsas_listas}/${item.bolsas_totales})</span>`
                                 : (completo
                                     ? `<span class="badge" style="background:rgba(16,185,129,0.2); color:#34d399; border:1px solid #10b981;">✅ ${item.bolsas_listas}/${item.bolsas_totales} fraccionadas</span>`
-                                    : `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; border:1px solid #f59e0b;">⏳ Faltan ${item.bolsas_pendientes} de ${item.bolsas_totales} u.</span>`)}
+                                    : `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; border:1px solid #f59e0b;">⏳ Faltan ${item.bolsas_pendientes} de ${item.bolsas_totales} u.</span>`))}
                         </td>
                     </tr>
                 `;
@@ -1235,6 +1254,85 @@
                 );
             } catch (err) {
                 Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
+        }
+
+        async function abrirPackDesdeMesaArmado(info) {
+            try {
+                const lotes = Array.isArray(info.lotes) ? info.lotes : [];
+                const maxPacks = Math.max(1, Math.floor(Number(info.packs_disponibles || 1)));
+                const packsDef = Math.min(maxPacks, Math.max(1, Math.floor(Number(info.packs_sugeridos || 1))));
+                const htmlLotes = lotes.length > 1
+                    ? `<div style="margin-top:10px; text-align:left;">
+                        <label style="font-size:0.78rem; color:#cbd5e1; font-weight:700; display:block; margin-bottom:4px;">Lote físico del pack a abrir</label>
+                        <select id="swal-pack-lote" class="swal2-select" style="width:100%; margin:0; background:#0f172a; color:#f8fafc; border:1px solid #334155;">
+                            ${lotes.map(l => `<option value="${esc(l.lote_codigo_corto)}">${esc(l.lote_codigo_corto)} (${l.cajas_cerradas} cerrado/s${l.proveedor_nombre ? ' · ' + esc(l.proveedor_nombre) : ''})</option>`).join('')}
+                        </select>
+                       </div>`
+                    : (lotes.length === 1
+                        ? `<div style="margin-top:8px; font-size:0.78rem; color:#94a3b8; text-align:left;">Lote activo: <strong style="color:#e2e8f0;">${esc(lotes[0].lote_codigo_corto)}</strong></div>`
+                        : '');
+
+                const { value: formVals } = await Swal.fire({
+                    title: '🔓 Abrir pack cerrado en depósito',
+                    background: '#151e2e',
+                    color: '#f8fafc',
+                    showCancelButton: true,
+                    confirmButtonText: 'Confirmar apertura',
+                    cancelButtonText: 'Cancelar',
+                    confirmButtonColor: '#0284c7',
+                    html: `
+                        <div style="text-align:left; font-size:0.86rem; line-height:1.45; color:#cbd5e1;">
+                            <div><strong>Pack origen:</strong> [${esc(info.codigo_pack)}] ${esc(info.nombre_pack)}</div>
+                            <div><strong>Unidad destino:</strong> ${esc(info.nombre_unidad)}</div>
+                            <div style="margin-top:6px;">Stock actual: <strong>${info.packs_disponibles} pack(s)</strong> · <strong>${info.stock_suelto} u. sueltas</strong> (se necesitan ${info.requeridas} u.)</div>
+                            <div style="margin-top:10px;">
+                                <label style="font-size:0.78rem; color:#cbd5e1; font-weight:700; display:block; margin-bottom:4px;">Packs a abrir (máx. ${maxPacks}) — ${info.unidades_por_pack} u/pack</label>
+                                <input id="swal-pack-cant" type="number" min="1" max="${maxPacks}" step="1" value="${packsDef}" class="swal2-input" style="width:100%; margin:0; background:#0f172a; color:#f8fafc; border:1px solid #334155;">
+                            </div>
+                            ${htmlLotes}
+                        </div>
+                    `,
+                    preConfirm: () => {
+                        const cant = parseInt(document.getElementById('swal-pack-cant')?.value, 10) || 0;
+                        if (cant < 1 || cant > maxPacks) {
+                            Swal.showValidationMessage(`Ingresá entre 1 y ${maxPacks} pack(s).`);
+                            return false;
+                        }
+                        const loteSel = document.getElementById('swal-pack-lote')?.value || (lotes[0]?.lote_codigo_corto || null);
+                        return { cantidad_cajas: cant, lote: loteSel };
+                    }
+                });
+                if (!formVals) return;
+
+                const res = await fetch('/api/produccion/nodos/deposito/abrir-pack', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        codigo_caja: info.codigo_pack,
+                        codigo_unidad: info.sku_unidad,
+                        cantidad_cajas: formVals.cantidad_cajas,
+                        unidades_por_caja: info.unidades_por_pack,
+                        lote: formVals.lote
+                    })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo abrir el pack.');
+
+                if (data.tablero) {
+                    ESTADO.tablero = data.tablero;
+                    renderizarTodo();
+                }
+                const ap = data.apertura || {};
+                Swal.fire({
+                    icon: 'success',
+                    title: 'Pack abierto correctamente',
+                    html: `<div style="font-size:0.88rem; color:#cbd5e1;">Se abrió <strong>${ap.cantidad_cajas}</strong> pack de <code>${esc(ap.codigo_caja)}</code> → ingresaron <strong>+${ap.cantidad_unidades} u.</strong> de <code>${esc(ap.codigo_unidad)}</code>.</div>`,
+                    background: '#151e2e',
+                    color: '#f8fafc'
+                });
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'Error al abrir pack', text: err.message, background: '#151e2e', color: '#f8fafc' });
             }
         }
 
@@ -1578,6 +1676,7 @@
                                             const esOrigen = Boolean(it.es_envasado_origen);
                                             const faltaOrigen = Number(it.faltante_reponer_unidades || 0) > 0;
                                             const falta = Number(it.faltante_fraccionar_unidades || 0) > 0;
+                                            const tienePackSug = Number(it.packs_sugeridos_abrir || 0) > 0 && it.origen_desarme_pack_codigo;
                                             return `
                                                 <tr>
                                                     <td>
@@ -1588,14 +1687,30 @@
                                                     <td>${fmtKilos(it.kilos_requeridos)}</td>
                                                     <td style="font-weight:800; color:${it.stock_consolidado_actual >= it.unidades_requeridas ? '#34d399' : '#fbbf24'};">${it.stock_consolidado_actual} u.</td>
                                                     <td>
-                                                        ${esOrigen
-                                                            ? (faltaOrigen
-                                                                ? `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; border:1px solid #f59e0b;">📦 Envasado de origen · Reponer ${it.faltante_reponer_unidades} u.</span>`
-                                                                : `<span class="badge" style="background:rgba(56,189,248,0.18); color:#bae6fd; border:1px solid #38bdf8;">📦 Envasado de origen · Picking directo</span>`)
-                                                            : (falta
-                                                                ? `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; border:1px solid #f59e0b;">⚠️ Fraccionar ${it.faltante_fraccionar_unidades} u. (${fmtKilos(it.faltante_fraccionar_kilos)}) en Carro</span>`
-                                                                : `<span class="badge" style="background:rgba(16,185,129,0.2); color:#6ee7b7; border:1px solid #10b981;">✅ Stock Cubierto</span>`)
-                                                        }
+                                                        ${tienePackSug
+                                                            ? `<div style="display:flex; flex-direction:column; gap:5px; align-items:flex-start;">
+                                                                <span class="badge" style="background:rgba(56,189,248,0.18); color:#bae6fd; border:1px solid #38bdf8;">📦 Abrir ${it.packs_sugeridos_abrir} pack${it.packs_sugeridos_abrir > 1 ? 's' : ''} de [${esc(it.origen_desarme_pack_codigo)}] (+${it.unidades_por_apertura} u. · remanente ${it.remanente_suelto_post_apertura} u.)</span>
+                                                                <button type="button" class="btn-action" style="padding:4px 10px; font-size:0.75rem; background:#0284c7; color:#fff; border:1px solid #38bdf8;"
+                                                                    onclick="abrirPackDesdeMesaArmado(${JSON.stringify({
+                                                                        sku_unidad: it.sku_nodo,
+                                                                        nombre_unidad: it.etiqueta_oficial_lamda,
+                                                                        codigo_pack: it.origen_desarme_pack_codigo,
+                                                                        nombre_pack: it.origen_desarme_pack_descripcion || it.origen_desarme_pack_codigo,
+                                                                        unidades_por_pack: it.origen_desarme_unidades,
+                                                                        packs_sugeridos: it.packs_sugeridos_abrir,
+                                                                        packs_disponibles: it.stock_packs_origen_disponibles,
+                                                                        stock_suelto: it.stock_consolidado_actual,
+                                                                        requeridas: it.unidades_requeridas,
+                                                                        lotes: it.lotes_pack_origen || []
+                                                                    }).replace(/"/g, '&quot;')})">🔓 Abrir pack ahora</button>
+                                                               </div>`
+                                                            : (esOrigen
+                                                                ? (faltaOrigen
+                                                                    ? `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; border:1px solid #f59e0b;">📦 Envasado de origen · Reponer ${it.faltante_reponer_unidades} u.</span>`
+                                                                    : `<span class="badge" style="background:rgba(56,189,248,0.18); color:#bae6fd; border:1px solid #38bdf8;">📦 Envasado de origen · Picking directo</span>`)
+                                                                : (falta
+                                                                    ? `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; border:1px solid #f59e0b;">⚠️ Fraccionar ${it.faltante_fraccionar_unidades} u. (${fmtKilos(it.faltante_fraccionar_kilos)}) en Carro</span>`
+                                                                    : `<span class="badge" style="background:rgba(16,185,129,0.2); color:#6ee7b7; border:1px solid #10b981;">✅ Stock Cubierto</span>`))}
                                                     </td>
                                                 </tr>
                                             `;

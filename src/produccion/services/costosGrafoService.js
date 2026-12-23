@@ -268,13 +268,14 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
          WHERE table_schema = 'public'
            AND (
              (table_name = 'bunker_lista_articulos' AND column_name = ANY($1::text[]))
-             OR (table_name = 'bunker_articulos' AND column_name = 'modo_abastecimiento')
+             OR (table_name = 'bunker_articulos' AND column_name IN ('modo_abastecimiento', 'origen_desarme_pack_codigo', 'origen_desarme_unidades'))
              OR (table_name = 'ingredientes' AND column_name = ANY($2::text[]))
            )`,
         [COLUMNAS_ESTADO_SUSPENSO, COLUMNAS_CRITERIO_COSTO_ING]
     );
     const colsSuspSet = new Set(colsMetaRes.rows.filter(r => r.table_name === 'bunker_lista_articulos').map(r => r.column_name));
     const colsCriterioIngSet = new Set(colsMetaRes.rows.filter(r => r.table_name === 'ingredientes').map(r => r.column_name));
+    const colsBunkerSet = new Set(colsMetaRes.rows.filter(r => r.table_name === 'bunker_articulos').map(r => r.column_name));
     const tieneColsCriterioIng = COLUMNAS_CRITERIO_COSTO_ING.every(c => colsCriterioIngSet.has(c));
     const colsCriterioIngSelectSql = tieneColsCriterioIng
         ? `COALESCE(costo_fuente_tipo, 'BULTO_PRIMARIO') AS costo_fuente_tipo,
@@ -289,10 +290,16 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
                    NULL::timestamptz AS costo_fuente_actualizado_en,
                    NULL::integer AS costo_fuente_revision_dias,
                    NULL::jsonb AS costo_fuente_snapshot_json`;
-    const tieneModoAbastecimiento = colsMetaRes.rows.some(r => r.table_name === 'bunker_articulos' && r.column_name === 'modo_abastecimiento');
+    const tieneModoAbastecimiento = colsBunkerSet.has('modo_abastecimiento');
     const colModoAbastecimientoSql = tieneModoAbastecimiento
         ? `COALESCE(ba.modo_abastecimiento, 'AUTO') AS modo_abastecimiento`
         : `'AUTO'::varchar(24) AS modo_abastecimiento`;
+    const tieneColsDesarmePack = colsBunkerSet.has('origen_desarme_pack_codigo') && colsBunkerSet.has('origen_desarme_unidades');
+    const colsDesarmePackSql = tieneColsDesarmePack
+        ? `NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, '')), '') AS origen_desarme_pack_codigo,
+                   ba.origen_desarme_unidades`
+        : `NULL::varchar(60) AS origen_desarme_pack_codigo,
+                   NULL::integer AS origen_desarme_unidades`;
     const tieneColsSusp = COLUMNAS_ESTADO_SUSPENSO.every(c => colsSuspSet.has(c));
     const colsSuspSelectSql = tieneColsSusp
         ? `COALESCE(en_suspenso, false) AS en_suspenso,
@@ -391,6 +398,7 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
                    COALESCE(ba.es_pack, false) AS es_pack,
                    COALESCE(ba.pack_unidades, 1) AS pack_unidades,
                    ba.pack_hijo_codigo,
+                   ${colsDesarmePackSql},
                    COALESCE(ba.es_combo, false) AS es_combo,
                    ba.firma_combo,
                    ba.familia_id,
@@ -707,6 +715,8 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
             costo_base: Number(a.costo_base || 0),
             porcentaje_iva: Number(a.porcentaje_iva ?? 21),
             pack_unidades: Number(a.pack_unidades || 1),
+            origen_desarme_pack_codigo: a.origen_desarme_pack_codigo ? String(a.origen_desarme_pack_codigo).trim() : null,
+            origen_desarme_unidades: a.origen_desarme_unidades ? Number(a.origen_desarme_unidades) : null,
             minutos_mano_obra: a.minutos_mano_obra !== null && a.minutos_mano_obra !== undefined ? Number(a.minutos_mano_obra) : null,
             tarifa_colaborador_id: a.tarifa_colaborador_id ? Number(a.tarifa_colaborador_id) : null
         });
@@ -1437,10 +1447,16 @@ function resolverSubgrafoImpactado(snapshot, disparador = {}) {
             }
         }
 
-        // 5. Packs y Combos
+        // 5. Packs Bottom-Up, Desarme Top-Down (Pack cerrado -> Unidad suelta) y Combos
         for (const [skuKey, art] of snapshot.artBySku.entries()) {
             if (!artImpactados.has(skuKey) && art.es_pack && art.pack_hijo_codigo) {
                 if (artImpactados.has(normSku(art.pack_hijo_codigo))) {
+                    artImpactados.add(skuKey);
+                    cambio = true;
+                }
+            }
+            if (!artImpactados.has(skuKey) && art.origen_desarme_pack_codigo && Number(art.origen_desarme_unidades || 0) >= 2) {
+                if (artImpactados.has(normSku(art.origen_desarme_pack_codigo))) {
                     artImpactados.add(skuKey);
                     cambio = true;
                 }
@@ -1797,6 +1813,23 @@ function propagarCostosEnMemoria(snapshot, subgrafo, {
         }
     }
 
+    // 4c. Desarme Top-Down (Unidad suelta derivada de Pack cerrado: costo_pack / origen_desarme_unidades)
+    for (const [skuKey, art] of snapshot.artBySku.entries()) {
+        if (!art.origen_desarme_pack_codigo || Number(art.origen_desarme_unidades || 0) < 2) continue;
+        if (!subgrafo.artImpactados.has(skuKey) && !subgrafo.full) continue;
+        const packKey = normSku(art.origen_desarme_pack_codigo);
+        if (bloqueadosCostoCero.has(packKey)) {
+            registrarCostoCero(art.articulo_id, 0, art.origen_desarme_pack_codigo, 'DESARME_PACK_BLOQUEADO');
+            continue;
+        }
+        const packBase = artUnrounded.get(packKey) ?? artCost.get(packKey);
+        if (packBase !== undefined && Number(packBase) > 0) {
+            const unitUnrounded = Number(packBase) / Math.max(2, Number(art.origen_desarme_unidades));
+            artUnrounded.set(skuKey, unitUnrounded);
+            artCost.set(skuKey, round2(unitUnrounded));
+        }
+    }
+
     // 5. LDN 8 Combos
     for (const [comboKey, comps] of snapshot.comboCompsPorSku.entries()) {
         if (!subgrafo.artImpactados.has(comboKey) && !subgrafo.full) continue;
@@ -1867,6 +1900,7 @@ async function calcularCostosVivosCatalogo(runner = defaultPool, snapshotOverrid
             ldnSku !== 'LDN_1'
             || snapshot.recetaBySku.has(skuKey)
             || Boolean(art.es_pack && art.pack_hijo_codigo)
+            || Boolean(art.origen_desarme_pack_codigo && Number(art.origen_desarme_unidades || 0) >= 2)
             || Boolean(art.es_combo || snapshot.comboCompsPorSku.has(skuKey))
             || snapshot.upByApSku.has(skuKey)
             || snapshot.upByPreSku.has(skuKey)
@@ -2088,6 +2122,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         if (art) {
             const nuevoBase = round2(disparador.nuevo_costo_base);
             artCost.set(skuK, nuevoBase);
+            artUnrounded.set(skuK, Number(disparador.nuevo_costo_base));
             const kg = Math.max(0.001, art.kilos_unidad || 1);
             const costoKgNuevo = round2(nuevoBase / kg);
             for (const ingId of subgrafo.ingImpactados) {
@@ -2670,6 +2705,11 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                 const hijoNom = obtenerNombreOficialArt(artObj.pack_hijo_codigo, '');
                 const hijoLabel = hijoNom && hijoNom !== artObj.pack_hijo_codigo ? ` ${hijoNom}` : '';
                 formulaResumen = `Pack ${artObj.pack_unidades || 1} × [${artObj.pack_hijo_codigo}]${hijoLabel}`;
+            } else if (artObj.origen_desarme_pack_codigo && Number(artObj.origen_desarme_unidades || 0) >= 2) {
+                tipo = 'DESARME_PACK';
+                const packNom = obtenerNombreOficialArt(artObj.origen_desarme_pack_codigo, '');
+                const packLabel = packNom && packNom !== artObj.origen_desarme_pack_codigo ? ` ${packNom}` : '';
+                formulaResumen = `Desarme [${artObj.origen_desarme_pack_codigo}]${packLabel} ÷ ${artObj.origen_desarme_unidades} u.`;
             } else if (artObj.es_combo || (Array.isArray(comboComps) && comboComps.length > 0)) {
                 tipo = 'COMBO';
                 const compsTxt = (comboComps || []).slice(0, 4)
@@ -2807,13 +2847,14 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             const descOficialArt = obtenerNombreOficialArt(la.articulo_numero);
 
             const filaBloqueada = bloqueadosCostoCero.has(skuKey);
-            const esDerivadoRecetaOPack = ldnSku !== 'LDN_1' && (
+            const esDerivadoDesarme = Boolean(art.origen_desarme_pack_codigo && Number(art.origen_desarme_unidades || 0) >= 2);
+            const esDerivadoRecetaOPack = esDerivadoDesarme || (ldnSku !== 'LDN_1' && (
                 (snapshot.recetaBySku.has(skuKey) && art.receta_dormida !== true)
                 || Boolean(art.es_pack && art.pack_hijo_codigo)
                 || Boolean(art.es_combo || snapshot.comboCompsPorSku.has(skuKey))
                 || snapshot.upByApSku.has(skuKey)
                 || snapshot.upByPreSku.has(skuKey)
-            );
+            ));
             const sobDifiereDeVivo = la.costo_base_sobrescrito !== null
                 && Math.abs(baseKiloSobNew - Number(la.costo_base_sobrescrito)) > 0.009;
             let overrideBaseKg = null;

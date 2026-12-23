@@ -187,9 +187,200 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    // 🌐 Inicializar Autocomplete para Código de Artículo Hijo
+    // 🌐 Inicializar Autocomplete para Código de Artículo Hijo (Pack Virtual Bottom-Up)
     const hijoInput = document.getElementById('pack_hijo_codigo');
     const hijoSugerencias = document.getElementById('pack_hijo_sugerencias');
+
+    // 📦 Inicializar Autocomplete + Preview para Pack Origen de Desarme (Top-Down)
+    window._packOrigenSeleccionado = null;
+    window._fiscalHeredadaDePack = null;
+    const desarmePackInput = document.getElementById('origen_desarme_pack_codigo');
+    const desarmePackSug = document.getElementById('origen_desarme_pack_sugerencias');
+    const desarmeUnitsInput = document.getElementById('origen_desarme_unidades');
+
+    window.actualizarPreviewOrigenDesarme = function () {
+        const previewEl = document.getElementById('preview_origen_desarme_pack');
+        const btnTraer = document.getElementById('btn_traer_costo_fiscal_pack');
+        const btnLimpiar = document.getElementById('btn_limpiar_origen_desarme');
+        const pack = window._packOrigenSeleccionado;
+        const codTxt = desarmePackInput ? desarmePackInput.value.trim() : '';
+        if (btnLimpiar) btnLimpiar.style.display = codTxt ? 'inline-block' : 'none';
+        if (!previewEl) return;
+
+        if (!pack || !codTxt) {
+            previewEl.style.display = 'none';
+            previewEl.innerHTML = '';
+            if (btnTraer) { btnTraer.disabled = true; btnTraer.style.opacity = '0.5'; }
+            return;
+        }
+
+        const units = parseInt(desarmeUnitsInput?.value, 10) || 0;
+        const kgPack = parseFloat(pack.kilos_unidad || 0);
+        const kgUnid = parseInputValue(document.getElementById('kilos_unidad')) || 0;
+        const kgSalida = (units >= 2 && kgUnid > 0) ? (units * kgUnid) : 0;
+        const stockPacks = Math.floor(Math.max(0, parseFloat(pack.stock_consolidado || 0)));
+        const unitsDerivadas = units >= 2 ? (stockPacks * units) : 0;
+        const costoPack = parseFloat(pack.costo_base || 0);
+        const costoUnitSug = (units >= 2 && costoPack > 0) ? (costoPack / units) : 0;
+
+        let balanceHtml = '';
+        if (kgPack > 0 && kgUnid > 0 && units >= 2) {
+            if (kgUnid >= kgPack) {
+                balanceHtml = `<span style="color:#b91c1c; font-weight:700;">⛔ Peso inválido: ${kgUnid.toFixed(2)} kg ≥ ${kgPack.toFixed(2)} kg del pack.</span>`;
+            } else if (kgSalida > kgPack * 1.02) {
+                balanceHtml = `<span style="color:#b91c1c; font-weight:700;">⛔ Exceso de kilos: ${units} × ${kgUnid.toFixed(2)} kg = ${kgSalida.toFixed(2)} kg &gt; ${kgPack.toFixed(2)} kg.</span>`;
+            } else if (kgSalida < kgPack * 0.95) {
+                balanceHtml = `<span style="color:#b45309; font-weight:700;">⚠️ Merma: ${units} × ${kgUnid.toFixed(2)} kg = ${kgSalida.toFixed(2)} kg vs ${kgPack.toFixed(2)} kg del pack.</span>`;
+            } else {
+                balanceHtml = `<span style="color:#15803d; font-weight:700;">✅ Balance OK: ${units} × ${kgUnid.toFixed(2)} kg = ${kgSalida.toFixed(2)} kg (pack ${kgPack.toFixed(2)} kg).</span>`;
+            }
+        }
+
+        const fiscalTxt = pack.compra_tiene_credito_fiscal === false
+            ? `Sin crédito fiscal · Cobertura ${pack.cobertura_fiscal_informal_activa ? 'ACTIVA (' + (pack.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA') + ')' : 'inactiva'} · Estado: ${pack.estado_fiscal_compra || 'DEFINIDO_OPERADOR'}`
+            : `Con crédito fiscal · Estado: ${pack.estado_fiscal_compra || 'SIN_VALIDAR'}`;
+
+        previewEl.innerHTML = `
+            <div><strong>[${pack.articulo_id}]</strong> ${pack.descripcion_generada || pack.descripcion || ''} · Stock cerrado: <strong>${stockPacks} pack(s)</strong>${units >= 2 ? ` → <strong>${unitsDerivadas} u. derivadas</strong>` : ''}</div>
+            <div>Costo pack: <strong>$${costoPack.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>${costoUnitSug > 0 ? ` → Costo unitario sugerido: <strong>$${costoUnitSug.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>` : ''} · Fiscal: ${fiscalTxt}</div>
+            ${balanceHtml ? `<div>${balanceHtml}</div>` : ''}
+        `;
+        previewEl.style.display = 'block';
+        if (btnTraer) {
+            const habil = units >= 2;
+            btnTraer.disabled = !habil;
+            btnTraer.style.opacity = habil ? '1' : '0.5';
+        }
+    };
+
+    window.limpiarOrigenDesarmePack = function () {
+        window._packOrigenSeleccionado = null;
+        window._fiscalHeredadaDePack = null;
+        if (desarmePackInput) desarmePackInput.value = '';
+        if (desarmeUnitsInput) desarmeUnitsInput.value = '';
+        const badgeF = document.getElementById('badge_fiscal_heredada_pack');
+        if (badgeF) { badgeF.style.display = 'none'; badgeF.innerHTML = ''; }
+        if (typeof window.actualizarPreviewOrigenDesarme === 'function') window.actualizarPreviewOrigenDesarme();
+    };
+
+    window.aplicarCostoYFiscalDePackOrigen = function () {
+        const pack = window._packOrigenSeleccionado;
+        const units = parseInt(desarmeUnitsInput?.value, 10) || 0;
+        if (!pack || units < 2) return;
+        const costoPack = parseFloat(pack.costo_base || 0);
+        if (costoPack > 0) {
+            const costoUnit = (costoPack / units);
+            const costoBaseEl = document.getElementById('costo_base');
+            if (costoBaseEl) {
+                costoBaseEl.value = costoUnit.toFixed(2);
+                if (typeof window.aplicarFormatoInputBlur === 'function') window.aplicarFormatoInputBlur(costoBaseEl);
+            }
+            if (typeof window.recalcularTodaLaGrilla === 'function') window.recalcularTodaLaGrilla();
+        }
+        window._fiscalHeredadaDePack = {
+            heredar_fiscal_pack: true,
+            alicuota_iva_compra_real: pack.alicuota_iva_compra_real !== undefined ? pack.alicuota_iva_compra_real : null,
+            compra_tiene_credito_fiscal: pack.compra_tiene_credito_fiscal !== false,
+            estado_fiscal_compra: pack.estado_fiscal_compra || 'SIN_VALIDAR',
+            cobertura_fiscal_informal_activa: Boolean(pack.cobertura_fiscal_informal_activa),
+            cobertura_fiscal_informal_modo: pack.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA',
+            cobertura_fiscal_informal_pct: pack.cobertura_fiscal_informal_pct !== undefined ? pack.cobertura_fiscal_informal_pct : null
+        };
+        const badgeF = document.getElementById('badge_fiscal_heredada_pack');
+        if (badgeF) {
+            badgeF.innerHTML = `✅ Costo unitario aplicado${costoPack > 0 ? ' ($' + (costoPack / units).toFixed(2) + ')' : ''} y condición fiscal del pack [${pack.articulo_id}] lista para guardarse con este artículo.`;
+            badgeF.style.display = 'block';
+        }
+        const rubroSel = document.getElementById('rubro');
+        if (rubroSel && !rubroSel.value && pack.rubro) {
+            rubroSel.value = pack.rubro;
+            if (typeof window.rubroSeleccionadoContexto === 'function') {
+                Promise.resolve(window.rubroSeleccionadoContexto(rubroSel)).then(() => {
+                    const subSel = document.getElementById('sub_rubro');
+                    if (subSel && !subSel.value && pack.sub_rubro) subSel.value = pack.sub_rubro;
+                });
+            }
+        }
+    };
+
+    if (desarmePackInput && desarmePackSug) {
+        desarmePackSug.style.position = 'absolute';
+        desarmePackSug.style.top = '100%';
+        desarmePackSug.style.left = '0';
+        desarmePackSug.style.right = '0';
+        desarmePackSug.style.background = 'white';
+        desarmePackSug.style.border = '1px solid #7dd3fc';
+        desarmePackSug.style.borderRadius = '0 0 6px 6px';
+        desarmePackSug.style.boxShadow = '0 4px 12px rgba(0,0,0,0.15)';
+        desarmePackSug.style.zIndex = '10000';
+        desarmePackSug.style.maxHeight = '240px';
+        desarmePackSug.style.overflowY = 'auto';
+        desarmePackSug.style.boxSizing = 'border-box';
+
+        let timeoutPackOr = null;
+        desarmePackInput.addEventListener('input', () => {
+            clearTimeout(timeoutPackOr);
+            const q = desarmePackInput.value.trim();
+            if (!q) {
+                window.limpiarOrigenDesarmePack();
+                desarmePackSug.style.display = 'none';
+                return;
+            }
+            if (window._packOrigenSeleccionado && window._packOrigenSeleccionado.articulo_id !== q) {
+                window._packOrigenSeleccionado = null;
+                window.actualizarPreviewOrigenDesarme();
+            }
+            if (q.length < 2) {
+                desarmePackSug.style.display = 'none';
+                return;
+            }
+            timeoutPackOr = setTimeout(async () => {
+                try {
+                    const skuActual = document.getElementById('articulo_id_hidden')?.value || '';
+                    const res = await fetch(`/api/logistica/bunker/buscar-packs-origen?q=${encodeURIComponent(q)}&excluir=${encodeURIComponent(skuActual)}`);
+                    const data = await res.json();
+                    desarmePackSug.innerHTML = '';
+                    if (data.success && Array.isArray(data.data) && data.data.length > 0) {
+                        data.data.forEach(item => {
+                            const div = document.createElement('div');
+                            div.style.padding = '9px 12px';
+                            div.style.cursor = 'pointer';
+                            div.style.borderBottom = '1px solid #f1f5f9';
+                            div.style.fontSize = '0.9em';
+                            div.onmouseover = () => div.style.backgroundColor = '#f0f9ff';
+                            div.onmouseout = () => div.style.backgroundColor = 'transparent';
+                            div.innerHTML = `<strong>[${item.articulo_id}]</strong> ${item.descripcion_generada || item.descripcion || ''} <span style="color:#0369a1; font-size:0.84em;">· Stock: ${Math.floor(item.stock_consolidado || 0)} · ${parseFloat(item.kilos_unidad || 0).toFixed(2)}kg</span>`;
+                            div.onclick = () => {
+                                desarmePackInput.value = item.articulo_id;
+                                window._packOrigenSeleccionado = item;
+                                window._fiscalHeredadaDePack = null;
+                                const kgUn = parseInputValue(document.getElementById('kilos_unidad')) || 0;
+                                const sugU = Number(item.pack_unidades || 0) >= 2
+                                    ? Number(item.pack_unidades)
+                                    : ((kgUn > 0 && Number(item.kilos_unidad || 0) > kgUn) ? Math.round(Number(item.kilos_unidad) / kgUn) : '');
+                                if (desarmeUnitsInput && (!desarmeUnitsInput.value || Number(desarmeUnitsInput.value) < 2) && sugU) {
+                                    desarmeUnitsInput.value = sugU;
+                                }
+                                desarmePackSug.style.display = 'none';
+                                window.actualizarPreviewOrigenDesarme();
+                            };
+                            desarmePackSug.appendChild(div);
+                        });
+                        desarmePackSug.style.display = 'block';
+                    } else {
+                        desarmePackSug.style.display = 'none';
+                    }
+                } catch (_) {
+                    desarmePackSug.style.display = 'none';
+                }
+            }, 220);
+        });
+        document.addEventListener('click', (e) => {
+            if (!desarmePackInput.contains(e.target) && !desarmePackSug.contains(e.target)) {
+                desarmePackSug.style.display = 'none';
+            }
+        });
+    }
     
     if (hijoInput && hijoSugerencias) {
         hijoSugerencias.style.position = 'absolute';
@@ -3553,6 +3744,30 @@ window.hidratarFormularioEdicion = async function(id, options = {}) {
         }
         
         document.getElementById('pack_hijo_codigo').value = art.pack_hijo_codigo || '';
+        const origDesarmeInp = document.getElementById('origen_desarme_pack_codigo');
+        const origDesarmeUnInp = document.getElementById('origen_desarme_unidades');
+        const badgeFiscalPack = document.getElementById('badge_fiscal_heredada_pack');
+        window._fiscalHeredadaDePack = null;
+        if (badgeFiscalPack) { badgeFiscalPack.style.display = 'none'; badgeFiscalPack.innerHTML = ''; }
+        if (origDesarmeInp && origDesarmeUnInp) {
+            if (!esModoClon && art.origen_desarme_pack_codigo) {
+                origDesarmeInp.value = art.origen_desarme_pack_codigo;
+                origDesarmeUnInp.value = art.origen_desarme_unidades || '';
+                window._packOrigenSeleccionado = art.origen_desarme_pack_info || {
+                    articulo_id: art.origen_desarme_pack_codigo,
+                    descripcion_generada: art.origen_desarme_pack_codigo,
+                    pack_unidades: art.origen_desarme_unidades || 1,
+                    kilos_unidad: 0,
+                    costo_base: 0,
+                    stock_consolidado: 0
+                };
+            } else {
+                origDesarmeInp.value = '';
+                origDesarmeUnInp.value = '';
+                window._packOrigenSeleccionado = null;
+            }
+            if (typeof window.actualizarPreviewOrigenDesarme === 'function') window.actualizarPreviewOrigenDesarme();
+        }
         document.getElementById('no_producido_por_lambda').checked = art.no_producido_por_lambda || false;
         document.getElementById('mantener_utilidad').checked = art.mantener_utilidad !== false;
         const chkRecFechaEdit = document.getElementById('recordar_fecha_etiqueta');
@@ -5229,6 +5444,9 @@ async function guardarArticuloBunker(event) {
         rubro: document.getElementById('rubro').value.trim(),
         sub_rubro: document.getElementById('sub_rubro').value.trim(),
         pack_hijo_codigo: document.getElementById('pack_hijo_codigo').value.trim(),
+        origen_desarme_pack_codigo: document.getElementById('origen_desarme_pack_codigo') ? (document.getElementById('origen_desarme_pack_codigo').value.trim() || null) : undefined,
+        origen_desarme_unidades: document.getElementById('origen_desarme_unidades') ? (parseInt(document.getElementById('origen_desarme_unidades').value, 10) || null) : undefined,
+        ...(window._fiscalHeredadaDePack || {}),
         no_producido_por_lambda: document.getElementById('no_producido_por_lambda').checked,
         solo_produccion_externa: isWIP,
         articulo_puente_codigo: isWIP && document.getElementById('articulo_puente_codigo') ? document.getElementById('articulo_puente_codigo').value.trim() : null,

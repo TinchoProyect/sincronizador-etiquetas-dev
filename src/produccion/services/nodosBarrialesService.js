@@ -12101,9 +12101,18 @@ async function sincronizarCatalogoNodoDesdeBunker(articuloId, runnerOpt = null) 
         const propDin = (ba.propiedades_dinamicas && typeof ba.propiedades_dinamicas === 'object')
             ? ba.propiedades_dinamicas
             : {};
-        const segundosFracc = propDin.asistente_minutos !== undefined && propDin.asistente_minutos !== null && Number(propDin.asistente_minutos) > 0
-            ? Number((Number(propDin.asistente_minutos) * 60).toFixed(2))
-            : Number(row?.segundos_fraccionamiento || 35);
+        const esEnvasadoOrigenSinReceta = recItemsRes.rows.length === 0 && (
+            Boolean(ba.no_producido_por_lambda) ||
+            Boolean(ba.origen_desarme_pack_codigo && String(ba.origen_desarme_pack_codigo).trim() !== '')
+        );
+        const modalidadOperativaSync = esEnvasadoOrigenSinReceta
+            ? 'ENVASADO_ORIGEN'
+            : (row?.modalidad_operativa || 'FRACCIONADO_PLANTA');
+        const segundosFracc = esEnvasadoOrigenSinReceta
+            ? 0
+            : (propDin.asistente_minutos !== undefined && propDin.asistente_minutos !== null && Number(propDin.asistente_minutos) > 0
+                ? Number((Number(propDin.asistente_minutos) * 60).toFixed(2))
+                : Number(row?.segundos_fraccionamiento || 35));
 
         let tarifaColabId = Number(row?.tarifa_colaborador_id || 1);
         let valorHoraAplicado = Number(row?.valor_hora_aplicado || 4500);
@@ -12120,7 +12129,7 @@ async function sincronizarCatalogoNodoDesdeBunker(articuloId, runnerOpt = null) 
             valorHoraAplicado = Number(ctRes.rows[0].valor_hora || 4500);
         }
 
-        const manoObraActiva = laNodos.mano_obra_activa === true;
+        const manoObraActiva = !esEnvasadoOrigenSinReceta && laNodos.mano_obra_activa === true;
         const costoManoObra = manoObraActiva
             ? Number(laNodos.costo_tiempo ?? row?.costo_mano_obra_aplicado ?? 0)
             : 0;
@@ -12198,9 +12207,9 @@ async function sincronizarCatalogoNodoDesdeBunker(articuloId, runnerOpt = null) 
                     margen_sugerido_gestor_pct, precio_sugerido_vecino, notas_tecnicas,
                     nomenclatura_bunker, familia_bunker_id, familia_bunker_nombre,
                     articulo_principal_bunker, compartido_mayorista, listas_mayoristas_compartidas,
-                    activo, estado
+                    modalidad_operativa, activo, estado
                  ) VALUES (
-                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,4.0,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,true,'APROBADO'
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,4.0,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,true,'APROBADO'
                  )
                  RETURNING *`,
                 [
@@ -12235,7 +12244,8 @@ async function sincronizarCatalogoNodoDesdeBunker(articuloId, runnerOpt = null) 
                     familiaBunkerNombre,
                     artPrincipalBunker,
                     compartidoMayorista,
-                    JSON.stringify(listasCompIds)
+                    JSON.stringify(listasCompIds),
+                    modalidadOperativaSync
                 ]
             );
             catalogoRowActual = insCat.rows[0];
@@ -12268,10 +12278,11 @@ async function sincronizarCatalogoNodoDesdeBunker(articuloId, runnerOpt = null) 
                     precio_sugerido_vecino = $24,
                     compartido_mayorista = $25,
                     listas_mayoristas_compartidas = $26,
+                    modalidad_operativa = $27,
                     activo = true,
                     estado = 'APROBADO',
                     updated_at = NOW()
-                 WHERE id = $27
+                 WHERE id = $28
                  RETURNING *`,
                 [
                     nombrePublico,
@@ -12300,6 +12311,7 @@ async function sincronizarCatalogoNodoDesdeBunker(articuloId, runnerOpt = null) 
                     precioSugeridoVecino,
                     compartidoMayorista,
                     JSON.stringify(listasCompIds),
+                    modalidadOperativaSync,
                     row.id
                 ]
             );
@@ -13695,6 +13707,10 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                 estado_disponibilidad: estadoDispCalc,
                 respaldo_kg: respaldoKgCalc,
                 unidades_disponibles_respaldo: unidadesDispRespaldo,
+                stock_maximo_disponible: modoDispStock === 'FORZAR_DISPONIBLE' ? null : unidadesDispRespaldo,
+                origen_desarme_pack_codigo: respaldoStockRow?.detalle_capas?.origen_desarme_pack_codigo || null,
+                origen_desarme_unidades: respaldoStockRow?.detalle_capas?.origen_desarme_unidades || null,
+                packs_origen_disponibles: Number(respaldoStockRow?.detalle_capas?.packs_origen_disponibles || 0),
                 motivo_respaldo: respaldoStockRow?.motivo_respaldo || '',
                 componentes_combo: esComboEfectivo && infoComboOferta ? infoComboOferta.componentes : [],
                 clave_producto_base: claveProductoBase,
@@ -13808,6 +13824,10 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                 sin_stock_real_modo_prueba: Boolean(o.sin_stock_real_modo_prueba),
                 estado_disponibilidad: o.estado_disponibilidad || (o.requiere_consultar ? 'CONSULTAR' : 'DISPONIBLE'),
                 unidades_disponibles: Number(o.unidades_disponibles_respaldo ?? o.stock_disponible ?? 0),
+                stock_maximo_disponible: o.stock_maximo_disponible !== undefined ? o.stock_maximo_disponible : null,
+                origen_desarme_pack_codigo: o.origen_desarme_pack_codigo || null,
+                origen_desarme_unidades: o.origen_desarme_unidades || null,
+                packs_origen_disponibles: Number(o.packs_origen_disponibles || 0),
                 respaldo_kg: Number(o.respaldo_kg || 0),
                 componentes_vidriera: componentesVidriera,
                 precio_venta_vecino: Number(o.precio_venta_vecino),
@@ -15814,6 +15834,16 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         const factorNetoPedido = obtenerFactorNetoMargenNodo(ivaMargenPedidoPct, iibbMargenPedidoPct);
         const itemsValidados = [];
 
+        // Consolidar demanda por catálogo/SKU para validar tope cantidad_pedida <= unidades_disponibles
+        const demandaTotalPorCatId = new Map();
+        for (const itemReqCheck of itemsCarrito) {
+            const cantCheck = Math.max(1, Math.round(Number(itemReqCheck.cantidad) || 1));
+            const ofCheck = mapaOfertas.get(Number(itemReqCheck.oferta_id));
+            if (!ofCheck) continue;
+            const cId = Number(ofCheck.articulo_catalogo_id);
+            demandaTotalPorCatId.set(cId, (demandaTotalPorCatId.get(cId) || 0) + cantCheck);
+        }
+
         for (const itemReq of itemsCarrito) {
             const cant = Math.max(1, Math.round(Number(itemReq.cantidad) || 1));
             const of = mapaOfertas.get(Number(itemReq.oferta_id));
@@ -15836,6 +15866,22 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     throw errSinStock;
                 }
                 huboItemsSinStockRealModoPrueba = true;
+            } else if (
+                respaldoItem
+                && respaldoItem.disponibilidad_stock_modo !== 'FORZAR_DISPONIBLE'
+            ) {
+                const cantTotalPedida = demandaTotalPorCatId.get(Number(of.articulo_catalogo_id)) || cant;
+                const maxDisp = Number(respaldoItem.unidades_disponibles || 0);
+                if (cantTotalPedida > maxDisp) {
+                    if (!esSimulacion) {
+                        const errMaxStock = new Error(`Solo hay ${maxDisp} unidad(es) disponible(s) de [${of.sku_nodo}] ${of.nombre_oficial_lamda || of.nombre_publico} (solicitaste ${cantTotalPedida}).`);
+                        errMaxStock.statusCode = 409;
+                        errMaxStock.code = 'STOCK_INSUFICIENTE_CANTIDAD';
+                        errMaxStock.disponible = maxDisp;
+                        throw errMaxStock;
+                    }
+                    huboItemsSinStockRealModoPrueba = true;
+                }
             }
 
             const pUnitVecino = Number(of.precio_venta_vecino);
@@ -19729,13 +19775,80 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
             ORDER BY id ASC
         `, [nodoIdFiltro]),
         db.query(`
-            SELECT UPPER(articulo_numero) AS sku_upper,
-                   COALESCE(stock_consolidado, 0)::numeric(14,2) AS stock_consolidado
-            FROM public.stock_real_consolidado
-            WHERE articulo_numero IS NOT NULL
+            SELECT UPPER(BTRIM(src.articulo_numero)) AS sku_upper,
+                   COALESCE(src.stock_consolidado, 0)::numeric(14,2) AS stock_consolidado,
+                   NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, '')), '') AS origen_desarme_pack_codigo,
+                   COALESCE(ba.origen_desarme_unidades, 0)::int AS origen_desarme_unidades,
+                   COALESCE(ba_pack.descripcion_generada, ba_pack.descripcion, ba.origen_desarme_pack_codigo) AS origen_desarme_pack_descripcion,
+                   COALESCE(src_pack.stock_consolidado, 0)::numeric(14,2) AS stock_packs_origen,
+                   COALESCE(lotes_pack.lotes_json, '[]'::jsonb) AS lotes_pack_origen
+            FROM public.stock_real_consolidado src
+            LEFT JOIN public.bunker_articulos ba
+              ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(src.articulo_numero))
+            LEFT JOIN public.bunker_articulos ba_pack
+              ON UPPER(BTRIM(ba_pack.articulo_id)) = UPPER(BTRIM(ba.origen_desarme_pack_codigo))
+            LEFT JOIN public.stock_real_consolidado src_pack
+              ON UPPER(BTRIM(src_pack.articulo_numero)) = UPPER(BTRIM(ba.origen_desarme_pack_codigo))
+            LEFT JOIN LATERAL (
+                SELECT jsonb_agg(
+                    jsonb_build_object(
+                        'lote_codigo_corto', sub.lote_codigo_corto,
+                        'proveedor_nombre', sub.proveedor_nombre,
+                        'cajas_cerradas', sub.cajas_cerradas
+                    )
+                    ORDER BY sub.primera_fecha ASC
+                ) AS lotes_json
+                FROM (
+                    SELECT BTRIM(v.lote_codigo_corto) AS lote_codigo_corto,
+                           MAX(v.proveedor_nombre) AS proveedor_nombre,
+                           ROUND(SUM(GREATEST(0, d.cantidad_asignada - COALESCE(d.cantidad_abierta, 0)))::numeric, 2) AS cajas_cerradas,
+                           MIN(v.fecha_vinculacion) AS primera_fecha
+                    FROM public.bunker_lotes_destinos d
+                    JOIN public.bunker_lotes_vinculos v ON d.vinculo_id = v.id
+                    WHERE (d.tipo_destino = 'ARTICULO_BUNKER' OR d.tipo_destino = 'BUNKER')
+                      AND UPPER(BTRIM(d.destino_id)) = UPPER(BTRIM(ba.origen_desarme_pack_codigo))
+                      AND v.lote_codigo_corto IS NOT NULL
+                      AND BTRIM(v.lote_codigo_corto) <> ''
+                      AND (d.cantidad_asignada - COALESCE(d.cantidad_abierta, 0)) > 0
+                    GROUP BY BTRIM(v.lote_codigo_corto)
+                ) sub
+            ) lotes_pack ON NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, '')), '') IS NOT NULL
+            WHERE src.articulo_numero IS NOT NULL
         `),
         listarCajasPaqueteria(db)
     ]);
+
+    const mapaStockInfoMesa = new Map(
+        stockConsolidadoRes.rows.map(s => [String(s.sku_upper || '').trim().toUpperCase(), s])
+    );
+    const enriquecerConDesarmeMesa = (entry, cantRequeridaRef) => {
+        const skuKey = String(entry.sku_nodo || '').trim().toUpperCase();
+        const stInfo = mapaStockInfoMesa.get(skuKey) || null;
+        const stockSuelto = stInfo ? Number(stInfo.stock_consolidado || 0) : 0;
+        const packCod = stInfo?.origen_desarme_pack_codigo || null;
+        const packUnits = packCod ? Math.max(0, Number(stInfo?.origen_desarme_unidades || 0)) : 0;
+        const packsDisp = packCod ? Math.floor(Math.max(0, Number(stInfo?.stock_packs_origen || 0))) : 0;
+        const req = Math.max(0, Number(cantRequeridaRef || 0));
+        const faltanteSuelto = Math.max(0, req - Math.max(0, stockSuelto));
+        const packsSugeridos = (packCod && packUnits >= 2 && faltanteSuelto > 0 && packsDisp > 0)
+            ? Math.min(packsDisp, Math.ceil((faltanteSuelto - 1e-6) / packUnits))
+            : 0;
+        const unidadesPorApertura = packsSugeridos * packUnits;
+        const remanentePostApertura = packsSugeridos > 0
+            ? Math.max(0, Number((Math.max(0, stockSuelto) + unidadesPorApertura - req).toFixed(2)))
+            : 0;
+
+        entry.stock_consolidado_actual = stockSuelto;
+        entry.origen_desarme_pack_codigo = packCod;
+        entry.origen_desarme_pack_descripcion = stInfo?.origen_desarme_pack_descripcion || null;
+        entry.origen_desarme_unidades = packUnits >= 2 ? packUnits : null;
+        entry.stock_packs_origen_disponibles = packsDisp;
+        entry.lotes_pack_origen = Array.isArray(stInfo?.lotes_pack_origen) ? stInfo.lotes_pack_origen : [];
+        entry.packs_sugeridos_abrir = packsSugeridos;
+        entry.unidades_por_apertura = unidadesPorApertura;
+        entry.remanente_suelto_post_apertura = remanentePostApertura;
+        return entry;
+    };
 
     const mapaCombosMesa = itemsRes.rows.some(r => r.es_combo_item)
         ? await combosCompuestosService.obtenerMapaCombosYStockArmable(db)
@@ -19894,7 +20007,9 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
             total_base_lamda: Number(c.total_base_lamda || 0),
             total_venta_vecinos: Number(c.total_venta_vecinos || 0),
             ganancia_estimada_gestor: Number(c.ganancia_estimada_gestor || 0),
-            consolidado_mercaderia: Array.from(mapaConsolidado.values()).sort((a, b) => b.bolsas_totales - a.bolsas_totales),
+            consolidado_mercaderia: Array.from(mapaConsolidado.values())
+                .map(item => enriquecerConDesarmeMesa(item, item.bolsas_pendientes > 0 ? item.bolsas_pendientes : item.bolsas_totales))
+                .sort((a, b) => b.bolsas_totales - a.bolsas_totales),
             pedidos_vecinos: pedidosCanasto
         };
     });
@@ -20022,6 +20137,7 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                     entry.faltante_reponer_unidades = entry.es_envasado_origen ? faltanteNetoU : 0;
                     entry.faltante_fraccionar_unidades = entry.es_envasado_origen ? 0 : faltanteNetoU;
                     entry.faltante_fraccionar_kilos = entry.es_envasado_origen ? 0 : Number((faltanteNetoU * entry.kilos_unidad).toFixed(3));
+                    enriquecerConDesarmeMesa(entry, entry.unidades_requeridas);
                     entry.ordenes_detalle.push({
                         codigo_pedido: p.codigo_pedido,
                         nombre_marca: nRow.nombre_marca || '',
@@ -21018,6 +21134,49 @@ async function confirmarRetiroCanastoPorGestor(canastoId, payload = {}) {
         canasto: canastoActualizado,
         tablero
     };
+}
+
+async function abrirPackDesdeMesaDepositoNodos(payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const desarmePackService = require('./desarmePackService');
+
+    const codigoCaja = String(payload.codigo_caja || '').trim();
+    const codigoUnidad = String(payload.codigo_unidad || '').trim();
+    const cantidadCajas = Math.max(1, parseInt(payload.cantidad_cajas, 10) || 1);
+    const unidadesPorCaja = parseInt(payload.unidades_por_caja, 10) || 0;
+    const lote = payload.lote ? String(payload.lote).trim() : null;
+    const usuarioId = payload.usuario_id || null;
+
+    if (!codigoCaja || !codigoUnidad || unidadesPorCaja < 2) {
+        const err = new Error('Debe indicar codigo_caja, codigo_unidad y unidades_por_caja (>= 2).');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const client = await db.connect();
+    let apertura;
+    try {
+        await client.query('BEGIN');
+        apertura = await desarmePackService.ejecutarAperturaCajaTx(client, {
+            codigoCaja,
+            codigoUnidad,
+            cantidadCajas,
+            unidadesPorCaja,
+            usuarioId,
+            lote,
+            observacionPrefijo: '[MESA DEPOSITO-NODOS]',
+            saltarAprendizaje: false
+        });
+        await client.query('COMMIT');
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+    } finally {
+        client.release();
+    }
+
+    const tablero = await obtenerTableroMesaArmadoDeposito();
+    return { apertura, tablero };
 }
 
 /**
@@ -27505,11 +27664,23 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
                 throw errPub;
             }
             const respaldoEd = mapaRespaldoEd.get(kCat);
-            if (!Boolean(ped.es_simulacion || ped.nodo_modo_prueba) && !conservaOReduce && respaldoEd && respaldoEd.requiere_consultar) {
-                const errEdStock = new Error(`El producto [${of.sku_nodo}] ${of.nombre_oficial_lamda || of.nombre_publico} está sin stock momentáneo; podés mantener o reducir tu cantidad previa, pero no sumar más unidades.`);
-                errEdStock.statusCode = 409;
-                errEdStock.code = 'SIN_STOCK_CONSULTAR';
-                throw errEdStock;
+            if (!Boolean(ped.es_simulacion || ped.nodo_modo_prueba) && !conservaOReduce && respaldoEd) {
+                if (respaldoEd.requiere_consultar) {
+                    const errEdStock = new Error(`El producto [${of.sku_nodo}] ${of.nombre_oficial_lamda || of.nombre_publico} está sin stock momentáneo; podés mantener o reducir tu cantidad previa, pero no sumar más unidades.`);
+                    errEdStock.statusCode = 409;
+                    errEdStock.code = 'SIN_STOCK_CONSULTAR';
+                    throw errEdStock;
+                }
+                if (respaldoEd.disponibilidad_stock_modo !== 'FORZAR_DISPONIBLE') {
+                    const maxDispEd = Number(respaldoEd.unidades_disponibles || 0);
+                    if (cant > maxDispEd) {
+                        const errEdMax = new Error(`Solo hay ${maxDispEd} unidad(es) disponible(s) de [${of.sku_nodo}] ${of.nombre_oficial_lamda || of.nombre_publico} (intentaste ajustar a ${cant}).`);
+                        errEdMax.statusCode = 409;
+                        errEdMax.code = 'STOCK_INSUFICIENTE_CANTIDAD';
+                        errEdMax.disponible = maxDispEd;
+                        throw errEdMax;
+                    }
+                }
             }
 
             // Regla justa y determinista (paridad 1:1 con el editor):
@@ -38036,5 +38207,6 @@ module.exports = {
     obtenerResumenPostventaPorNodo: (...args) => nodosPostventaService.obtenerResumenPostventaPorNodo(...args),
     generarLiquidacionFlexibleNodo,
     obtenerDetalleActaLiquidacionNodo,
-    obtenerDirectorioPublicoNodosActivos
+    obtenerDirectorioPublicoNodosActivos,
+    abrirPackDesdeMesaDepositoNodos
 };

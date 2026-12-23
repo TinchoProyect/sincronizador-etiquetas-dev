@@ -234,38 +234,30 @@ async function sincronizarB2BPrecios() {
       }
     }
 
-    // 4. Stock físico disponible directo descontando reservas en pedidos activos (mapeado por articulo_numero y codigo_barras)
-    const stockRes = await localClient.query(`
-      WITH reservas_crudas AS (
-        SELECT
-          COALESCE(src_res.articulo_numero, ba_res.articulo_id, pd.articulo) AS articulo_numero,
-          SUM(pd.cantidad) AS cantidad_reservada
-        FROM public.presupuestos_detalles pd
-        JOIN public.presupuestos p ON p.id = pd.id_presupuesto
-        LEFT JOIN public.stock_real_consolidado src_res ON (src_res.articulo_numero = pd.articulo OR src_res.codigo_barras = pd.articulo)
-        LEFT JOIN public.bunker_articulos ba_res ON (ba_res.articulo_id = pd.articulo)
-        WHERE p.activo = true
-          AND COALESCE(p.archivado, false) = false
-          AND COALESCE(p.tipo_comprobante, '') != 'Orden de Retiro'
-          AND COALESCE(p.estado, '') NOT IN ('Anulado', 'Anulado por el Cliente', 'ANULADO', 'Facturado', 'Entregado', 'Conciliado', 'Retirado', 'Recibido', 'Administrativa NC', 'Muestra de Fraccionados', 'Orden de Retiro')
-          AND COALESCE(p.secuencia, 'Imprimir') NOT IN ('Entregado', 'Finalizado', 'Cancelado')
-          AND COALESCE(p.estado_logistico, '') NOT IN ('ENTREGADO', 'ENTREGADO_DEPOSITO')
-          AND p.factura_id IS NULL
-          AND p.id_factura_lomasoft IS NULL
-          AND (p.comprobante_lomasoft IS NULL OR p.comprobante_lomasoft = '')
-        GROUP BY COALESCE(src_res.articulo_numero, ba_res.articulo_id, pd.articulo)
-      )
-      SELECT 
-        src.articulo_numero, 
-        src.codigo_barras, 
-        GREATEST(0, COALESCE(src.stock_consolidado, 0) - COALESCE(res.cantidad_reservada, 0)) as stock
-      FROM public.stock_real_consolidado src
-      LEFT JOIN reservas_crudas res ON (res.articulo_numero = src.articulo_numero OR res.articulo_numero = src.codigo_barras)
-    `);
+    // 4. Stock físico disponible unificado (Presupuestos + Nodos + Combos LDN 8 + Desarme Top-Down + protección packs cerrados)
+    const { obtenerMapaStockDisponibleNetoPorSku } = require('../produccion/utils/reservasStockSqlHelper');
     const stockMap = new Map();
-    for (const r of stockRes.rows) {
-      const val = normalizarStockComercial(parseFloat(r.stock));
-      if (r.articulo_numero) stockMap.set(String(r.articulo_numero).trim(), val);
+    const mapaStockNeto = await obtenerMapaStockDisponibleNetoPorSku(localClient);
+    const barrasRes = await localClient.query(`
+      SELECT articulo_numero, codigo_barras, pack_hijo_codigo
+      FROM public.stock_real_consolidado
+      WHERE articulo_numero IS NOT NULL
+    `);
+    const tienePackHijoSet = new Set();
+    for (const r of barrasRes.rows) {
+      const skuKey = String(r.articulo_numero || '').trim().toUpperCase();
+      if (r.pack_hijo_codigo && String(r.pack_hijo_codigo).trim() !== '') {
+        tienePackHijoSet.add(skuKey);
+      }
+      const st = mapaStockNeto.get(skuKey);
+      if (!st) continue;
+      // Para packs Bottom-Up con pack_hijo_codigo, usar stock_propio_disponible para que evaluarStockArticulo
+      // no sume dos veces al hijo al hacer recursión. Para derivados Top-Down y packs cerrados, usar stock_disponible.
+      const valNum = tienePackHijoSet.has(skuKey)
+        ? Number(st.stock_propio_disponible ?? st.stock_disponible ?? 0)
+        : Number(st.stock_disponible ?? 0);
+      const val = normalizarStockComercial(valNum);
+      stockMap.set(String(r.articulo_numero).trim(), val);
       if (r.codigo_barras) stockMap.set(String(r.codigo_barras).trim(), val);
     }
 

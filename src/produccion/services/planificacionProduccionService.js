@@ -1926,33 +1926,35 @@ async function obtenerInformeComprasProveedores(params = {}, dbPool = null) {
         const [articulosRes, ventasRes, ingsRes, compRes, recetasRes, presupuestosRes, diasHistoriaRes] = await Promise.all([
             // 1. Catálogo Búnker + Stock Consolidado (Físico Clampeado a 0 + Raw para Detección de Discrepancias + Disponibilidad en Listas + Stock Reservado y Disponible)
             db.query(`
-                ${construirCteReservasUnificadas({ incluirReservasPadres: false, incluirStockPorBarras: false })}
+                ${construirCteReservasUnificadas({ incluirReservasPadres: false, incluirReservasDesarme: true, incluirStockPorBarras: false })}
                 SELECT ba.articulo_id, ba.descripcion, ba.descripcion_generada, ba.costo_base,
                        COALESCE(ba.kilos_unidad, 1.0) AS kilos_unidad, ba.es_pack, ba.pack_hijo_codigo, ba.pack_unidades, ba.rubro,
-                       -- Stock Físico (Consolidado) con Packs
+                       NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, '')), '') AS origen_desarme_pack_codigo,
+                       ba.origen_desarme_unidades,
+                       -- Stock Físico (Consolidado) con Packs Bottom-Up (solo con pack_hijo_codigo)
                        CASE
-                         WHEN (COALESCE(ba.es_pack, false) = true OR ba.pack_hijo_codigo IS NOT NULL)
+                         WHEN ba.pack_hijo_codigo IS NOT NULL AND BTRIM(ba.pack_hijo_codigo) <> ''
                               AND COALESCE(ba.pack_unidades, 1) > 1
                          THEN
                            COALESCE(src.stock_consolidado, 0) + FLOOR(COALESCE(src_hijo.stock_consolidado, 0) / COALESCE(ba.pack_unidades, 1))
                          ELSE
                            COALESCE(src.stock_consolidado, 0)
                        END AS stock_fisico,
-                       -- Stock Reservado con Packs
+                       -- Stock Reservado con Packs + Desarme Top-Down
                        CASE
-                         WHEN (COALESCE(ba.es_pack, false) = true OR ba.pack_hijo_codigo IS NOT NULL)
+                         WHEN ba.pack_hijo_codigo IS NOT NULL AND BTRIM(ba.pack_hijo_codigo) <> ''
                               AND COALESCE(ba.pack_unidades, 1) > 1
                          THEN
-                           COALESCE(res_art.cantidad_reservada, 0) + CEIL(COALESCE(res_hijo.cantidad_reservada, 0) / COALESCE(ba.pack_unidades, 1)::numeric)
+                           COALESCE(res_art.cantidad_reservada, 0) + COALESCE(rdh.packs_comprometidos_desarme, 0) + CEIL(COALESCE(res_hijo.cantidad_reservada, 0) / COALESCE(ba.pack_unidades, 1)::numeric)
                          ELSE
-                           COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0)
+                           COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0) + COALESCE(rdh.packs_comprometidos_desarme, 0)
                        END AS stock_reservado,
                        -- Stock Disponible Real
                        CASE
-                         WHEN (COALESCE(ba.es_pack, false) = true OR ba.pack_hijo_codigo IS NOT NULL)
+                         WHEN ba.pack_hijo_codigo IS NOT NULL AND BTRIM(ba.pack_hijo_codigo) <> ''
                               AND COALESCE(ba.pack_unidades, 1) > 1
                          THEN
-                           GREATEST(0, COALESCE(src.stock_consolidado, 0) - COALESCE(res_art.cantidad_reservada, 0)) +
+                           GREATEST(0, COALESCE(src.stock_consolidado, 0) - COALESCE(res_art.cantidad_reservada, 0) - COALESCE(rdh.packs_comprometidos_desarme, 0)) +
                            FLOOR(
                              GREATEST(0, 
                                COALESCE(src_hijo.stock_consolidado, 0) - (
@@ -1960,15 +1962,24 @@ async function obtenerInformeComprasProveedores(params = {}, dbPool = null) {
                                )
                              ) / COALESCE(ba.pack_unidades, 1)
                            )
+                         WHEN NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, '')), '') IS NOT NULL
+                              AND COALESCE(ba.origen_desarme_unidades, 0) >= 2
+                         THEN
+                           GREATEST(
+                             0,
+                             COALESCE(src.stock_consolidado, 0)
+                             + (FLOOR(GREATEST(0, COALESCE(src_pack_or.stock_consolidado, 0) - COALESCE(res_pack_or.cantidad_reservada, 0))) * ba.origen_desarme_unidades)
+                             - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0))
+                           )
                          ELSE
-                           GREATEST(0, COALESCE(src.stock_consolidado, 0) - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0)))
+                           GREATEST(0, COALESCE(src.stock_consolidado, 0) - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0) + COALESCE(rdh.packs_comprometidos_desarme, 0)))
                        END AS stock_disponible,
                        -- Stock Consolidado (disponible para compatibilidad)
                        CASE
-                         WHEN (COALESCE(ba.es_pack, false) = true OR ba.pack_hijo_codigo IS NOT NULL)
+                         WHEN ba.pack_hijo_codigo IS NOT NULL AND BTRIM(ba.pack_hijo_codigo) <> ''
                               AND COALESCE(ba.pack_unidades, 1) > 1
                          THEN
-                           GREATEST(0, COALESCE(src.stock_consolidado, 0) - COALESCE(res_art.cantidad_reservada, 0)) +
+                           GREATEST(0, COALESCE(src.stock_consolidado, 0) - COALESCE(res_art.cantidad_reservada, 0) - COALESCE(rdh.packs_comprometidos_desarme, 0)) +
                            FLOOR(
                              GREATEST(0, 
                                COALESCE(src_hijo.stock_consolidado, 0) - (
@@ -1976,8 +1987,17 @@ async function obtenerInformeComprasProveedores(params = {}, dbPool = null) {
                                )
                              ) / COALESCE(ba.pack_unidades, 1)
                            )
+                         WHEN NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, '')), '') IS NOT NULL
+                              AND COALESCE(ba.origen_desarme_unidades, 0) >= 2
+                         THEN
+                           GREATEST(
+                             0,
+                             COALESCE(src.stock_consolidado, 0)
+                             + (FLOOR(GREATEST(0, COALESCE(src_pack_or.stock_consolidado, 0) - COALESCE(res_pack_or.cantidad_reservada, 0))) * ba.origen_desarme_unidades)
+                             - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0))
+                           )
                          ELSE
-                           GREATEST(0, COALESCE(src.stock_consolidado, 0) - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0)))
+                           GREATEST(0, COALESCE(src.stock_consolidado, 0) - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0) + COALESCE(rdh.packs_comprometidos_desarme, 0)))
                        END AS stock_consolidado,
                        COALESCE(src.stock_consolidado, 0) AS stock_consolidado_raw,
                        EXISTS (SELECT 1 FROM public.recetas r WHERE r.articulo_numero = ba.articulo_id) AS tiene_receta,
@@ -1996,8 +2016,11 @@ async function obtenerInformeComprasProveedores(params = {}, dbPool = null) {
                     src_hijo.articulo_numero = ba.pack_hijo_codigo
                     OR src_hijo.codigo_barras = ba.pack_hijo_codigo
                 )
+                LEFT JOIN public.stock_real_consolidado src_pack_or ON UPPER(BTRIM(src_pack_or.articulo_numero)) = UPPER(BTRIM(ba.origen_desarme_pack_codigo))
                 LEFT JOIN reservas_crudas res_art ON (res_art.articulo_numero = ba.articulo_id)
                 LEFT JOIN reservas_crudas res_hijo ON (res_hijo.articulo_numero = src_hijo.articulo_numero)
+                LEFT JOIN reservas_crudas res_pack_or ON UPPER(BTRIM(res_pack_or.articulo_numero)) = UPPER(BTRIM(ba.origen_desarme_pack_codigo))
+                LEFT JOIN reservas_desarme_hijos rdh ON rdh.pack_sku_key = UPPER(BTRIM(ba.articulo_id))
                 LEFT JOIN LATERAL (
                     SELECT SUM(rc_padre.cantidad_reservada * COALESCE(bp.pack_unidades, 1)) AS reservado_en_packs
                     FROM public.bunker_articulos bp

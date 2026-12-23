@@ -32,6 +32,7 @@
 function construirCteReservasUnificadas(opciones = {}) {
     const incluirStockPorBarras = Boolean(opciones.incluirStockPorBarras);
     const incluirReservasPadres = opciones.incluirReservasPadres !== false;
+    const incluirReservasDesarme = opciones.incluirReservasDesarme !== false;
     const materializedTag = opciones.materialized === false ? '' : 'AS MATERIALIZED';
     const excluirPedidoIdNum = Number(opciones.excluirPedidoNodoId);
     const excluirPedidoValido = Number.isInteger(excluirPedidoIdNum) && excluirPedidoIdNum > 0
@@ -56,12 +57,36 @@ function construirCteReservasUnificadas(opciones = {}) {
       )`
         : '';
 
+    const reservasDesarmeCte = incluirReservasDesarme
+        ? `,
+      reservas_desarme_hijos ${materializedTag} (
+        SELECT
+          UPPER(BTRIM(bu.origen_desarme_pack_codigo)) AS pack_sku_key,
+          SUM(
+            CEIL(
+              GREATEST(0, COALESCE(rc_u.cantidad_reservada, 0) - GREATEST(0, COALESCE(src_u.stock_consolidado, 0)))
+              / GREATEST(2, COALESCE(bu.origen_desarme_unidades, 1))::numeric
+            )
+          )::numeric(14,3) AS packs_comprometidos_desarme
+        FROM public.bunker_articulos bu
+        JOIN reservas_crudas rc_u
+          ON UPPER(BTRIM(rc_u.articulo_numero)) = UPPER(BTRIM(bu.articulo_id))
+        LEFT JOIN public.stock_real_consolidado src_u
+          ON UPPER(BTRIM(src_u.articulo_numero)) = UPPER(BTRIM(bu.articulo_id))
+        WHERE bu.origen_desarme_pack_codigo IS NOT NULL
+          AND BTRIM(bu.origen_desarme_pack_codigo) <> ''
+          AND COALESCE(bu.origen_desarme_unidades, 0) >= 2
+        GROUP BY UPPER(BTRIM(bu.origen_desarme_pack_codigo))
+      )`
+        : '';
+
     const stockPorBarrasCte = incluirStockPorBarras
         ? `,
       stock_por_barras ${materializedTag} (
         SELECT DISTINCT ON (codigo_barras)
           codigo_barras, articulo_numero, descripcion, stock_consolidado,
-          kilos_unidad, es_pack, pack_unidades, pack_hijo_codigo
+          kilos_unidad, es_pack, pack_unidades, pack_hijo_codigo,
+          origen_desarme_pack_codigo, origen_desarme_unidades
         FROM public.stock_real_consolidado
         WHERE codigo_barras IS NOT NULL AND codigo_barras <> ''
         ORDER BY codigo_barras, articulo_numero
@@ -184,13 +209,13 @@ function construirCteReservasUnificadas(opciones = {}) {
         ) ex
         WHERE ex.articulo_numero IS NOT NULL AND BTRIM(ex.articulo_numero) <> ''
         GROUP BY ex.articulo_numero
-      )${reservasPadresCte}${stockPorBarrasCte}
+      )${reservasPadresCte}${reservasDesarmeCte}${stockPorBarrasCte}
     `;
 }
 
 /**
- * Obtiene un Map<SKU_UPPER, { stock_fisico, stock_reservado, stock_disponible }> considerando
- * presupuestos activos + reservas PENDIENTE_TRANSFERENCIA + packs + explosión de combos LDN 8.
+ * Obtiene un Map<SKU_UPPER, { stock_fisico, stock_reservado, stock_disponible, ... }> considerando
+ * presupuestos activos + reservas PENDIENTE_TRANSFERENCIA + packs Bottom-Up + desarme Top-Down + combos LDN 8.
  */
 async function obtenerMapaStockDisponibleNetoPorSku(runner, skus = null, opciones = {}) {
     const filtro = Array.isArray(skus) && skus.length > 0
@@ -202,25 +227,45 @@ async function obtenerMapaStockDisponibleNetoPorSku(runner, skus = null, opcione
     const sql = `
       ${construirCteReservasUnificadas({
           incluirReservasPadres: true,
+          incluirReservasDesarme: true,
           incluirStockPorBarras: false,
           excluirPedidoNodoId: opciones?.excluirPedidoNodoId
       })}
       SELECT
         UPPER(BTRIM(ba.articulo_id)) AS sku_key,
+        NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, '')), '') AS origen_desarme_pack_codigo,
         CASE
-          WHEN (COALESCE(ba.es_pack, false) = true OR ba.pack_hijo_codigo IS NOT NULL) AND COALESCE(ba.pack_unidades, 1) > 1
+          WHEN NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, '')), '') IS NOT NULL
+               AND COALESCE(ba.origen_desarme_unidades, 0) >= 2
+          THEN ba.origen_desarme_unidades::int
+          ELSE NULL
+        END AS origen_desarme_unidades,
+        CASE
+          WHEN NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, '')), '') IS NOT NULL
+               AND COALESCE(ba.origen_desarme_unidades, 0) >= 2
+          THEN FLOOR(GREATEST(0, COALESCE(src_pack_or.stock_consolidado, 0) - COALESCE(res_pack_or.cantidad_reservada, 0)))::numeric(14,3)
+          ELSE 0::numeric(14,3)
+        END AS packs_origen_disponibles,
+        CASE
+          WHEN NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, '')), '') IS NOT NULL
+               AND COALESCE(ba.origen_desarme_unidades, 0) >= 2
+          THEN (FLOOR(GREATEST(0, COALESCE(src_pack_or.stock_consolidado, 0) - COALESCE(res_pack_or.cantidad_reservada, 0))) * ba.origen_desarme_unidades)::numeric(14,3)
+          ELSE 0::numeric(14,3)
+        END AS stock_desarmable_pack,
+        CASE
+          WHEN ba.pack_hijo_codigo IS NOT NULL AND BTRIM(ba.pack_hijo_codigo) <> '' AND COALESCE(ba.pack_unidades, 1) > 1
           THEN COALESCE(src.stock_consolidado, 0) + FLOOR(COALESCE(src_hijo.stock_consolidado, 0) / COALESCE(ba.pack_unidades, 1))
           ELSE COALESCE(src.stock_consolidado, 0)
         END::numeric(14,3) AS stock_fisico,
         CASE
-          WHEN (COALESCE(ba.es_pack, false) = true OR ba.pack_hijo_codigo IS NOT NULL) AND COALESCE(ba.pack_unidades, 1) > 1
-          THEN COALESCE(res_art.cantidad_reservada, 0) + CEIL(COALESCE(res_hijo.cantidad_reservada, 0) / COALESCE(ba.pack_unidades, 1)::numeric)
-          ELSE COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0)
+          WHEN ba.pack_hijo_codigo IS NOT NULL AND BTRIM(ba.pack_hijo_codigo) <> '' AND COALESCE(ba.pack_unidades, 1) > 1
+          THEN COALESCE(res_art.cantidad_reservada, 0) + COALESCE(rdh.packs_comprometidos_desarme, 0) + CEIL(COALESCE(res_hijo.cantidad_reservada, 0) / COALESCE(ba.pack_unidades, 1)::numeric)
+          ELSE COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0) + COALESCE(rdh.packs_comprometidos_desarme, 0)
         END::numeric(14,3) AS stock_reservado,
         CASE
-          WHEN (COALESCE(ba.es_pack, false) = true OR ba.pack_hijo_codigo IS NOT NULL) AND COALESCE(ba.pack_unidades, 1) > 1
+          WHEN ba.pack_hijo_codigo IS NOT NULL AND BTRIM(ba.pack_hijo_codigo) <> '' AND COALESCE(ba.pack_unidades, 1) > 1
           THEN
-            GREATEST(0, COALESCE(src.stock_consolidado, 0) - COALESCE(res_art.cantidad_reservada, 0)) +
+            GREATEST(0, COALESCE(src.stock_consolidado, 0) - COALESCE(res_art.cantidad_reservada, 0) - COALESCE(rdh.packs_comprometidos_desarme, 0)) +
             FLOOR(
               GREATEST(0,
                 COALESCE(src_hijo.stock_consolidado, 0) - (
@@ -229,16 +274,42 @@ async function obtenerMapaStockDisponibleNetoPorSku(runner, skus = null, opcione
               ) / COALESCE(ba.pack_unidades, 1)
             )
           ELSE
-            GREATEST(0, COALESCE(src.stock_consolidado, 0) - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0)))
+            GREATEST(0, COALESCE(src.stock_consolidado, 0) - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0) + COALESCE(rdh.packs_comprometidos_desarme, 0)))
+        END::numeric(14,3) AS stock_propio_disponible,
+        CASE
+          WHEN ba.pack_hijo_codigo IS NOT NULL AND BTRIM(ba.pack_hijo_codigo) <> '' AND COALESCE(ba.pack_unidades, 1) > 1
+          THEN
+            GREATEST(0, COALESCE(src.stock_consolidado, 0) - COALESCE(res_art.cantidad_reservada, 0) - COALESCE(rdh.packs_comprometidos_desarme, 0)) +
+            FLOOR(
+              GREATEST(0,
+                COALESCE(src_hijo.stock_consolidado, 0) - (
+                  COALESCE(res_hijo.cantidad_reservada, 0) + (COALESCE(res_art.cantidad_reservada, 0) * COALESCE(ba.pack_unidades, 1))
+                )
+              ) / COALESCE(ba.pack_unidades, 1)
+            )
+          WHEN NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, '')), '') IS NOT NULL
+               AND COALESCE(ba.origen_desarme_unidades, 0) >= 2
+          THEN
+            GREATEST(
+              0,
+              COALESCE(src.stock_consolidado, 0)
+              + (FLOOR(GREATEST(0, COALESCE(src_pack_or.stock_consolidado, 0) - COALESCE(res_pack_or.cantidad_reservada, 0))) * ba.origen_desarme_unidades)
+              - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0))
+            )
+          ELSE
+            GREATEST(0, COALESCE(src.stock_consolidado, 0) - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0) + COALESCE(rdh.packs_comprometidos_desarme, 0)))
         END::numeric(14,3) AS stock_disponible
       FROM public.bunker_articulos ba
       LEFT JOIN public.stock_real_consolidado src ON (src.articulo_numero = ba.articulo_id OR src.codigo_barras = ba.articulo_id)
       LEFT JOIN public.stock_real_consolidado src_hijo ON (
         src_hijo.articulo_numero = ba.pack_hijo_codigo OR src_hijo.codigo_barras = ba.pack_hijo_codigo
       )
+      LEFT JOIN public.stock_real_consolidado src_pack_or ON UPPER(BTRIM(src_pack_or.articulo_numero)) = UPPER(BTRIM(ba.origen_desarme_pack_codigo))
       LEFT JOIN reservas_crudas res_art ON UPPER(BTRIM(res_art.articulo_numero)) = UPPER(BTRIM(ba.articulo_id))
       LEFT JOIN reservas_crudas res_hijo ON UPPER(BTRIM(res_hijo.articulo_numero)) = UPPER(BTRIM(src_hijo.articulo_numero))
+      LEFT JOIN reservas_crudas res_pack_or ON UPPER(BTRIM(res_pack_or.articulo_numero)) = UPPER(BTRIM(ba.origen_desarme_pack_codigo))
       LEFT JOIN reservas_padres res_padres ON UPPER(BTRIM(res_padres.pack_hijo_codigo)) = UPPER(BTRIM(ba.articulo_id))
+      LEFT JOIN reservas_desarme_hijos rdh ON rdh.pack_sku_key = UPPER(BTRIM(ba.articulo_id))
       ${whereSku}
     `;
 
@@ -248,7 +319,12 @@ async function obtenerMapaStockDisponibleNetoPorSku(runner, skus = null, opcione
         map.set(r.sku_key, {
             stock_fisico: Number(r.stock_fisico || 0),
             stock_reservado: Number(r.stock_reservado || 0),
-            stock_disponible: Math.max(0, Number(r.stock_disponible || 0))
+            stock_disponible: Math.max(0, Number(r.stock_disponible || 0)),
+            stock_propio_disponible: Math.max(0, Number(r.stock_propio_disponible || 0)),
+            stock_desarmable_pack: Math.max(0, Number(r.stock_desarmable_pack || 0)),
+            packs_origen_disponibles: Math.max(0, Math.floor(Number(r.packs_origen_disponibles || 0))),
+            origen_desarme_pack_codigo: r.origen_desarme_pack_codigo || null,
+            origen_desarme_unidades: r.origen_desarme_unidades ? Number(r.origen_desarme_unidades) : null
         });
     }
     return map;

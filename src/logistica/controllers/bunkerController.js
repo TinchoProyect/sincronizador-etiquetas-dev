@@ -474,6 +474,14 @@ exports.crearArticulo = async (req, res) => {
             message: 'Artículo creado en el Búnker exitosamente.'
         });
     } catch (error) {
+        if (error && (error.statusCode === 400 || error.statusCode === 409)) {
+            return res.status(error.statusCode).json({
+                success: false,
+                error: error.message,
+                codigo: error.code || null,
+                validacion: error.validacion || null
+            });
+        }
         console.error('❌ [BUNKER] Error creando artículo:', error);
         res.status(500).json({ success: false, error: error.message || 'Error interno al crear artículo' });
     }
@@ -596,6 +604,14 @@ exports.actualizarArticulo = async (req, res) => {
 
         res.json({ success: true, message: 'Artículo actualizado exitosamente' });
     } catch (error) {
+        if (error && (error.statusCode === 400 || error.statusCode === 409)) {
+            return res.status(error.statusCode).json({
+                success: false,
+                error: error.message,
+                codigo: error.code || null,
+                validacion: error.validacion || null
+            });
+        }
         console.error(`❌ [BUNKER] Error actualizando artículo ${req.params.id}:`, error);
         res.status(500).json({ success: false, error: error.message || 'Error interno al actualizar artículo' });
     }
@@ -732,6 +748,17 @@ exports.obtenerCatalogoIngredientes = async (req, res) => {
     } catch (error) {
         console.error('❌ [BUNKER] Error obteniendo catálogo de materias primas/ingredientes:', error);
         res.status(500).json({ success: false, error: 'Error interno obteniendo catálogo de ingredientes' });
+    }
+};
+
+exports.buscarPacksOrigen = async (req, res) => {
+    try {
+        const { q, excluir } = req.query;
+        const packs = await BunkerService.buscarPacksOrigen(req.db, q || '', excluir || null);
+        res.json({ success: true, data: packs });
+    } catch (error) {
+        console.error('❌ [BUNKER] Error buscando packs origen de desarme:', error);
+        res.status(500).json({ success: false, error: 'Error interno buscando packs origen' });
     }
 };
 

@@ -74,6 +74,7 @@ const {
     esquemaEtapa16YaAplicado,
     ejecutarMigracionEsquemaEtapa16Nodos
 } = require('./asegurarEsquemaEtapa16Nodos');
+const { asegurarEsquemaDesarmePack } = require('../../shared/desarmePackSchemaHelper');
 
 const ADVISORY_LOCK_KEY_ETAPA1 = 884201;
 
@@ -593,6 +594,7 @@ async function inicializarEsquemaEtapa1Nodos(opciones = {}) {
                 };
 
             if (estadoEtapas.todasOk) {
+                await asegurarEsquemaDesarmePack(client).catch(() => {});
                 marcarTodosLosServiciosListos();
                 if (logActivo) {
                     console.log('✅ [BOOTSTRAP-ETAPA1-NODOS] Fast-path read-only OK (0 DDL emitidos).');
@@ -631,6 +633,7 @@ async function inicializarEsquemaEtapa1Nodos(opciones = {}) {
             if (!estadoEtapas.etapa14Ok) await ejecutarMigracionEsquemaEtapa14Nodos(client);
             if (!estadoEtapas.etapa15Ok) await ejecutarMigracionEsquemaEtapa15Nodos(client);
             if (!estadoEtapas.etapa16Ok) await ejecutarMigracionEsquemaEtapa16Nodos(client);
+            await asegurarEsquemaDesarmePack(client);
             await client.query('COMMIT');
 
             marcarTodosLosServiciosListos();

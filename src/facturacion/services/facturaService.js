@@ -1542,6 +1542,7 @@ const registrarMovimientosStockFactura = async (factura, client) => {
         `, [articuloNumero]).catch(() => ({ rows: [] }));
 
         if (comboHijosRes.rows.length > 0) {
+            const desarmePackService = require('../../produccion/services/desarmePackService');
             for (const ch of comboHijosRes.rows) {
                 let compSku = ch.componente_articulo_id;
                 let compBarcode = ch.codigo_barras || null;
@@ -1559,6 +1560,16 @@ const registrarMovimientosStockFactura = async (factura, client) => {
                 }
                 const compDelta = esNotaCredito ? compQty : -compQty;
                 const compObs = `${obs} [Combo ${articuloNumero} x${qty}]`;
+
+                if (!esNotaCredito) {
+                    await desarmePackService.autoDesarmarPackSiFaltaStockTx(client, {
+                        skuUnidad: compSku,
+                        cantidadRequerida: compQty,
+                        referenciaPedidoCodigo: `FAC-${factura.pto_vta}-${nroComprobante}`,
+                        origenContexto: 'facturacion'
+                    });
+                }
+
                 await client.query(`
                     INSERT INTO public.stock_ventas_movimientos (
                         articulo_numero, codigo_barras, kilos, cantidad,
@@ -1621,6 +1632,17 @@ const registrarMovimientosStockFactura = async (factura, client) => {
                     console.warn(`⚠️ [FACTURACION-SERVICE] El artículo "${articuloNumero}" está marcado como pack pero no se encontró el artículo hijo con código/número "${packHijoCodigo}". Se descontará del pack directamente.`);
                 }
             }
+        }
+
+        // Red de seguridad atómica Top-Down: únicamente en ventas (no en Notas de Crédito / devoluciones)
+        if (!esNotaCredito) {
+            const desarmePackService = require('../../produccion/services/desarmePackService');
+            await desarmePackService.autoDesarmarPackSiFaltaStockTx(client, {
+                skuUnidad: targetArticuloNumero,
+                cantidadRequerida: targetQty,
+                referenciaPedidoCodigo: `FAC-${factura.pto_vta}-${nroComprobante}`,
+                origenContexto: 'facturacion'
+            });
         }
 
         // Insertar en stock_ventas_movimientos

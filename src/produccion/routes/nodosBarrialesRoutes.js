@@ -3921,6 +3921,22 @@ router.get('/deposito/tablero', async (req, res) => {
 });
 
 /**
+ * POST /api/produccion/nodos/deposito/abrir-pack
+ * Abre 1..N packs/bultos cerrados desde la Mesa de Armado de /deposito-nodos,
+ * dejando las unidades sueltas disponibles y trazables en stock_real_consolidado.
+ */
+router.post('/deposito/abrir-pack', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.abrirPackDesdeMesaDepositoNodos(req.body || {});
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        const statusCode = Number(error.statusCode) || 400;
+        console.error('❌ [NodosRoutes] Error en POST /deposito/abrir-pack:', error);
+        res.status(statusCode).json({ ok: false, error: error.message, code: error.code || null });
+    }
+});
+
+/**
  * POST /api/produccion/nodos/deposito/pedidos/:pedidoId/armar-bolsa
  * Marca el pedido de un vecino como preparado, lo aloja en el Canasto de ESTACION_NODOS
  * y devuelve su par gemelo de etiquetas térmicas Zebra.

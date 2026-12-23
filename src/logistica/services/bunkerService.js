@@ -272,6 +272,74 @@ class BunkerService {
     }
 
     /**
+     * Buscar packs/bultos cerrados candidatos para abastecimiento por desarme Top-Down.
+     * Excluye Combos LDN 8, Packs Virtuales (pack_hijo_codigo IS NOT NULL) y artículos que ya derivan de otro pack.
+     */
+    static async buscarPacksOrigen(db, query, excluirSku = null) {
+        const { asegurarEsquemaDesarmePack } = require('../../shared/desarmePackSchemaHelper');
+        await asegurarEsquemaDesarmePack(db).catch(() => {});
+
+        const tokens = String(query || '').split(/\s+/).filter(t => t.trim() !== '');
+        const params = [];
+        let where = `
+            WHERE COALESCE(ba.es_combo, false) = false
+              AND NULLIF(BTRIM(COALESCE(ba.pack_hijo_codigo, '')), '') IS NULL
+              AND NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, '')), '') IS NULL
+        `;
+
+        if (excluirSku && String(excluirSku).trim()) {
+            params.push(String(excluirSku).trim().toUpperCase());
+            where += ` AND UPPER(BTRIM(ba.articulo_id)) <> $${params.length}`;
+        }
+
+        for (const token of tokens) {
+            params.push(`%${token}%`);
+            const pIdx = params.length;
+            where += ` AND (
+                COALESCE(ba.descripcion_generada, '') ILIKE $${pIdx}
+                OR COALESCE(ba.descripcion, '') ILIKE $${pIdx}
+                OR ba.articulo_id ILIKE $${pIdx}
+                OR COALESCE(ba.rubro, '') ILIKE $${pIdx}
+                OR COALESCE(ba.sub_rubro, '') ILIKE $${pIdx}
+                OR COALESCE(src.codigo_barras, '') ILIKE $${pIdx}
+            )`;
+        }
+
+        const sql = `
+            SELECT
+                BTRIM(ba.articulo_id) AS articulo_id,
+                COALESCE(ba.descripcion_generada, ba.descripcion, ba.articulo_id) AS descripcion_generada,
+                ba.descripcion,
+                COALESCE(ba.kilos_unidad, src.kilos_unidad, 0)::numeric AS kilos_unidad,
+                COALESCE(ba.pack_unidades, 1)::int AS pack_unidades,
+                COALESCE(ba.es_pack, false) AS es_pack,
+                COALESCE(ba.costo_base, 0)::numeric AS costo_base,
+                COALESCE(ba.porcentaje_iva, 21)::numeric AS porcentaje_iva,
+                COALESCE(src.stock_consolidado, 0)::numeric AS stock_consolidado,
+                ba.rubro,
+                ba.sub_rubro,
+                ba.alicuota_iva_compra_real,
+                COALESCE(ba.compra_tiene_credito_fiscal, true) AS compra_tiene_credito_fiscal,
+                COALESCE(ba.estado_fiscal_compra, 'SIN_VALIDAR') AS estado_fiscal_compra,
+                COALESCE(ba.cobertura_fiscal_informal_activa, false) AS cobertura_fiscal_informal_activa,
+                COALESCE(ba.cobertura_fiscal_informal_modo, 'PARIDAD_GANANCIA') AS cobertura_fiscal_informal_modo,
+                ba.cobertura_fiscal_informal_pct,
+                ba.propiedades_dinamicas
+            FROM public.bunker_articulos ba
+            LEFT JOIN public.stock_real_consolidado src
+              ON UPPER(BTRIM(src.articulo_numero)) = UPPER(BTRIM(ba.articulo_id))
+            ${where}
+            ORDER BY
+                (CASE WHEN COALESCE(ba.es_pack, false) = true OR COALESCE(ba.pack_unidades, 1) > 1 THEN 0 ELSE 1 END) ASC,
+                (CASE WHEN COALESCE(src.stock_consolidado, 0) > 0 THEN 0 ELSE 1 END) ASC,
+                COALESCE(ba.descripcion_generada, ba.articulo_id) ASC
+            LIMIT 30
+        `;
+        const res = await db.query(sql, params);
+        return res.rows;
+    }
+
+    /**
      * Buscar artículos candidatos para vincular como Hijo (Bunker + Consolidado)
      */
     static async buscarArticulosHijos(db, query) {
@@ -471,6 +539,8 @@ class BunkerService {
                 kilos_unidad,
                 es_pack,
                 pack_hijo_codigo,
+                origen_desarme_pack_codigo,
+                origen_desarme_unidades,
                 descripcion_abreviada,
                 propiedades_dinamicas,
                 expresado_en_gramos,
@@ -480,6 +550,39 @@ class BunkerService {
                 pack_unidades,
                 recordar_fecha_etiqueta
             } = articuloData;
+
+            const { asegurarEsquemaDesarmePack } = require('../../shared/desarmePackSchemaHelper');
+            const desarmePackService = require('../../produccion/services/desarmePackService');
+            await asegurarEsquemaDesarmePack(client);
+
+            const hasOrigenDesarme = Object.prototype.hasOwnProperty.call(articuloData, 'origen_desarme_pack_codigo');
+            const origenPackClean = origen_desarme_pack_codigo ? String(origen_desarme_pack_codigo).trim() : null;
+            const origenUnitsClean = origenPackClean ? (parseInt(origen_desarme_unidades, 10) || null) : null;
+            let origenPackSkuExacto = null;
+            if (origenPackClean) {
+                const valDesarme = await desarmePackService.validarVinculoDesarmePack(client, {
+                    codigoUnidad: articulo_id,
+                    codigoPack: origenPackClean,
+                    unidadesPorPack: origenUnitsClean,
+                    kilosUnidadOverride: kilos_unidad,
+                    propsUnidadOverride: propiedades_dinamicas,
+                    esComboUnidad: Boolean(articuloData.es_combo),
+                    packHijoUnidad: pack_hijo_codigo || null
+                });
+                if (!valDesarme.ok) {
+                    const errD = new Error(valDesarme.mensaje);
+                    errD.statusCode = valDesarme.statusCode || 400;
+                    errD.code = valDesarme.codigo;
+                    errD.validacion = valDesarme.validacion || null;
+                    throw errD;
+                }
+                origenPackSkuExacto = valDesarme.codigo_pack;
+            }
+            const hasFiscalPack = Boolean(
+                articuloData.heredar_fiscal_pack === true ||
+                Object.prototype.hasOwnProperty.call(articuloData, 'estado_fiscal_compra') ||
+                Object.prototype.hasOwnProperty.call(articuloData, 'cobertura_fiscal_informal_activa')
+            );
 
             // 1. Guardar términos nuevos "On-The-Fly" preservando intacto el estado en_revision de términos existentes (v5.72)
             if (nuevosTerminos && Array.isArray(nuevosTerminos)) {
@@ -585,10 +688,11 @@ class BunkerService {
                     articulo_id, descripcion, descripcion_generada, costo_base, porcentaje_iva, moneda, redondeo, mantener_utilidad,
                     rubro, sub_rubro, no_producido_por_lambda, kilos_unidad, es_pack, pack_hijo_codigo,
                     propiedades_dinamicas, expresado_en_gramos, expresado_en_unidades, pack_unidades, familia_id,
-                    codigo_barras, minutos_mano_obra, tarifa_colaborador_id, recordar_fecha_etiqueta
+                    codigo_barras, minutos_mano_obra, tarifa_colaborador_id, recordar_fecha_etiqueta,
+                    origen_desarme_pack_codigo, origen_desarme_unidades
                 ) VALUES (
                     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
-                    $20, $21, $22, $23
+                    $20, $21, $22, $23, $26, $27
                 )
                 ON CONFLICT (articulo_id) DO UPDATE SET
                     descripcion = EXCLUDED.descripcion,
@@ -612,7 +716,9 @@ class BunkerService {
                     codigo_barras = COALESCE(EXCLUDED.codigo_barras, public.bunker_articulos.codigo_barras),
                     minutos_mano_obra = CASE WHEN $24::boolean THEN 0 ELSE COALESCE(EXCLUDED.minutos_mano_obra, public.bunker_articulos.minutos_mano_obra) END,
                     tarifa_colaborador_id = CASE WHEN $24::boolean THEN NULL ELSE COALESCE(EXCLUDED.tarifa_colaborador_id, public.bunker_articulos.tarifa_colaborador_id) END,
-                    recordar_fecha_etiqueta = CASE WHEN $25::boolean THEN EXCLUDED.recordar_fecha_etiqueta ELSE public.bunker_articulos.recordar_fecha_etiqueta END
+                    recordar_fecha_etiqueta = CASE WHEN $25::boolean THEN EXCLUDED.recordar_fecha_etiqueta ELSE public.bunker_articulos.recordar_fecha_etiqueta END,
+                    origen_desarme_pack_codigo = CASE WHEN $28::boolean THEN EXCLUDED.origen_desarme_pack_codigo ELSE public.bunker_articulos.origen_desarme_pack_codigo END,
+                    origen_desarme_unidades = CASE WHEN $28::boolean THEN EXCLUDED.origen_desarme_unidades ELSE public.bunker_articulos.origen_desarme_unidades END
             `;
             await client.query(queryBunker, [
                 articulo_id, descripcion, descFinal, costo_base || 0, porcentaje_iva || 21.00, moneda || '($)Pesos', redondeo || 'Ninguno',
@@ -628,8 +734,42 @@ class BunkerService {
                 tarifaColabIdDb,
                 recordarFechaVal,
                 limpiarManoObraExplicito,
-                hasRecordarFecha
+                hasRecordarFecha,
+                origenPackSkuExacto,
+                origenPackSkuExacto ? origenUnitsClean : null,
+                hasOrigenDesarme
             ]);
+
+            if (hasFiscalPack) {
+                await client.query(
+                    `UPDATE public.bunker_articulos
+                     SET alicuota_iva_compra_real = $2,
+                         compra_tiene_credito_fiscal = COALESCE($3, compra_tiene_credito_fiscal),
+                         estado_fiscal_compra = COALESCE($4, estado_fiscal_compra),
+                         cobertura_fiscal_informal_activa = COALESCE($5, cobertura_fiscal_informal_activa),
+                         cobertura_fiscal_informal_modo = COALESCE($6, cobertura_fiscal_informal_modo),
+                         cobertura_fiscal_informal_pct = $7,
+                         updated_at = NOW()
+                     WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))`,
+                    [
+                        articulo_id,
+                        articuloData.alicuota_iva_compra_real !== undefined ? articuloData.alicuota_iva_compra_real : null,
+                        articuloData.compra_tiene_credito_fiscal !== undefined ? Boolean(articuloData.compra_tiene_credito_fiscal) : null,
+                        articuloData.estado_fiscal_compra || null,
+                        articuloData.cobertura_fiscal_informal_activa !== undefined ? Boolean(articuloData.cobertura_fiscal_informal_activa) : null,
+                        articuloData.cobertura_fiscal_informal_modo || null,
+                        articuloData.cobertura_fiscal_informal_pct !== undefined ? articuloData.cobertura_fiscal_informal_pct : null
+                    ]
+                );
+            }
+
+            if (hasOrigenDesarme) {
+                await desarmePackService.sincronizarAprendizajeCanonicoDesdeBunker(client, {
+                    codigoUnidad: articulo_id,
+                    codigoPack: origenPackSkuExacto,
+                    unidadesPorPack: origenPackSkuExacto ? origenUnitsClean : null
+                });
+            }
 
             // Auto-poblar de forma orgánica el Diccionario Maestro con salvaguarda de SAVEPOINT
             try {
@@ -1239,6 +1379,39 @@ class BunkerService {
         articulo.costo_real_vigente = costoVigenteReal;
         articulo.costo_base_finanzas = costoVigenteReal;
 
+        // Información de pack origen de desarme Top-Down (si está configurado)
+        articulo.origen_desarme_pack_info = null;
+        if (articulo.origen_desarme_pack_codigo) {
+            try {
+                const resPackOr = await db.query(
+                    `SELECT BTRIM(ba.articulo_id) AS articulo_id,
+                            COALESCE(ba.descripcion_generada, ba.descripcion, ba.articulo_id) AS descripcion_generada,
+                            COALESCE(ba.kilos_unidad, src.kilos_unidad, 0)::numeric AS kilos_unidad,
+                            COALESCE(ba.pack_unidades, 1)::int AS pack_unidades,
+                            COALESCE(ba.costo_base, 0)::numeric AS costo_base,
+                            COALESCE(ba.porcentaje_iva, 21)::numeric AS porcentaje_iva,
+                            COALESCE(src.stock_consolidado, 0)::numeric AS stock_consolidado,
+                            ba.rubro,
+                            ba.sub_rubro,
+                            ba.alicuota_iva_compra_real,
+                            COALESCE(ba.compra_tiene_credito_fiscal, true) AS compra_tiene_credito_fiscal,
+                            COALESCE(ba.estado_fiscal_compra, 'SIN_VALIDAR') AS estado_fiscal_compra,
+                            COALESCE(ba.cobertura_fiscal_informal_activa, false) AS cobertura_fiscal_informal_activa,
+                            COALESCE(ba.cobertura_fiscal_informal_modo, 'PARIDAD_GANANCIA') AS cobertura_fiscal_informal_modo,
+                            ba.cobertura_fiscal_informal_pct
+                     FROM public.bunker_articulos ba
+                     LEFT JOIN public.stock_real_consolidado src
+                       ON UPPER(BTRIM(src.articulo_numero)) = UPPER(BTRIM(ba.articulo_id))
+                     WHERE UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM($1))
+                     LIMIT 1`,
+                    [articulo.origen_desarme_pack_codigo]
+                );
+                if (resPackOr.rows.length > 0) {
+                    articulo.origen_desarme_pack_info = resPackOr.rows[0];
+                }
+            } catch (_) {}
+        }
+
         return articulo;
     }
 
@@ -1262,12 +1435,46 @@ class BunkerService {
                 kilos_unidad,
                 es_pack,
                 pack_hijo_codigo,
+                origen_desarme_pack_codigo,
+                origen_desarme_unidades,
                 propiedades_dinamicas,
                 pack_unidades,
                 expresado_en_gramos,
                 expresado_en_unidades,
                 recordar_fecha_etiqueta
             } = articuloData;
+
+            const { asegurarEsquemaDesarmePack } = require('../../shared/desarmePackSchemaHelper');
+            const desarmePackService = require('../../produccion/services/desarmePackService');
+            await asegurarEsquemaDesarmePack(client);
+
+            const hasOrigenDesarme = Object.prototype.hasOwnProperty.call(articuloData, 'origen_desarme_pack_codigo');
+            const origenPackClean = origen_desarme_pack_codigo ? String(origen_desarme_pack_codigo).trim() : null;
+            const origenUnitsClean = origenPackClean ? (parseInt(origen_desarme_unidades, 10) || null) : null;
+            let origenPackSkuExacto = null;
+            if (hasOrigenDesarme && origenPackClean) {
+                const valDesarme = await desarmePackService.validarVinculoDesarmePack(client, {
+                    codigoUnidad: articulo_id,
+                    codigoPack: origenPackClean,
+                    unidadesPorPack: origenUnitsClean,
+                    kilosUnidadOverride: kilos_unidad !== undefined ? kilos_unidad : null,
+                    propsUnidadOverride: propiedades_dinamicas || null,
+                    packHijoUnidad: pack_hijo_codigo !== undefined ? (pack_hijo_codigo || null) : null
+                });
+                if (!valDesarme.ok) {
+                    const errD = new Error(valDesarme.mensaje);
+                    errD.statusCode = valDesarme.statusCode || 400;
+                    errD.code = valDesarme.codigo;
+                    errD.validacion = valDesarme.validacion || null;
+                    throw errD;
+                }
+                origenPackSkuExacto = valDesarme.codigo_pack;
+            }
+            const hasFiscalPack = Boolean(
+                articuloData.heredar_fiscal_pack === true ||
+                Object.prototype.hasOwnProperty.call(articuloData, 'estado_fiscal_compra') ||
+                Object.prototype.hasOwnProperty.call(articuloData, 'cobertura_fiscal_informal_activa')
+            );
 
             let finalProps = propiedades_dinamicas || {};
             if (typeof finalProps === 'string') {
@@ -1349,7 +1556,9 @@ class BunkerService {
                     familia_id = COALESCE($17, familia_id),
                     minutos_mano_obra = COALESCE($18, minutos_mano_obra),
                     tarifa_colaborador_id = COALESCE($19, tarifa_colaborador_id),
-                    recordar_fecha_etiqueta = COALESCE($20, recordar_fecha_etiqueta)
+                    recordar_fecha_etiqueta = COALESCE($20, recordar_fecha_etiqueta),
+                    origen_desarme_pack_codigo = CASE WHEN $21::boolean THEN $22 ELSE origen_desarme_pack_codigo END,
+                    origen_desarme_unidades = CASE WHEN $21::boolean THEN $23 ELSE origen_desarme_unidades END
                 WHERE articulo_id = $1
             `;
             await client.query(queryBunker, [
@@ -1360,8 +1569,42 @@ class BunkerService {
                 parseInt(articuloData.familia_id) || null,
                 minutosMOVal,
                 tarifaColabIdDb,
-                (recordar_fecha_etiqueta !== undefined && recordar_fecha_etiqueta !== null) ? Boolean(recordar_fecha_etiqueta) : null
+                (recordar_fecha_etiqueta !== undefined && recordar_fecha_etiqueta !== null) ? Boolean(recordar_fecha_etiqueta) : null,
+                hasOrigenDesarme,
+                origenPackSkuExacto,
+                origenPackSkuExacto ? origenUnitsClean : null
             ]);
+
+            if (hasFiscalPack) {
+                await client.query(
+                    `UPDATE public.bunker_articulos
+                     SET alicuota_iva_compra_real = $2,
+                         compra_tiene_credito_fiscal = COALESCE($3, compra_tiene_credito_fiscal),
+                         estado_fiscal_compra = COALESCE($4, estado_fiscal_compra),
+                         cobertura_fiscal_informal_activa = COALESCE($5, cobertura_fiscal_informal_activa),
+                         cobertura_fiscal_informal_modo = COALESCE($6, cobertura_fiscal_informal_modo),
+                         cobertura_fiscal_informal_pct = $7,
+                         updated_at = NOW()
+                     WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))`,
+                    [
+                        articulo_id,
+                        articuloData.alicuota_iva_compra_real !== undefined ? articuloData.alicuota_iva_compra_real : null,
+                        articuloData.compra_tiene_credito_fiscal !== undefined ? Boolean(articuloData.compra_tiene_credito_fiscal) : null,
+                        articuloData.estado_fiscal_compra || null,
+                        articuloData.cobertura_fiscal_informal_activa !== undefined ? Boolean(articuloData.cobertura_fiscal_informal_activa) : null,
+                        articuloData.cobertura_fiscal_informal_modo || null,
+                        articuloData.cobertura_fiscal_informal_pct !== undefined ? articuloData.cobertura_fiscal_informal_pct : null
+                    ]
+                );
+            }
+
+            if (hasOrigenDesarme) {
+                await desarmePackService.sincronizarAprendizajeCanonicoDesdeBunker(client, {
+                    codigoUnidad: articulo_id,
+                    codigoPack: origenPackSkuExacto,
+                    unidadesPorPack: origenPackSkuExacto ? origenUnitsClean : null
+                });
+            }
 
             if (no_producido_por_lambda !== undefined && no_producido_por_lambda !== null) {
                 await client.query(
@@ -2127,6 +2370,7 @@ class BunkerService {
             { tipo: 'PROPUESTAS_COMBO', tabla: 'nodos_propuestas_combos_items', where: 'UPPER(BTRIM(componente_articulo_id)) = UPPER(BTRIM($1))', label: 'propuesta(s) de combo Nodo' },
             { tipo: 'USADO_EN_OTRA_RECETA', tabla: 'receta_articulos', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1)) AND receta_id NOT IN (SELECT id FROM public.recetas WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1)))', label: 'receta(s) de otro artículo' },
             { tipo: 'PACK_DE_OTROS', tabla: 'bunker_articulos', where: 'UPPER(BTRIM(pack_hijo_codigo)) = UPPER(BTRIM($1)) AND UPPER(BTRIM(articulo_id)) <> UPPER(BTRIM($1))', label: 'pack(s) comercial(es) hijo(s)' },
+            { tipo: 'DESARME_DE_OTROS', tabla: 'bunker_articulos', where: 'UPPER(BTRIM(origen_desarme_pack_codigo)) = UPPER(BTRIM($1)) AND UPPER(BTRIM(articulo_id)) <> UPPER(BTRIM($1))', label: 'unidad(es) derivada(s) por desarme de este pack' },
             { tipo: 'VINCULADO_INGREDIENTE', tabla: 'ingredientes', where: 'UPPER(BTRIM(articulo_vinculado_numero)) = UPPER(BTRIM($1))', label: 'ingrediente(s) vinculado(s) como bulto maestro' },
             { tipo: 'RELACION_UP', tabla: 'articulos_produccion_externa_relacion', where: 'UPPER(BTRIM(articulo_produccion_codigo)) = UPPER(BTRIM($1)) OR UPPER(BTRIM(articulo_kilo_codigo)) = UPPER(BTRIM($1)) OR UPPER(BTRIM(articulo_premezcla_codigo)) = UPPER(BTRIM($1))', label: 'relación(es) de producción externa UP' },
             { tipo: 'PUENTE_OTRAS_RECETAS', tabla: 'recetas', where: 'UPPER(BTRIM(articulo_sugerido_numero)) = UPPER(BTRIM($1)) AND UPPER(BTRIM(articulo_numero)) <> UPPER(BTRIM($1))', label: 'receta(s) que lo usan como puente' }
@@ -2991,27 +3235,12 @@ class BunkerService {
     }
 
     static async obtenerTodosLosArticulos(db, filtros = {}) {
+        const { asegurarEsquemaDesarmePack } = require('../../shared/desarmePackSchemaHelper');
+        const { construirCteReservasUnificadas } = require('../../produccion/utils/reservasStockSqlHelper');
+        await asegurarEsquemaDesarmePack(db).catch(() => {});
+
         let query = `
-            WITH reservas_crudas AS (
-              SELECT
-                COALESCE(src_res.articulo_numero, ba_res.articulo_id, a_res.numero, pd.articulo) AS articulo_numero,
-                SUM(pd.cantidad) AS cantidad_reservada
-              FROM public.presupuestos_detalles pd
-              JOIN public.presupuestos p ON p.id = pd.id_presupuesto
-              LEFT JOIN public.stock_real_consolidado src_res ON (src_res.articulo_numero = pd.articulo OR src_res.codigo_barras = pd.articulo)
-              LEFT JOIN public.bunker_articulos ba_res ON (ba_res.articulo_id = pd.articulo OR ba_res.codigo_barras = pd.articulo)
-              LEFT JOIN public.articulos a_res ON (a_res.numero = pd.articulo OR a_res.codigo_barras = pd.articulo)
-              WHERE p.activo = true
-                AND COALESCE(p.archivado, false) = false
-                AND COALESCE(p.tipo_comprobante, '') != 'Orden de Retiro'
-                AND COALESCE(p.estado, '') NOT IN ('Anulado', 'Anulado por el Cliente', 'ANULADO', 'Facturado', 'Entregado', 'Conciliado', 'Retirado', 'Recibido', 'Administrativa NC', 'Muestra de Fraccionados', 'Orden de Retiro')
-                AND COALESCE(p.secuencia, 'Imprimir') NOT IN ('Entregado', 'Finalizado', 'Cancelado')
-                AND COALESCE(p.estado_logistico, '') NOT IN ('ENTREGADO', 'ENTREGADO_DEPOSITO')
-                AND p.factura_id IS NULL
-                AND p.id_factura_lomasoft IS NULL
-                AND (p.comprobante_lomasoft IS NULL OR p.comprobante_lomasoft = '')
-              GROUP BY COALESCE(src_res.articulo_numero, ba_res.articulo_id, a_res.numero, pd.articulo)
-            )
+            ${construirCteReservasUnificadas({ incluirReservasPadres: false, incluirReservasDesarme: true, incluirStockPorBarras: false })}
             SELECT 
                 b.articulo_id, 
                 b.descripcion, 
@@ -3020,6 +3249,8 @@ class BunkerService {
                 b.porcentaje_iva,
                 b.propiedades_dinamicas,
                 b.familia_id,
+                NULLIF(BTRIM(COALESCE(b.origen_desarme_pack_codigo, '')), '') AS origen_desarme_pack_codigo,
+                b.origen_desarme_unidades,
                 COALESCE(f.nombre, b.rubro, 'Sin Familia') AS familia_nombre,
                 f.abreviatura AS familia_abreviatura,
                 COALESCE(
@@ -3082,28 +3313,28 @@ class BunkerService {
                 0) as total_mapeos_reposicion,
                 -- Stock Físico (Consolidado)
                 CASE
-                  WHEN (COALESCE(b.es_pack, false) = true OR b.pack_hijo_codigo IS NOT NULL)
+                  WHEN b.pack_hijo_codigo IS NOT NULL AND BTRIM(b.pack_hijo_codigo) <> ''
                        AND COALESCE(b.pack_unidades, 1) > 1
                   THEN
                     COALESCE(src_stock.stock_consolidado, 0) + FLOOR(COALESCE(src_hijo.stock_consolidado, 0) / COALESCE(b.pack_unidades, 1))
                   ELSE
                     COALESCE(src_stock.stock_consolidado, 0)
                 END AS stock_fisico,
-                -- Stock Reservado (en pedidos activos)
+                -- Stock Reservado (en pedidos activos + desarme hijos)
                 CASE
-                  WHEN (COALESCE(b.es_pack, false) = true OR b.pack_hijo_codigo IS NOT NULL)
+                  WHEN b.pack_hijo_codigo IS NOT NULL AND BTRIM(b.pack_hijo_codigo) <> ''
                        AND COALESCE(b.pack_unidades, 1) > 1
                   THEN
-                    COALESCE(res_art.cantidad_reservada, 0) + CEIL(COALESCE(res_hijo.cantidad_reservada, 0) / COALESCE(b.pack_unidades, 1)::numeric)
+                    COALESCE(res_art.cantidad_reservada, 0) + COALESCE(rdh.packs_comprometidos_desarme, 0) + CEIL(COALESCE(res_hijo.cantidad_reservada, 0) / COALESCE(b.pack_unidades, 1)::numeric)
                   ELSE
-                    COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0)
+                    COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0) + COALESCE(rdh.packs_comprometidos_desarme, 0)
                 END AS stock_reservado,
                 -- Stock Disponible Real
                 CASE
-                  WHEN (COALESCE(b.es_pack, false) = true OR b.pack_hijo_codigo IS NOT NULL)
+                  WHEN b.pack_hijo_codigo IS NOT NULL AND BTRIM(b.pack_hijo_codigo) <> ''
                        AND COALESCE(b.pack_unidades, 1) > 1
                   THEN
-                    GREATEST(0, COALESCE(src_stock.stock_consolidado, 0) - COALESCE(res_art.cantidad_reservada, 0)) +
+                    GREATEST(0, COALESCE(src_stock.stock_consolidado, 0) - COALESCE(res_art.cantidad_reservada, 0) - COALESCE(rdh.packs_comprometidos_desarme, 0)) +
                     FLOOR(
                       GREATEST(0, 
                         COALESCE(src_hijo.stock_consolidado, 0) - (
@@ -3111,15 +3342,24 @@ class BunkerService {
                         )
                       ) / COALESCE(b.pack_unidades, 1)
                     )
+                  WHEN NULLIF(BTRIM(COALESCE(b.origen_desarme_pack_codigo, '')), '') IS NOT NULL
+                       AND COALESCE(b.origen_desarme_unidades, 0) >= 2
+                  THEN
+                    GREATEST(
+                      0,
+                      COALESCE(src_stock.stock_consolidado, 0)
+                      + (FLOOR(GREATEST(0, COALESCE(src_pack_or.stock_consolidado, 0) - COALESCE(res_pack_or.cantidad_reservada, 0))) * b.origen_desarme_unidades)
+                      - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0))
+                    )
                   ELSE
-                    GREATEST(0, COALESCE(src_stock.stock_consolidado, 0) - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0)))
+                    GREATEST(0, COALESCE(src_stock.stock_consolidado, 0) - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0) + COALESCE(rdh.packs_comprometidos_desarme, 0)))
                 END AS stock_disponible,
                 -- Stock Legacy: Disponible para retrocompatibilidad
                 CASE
-                  WHEN (COALESCE(b.es_pack, false) = true OR b.pack_hijo_codigo IS NOT NULL)
+                  WHEN b.pack_hijo_codigo IS NOT NULL AND BTRIM(b.pack_hijo_codigo) <> ''
                        AND COALESCE(b.pack_unidades, 1) > 1
                   THEN
-                    GREATEST(0, COALESCE(src_stock.stock_consolidado, 0) - COALESCE(res_art.cantidad_reservada, 0)) +
+                    GREATEST(0, COALESCE(src_stock.stock_consolidado, 0) - COALESCE(res_art.cantidad_reservada, 0) - COALESCE(rdh.packs_comprometidos_desarme, 0)) +
                     FLOOR(
                       GREATEST(0, 
                         COALESCE(src_hijo.stock_consolidado, 0) - (
@@ -3127,8 +3367,17 @@ class BunkerService {
                         )
                       ) / COALESCE(b.pack_unidades, 1)
                     )
+                  WHEN NULLIF(BTRIM(COALESCE(b.origen_desarme_pack_codigo, '')), '') IS NOT NULL
+                       AND COALESCE(b.origen_desarme_unidades, 0) >= 2
+                  THEN
+                    GREATEST(
+                      0,
+                      COALESCE(src_stock.stock_consolidado, 0)
+                      + (FLOOR(GREATEST(0, COALESCE(src_pack_or.stock_consolidado, 0) - COALESCE(res_pack_or.cantidad_reservada, 0))) * b.origen_desarme_unidades)
+                      - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0))
+                    )
                   ELSE
-                    GREATEST(0, COALESCE(src_stock.stock_consolidado, 0) - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0)))
+                    GREATEST(0, COALESCE(src_stock.stock_consolidado, 0) - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0) + COALESCE(rdh.packs_comprometidos_desarme, 0)))
                 END AS stock_legacy
             FROM public.bunker_articulos b
             LEFT JOIN public.articulos a ON b.articulo_id = a.numero
@@ -3145,8 +3394,11 @@ class BunkerService {
                 src_hijo.articulo_numero = b.pack_hijo_codigo
                 OR src_hijo.codigo_barras = b.pack_hijo_codigo
             )
+            LEFT JOIN public.stock_real_consolidado src_pack_or ON UPPER(BTRIM(src_pack_or.articulo_numero)) = UPPER(BTRIM(b.origen_desarme_pack_codigo))
             LEFT JOIN reservas_crudas res_art ON (res_art.articulo_numero = b.articulo_id)
             LEFT JOIN reservas_crudas res_hijo ON (res_hijo.articulo_numero = src_hijo.articulo_numero)
+            LEFT JOIN reservas_crudas res_pack_or ON UPPER(BTRIM(res_pack_or.articulo_numero)) = UPPER(BTRIM(b.origen_desarme_pack_codigo))
+            LEFT JOIN reservas_desarme_hijos rdh ON rdh.pack_sku_key = UPPER(BTRIM(b.articulo_id))
             LEFT JOIN LATERAL (
                 SELECT SUM(rc_padre.cantidad_reservada * COALESCE(bp.pack_unidades, 1)) AS reservado_en_packs
                 FROM public.bunker_articulos bp

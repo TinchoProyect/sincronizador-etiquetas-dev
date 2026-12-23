@@ -2662,7 +2662,9 @@ async function registrarEgresoStockConExplosionCombo(client, {
     }
 
     const detalleSkus = [];
+    const autoDesarmes = [];
     let omitidosIdempotencia = 0;
+    const desarmePackService = require('./desarmePackService');
     for (const entry of egresosPorSku.values()) {
         const sufijoCombo = entry.referencias_combo.size > 0
             ? ` [${Array.from(entry.referencias_combo).join(', ')}]`
@@ -2709,6 +2711,18 @@ async function registrarEgresoStockConExplosionCombo(client, {
             continue;
         }
 
+        // Red de seguridad atómica Top-Down: si el operario no abrió el pack manualmente antes,
+        // abre los packs mínimos necesarios dentro de esta misma transacción antes de descontar la unidad.
+        const resAutoDesarme = await desarmePackService.autoDesarmarPackSiFaltaStockTx(client, {
+            skuUnidad: entry.sku,
+            cantidadRequerida: entry.cantidad,
+            referenciaPedidoCodigo: refPedidoEfectivo,
+            origenContexto: origenIngreso
+        });
+        if (resAutoDesarme && resAutoDesarme.desarmado) {
+            autoDesarmes.push(resAutoDesarme);
+        }
+
         const updStock = await client.query(`
             UPDATE public.stock_real_consolidado
             SET stock_movimientos = COALESCE(stock_movimientos, 0) - $1,
@@ -2730,7 +2744,8 @@ async function registrarEgresoStockConExplosionCombo(client, {
             sku: entry.sku,
             cantidad_descontada: entry.cantidad,
             kilos_descontados: entry.kilos,
-            referencia_pedido_codigo: refPedidoEfectivo
+            referencia_pedido_codigo: refPedidoEfectivo,
+            auto_desarme: resAutoDesarme && resAutoDesarme.desarmado ? resAutoDesarme : null
         });
     }
 
@@ -2756,6 +2771,7 @@ async function registrarEgresoStockConExplosionCombo(client, {
     return {
         movimientos_generados: detalleSkus.length,
         omitidos_idempotencia: omitidosIdempotencia,
+        auto_desarmes: autoDesarmes,
         detalle_skus: detalleSkus
     };
 }
@@ -2771,8 +2787,31 @@ async function revertirEgresoStockCanastoLaboratorio(client, { codigoCanasto }) 
         DELETE FROM public.stock_ventas_movimientos
         WHERE origen_ingreso = 'canasto_nodo_barrial'
           AND observaciones LIKE $1
-        RETURNING articulo_numero, cantidad
+        RETURNING articulo_numero, cantidad, referencia_pedido_codigo
     `, [patron]);
+
+    const refsPedidos = Array.from(new Set(movsRes.rows.map(m => String(m.referencia_pedido_codigo || '').trim()).filter(Boolean)));
+    if (refsPedidos.length > 0) {
+        const autoDesRes = await client.query(`
+            DELETE FROM public.stock_ventas_movimientos
+            WHERE tipo IN ('apertura_caja_entrada', 'apertura_caja_salida')
+              AND observaciones LIKE '%[AUTO-DESARME%'
+              AND referencia_pedido_codigo = ANY($1::text[])
+            RETURNING articulo_numero, cantidad
+        `, [refsPedidos]);
+        for (const ad of autoDesRes.rows) {
+            const deltaRev = -Number(ad.cantidad || 0);
+            if (deltaRev !== 0 && ad.articulo_numero) {
+                await client.query(`
+                    UPDATE public.stock_real_consolidado
+                    SET stock_movimientos = COALESCE(stock_movimientos, 0) + $1,
+                        stock_consolidado = COALESCE(stock_lomasoft, 0) + (COALESCE(stock_movimientos, 0) + $1) + COALESCE(stock_ajustes, 0),
+                        ultima_actualizacion = NOW()
+                    WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
+                `, [deltaRev, ad.articulo_numero]);
+            }
+        }
+    }
 
     for (const m of movsRes.rows) {
         const cant = Number(m.cantidad || 0);

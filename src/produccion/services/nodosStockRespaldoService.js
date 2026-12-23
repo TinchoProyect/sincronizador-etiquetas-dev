@@ -225,12 +225,23 @@ async function calcularMapaRespaldoStockCatalogoNodos(runner = null, { catalogoI
         FROM public.nodos_articulos_catalogo
     `);
 
-    function netoSkuUnits(skuKey) {
+    function infoStockSku(skuKey) {
         const k = normalizarSkuKey(skuKey);
-        if (!k) return 0;
-        const st = mapaStockNeto.get(k);
+        if (!k) return null;
+        return mapaStockNeto.get(k) || null;
+    }
+
+    function netoSkuUnits(skuKey) {
+        const st = infoStockSku(skuKey);
         const disp = Number(st?.stock_disponible || 0);
         return Number.isFinite(disp) && disp > 0 ? disp : 0;
+    }
+
+    function netoPropioSkuUnits(skuKey) {
+        const st = infoStockSku(skuKey);
+        if (!st) return 0;
+        const prop = st.stock_propio_disponible !== undefined ? Number(st.stock_propio_disponible) : Number(st.stock_disponible || 0);
+        return Number.isFinite(prop) && prop > 0 ? prop : 0;
     }
 
     function kilosUnidadDeSku(skuKey, fallbackKg = 0) {
@@ -311,9 +322,27 @@ async function calcularMapaRespaldoStockCatalogoNodos(runner = null, { catalogoI
         );
         const modo = normalizarModoDisponibilidadStock(row.disponibilidad_stock_modo);
 
+        const stSku = infoStockSku(skuKey);
+        const packOrigenCodigo = stSku?.origen_desarme_pack_codigo || null;
+        const packOrigenUnidades = stSku?.origen_desarme_unidades ? Number(stSku.origen_desarme_unidades) : null;
+        const packsOrigenDisp = Number(stSku?.packs_origen_disponibles || 0);
+
         const visitedSkus = new Set();
-        const capa1Units = netoSkuUnits(skuKey);
-        const capa1Kg = consumirSkuKgSiNuevo(skuKey, visitedSkus, kilosUnidad);
+        const capa1TotalUnits = netoSkuUnits(skuKey);
+        const capa1PropioUnits = netoPropioSkuUnits(skuKey);
+        const capa1bPackUnits = packOrigenCodigo && packOrigenUnidades >= 2
+            ? Math.max(0, capa1TotalUnits - capa1PropioUnits)
+            : 0;
+        const capa1Kg = clampKg(capa1PropioUnits * kilosUnidad);
+        const capa1bKg = clampKg(capa1bPackUnits * kilosUnidad);
+
+        visitedSkus.add(skuKey);
+        if (metaPorSku.get(skuKey)?.pack_hijo_key) {
+            visitedSkus.add(metaPorSku.get(skuKey).pack_hijo_key);
+        }
+        if (packOrigenCodigo) {
+            visitedSkus.add(normalizarSkuKey(packOrigenCodigo));
+        }
 
         let capa2IngKg = 0;
         let capa2PuenteKg = 0;
@@ -362,23 +391,39 @@ async function calcularMapaRespaldoStockCatalogoNodos(runner = null, { catalogoI
             }
         }
 
-        const respaldoKgTotal = clampKg(capa1Kg + capa2IngKg + capa2PuenteKg + capa3HermanosKg + capa4MixKg);
-        const unidadesDisponibles = kilosUnidad > 0
-            ? Math.max(0, Math.floor((respaldoKgTotal + 1e-9) / kilosUnidad))
-            : Math.max(0, Math.floor(capa1Units));
+        const respaldoKgTotal = clampKg(capa1Kg + capa1bKg + capa2IngKg + capa2PuenteKg + capa3HermanosKg + capa4MixKg);
+        const unidadesDisponibles = flujo === 1
+            ? Math.max(0, Math.floor(capa1TotalUnits + 1e-9))
+            : (kilosUnidad > 0
+                ? Math.max(0, Math.floor((respaldoKgTotal + 1e-9) / kilosUnidad))
+                : Math.max(0, Math.floor(capa1TotalUnits)));
         const disponibleAuto = unidadesDisponibles >= 1;
 
         let motivo = '';
         if (disponibleAuto) {
-            if (capa1Units >= 1 && capa1Kg >= kilosUnidad - 1e-9) motivo = `Stock propio (${Math.floor(capa1Units)} u)`;
-            else if (capa2IngKg + capa2PuenteKg >= kilosUnidad - 1e-9) motivo = 'Respaldo granel / bulto cerrado (Capa 2)';
-            else if (capa3HermanosKg >= kilosUnidad - 1e-9) motivo = `Respaldo presentaciones hermanas (${hermanosSkus.slice(0, 2).join(', ')})`;
-            else if (capa4MixKg >= kilosUnidad - 1e-9) motivo = 'Respaldo ingredientes para Mix (Capa 4)';
-            else motivo = 'Respaldo combinado';
+            if (capa1PropioUnits >= 1 && capa1bPackUnits >= 1) {
+                motivo = `Stock propio (${Math.floor(capa1PropioUnits)} u) + Pack cerrado [${packOrigenCodigo}] (+${Math.floor(capa1bPackUnits)} u)`;
+            } else if (capa1bPackUnits >= 1) {
+                motivo = `Respaldo pack cerrado [${packOrigenCodigo}] (${packsOrigenDisp} pack × ${packOrigenUnidades} u = ${Math.floor(capa1bPackUnits)} u)`;
+            } else if (capa1PropioUnits >= 1 && capa1Kg >= kilosUnidad - 1e-9) {
+                motivo = `Stock propio (${Math.floor(capa1PropioUnits)} u)`;
+            } else if (capa2IngKg + capa2PuenteKg >= kilosUnidad - 1e-9) {
+                motivo = 'Respaldo granel / bulto cerrado (Capa 2)';
+            } else if (capa3HermanosKg >= kilosUnidad - 1e-9) {
+                motivo = `Respaldo presentaciones hermanas (${hermanosSkus.slice(0, 2).join(', ')})`;
+            } else if (capa4MixKg >= kilosUnidad - 1e-9) {
+                motivo = 'Respaldo ingredientes para Mix (Capa 4)';
+            } else {
+                motivo = 'Respaldo combinado';
+            }
         } else {
-            motivo = flujo === 1
-                ? 'Sin stock propio disponible (LDN 1)'
-                : 'Sin respaldo disponible en depósito ni reservas libres';
+            if (packOrigenCodigo) {
+                motivo = `Sin stock suelto ni packs cerrados [${packOrigenCodigo}]`;
+            } else {
+                motivo = flujo === 1
+                    ? 'Sin stock propio disponible (LDN 1)'
+                    : 'Sin respaldo disponible en depósito ni reservas libres';
+            }
         }
 
         return aplicarModoHibrido({
@@ -392,6 +437,11 @@ async function calcularMapaRespaldoStockCatalogoNodos(runner = null, { catalogoI
             motivo_respaldo: motivo,
             detalle_capas: {
                 capa1_sku_kg: redondearKg(capa1Kg),
+                capa1b_pack_kg: redondearKg(capa1bKg),
+                capa1b_pack_unidades: Math.floor(capa1bPackUnits),
+                origen_desarme_pack_codigo: packOrigenCodigo,
+                origen_desarme_unidades: packOrigenUnidades,
+                packs_origen_disponibles: packsOrigenDisp,
                 capa2_ing_kg: capa2IngKg,
                 capa2_puente_kg: capa2PuenteKg,
                 capa3_hermanos_kg: capa3HermanosKg,

@@ -525,8 +525,8 @@
                     
                     <div class="form-row">
                         <div class="form-group" style="flex: 2; position: relative;">
-                            <label for="pack_hijo_codigo">Código Artículo Hijo (Si es Pack)</label>
-                            <input type="text" id="pack_hijo_codigo" placeholder="Ej: LAMDA-0001 (Opcional)" autocomplete="off">
+                            <label for="pack_hijo_codigo" title="Solo para packs virtuales LDN 2-6 armados juntando unidades sueltas (Bottom-Up). NO usar para unidades que se obtienen abriendo un pack cerrado en depósito.">Código Artículo Hijo Suelto (Solo Pack Virtual LDN 2-6)</label>
+                            <input type="text" id="pack_hijo_codigo" placeholder="Ej: ATX150 (Solo si es Pack Virtual Bottom-Up)" autocomplete="off">
                             <div id="pack_hijo_sugerencias" class="sugerencias-container" style="display: none;"></div>
                         </div>
                         <div class="form-group" style="flex: 1; display: flex; align-items: center; padding-top: 25px;">
@@ -547,6 +547,35 @@
                                 <span>📅 Recordar Fecha en Etiqueta</span>
                             </label>
                         </div>
+                    </div>
+
+                    <!-- Panel de Abastecimiento por Desarme de Pack/Bulto Cerrado (Top-Down) -->
+                    <div id="panel_origen_desarme_pack" style="margin-top: 14px; margin-bottom: 18px; padding: 14px 16px; background: #f0f9ff; border: 1.5px solid #7dd3fc; border-radius: 8px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;">
+                            <div>
+                                <strong style="color: #0c4a6e; font-size: 0.96em;">📦 Abastecimiento por Desarme de Pack/Bulto en Depósito (Top-Down)</strong>
+                                <div style="font-size: 0.78em; color: #0369a1;">Configurá si esta unidad suelta se abastece abriendo un pack cerrado existente en depósito (ej: <code>M6x1</code> → 6 × 1kg). Deriva stock en Tiendas/Nodos, protege el pack B2B y propaga costos en cascada.</div>
+                            </div>
+                            <button type="button" id="btn_limpiar_origen_desarme" onclick="window.limpiarOrigenDesarmePack && window.limpiarOrigenDesarmePack()" style="background: #fff; color: #475569; border: 1px solid #cbd5e1; border-radius: 6px; padding: 4px 10px; font-size: 0.78em; cursor: pointer; display: none;">✖ Quitar vínculo</button>
+                        </div>
+                        <div class="form-row" style="margin-bottom: 8px;">
+                            <div class="form-group" style="flex: 2; position: relative; margin-bottom: 0;">
+                                <label for="origen_desarme_pack_codigo">Pack / Bulto Cerrado Origen (SKU o búsqueda)</label>
+                                <input type="text" id="origen_desarme_pack_codigo" placeholder="Buscar pack origen (ej: M6x1, Miel Pura 6 x 1kg)..." autocomplete="off">
+                                <div id="origen_desarme_pack_sugerencias" class="sugerencias-container" style="display: none;"></div>
+                            </div>
+                            <div class="form-group" style="flex: 1; margin-bottom: 0;">
+                                <label for="origen_desarme_unidades">Unidades por Pack</label>
+                                <input type="number" id="origen_desarme_unidades" min="2" step="1" placeholder="Ej: 6" oninput="window.actualizarPreviewOrigenDesarme && window.actualizarPreviewOrigenDesarme()">
+                            </div>
+                            <div class="form-group" style="flex: 1.4; display: flex; align-items: flex-end; margin-bottom: 0;">
+                                <button type="button" id="btn_traer_costo_fiscal_pack" onclick="window.aplicarCostoYFiscalDePackOrigen && window.aplicarCostoYFiscalDePackOrigen()" disabled style="width: 100%; background: #0284c7; color: #fff; border: none; border-radius: 6px; padding: 9px 10px; font-size: 0.8em; font-weight: 700; cursor: pointer; opacity: 0.5;">
+                                    ⚡ Traer costo unitario y condición fiscal del pack
+                                </button>
+                            </div>
+                        </div>
+                        <div id="preview_origen_desarme_pack" style="display: none; font-size: 0.82em; padding: 8px 10px; border-radius: 6px; background: #e0f2fe; color: #0c4a6e; line-height: 1.45;"></div>
+                        <div id="badge_fiscal_heredada_pack" style="display: none; margin-top: 6px; font-size: 0.79em; padding: 5px 10px; border-radius: 5px; background: #dcfce7; color: #166534; border: 1px solid #86efac;"></div>
                     </div>
 
                     <!-- Panel Dinámico de Receta y Fraccionamiento (Fase Clonación Integral) -->

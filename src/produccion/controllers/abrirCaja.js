@@ -8,6 +8,11 @@
 
 const pool = require('../config/database');
 const { validarCompatibilidadApertura } = require('../utils/abrirCajaValidacion');
+const {
+    ensureTablaAprendizajeBase,
+    ejecutarAperturaCajaTx
+} = require('../services/desarmePackService');
+const { asegurarEsquemaDesarmePack } = require('../../shared/desarmePackSchemaHelper');
 
 let tablaAprendizajeInicializada = false;
 
@@ -18,23 +23,8 @@ let tablaAprendizajeInicializada = false;
 async function ensureTablaAprendizaje(db = pool) {
     if (tablaAprendizajeInicializada && db === pool) return;
 
-    await db.query(`
-        CREATE TABLE IF NOT EXISTS public.abrir_caja_aprendizaje (
-            codigo_caja VARCHAR(80) NOT NULL,
-            codigo_unidad VARCHAR(80) NOT NULL,
-            unidades_por_caja INTEGER NOT NULL DEFAULT 1,
-            veces_usado INTEGER NOT NULL DEFAULT 1,
-            ultimo_usuario_id INTEGER,
-            ultima_apertura TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            es_canonico BOOLEAN NOT NULL DEFAULT false,
-            CONSTRAINT abrir_caja_aprendizaje_pkey PRIMARY KEY (codigo_caja, codigo_unidad)
-        )
-    `);
-
-    await db.query(`
-        ALTER TABLE public.abrir_caja_aprendizaje
-            ADD COLUMN IF NOT EXISTS es_canonico BOOLEAN NOT NULL DEFAULT false
-    `);
+    await asegurarEsquemaDesarmePack(db);
+    await ensureTablaAprendizajeBase(db);
 
     await db.query(`
         INSERT INTO public.abrir_caja_aprendizaje (
@@ -212,6 +202,8 @@ async function obtenerCatalogoAbrirCaja(req, res) {
                 COALESCE(ba.es_pack, src.es_pack, false) AS es_pack,
                 COALESCE(NULLIF(BTRIM(ba.pack_hijo_codigo), ''), NULLIF(BTRIM(src.pack_hijo_codigo), '')) AS pack_hijo_codigo,
                 COALESCE(NULLIF(ba.pack_unidades, 0), NULLIF(src.pack_unidades, 0), 0) AS pack_unidades,
+                NULLIF(BTRIM(COALESCE(ba.origen_desarme_pack_codigo, '')), '') AS origen_desarme_pack_codigo,
+                ba.origen_desarme_unidades,
                 ba.familia_id,
                 COALESCE(bf.nombre, ba.propiedades_dinamicas->>'familia_nombre') AS familia_nombre,
                 ba.rubro,
@@ -309,9 +301,32 @@ async function obtenerCatalogoAbrirCaja(req, res) {
             return validarCompatibilidadApertura(cajaArt, unidArt, apr.unidades_por_caja).ok;
         });
 
+        // Sincronizar en memoria los vínculos canónicos declarados en Búnker (origen_desarme_pack_codigo)
+        const aprendizajesCanonicosBunker = [];
+        const paresVistos = new Set(aprendizajes.map(a => `${String(a.codigo_caja).trim().toUpperCase()}::${String(a.codigo_unidad).trim().toUpperCase()}`));
+        for (const art of articulos) {
+            if (!art.origen_desarme_pack_codigo || Number(art.origen_desarme_unidades || 0) < 2) continue;
+            const cajaArt = mapaArticulos.get(art.origen_desarme_pack_codigo);
+            if (!cajaArt) continue;
+            const pairKey = `${String(cajaArt.articulo_numero).trim().toUpperCase()}::${String(art.articulo_numero).trim().toUpperCase()}`;
+            if (paresVistos.has(pairKey)) continue;
+            if (!validarCompatibilidadApertura(cajaArt, art, Number(art.origen_desarme_unidades)).ok) continue;
+            paresVistos.add(pairKey);
+            aprendizajesCanonicosBunker.push({
+                codigo_caja: cajaArt.articulo_numero,
+                codigo_unidad: art.articulo_numero,
+                unidades_por_caja: Number(art.origen_desarme_unidades),
+                veces_usado: 1,
+                ultimo_usuario_id: null,
+                ultima_apertura: null,
+                es_canonico: true
+            });
+        }
+        const aprendizajesFinal = [...aprendizajesCanonicosBunker, ...aprendizajes];
+
         const cajasVistas = new Set();
         const ultimasCajasConStock = [];
-        for (const apr of aprendizajes) {
+        for (const apr of aprendizajesFinal) {
             if (cajasVistas.has(apr.codigo_caja)) continue;
             const cajaArt = mapaArticulos.get(apr.codigo_caja);
             const unidArt = mapaArticulos.get(apr.codigo_unidad);
@@ -337,7 +352,7 @@ async function obtenerCatalogoAbrirCaja(req, res) {
         res.json({
             success: true,
             articulos,
-            aprendizajes,
+            aprendizajes: aprendizajesFinal,
             ultimas_cajas_con_stock: ultimasCajasConStock
         });
     } catch (error) {
@@ -699,289 +714,17 @@ async function registrarAperturaCaja(req, res) {
 
         await client.query('BEGIN');
 
-        // Validar pertenencia a Búnker y traer propiedades_dinamicas para coherencia y conservación de kilos
-        const bunkerCheck = await client.query(`
-            SELECT articulo_id, descripcion_generada, kilos_unidad, propiedades_dinamicas
-            FROM public.bunker_articulos
-            WHERE BTRIM(articulo_id) = ANY($1)
-        `, [[String(codigo_caja).trim(), String(codigo_unidad).trim()]]);
-
-        const mapaBunker = new Map();
-        for (const r of bunkerCheck.rows) {
-            mapaBunker.set(String(r.articulo_id).trim(), r);
-        }
-
-        const cajaBunkerRow = mapaBunker.get(String(codigo_caja).trim());
-        const unidBunkerRow = mapaBunker.get(String(codigo_unidad).trim());
-
-        if (!cajaBunkerRow) {
-            throw new Error(`La caja ${codigo_caja} no pertenece al catálogo activo de Búnker.`);
-        }
-        if (!unidBunkerRow) {
-            throw new Error(`El artículo destino ${codigo_unidad} no pertenece al catálogo activo de Búnker.`);
-        }
-
-        const kilosCajaValidar = parseFloat(cajaBunkerRow.kilos_unidad) > 0
-            ? parseFloat(cajaBunkerRow.kilos_unidad)
-            : (parseFloat(kilos_caja) || 0);
-        const kilosUnidValidar = parseFloat(unidBunkerRow.kilos_unidad) > 0
-            ? parseFloat(unidBunkerRow.kilos_unidad)
-            : (parseFloat(kilos_unidad) || 0);
-
-        const validacion = validarCompatibilidadApertura(
-            {
-                articulo_id: cajaBunkerRow.articulo_id,
-                kilos_unidad: kilosCajaValidar,
-                propiedades_dinamicas: cajaBunkerRow.propiedades_dinamicas
-            },
-            {
-                articulo_id: unidBunkerRow.articulo_id,
-                kilos_unidad: kilosUnidValidar,
-                propiedades_dinamicas: unidBunkerRow.propiedades_dinamicas
-            },
-            unidPorCaja
-        );
-
-        if (!validacion.ok) {
-            await client.query('ROLLBACK');
-            console.warn(`⛔ [ABRIR-CAJA] Bloqueada (${validacion.codigo}): ${validacion.mensaje}`);
-            return res.status(400).json({
-                success: false,
-                error: validacion.codigo,
-                detalle: validacion.mensaje,
-                validacion
-            });
-        }
-
-        // 1. Verificar stock de la caja con bloqueo FOR UPDATE
-        const stockCajaResult = await client.query(`
-            SELECT
-                articulo_numero,
-                descripcion,
-                stock_consolidado
-            FROM public.stock_real_consolidado
-            WHERE BTRIM(articulo_numero) = BTRIM($1)
-            FOR UPDATE
-        `, [codigo_caja]);
-
-        if (stockCajaResult.rows.length === 0) {
-            throw new Error(`La caja ${codigo_caja} no posee registro de stock consolidado`);
-        }
-
-        const stockCaja = parseFloat(stockCajaResult.rows[0].stock_consolidado) || 0;
-        if (stockCaja < cantCajas) {
-            throw new Error(`Stock insuficiente de caja ${codigo_caja}. Disponible: ${stockCaja.toFixed(2)}, solicitado abrir: ${cantCajas}`);
-        }
-
-        const kilosCajaFinal = parseFloat(kilos_caja) > 0
-            ? parseFloat(kilos_caja)
-            : (parseFloat(mapaBunker.get(String(codigo_caja).trim())?.kilos_unidad) || 0);
-        const kilosUnidadFinal = parseFloat(kilos_unidad) > 0
-            ? parseFloat(kilos_unidad)
-            : (parseFloat(mapaBunker.get(String(codigo_unidad).trim())?.kilos_unidad) || 0);
-
-        const obsEntrada = cantCajas > 1
-            ? `Apertura de ${cantCajas} cajas ${codigo_caja} (${unidPorCaja} un/caja)${lote ? ' - Lote: ' + lote : ''}`
-            : `Apertura de caja ${codigo_caja}${lote ? ' - Lote: ' + lote : ''}`;
-
-        const obsSalida = cantCajas > 1
-            ? `Desempacadas ${cantCajas} cajas (${unidPorCaja} un/caja = ${totalUnidades} un.) de ${codigo_unidad}${lote ? ' - Lote: ' + lote : ''}`
-            : `Desempacada en ${totalUnidades} un. de ${codigo_unidad}${lote ? ' - Lote: ' + lote : ''}`;
-
-        // 2. Registrar ENTRADA de fracciones (tipo='apertura_caja_entrada') con trazabilidad de lote
-        const entradaResult = await client.query(`
-            INSERT INTO public.stock_ventas_movimientos (
-                articulo_numero,
-                codigo_barras,
-                kilos,
-                cantidad,
-                tipo,
-                origen_ingreso,
-                usuario_id,
-                fecha,
-                carro_id,
-                observaciones
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NULL, $8)
-            RETURNING id
-        `, [
-            String(codigo_unidad).trim(),
-            null,
-            kilosUnidadFinal,
-            totalUnidades,
-            'apertura_caja_entrada',
-            String(codigo_caja).trim(),
-            usuario_id,
-            obsEntrada
-        ]);
-        const movimientoEntradaId = entradaResult.rows[0].id;
-
-        // 3. Registrar SALIDA de cajas padre (tipo='apertura_caja_salida')
-        const salidaResult = await client.query(`
-            INSERT INTO public.stock_ventas_movimientos (
-                articulo_numero,
-                codigo_barras,
-                kilos,
-                cantidad,
-                tipo,
-                origen_ingreso,
-                usuario_id,
-                fecha,
-                carro_id,
-                observaciones
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NULL, $8)
-            RETURNING id
-        `, [
-            String(codigo_caja).trim(),
-            null,
-            kilosCajaFinal,
-            -cantCajas,
-            'apertura_caja_salida',
-            String(codigo_unidad).trim(),
-            usuario_id,
-            obsSalida
-        ]);
-        const movimientoSalidaId = salidaResult.rows[0].id;
-
-        // 4. Actualizar bunker_lotes_destinos de la caja padre (primero lote heredado, luego FIFO)
-        try {
-            await client.query('SAVEPOINT sp_lote');
-            let cajasRestantesLote = cantCajas;
-
-            if (lote && cajasRestantesLote > 0) {
-                const lotesCoincidentes = await client.query(`
-                    SELECT d.id, (d.cantidad_asignada - COALESCE(d.cantidad_abierta, 0)) AS disponibles
-                    FROM public.bunker_lotes_destinos d
-                    JOIN public.bunker_lotes_vinculos v ON d.vinculo_id = v.id
-                    WHERE (d.tipo_destino = 'ARTICULO_BUNKER' OR d.tipo_destino = 'BUNKER')
-                      AND BTRIM(d.destino_id) = BTRIM($1)
-                      AND (
-                          UPPER(BTRIM(COALESCE(v.lote_codigo_corto, ''))) = UPPER(BTRIM($2))
-                          OR UPPER(BTRIM(COALESCE(v.lote_id_supabase, ''))) = UPPER(BTRIM($2))
-                          OR UPPER(LEFT(BTRIM(COALESCE(v.lote_id_supabase, '')), 8)) = UPPER(BTRIM($2))
-                      )
-                      AND (d.cantidad_asignada - COALESCE(d.cantidad_abierta, 0)) > 0
-                    ORDER BY v.fecha_vinculacion ASC
-                    FOR UPDATE OF d
-                `, [codigo_caja, lote]);
-
-                for (const row of lotesCoincidentes.rows) {
-                    if (cajasRestantesLote <= 0) break;
-                    const consumir = Math.min(cajasRestantesLote, parseFloat(row.disponibles) || 0);
-                    if (consumir > 0) {
-                        await client.query(`
-                            UPDATE public.bunker_lotes_destinos
-                            SET cantidad_abierta = COALESCE(cantidad_abierta, 0) + $1
-                            WHERE id = $2
-                        `, [consumir, row.id]);
-                        cajasRestantesLote -= consumir;
-                    }
-                }
-            }
-
-            if (cajasRestantesLote > 0) {
-                const lotesFifo = await client.query(`
-                    SELECT d.id, (d.cantidad_asignada - COALESCE(d.cantidad_abierta, 0)) AS disponibles
-                    FROM public.bunker_lotes_destinos d
-                    JOIN public.bunker_lotes_vinculos v ON d.vinculo_id = v.id
-                    WHERE (d.tipo_destino = 'ARTICULO_BUNKER' OR d.tipo_destino = 'BUNKER')
-                      AND BTRIM(d.destino_id) = BTRIM($1)
-                      AND (d.cantidad_asignada - COALESCE(d.cantidad_abierta, 0)) > 0
-                    ORDER BY v.fecha_vinculacion ASC
-                    FOR UPDATE OF d
-                `, [codigo_caja]);
-
-                for (const row of lotesFifo.rows) {
-                    if (cajasRestantesLote <= 0) break;
-                    const consumir = Math.min(cajasRestantesLote, parseFloat(row.disponibles) || 0);
-                    if (consumir > 0) {
-                        await client.query(`
-                            UPDATE public.bunker_lotes_destinos
-                            SET cantidad_abierta = COALESCE(cantidad_abierta, 0) + $1
-                            WHERE id = $2
-                        `, [consumir, row.id]);
-                        cajasRestantesLote -= consumir;
-                    }
-                }
-            }
-
-            await client.query('RELEASE SAVEPOINT sp_lote');
-        } catch (loteErr) {
-            await client.query('ROLLBACK TO SAVEPOINT sp_lote').catch(() => {});
-            console.warn('⚠️ [ABRIR-CAJA] Registro en bunker_lotes_destinos omitido:', loteErr.message);
-        }
-
-        // 5. Actualizar stock_real_consolidado para UNIDAD (+totalUnidades) y CAJA (-cantCajas)
-        await client.query(`
-            INSERT INTO public.stock_real_consolidado (
-                articulo_numero,
-                descripcion,
-                stock_movimientos,
-                stock_lomasoft,
-                stock_ajustes,
-                stock_consolidado,
-                ultima_actualizacion
-            ) VALUES ($1, $2, $3, 0, 0, $3, NOW())
-            ON CONFLICT (articulo_numero)
-            DO UPDATE SET
-                stock_movimientos = COALESCE(public.stock_real_consolidado.stock_movimientos, 0) + $3,
-                ultima_actualizacion = NOW()
-        `, [
-            String(codigo_unidad).trim(),
-            mapaBunker.get(String(codigo_unidad).trim())?.descripcion_generada || String(codigo_unidad).trim(),
-            totalUnidades
-        ]);
-
-        await client.query(`
-            UPDATE public.stock_real_consolidado
-            SET
-                stock_movimientos = COALESCE(stock_movimientos, 0) - $2,
-                ultima_actualizacion = NOW()
-            WHERE BTRIM(articulo_numero) = BTRIM($1)
-        `, [codigo_caja, cantCajas]);
-
-        // 6. Recalcular stock_consolidado para ambos artículos
-        const { recalcularStockConsolidado } = require('../utils/recalcularStock');
-        await recalcularStockConsolidado(client, String(codigo_unidad).trim());
-        await recalcularStockConsolidado(client, String(codigo_caja).trim());
-
-        // 7. Persistir aprendizaje automático Caja -> Unidad + unidades_por_caja (solo si pasó validación)
-        if (validacion.ok) {
-            await client.query(`
-                INSERT INTO public.abrir_caja_aprendizaje (
-                    codigo_caja,
-                    codigo_unidad,
-                    unidades_por_caja,
-                    veces_usado,
-                    ultimo_usuario_id,
-                    ultima_apertura
-                ) VALUES ($1, $2, $3, $4, $5, NOW())
-                ON CONFLICT (codigo_caja, codigo_unidad)
-                DO UPDATE SET
-                    unidades_por_caja = EXCLUDED.unidades_por_caja,
-                    veces_usado = public.abrir_caja_aprendizaje.veces_usado + EXCLUDED.veces_usado,
-                    ultimo_usuario_id = EXCLUDED.ultimo_usuario_id,
-                    es_canonico = public.abrir_caja_aprendizaje.es_canonico,
-                    ultima_apertura = NOW()
-            `, [
-                String(codigo_caja).trim(),
-                String(codigo_unidad).trim(),
-                unidPorCaja,
-                cantCajas,
-                usuario_id
-            ]);
-        }
-
-        // 8. Leer stocks actualizados
-        const nuevosStocksRes = await client.query(`
-            SELECT BTRIM(articulo_numero) AS articulo_numero, ROUND(CAST(COALESCE(stock_consolidado, 0) AS NUMERIC), 2) AS stock_actual
-            FROM public.stock_real_consolidado
-            WHERE BTRIM(articulo_numero) = ANY($1)
-        `, [[String(codigo_caja).trim(), String(codigo_unidad).trim()]]);
-
-        const mapaNuevosStocks = {};
-        for (const r of nuevosStocksRes.rows) {
-            mapaNuevosStocks[r.articulo_numero] = parseFloat(r.stock_actual);
-        }
+        const resultado = await ejecutarAperturaCajaTx(client, {
+            codigoCaja: codigo_caja,
+            codigoUnidad: codigo_unidad,
+            cantidadCajas: cantCajas,
+            unidadesPorCaja: unidPorCaja,
+            cantidadUnidades: cantidad_unidades,
+            usuarioId: usuario_id,
+            lote,
+            kilosCaja: kilos_caja,
+            kilosUnidad: kilos_unidad
+        });
 
         await client.query('COMMIT');
 
@@ -991,28 +734,37 @@ async function registrarAperturaCaja(req, res) {
             await FotosLotesService.evaluarCaducidadAutomaticaLotes(pool);
         } catch (_) {}
 
-        console.log(`🎉 [ABRIR-CAJA] ===== APERTURA COMPLETADA (${cantCajas} caja/s -> +${totalUnidades} un. | Lote: ${lote || 'S/L'}) =====\n`);
+        console.log(`🎉 [ABRIR-CAJA] ===== APERTURA COMPLETADA (${resultado.cantidad_cajas} caja/s -> +${resultado.cantidad_unidades} un. | Lote: ${resultado.lote || 'S/L'}) =====\n`);
 
         res.json({
             success: true,
             mensaje: 'Caja abierta exitosamente',
             movimientos: {
-                entrada_id: movimientoEntradaId,
-                salida_id: movimientoSalidaId
+                entrada_id: resultado.entrada_id,
+                salida_id: resultado.salida_id
             },
-            cantidad_cajas: cantCajas,
-            unidades_por_caja: unidPorCaja,
-            cantidad_unidades: totalUnidades,
-            lote: lote || null,
-            stocks_actualizados: mapaNuevosStocks,
+            cantidad_cajas: resultado.cantidad_cajas,
+            unidades_por_caja: resultado.unidades_por_caja,
+            cantidad_unidades: resultado.cantidad_unidades,
+            lote: resultado.lote || null,
+            stocks_actualizados: resultado.stocks_actualizados,
             aprendizaje: {
-                codigo_caja: String(codigo_caja).trim(),
-                codigo_unidad: String(codigo_unidad).trim(),
-                unidades_por_caja: unidPorCaja
+                codigo_caja: resultado.codigo_caja,
+                codigo_unidad: resultado.codigo_unidad,
+                unidades_por_caja: resultado.unidades_por_caja
             }
         });
     } catch (error) {
-        await client.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
+        if (error && error.statusCode === 400 && error.validacion) {
+            console.warn(`⛔ [ABRIR-CAJA] Bloqueada (${error.code}): ${error.message}`);
+            return res.status(400).json({
+                success: false,
+                error: error.code,
+                detalle: error.message,
+                validacion: error.validacion
+            });
+        }
         console.error('❌ [ABRIR-CAJA] Error al registrar apertura:', error);
         res.status(500).json({
             error: 'Error al abrir caja',
