@@ -31,8 +31,8 @@ function extraerLetraSector(descripcion, nombre) {
 
     let letraPura = null;
 
-    // 1. Buscar explícitamente el patrón "Sector X" con un espacio (capturando sólo la letra/número)
-    const matchSector = texto.match(/Sector\s+([A-Z0-9])/i);
+    // 1. Buscar explícitamente el patrón "Sector X" o typo histórico "Sectro X"
+    const matchSector = texto.match(/Sect(?:or|ro)\s+([A-Z0-9]{1,2})/i);
     if (matchSector) {
         letraPura = matchSector[1].toUpperCase();
     } else {

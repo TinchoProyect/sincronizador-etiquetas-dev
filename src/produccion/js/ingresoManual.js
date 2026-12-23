@@ -1501,10 +1501,27 @@ async function actualizarInformeIngresosManuales(delayMs = 0) {
           ? 'background: #ede9fe; color: #5b21b6; border: 1px solid #c4b5fd; font-weight: 700; padding: 2px 7px; border-radius: 9999px; font-size: 0.78em; margin-left: 6px;'
           : '';
         
+        const carroConfirmado = window._carroActivoInfo?.estado === 'confirmado';
+        let detalleSustitucionHtml = '';
+        if (esSustitucion) {
+          const secOrig = ingreso.sector_origen_codigo ? ` [Sector ${ingreso.sector_origen_codigo}]` : (ingreso.sector_origen_letra ? ` [${ingreso.sector_origen_letra}]` : '');
+          let destNom = ingreso.ingrediente_destino_nombre || '';
+          if (!destNom && ingreso.observaciones) {
+            const matchDest = String(ingreso.observaciones).match(/cubrir\s+"?([^"(]+?)"?\s*\(ID:/i);
+            if (matchDest && matchDest[1]) destNom = matchDest[1].trim();
+          }
+          const secDest = ingreso.sector_destino_codigo ? ` [Sector ${ingreso.sector_destino_codigo}]` : (ingreso.sector_destino_letra ? ` [${ingreso.sector_destino_letra}]` : '');
+          const stockOrig = ingreso.stock_origen_actual !== null && ingreso.stock_origen_actual !== undefined ? parseFloat(ingreso.stock_origen_actual) : null;
+          const badgeCero = (stockOrig !== null && !isNaN(stockOrig) && stockOrig <= 0.005)
+            ? ` <span style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;border-radius:999px;padding:1px 6px;font-size:0.75em;font-weight:700;">Saldo en 0</span>`
+            : '';
+          detalleSustitucionHtml = `${secOrig}${destNom ? ` → <strong>${destNom.replace(/"/g, '&quot;')}</strong>${secDest}` : ''}${badgeCero}`;
+        }
+
         html += `
           <tr data-tipo="backend" data-articulo-tipo="${tipoArticulo}" data-ingreso-id="${ingreso.id}" data-ingreso-uuid="${uuid}" ${esRecetaUp ? 'style="background: #faf5ff;"' : ''}>
             <td>
-              ${icono} ${ingreso.articulo_numero ? `<strong>[${ingreso.articulo_numero}]</strong> ` : ''}${nombreSeguro} 
+              ${icono} ${ingreso.articulo_numero ? `<strong>[${ingreso.articulo_numero}]</strong> ` : ''}${nombreSeguro}${detalleSustitucionHtml}
               <span class="tipo-badge tipo-${tipoArticulo}" style="${badgeStyle}">${tipoBadge}</span>
             </td>
             <td>1</td>
@@ -1525,11 +1542,12 @@ async function actualizarInformeIngresosManuales(delayMs = 0) {
                 ✏️
               </button>
               ` : ''}
+              ${!(esSustitucion && carroConfirmado) ? `
               <button class="btn-eliminar-ingreso" style="cursor:pointer; background:none; border:none; font-size:1.2rem; margin-right:5px;" 
                 data-id="${uuid ? 'uuid_' + uuid : ingresoId}" 
                 title="Eliminar ingreso">
                 🗑️
-              </button>
+              </button>` : ''}
               <button class="btn-imprimir-etiqueta-ingrediente" style="cursor:pointer; background:none; border:none; font-size:1.2rem;"
                       data-ingrediente-id="${ingreso.ingrediente_id}"
                       data-ingrediente-nombre="${(ingreso.ingrediente_nombre || nombreSeguro)}"
@@ -1687,26 +1705,33 @@ async function eliminarIngresoManual(ingresoId) {
       console.log(`🔍 Tipo de artículo a eliminar: ${tipoArticulo}`);
 
       if (tipoArticulo === 'sustitucion') {
-        // 🌾 SUSTITUCIÓN: Eliminar movimientos de ingredientes_movimientos
+        // 🌾 SUSTITUCIÓN: Eliminar movimientos de ingredientes_movimientos por UUID determinista
         console.log('🌾 Eliminando sustitución de ingredientes...');
+        const colaboradorDataDel = localStorage.getItem('colaboradorActivo');
+        const colaboradorDel = colaboradorDataDel ? JSON.parse(colaboradorDataDel) : null;
 
-        // Eliminar los movimientos de sustitución (egreso e ingreso)
         const response = await fetch(`/api/produccion/sustitucion/${ingresoIdReal}`, {
           method: 'DELETE',
           headers: {
             'Content-Type': 'application/json'
           },
           body: JSON.stringify({
-            carro_id: carroId
+            carro_id: carroId,
+            usuarioId: colaboradorDel?.id || null
           })
         });
 
         if (!response.ok) {
-          const errorData = await response.json();
+          const errorData = await response.json().catch(() => ({}));
           throw new Error(`Error al eliminar sustitución: ${errorData.error || 'Error desconocido'}`);
         }
 
         console.log('✅ Sustitución eliminada correctamente');
+
+        if (colaboradorDel?.id && typeof window.obtenerResumenIngredientesCarro === 'function' && typeof window.mostrarResumenIngredientes === 'function') {
+          const ingActualizados = await window.obtenerResumenIngredientesCarro(carroId, colaboradorDel.id);
+          await window.mostrarResumenIngredientes(ingActualizados);
+        }
 
       } else if (tipoArticulo === 'mix') {
         // 🧪 MIX: eliminar de stock_ventas_movimientos y registros relacionados

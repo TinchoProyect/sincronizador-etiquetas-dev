@@ -1334,12 +1334,15 @@
         </div>
     </div>
 
-    <!-- Modal de Sustitución de Ingredientes -->
+    <!-- Modal de Absorción de Remanentes / Sustitución de Ingredientes -->
     <div id="modal-sustitucion-ingredientes" class="modal-sustitucion">
         <div class="modal-sustitucion-content">
             <!-- Header -->
             <div class="modal-sustitucion-header">
-                <h3>⇄ Sustituir Ingrediente</h3>
+                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                    <h3>⇄ Absorber Remanente / Sustituir Ingrediente</h3>
+                    <span id="sustitucion-estado-badge" class="sustitucion-estado-badge" style="display: none;"></span>
+                </div>
                 <button class="close-modal" aria-label="Cerrar" title="Cerrar modal">&times;</button>
             </div>
 
@@ -1348,16 +1351,33 @@
                 <!-- Información del ingrediente destino -->
                 <div class="ingrediente-destino-info">
                     <h4 id="sustitucion-ingrediente-destino-nombre">Ingrediente destino</h4>
-                    <p>
-                        Faltante: <span class="faltante-cantidad" id="sustitucion-cantidad-faltante">0.00</span>
+                    <div class="destino-metricas-grid">
+                        <div>
+                            <span class="lbl">Requerido en carro</span>
+                            <strong id="sustitucion-requerido-carro">0.00</strong>
+                            <span class="sustitucion-unidad-ref">kg</span>
+                        </div>
+                        <div>
+                            <span class="lbl">Ya sustituido</span>
+                            <strong id="sustitucion-ya-sustituido">0.00</strong>
+                            <span class="sustitucion-unidad-ref">kg</span>
+                        </div>
+                        <div>
+                            <span class="lbl">Cupo disponible</span>
+                            <strong id="sustitucion-cupo-restante" class="cupo-val">0.00</strong>
+                            <span class="sustitucion-unidad-ref">kg</span>
+                        </div>
+                    </div>
+                    <p id="sustitucion-faltante-wrap" style="display: none; margin-top: 6px;">
+                        Faltante actual en stock: <span class="faltante-cantidad" id="sustitucion-cantidad-faltante">0.00</span>
                         <span id="sustitucion-unidad-destino">kg</span>
                     </p>
                 </div>
 
                 <!-- Búsqueda de ingrediente origen -->
                 <div class="busqueda-ingrediente-origen">
-                    <label for="sustitucion-buscar-origen">Buscar ingrediente con stock disponible:</label>
-                    <input type="text" id="sustitucion-buscar-origen" placeholder="Escriba para filtrar ingredientes..."
+                    <label for="sustitucion-buscar-origen">Buscar ingrediente compatible con saldo disponible (por nombre o sector):</label>
+                    <input type="text" id="sustitucion-buscar-origen" placeholder="Ej: almendra carmel, sector A..."
                         autocomplete="off">
                 </div>
 
@@ -1368,24 +1388,27 @@
 
                 <!-- Input de cantidad a sustituir -->
                 <div class="cantidad-sustituir-container" id="sustitucion-cantidad-container" style="display: none;">
-                    <label for="sustitucion-cantidad-input">Cantidad a sustituir:</label>
+                    <label for="sustitucion-cantidad-input">Cantidad a absorber / sustituir:</label>
                     <div class="cantidad-sustituir-input-wrapper">
                         <input type="number" id="sustitucion-cantidad-input" min="0.01" step="0.01" placeholder="0.00">
                         <span class="unidad-medida" id="sustitucion-unidad-input">kg</span>
-                        <button type="button" class="btn-usar-maximo" onclick="usarMaximo()"
-                            title="Usar todo el stock disponible">
-                            Usar máximo
+                        <button type="button" id="sustitucion-btn-barrer" class="btn-usar-maximo" onclick="usarMaximo()"
+                            title="Usar todo el saldo disponible (topeado al cupo del carro)">
+                            ⚡ Barrer saldo a 0
                         </button>
                     </div>
                     <p class="cantidad-max-disponible">
-                        Máximo disponible: <strong id="sustitucion-max-disponible">0.00</strong>
+                        Saldo origen disponible: <strong id="sustitucion-max-disponible">0.00</strong>
                         <span id="sustitucion-unidad-max">kg</span>
+                        · Tope del carro: <strong id="sustitucion-max-cupo">0.00</strong>
                     </p>
-                    <!-- Feedback visual de faltante restante -->
+                    <!-- Vista previa en vivo de balanza y saldos -->
+                    <div class="preview-balanza-box" id="sustitucion-preview-balanza" style="display: none;"></div>
+                    <!-- Feedback visual de cupo restante -->
                     <div class="faltante-restante-info" id="sustitucion-faltante-restante" style="display: none;">
                         <span class="icono">📊</span>
                         <span class="texto">
-                            Falta cubrir: <strong id="sustitucion-faltante-restante-valor">0.00</strong>
+                            Neto a pesar del principal: <strong id="sustitucion-faltante-restante-valor">0.00</strong>
                             <span id="sustitucion-faltante-restante-unidad">kg</span>
                         </span>
                     </div>
@@ -1403,7 +1426,7 @@
 
             <!-- Footer -->
             <div class="modal-sustitucion-footer">
-                <button class="btn-confirmar" id="sustitucion-btn-confirmar" disabled>Confirmar Sustitución</button>
+                <button class="btn-confirmar" id="sustitucion-btn-confirmar" disabled>Confirmar Absorción / Sustitución</button>
             </div>
         </div>
     </div>

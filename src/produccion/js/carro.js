@@ -2677,7 +2677,7 @@ export async function obtenerResumenIngredientesCarro(carroId, usuarioId) {
 // Función para obtener el resumen consolidado de mixes de un carro
 export async function obtenerResumenMixesCarro(carroId, usuarioId) {
     try {
-        const response = await fetch(`http://localhost:3002/api/produccion/carro/${carroId}/mixes?usuarioId=${usuarioId}`);
+        const response = await fetch(`/api/produccion/carro/${carroId}/mixes?usuarioId=${usuarioId}`);
 
         if (!response.ok) {
             throw new Error('No se pudo obtener el resumen de mixes');
@@ -2694,7 +2694,7 @@ export async function obtenerResumenMixesCarro(carroId, usuarioId) {
 // Función para mostrar el resumen de ingredientes en la UI
 import { abrirModalIngresoManual } from './ingresoManual.js';
 // Helper para generar la tabla de resumen de ingredientes o insumos
-function generarTablaResumen(lista, titulo, esSeccionInsumo, carroFinalizado, estadoCarro, tipoCarro, manualesPorIngrediente) {
+function generarTablaResumen(lista, titulo, esSeccionInsumo, carroFinalizado, estadoCarro, tipoCarro, manualesPorIngrediente, sustitucionesPorDestino = {}) {
     if (lista.length === 0) {
         return `
             <div class="resumen-seccion" style="margin-bottom: 20px;">
@@ -2804,11 +2804,27 @@ function generarTablaResumen(lista, titulo, esSeccionInsumo, carroFinalizado, es
             const colorStockAnterior = stockAnterior < 0 ? '#dc3545' : '#28a745';
             const colorStockNuevo = stockNuevo < 0 ? '#dc3545' : '#1e293b';
 
-            let btnSalvavidas = '';
+            const carroIdActivoBtn = document.getElementById('workspace-container')?.dataset?.carroId || sessionStorage.getItem('carroActivo');
+            const nombreEscapadoHist = String(ing.nombre || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+            const infoSustHist = (!esSeccionInsumo && tipoCarro !== 'externa') ? sustitucionesPorDestino[ing.id] : null;
+            let pillSustHist = '';
+            if (infoSustHist && Number(infoSustHist.sustituido_total || 0) > 0) {
+                const detalleOrigenes = (infoSustHist.items || [])
+                    .map(it => `+${Number(it.cantidad || 0).toFixed(2)} ${it.origen_unidad || unidadDisplay} ${it.origen_nombre}${it.origen_sector_codigo ? ` [S:${it.origen_sector_codigo}]` : ''}`)
+                    .join(', ');
+                const netoPesar = Math.max(0, cantidadNecesaria - Number(infoSustHist.sustituido_total || 0));
+                pillSustHist = `<div class="sustitucion-fila-pill">🌾 Remanente: ${detalleOrigenes} → Pesar neto: <strong>${netoPesar.toFixed(2)} ${unidadDisplay}</strong></div>`;
+            }
+
+            let btnAccionesHist = '';
             if (estadoCarro === 'preparado') {
-                btnSalvavidas = `<button onclick="window.abrirModalSalvavidas(${ing.id}, '${(ing.nombre || '').replace(/'/g, "\\'")}', ${document.getElementById('workspace-container')?.dataset?.carroId || sessionStorage.getItem('carroActivo')}, '${unidadDisplay}')" class="btn-salvavidas" title="Declarar stock fantasma y reponer" style="background-color: #dc3545; color: white; padding: 4px 8px; border: none; border-radius: 4px; font-size: 12px; cursor: pointer;">🛟 Salvavidas</button>`;
+                const btnRemanenteHist = (!esSeccionInsumo && tipoCarro !== 'externa' && carroIdActivoBtn)
+                    ? `<button onclick="window.abrirModalSustitucion(${ing.id}, 0, '${nombreEscapadoHist}', '${unidadDisplay}', ${cantidadNecesaria})" class="btn-remanente-fila" title="Absorber remanente o sustituir en caliente">⇄ Remanente</button>`
+                    : '';
+                const btnSalvavidas = `<button onclick="window.abrirModalSalvavidas(${ing.id}, '${nombreEscapadoHist}', ${carroIdActivoBtn}, '${unidadDisplay}')" class="btn-salvavidas" title="Declarar stock fantasma y reponer" style="background-color: #dc3545; color: white; padding: 4px 8px; border: none; border-radius: 4px; font-size: 12px; cursor: pointer;">🛟 Salvavidas</button>`;
+                btnAccionesHist = `<div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;">${btnRemanenteHist}${btnSalvavidas}</div>`;
             } else {
-                btnSalvavidas = `<span style="color: #6c757d; font-size: 0.9em;">-</span>`;
+                btnAccionesHist = `<span style="color: #6c757d; font-size: 0.9em;">-</span>`;
             }
 
             const valStockAnterior = esSeccionInsumo ? Math.round(stockAnterior).toString() : stockAnterior.toFixed(2);
@@ -2818,7 +2834,7 @@ function generarTablaResumen(lista, titulo, esSeccionInsumo, carroFinalizado, es
 
             html += `
                 <tr>
-                    <td><strong>${ing.nombre || 'Sin nombre'}</strong></td>
+                    <td><strong>${ing.nombre || 'Sin nombre'}</strong>${pillSustHist}</td>
                     <td style="text-align: center; background: #e3f2fd; color: ${colorStockAnterior}; font-weight: bold;">
                         ${valStockAnterior}
                     </td>
@@ -2830,7 +2846,7 @@ function generarTablaResumen(lista, titulo, esSeccionInsumo, carroFinalizado, es
                         ${valStockNuevo}
                     </td>
                     <td style="text-align: center;">${unidadDisplay}</td>
-                    <td style="text-align: center;">${btnSalvavidas}</td>
+                    <td style="text-align: center;">${btnAccionesHist}</td>
                 </tr>
             `;
         } else {
@@ -2867,13 +2883,28 @@ function generarTablaResumen(lista, titulo, esSeccionInsumo, carroFinalizado, es
                 ? `<button disabled title="Seleccioná un carro primero">Ingreso manual</button>`
                 : `<button onclick="abrirModalIngresoManual(${ing.id}, ${carroIdActivo})">Ingreso manual</button>`;
 
+            const nombreEscapadoVivo = String(ing.nombre || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+            const infoSustVivo = (!esSeccionInsumo && tipoCarro !== 'externa') ? sustitucionesPorDestino[ing.id] : null;
+            let pillSustVivo = '';
+            if (infoSustVivo && Number(infoSustVivo.sustituido_total || 0) > 0) {
+                const detalleOrigenes = (infoSustVivo.items || [])
+                    .map(it => `+${Number(it.cantidad || 0).toFixed(2)} ${it.origen_unidad || unidadDisplay} ${it.origen_nombre}${it.origen_sector_codigo ? ` [S:${it.origen_sector_codigo}]` : ''}`)
+                    .join(', ');
+                const netoPesar = Math.max(0, cantidadNecesaria - Number(infoSustVivo.sustituido_total || 0));
+                pillSustVivo = `<div class="sustitucion-fila-pill">🌾 Remanente: ${detalleOrigenes} → Pesar neto: <strong>${netoPesar.toFixed(2)} ${unidadDisplay}</strong></div>`;
+            }
+
             let botonesAccion = '';
 
             if (mostrarBotones) {
                 const valStockFinal = esSeccionInsumo ? Math.round(stockFinal) : stockFinal;
                 const botonAjusteRapido = deshabilitado
                     ? `<button disabled title="Seleccioná un carro primero" class="btn-ajuste-rapido">✎</button>`
-                    : `<button onclick="window.abrirModalAjusteDesdeCarro(${ing.id}, '${ing.nombre.replace(/'/g, "\\'")}', ${valStockFinal}, ${carroIdActivo})" class="btn-ajuste-rapido" title="Ajuste rápido de stock">✎</button>`;
+                    : `<button onclick="window.abrirModalAjusteDesdeCarro(${ing.id}, '${nombreEscapadoVivo}', ${valStockFinal}, ${carroIdActivo})" class="btn-ajuste-rapido" title="Ajuste rápido de stock">✎</button>`;
+
+                const botonRemanente = (!esSeccionInsumo && tipoCarro !== 'externa' && !deshabilitado)
+                    ? `<button onclick="window.abrirModalSustitucion(${ing.id}, ${faltante}, '${nombreEscapadoVivo}', '${unidadDisplay}', ${cantidadNecesaria})" class="btn-remanente-fila" title="Absorber remanente o sustituir ingrediente">⇄ Remanente</button>`
+                    : '';
 
                 if (tipoCarro === 'externa' && estadoCarro === 'preparado') {
                     botonesAccion = `
@@ -2883,8 +2914,9 @@ function generarTablaResumen(lista, titulo, esSeccionInsumo, carroFinalizado, es
                     `;
                 } else {
                     botonesAccion = `
-                        <div style="display: flex; gap: 8px; justify-content: center;">
+                        <div style="display: flex; gap: 6px; justify-content: center; flex-wrap: wrap;">
                             ${botonIngresoManual}
+                            ${botonRemanente}
                             ${botonAjusteRapido}
                         </div>
                     `;
@@ -2903,9 +2935,10 @@ function generarTablaResumen(lista, titulo, esSeccionInsumo, carroFinalizado, es
                 clasesFila += ' ingrediente-vinculado';
             }
 
-            const claseCeldaSustituible = (!tieneStock) ? 'celda-sustituible' : '';
-            const eventoDblClick = (!tieneStock)
-                ? `ondblclick="abrirModalSustitucion(${ing.id}, ${faltante}, '${ing.nombre.replace(/'/g, "\\'")}', '${unidadDisplay}')"`
+            const permiteSustituirCelda = (!esSeccionInsumo && tipoCarro !== 'externa') || !tieneStock;
+            const claseCeldaSustituible = permiteSustituirCelda ? 'celda-sustituible' : '';
+            const eventoDblClick = permiteSustituirCelda
+                ? `ondblclick="abrirModalSustitucion(${ing.id}, ${faltante}, '${nombreEscapadoVivo}', '${unidadDisplay}', ${cantidadNecesaria})"`
                 : '';
 
             let cajasCerradasHtml = '';
@@ -2913,7 +2946,7 @@ function generarTablaResumen(lista, titulo, esSeccionInsumo, carroFinalizado, es
                 let botonAbrirCaja = '';
                 if (mostrarBotones && !deshabilitado) {
                     botonAbrirCaja = `
-                        <button onclick="event.stopPropagation(); window.abrirCajaDesdeCarro(${ing.id}, '${ing.nombre.replace(/'/g, "\\'")}', ${JSON.stringify(ing.lotes_cajas_cerradas).replace(/"/g, '&quot;')})" 
+                        <button onclick="event.stopPropagation(); window.abrirCajaDesdeCarro(${ing.id}, '${nombreEscapadoVivo}', ${JSON.stringify(ing.lotes_cajas_cerradas).replace(/"/g, '&quot;')})" 
                                 style="background: #10b981; color: white; border: none; padding: 2px 6px; border-radius: 4px; font-size: 0.75em; cursor: pointer; display: inline-flex; align-items: center; gap: 2px; font-weight: bold; transition: background 0.2s; margin-top: 2px;"
                                 onmouseover="this.style.background='#059669'"
                                 onmouseout="this.style.background='#10b981'"
@@ -2935,9 +2968,9 @@ function generarTablaResumen(lista, titulo, esSeccionInsumo, carroFinalizado, es
 
             html += `
                 <tr class="${clasesFila.trim()}">
-                    <td>${ing.nombre || 'Sin nombre'}</td>
+                    <td>${ing.nombre || 'Sin nombre'}${pillSustVivo}</td>
                     <td>${valRequerido}</td>
-                    <td class="${claseCeldaSustituible}" ${eventoDblClick} title="${!tieneStock ? 'Doble clic para sustituir ingrediente' : ''}">
+                    <td class="${claseCeldaSustituible}" ${eventoDblClick} title="${permiteSustituirCelda ? 'Doble clic para absorber remanente o sustituir ingrediente' : ''}">
                         ${valStockFinal}
                         ${cajasCerradasHtml}
                     </td>
@@ -3025,6 +3058,19 @@ export async function mostrarResumenIngredientes(ingredientes) {
     }
 
     let manualesPorIngrediente = {};
+    let sustitucionesPorDestino = {};
+
+    if (carroId && tipoCarro !== 'externa') {
+        try {
+            const respSust = await fetch(`/api/produccion/carro/${carroId}/sustituciones`);
+            if (respSust.ok) {
+                const dataSust = await respSust.json();
+                sustitucionesPorDestino = dataSust.resumen_por_destino || {};
+            }
+        } catch (errSust) {
+            console.warn('⚠️ No se pudieron obtener sustituciones del carro:', errSust);
+        }
+    }
 
     if (carroFinalizado) {
         // 🔄 FETCH DE INGRESOS MANUALES PARA CÁLCULO DE TRAZABILIDAD
@@ -3032,12 +3078,22 @@ export async function mostrarResumenIngredientes(ingredientes) {
             const respIngresos = await fetch(`/api/produccion/carro/${carroId}/ingresos-manuales`);
             if (respIngresos.ok) {
                 const ingresos = await respIngresos.json();
-                // Agrupar por ingrediente_id
+                // Agrupar por ingrediente_id (para sustituciones, acreditar al DESTINO)
                 ingresos.forEach(m => {
-                    if (!manualesPorIngrediente[m.ingrediente_id]) {
-                        manualesPorIngrediente[m.ingrediente_id] = 0;
+                    let targetId = m.ingrediente_id;
+                    if (m.tipo_articulo === 'sustitucion') {
+                        if (m.ingrediente_destino_id) {
+                            targetId = m.ingrediente_destino_id;
+                        } else if (m.observaciones) {
+                            const matchDest = String(m.observaciones).match(/\(ID:\s*(\d+)\)/i);
+                            if (matchDest) targetId = parseInt(matchDest[1], 10);
+                        }
                     }
-                    manualesPorIngrediente[m.ingrediente_id] += parseFloat(m.kilos_totales || m.kilos || 0);
+                    if (!targetId) return;
+                    if (!manualesPorIngrediente[targetId]) {
+                        manualesPorIngrediente[targetId] = 0;
+                    }
+                    manualesPorIngrediente[targetId] += parseFloat(m.kilos_totales || m.kilos || 0);
                 });
                 console.log('📊 Ingresos manuales recuperados para trazabilidad:', manualesPorIngrediente);
             }
@@ -3104,8 +3160,8 @@ export async function mostrarResumenIngredientes(ingredientes) {
             </div>
         `;
     }
-    html += generarTablaResumen(alimentos, 'Ingredientes Alimenticios', false, carroFinalizado, estadoCarro, tipoCarro, manualesPorIngrediente);
-    html += generarTablaResumen(insumos, 'Insumos Necesarios (Packaging)', true, carroFinalizado, estadoCarro, tipoCarro, manualesPorIngrediente);
+    html += generarTablaResumen(alimentos, 'Ingredientes Alimenticios', false, carroFinalizado, estadoCarro, tipoCarro, manualesPorIngrediente, sustitucionesPorDestino);
+    html += generarTablaResumen(insumos, 'Insumos Necesarios (Packaging)', true, carroFinalizado, estadoCarro, tipoCarro, manualesPorIngrediente, {});
 
     contenedor.innerHTML = html;
             if (typeof actualizarTopbarEstimacion === 'function' && window._estimacionCarroActual) {

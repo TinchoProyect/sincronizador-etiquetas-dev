@@ -20,7 +20,7 @@ export async function imprimirOrdenProduccion() {
         let tipoCarro = 'interna';
         let estadoCarro = 'en_preparacion';
         try {
-            const estadoResponse = await fetch(`http://localhost:3002/api/produccion/carro/${carroId}/estado`);
+            const estadoResponse = await fetch(`/api/produccion/carro/${carroId}/estado`);
             if (estadoResponse.ok) {
                 const estadoData = await estadoResponse.json();
                 tipoCarro = estadoData.tipo_carro || 'interna';
@@ -38,7 +38,8 @@ export async function imprimirOrdenProduccion() {
             obtenerIngresosManuales(carroId),
             obtenerRecetasMixes(carroId),
             obtenerResumenIngredientes(carroId, colaborador.id),
-            obtenerAjustesRecetaCarro(carroId)
+            obtenerAjustesRecetaCarro(carroId),
+            obtenerSustitucionesCarro(carroId)
         ];
 
         // 🎯 PARA CARROS EXTERNOS: Obtener artículos de producción externa (insumos a retirar)
@@ -48,7 +49,7 @@ export async function imprimirOrdenProduccion() {
 
         const resultados = await Promise.all(promesas);
 
-        const [articulosData, operarioData, ingresosData, mixesData, resumenIngredientesData, ajustesRecetaData, articulosExternosData] = resultados;
+        const [articulosData, operarioData, ingresosData, mixesData, resumenIngredientesData, ajustesRecetaData, sustitucionesData, articulosExternosData] = resultados;
 
         console.log('📋 Artículos obtenidos:', articulosData);
         console.log('👤 Operario obtenido:', operarioData);
@@ -69,6 +70,7 @@ export async function imprimirOrdenProduccion() {
             resumenIngredientes: resumenIngredientesData,
             articulosExternos: articulosExternosData || [],
             ajustesReceta: ajustesRecetaData || { overrides: [], historial: [] },
+            sustitucionesData: sustitucionesData || { sustituciones: [], resumen_por_destino: {} },
             tipoCarro,
             estadoCarro,
             fecha: new Date()
@@ -91,7 +93,7 @@ async function obtenerArticulosCarro(carroId) {
         const colaboradorData = localStorage.getItem('colaboradorActivo');
         const colaborador = colaboradorData ? JSON.parse(colaboradorData) : null;
 
-        const response = await fetch(`http://localhost:3002/api/produccion/carro/${carroId}/articulos?usuarioId=${colaborador.id}`);
+        const response = await fetch(`/api/produccion/carro/${carroId}/articulos?usuarioId=${colaborador.id}`);
         if (!response.ok) {
             throw new Error('Error al obtener artículos del carro');
         }
@@ -123,7 +125,7 @@ async function obtenerOperario(usuarioId) {
 
         // Intentar obtener información más completa del usuario desde la base de datos
         try {
-            const response = await fetch(`http://localhost:3002/api/produccion/usuarios?rol=1&activo=true`);
+            const response = await fetch(`/api/produccion/usuarios?rol=1&activo=true`);
             if (response.ok) {
                 const usuarios = await response.json();
                 const usuarioCompleto = usuarios.find(u => u.id === colaborador.id);
@@ -156,7 +158,7 @@ async function obtenerOperario(usuarioId) {
 async function obtenerResumenIngredientes(carroId, usuarioId) {
     try {
         // Obtener ingredientes base
-        const response = await fetch(`http://localhost:3002/api/produccion/carro/${carroId}/ingredientes?usuarioId=${usuarioId}`);
+        const response = await fetch(`/api/produccion/carro/${carroId}/ingredientes?usuarioId=${usuarioId}`);
         if (!response.ok) {
             throw new Error('No se pudo obtener el resumen de ingredientes');
         }
@@ -165,7 +167,7 @@ async function obtenerResumenIngredientes(carroId, usuarioId) {
         // 🎯 PARA CARROS EXTERNOS: Obtener también ingredientes vinculados
         let ingredientesVinculados = [];
         try {
-            const responseVinculados = await fetch(`http://localhost:3002/api/produccion/carro/${carroId}/ingredientes-vinculados?usuarioId=${usuarioId}`);
+            const responseVinculados = await fetch(`/api/produccion/carro/${carroId}/ingredientes-vinculados?usuarioId=${usuarioId}`);
             if (responseVinculados.ok) {
                 ingredientesVinculados = await responseVinculados.json();
                 // Marcar como vinculados
@@ -196,7 +198,7 @@ async function obtenerIngresosManuales(carroId) {
         console.log(`📦 Carro: ${carroId}`);
 
         // 🎯 USAR LA MISMA FUENTE QUE LA PANTALLA: endpoint del backend
-        const response = await fetch(`http://localhost:3002/api/produccion/carro/${carroId}/ingresos-manuales`, {
+        const response = await fetch(`/api/produccion/carro/${carroId}/ingresos-manuales`, {
             method: 'GET',
             headers: {
                 'Content-Type': 'application/json'
@@ -235,7 +237,13 @@ async function obtenerIngresosManuales(carroId) {
             tipo_articulo: ingreso.tipo_articulo || 'simple',
             fuente_datos: ingreso.fuente_datos || 'backend',
             fecha: ingreso.fecha || ingreso.fechaIngreso || new Date().toISOString(),
+            ingrediente_destino_id: ingreso.ingrediente_destino_id || null,
             ingrediente_destino_nombre: ingreso.ingrediente_destino_nombre || null,
+            sector_origen_codigo: ingreso.sector_origen_codigo || null,
+            sector_origen_letra: ingreso.sector_origen_letra || null,
+            sector_destino_codigo: ingreso.sector_destino_codigo || null,
+            sector_destino_letra: ingreso.sector_destino_letra || null,
+            stock_origen_actual: ingreso.stock_origen_actual !== undefined && ingreso.stock_origen_actual !== null ? parseFloat(ingreso.stock_origen_actual) : null,
             observaciones: ingreso.observaciones || null
         }));
 
@@ -284,7 +292,7 @@ async function obtenerRecetasMixes(carroId) {
         const colaboradorData = localStorage.getItem('colaboradorActivo');
         const colaborador = colaboradorData ? JSON.parse(colaboradorData) : null;
 
-        const response = await fetch(`http://localhost:3002/api/produccion/carro/${carroId}/mixes?usuarioId=${colaborador.id}`);
+        const response = await fetch(`/api/produccion/carro/${carroId}/mixes?usuarioId=${colaborador.id}`);
         if (!response.ok) {
             return [];
         }
@@ -298,7 +306,7 @@ async function obtenerRecetasMixes(carroId) {
                 console.log(`🔍 Obteniendo composición para mix: ${mix.nombre} (ID: ${mix.id})`);
 
                 // Obtener composición del mix
-                const composicionResponse = await fetch(`http://localhost:3002/api/produccion/ingredientes/${mix.id}/composicion`);
+                const composicionResponse = await fetch(`/api/produccion/ingredientes/${mix.id}/composicion`);
                 if (!composicionResponse.ok) {
                     console.warn(`⚠️ No se pudo obtener composición para mix ${mix.nombre}`);
                     return {
@@ -325,9 +333,12 @@ async function obtenerRecetasMixes(carroId) {
                         cantidad_total: mix.cantidad,
                         receta_base_kg: recetaBaseKg,
                         ingredientes: composicion.map(ing => ({
+                            ingrediente_id: ing.ingrediente_id ? Number(ing.ingrediente_id) : null,
                             nombre_ingrediente: ing.nombre_ingrediente,
                             cantidad_total: ing.cantidad, // Cantidad original de la receta base
-                            unidad_medida: ing.unidad_medida
+                            unidad_medida: ing.unidad_medida,
+                            sector_codigo: ing.sector_codigo || null,
+                            sector_letra: ing.sector_letra || 'Sin sector'
                         }))
                     };
                 }
@@ -360,7 +371,7 @@ async function obtenerRecetasMixes(carroId) {
 // 🎯 NUEVA FUNCIÓN: Obtener artículos de producción externa (insumos a retirar)
 async function obtenerArticulosExternos(carroId, usuarioId) {
     try {
-        const response = await fetch(`http://localhost:3002/api/produccion/carro/${carroId}/articulos-resumen?usuarioId=${usuarioId}`);
+        const response = await fetch(`/api/produccion/carro/${carroId}/articulos-resumen?usuarioId=${usuarioId}`);
         if (!response.ok) {
             if (response.status === 404) {
                 return [];
@@ -383,8 +394,50 @@ async function obtenerAjustesRecetaCarro(carroId) {
     return { overrides: [], historial: [] };
 }
 
+// Obtener sustituciones/remanentes activos del carro con sectores y netos de balanza
+async function obtenerSustitucionesCarro(carroId) {
+    try {
+        const res = await fetch(`/api/produccion/carro/${carroId}/sustituciones`);
+        if (res.ok) return await res.json();
+    } catch (_) {}
+    return { sustituciones: [], resumen_por_destino: {} };
+}
+
+// Helpers deterministas para orden y formato de sector físico en la hoja impresa
+function normalizarSectorOrden(item) {
+    const rawCodigo = item?.sector_codigo ? String(item.sector_codigo).trim().toUpperCase() : null;
+    const rawLetra = item?.sector_letra ? String(item.sector_letra).trim() : null;
+    if (!rawLetra || /^sin\s+sector$/i.test(rawLetra)) {
+        return { codigo: null, etiqueta: 'Sin sector', corto: 'Sin sector' };
+    }
+    let codigo = rawCodigo;
+    if (!codigo) {
+        const m = rawLetra.match(/^([A-Z0-9]{1,2})\b/i);
+        if (m) codigo = m[1].toUpperCase();
+    }
+    return {
+        codigo,
+        etiqueta: rawLetra,
+        corto: codigo ? `Sector ${codigo}` : rawLetra
+    };
+}
+
+function compararPorSector(a, b) {
+    const sa = normalizarSectorOrden(a);
+    const sb = normalizarSectorOrden(b);
+    const aSin = sa.etiqueta === 'Sin sector';
+    const bSin = sb.etiqueta === 'Sin sector';
+    if (aSin && !bSin) return 1;
+    if (!aSin && bSin) return -1;
+    const cmpCod = String(sa.codigo || sa.etiqueta).localeCompare(String(sb.codigo || sb.etiqueta));
+    if (cmpCod !== 0) return cmpCod;
+    const nomA = String(a.nombre || a.nombre_ingrediente || '');
+    const nomB = String(b.nombre || b.nombre_ingrediente || '');
+    return nomA.localeCompare(nomB);
+}
+
 // Función para generar HTML de la orden
-function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resumenIngredientes, articulosExternos, ajustesReceta, tipoCarro, estadoCarro, fecha }) {
+function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resumenIngredientes, articulosExternos, ajustesReceta, sustitucionesData, tipoCarro, estadoCarro, fecha }) {
     // 🔍 DEBUGGING STOCK REPORTE
     console.log("🔍 DEBUGGING STOCK REPORTE:");
     console.log("1. Resumen Ingredientes (Data Cruda):", resumenIngredientes);
@@ -521,6 +574,35 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
                 }
                 /* Optimización de espacio para compensar fuentes grandes */
                 td { padding-top: 2px; padding-bottom: 2px; }
+                .sector-pill {
+                    display: inline-block;
+                    padding: 2px 6px;
+                    border: 1.5px solid #111;
+                    border-radius: 3px;
+                    font-weight: bold;
+                    font-size: 9.5px;
+                    background: #f1f5f9;
+                    color: #0f172a;
+                    white-space: nowrap;
+                    -webkit-print-color-adjust: exact;
+                    print-color-adjust: exact;
+                }
+                .sector-pill-sin {
+                    border-color: #94a3b8;
+                    border-style: dashed;
+                    color: #475569;
+                    background: #ffffff;
+                }
+                .fila-remanente td {
+                    background: #fffbeb !important;
+                    -webkit-print-color-adjust: exact;
+                    print-color-adjust: exact;
+                }
+                .nota-balanza {
+                    font-size: 8.5px;
+                    color: #92400e;
+                    margin-top: 2px;
+                }
             </style>
         </head>
         <body>
@@ -624,17 +706,29 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
         const cantidadTotal = parseFloat(mix.cantidad_total);
         const recetaBase = parseFloat(mix.receta_base_kg);
 
-        // Calcular si hay resto (cantidad que no es múltiplo de la receta base)
         const resto = cantidadTotal % recetaBase;
-        const tieneResto = resto > 0.01; // Tolerancia para decimales
+        const tieneResto = resto > 0.01;
         const esMenorQueBase = cantidadTotal < recetaBase;
+        const resumenDestMap = sustitucionesData?.resumen_por_destino || {};
 
-        console.log(`📊 Mix ${mix.nombre_mix}:`);
-        console.log(`- Cantidad total: ${cantidadTotal} kg`);
-        console.log(`- Receta base: ${recetaBase} kg`);
-        console.log(`- Resto: ${resto} kg`);
-        console.log(`- ¿Es menor que base?: ${esMenorQueBase}`);
-        console.log(`- ¿Tiene resto?: ${tieneResto}`);
+        const renderSectorPill = (ing) => {
+            const sec = normalizarSectorOrden(ing);
+            const cls = sec.etiqueta === 'Sin sector' ? 'sector-pill sector-pill-sin' : 'sector-pill';
+            return `<span class="${cls}">${sec.corto}</span>`;
+        };
+
+        // Notas breves si algún componente del mix tiene remanente/sustitución en este carro
+        const notasRemanenteMix = [];
+        mix.ingredientes.forEach(ing => {
+            const infoS = ing.ingrediente_id ? resumenDestMap[ing.ingrediente_id] : null;
+            if (infoS && Number(infoS.sustituido_total || 0) > 0) {
+                const origTxt = (infoS.items || []).map(it => {
+                    const secO = normalizarSectorOrden({ sector_codigo: it.origen_sector_codigo, sector_letra: it.origen_sector_letra });
+                    return `${Number(it.cantidad || 0).toFixed(2)} ${it.origen_unidad || 'kg'} de <strong>${it.origen_nombre}</strong> [${secO.corto}]`;
+                }).join(' + ');
+                notasRemanenteMix.push(`<strong>${ing.nombre_ingrediente}</strong> → pesar <strong>${Number(infoS.neto_a_pesar || 0).toFixed(2)} kg</strong> + ${origTxt} = <strong>${Number(infoS.requerido || 0).toFixed(2)} kg</strong>`);
+            }
+        });
 
         return `
                     <div style="margin-bottom: 12px;">
@@ -646,6 +740,7 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
                                 <table>
                                     <thead>
                                         <tr>
+                                            <th style="width:72px;">Sector</th>
                                             <th>Ingrediente</th>
                                             <th>Cantidad</th>
                                             <th>Acumulado</th>
@@ -660,6 +755,7 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
                 .reduce((sum, i) => sum + (parseFloat(i.cantidad_total || 0) * proporcion), 0);
             return `
                                                 <tr>
+                                                    <td style="text-align:center;">${renderSectorPill(ing)}</td>
                                                     <td>${ing.nombre_ingrediente}</td>
                                                     <td class="font-x2" style="text-align: center;">${cantidadCalculada.toFixed(2)}</td>
                                                     <td class="font-x2-bold" style="text-align: center;">${acumulado.toFixed(2)}</td>
@@ -675,6 +771,7 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
                                 <table>
                                     <thead>
                                         <tr>
+                                            <th style="width:72px;">Sector</th>
                                             <th>Ingrediente</th>
                                             <th>Cantidad</th>
                                             <th>Acumulado</th>
@@ -687,6 +784,7 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
                 .reduce((sum, i) => sum + parseFloat(i.cantidad_total || 0), 0);
             return `
                                                 <tr>
+                                                    <td style="text-align:center;">${renderSectorPill(ing)}</td>
                                                     <td>${ing.nombre_ingrediente}</td>
                                                     <td class="font-x2" style="text-align: center;">${parseFloat(ing.cantidad_total || 0).toFixed(2)}</td>
                                                     <td class="font-x2-bold" style="text-align: center;">${acumulado.toFixed(2)}</td>
@@ -705,6 +803,7 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
                                         <table style="background: white;">
                                             <thead>
                                                 <tr style="background: #ffc107;">
+                                                    <th style="color: #000; width:72px;">Sector</th>
                                                     <th style="color: #000;">Ingrediente</th>
                                                     <th style="color: #000;">Cantidad</th>
                                                     <th style="color: #000;">Acumulado</th>
@@ -719,6 +818,7 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
                 .reduce((sum, i) => sum + (parseFloat(i.cantidad_total || 0) * proporcion), 0);
             return `
                                                         <tr>
+                                                            <td style="text-align:center;">${renderSectorPill(ing)}</td>
                                                             <td>${ing.nombre_ingrediente}</td>
                                                             <td class="font-x2" style="text-align: center;">${cantidadResto.toFixed(2)}</td>
                                                             <td class="font-x2-bold" style="text-align: center;">${acumuladoResto.toFixed(2)}</td>
@@ -734,6 +834,12 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
                                 </div>
                             ` : ''}
                         `}
+                        ${notasRemanenteMix.length > 0 ? `
+                            <div style="margin-top:6px;padding:5px 8px;background:#fffbeb;border:1px solid #f59e0b;border-radius:3px;font-size:9.5px;color:#78350f;">
+                                ⚡ <strong>Remanente / sustitución aplicada en este carro:</strong><br>
+                                ${notasRemanenteMix.join('<br>')}
+                            </div>
+                        ` : ''}
                     </div>
                     `;
     }).join('') : '<div class="no-data">No hay mixes en este carro</div>'}
@@ -840,73 +946,89 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
                             </div>
                             `;
                     }
-                } else if (false) {
-                    htmlIngredientes += `
-                        <div class="seccion">
-                            <h2>🌿 TRAZABILIDAD DE INGREDIENTES</h2>
-                            <table>
-                                <thead>
-                                    <tr>
-                                        <th>Ingrediente</th>
-                                        <th style="text-align: center; background: #e3f2fd;">Stock Anterior</th>
-                                        <th style="text-align: center; background: #fff3e0;">Gestión Manual</th>
-                                        <th style="text-align: center;">Requerido</th>
-                                        <th style="text-align: center; background: #f5f5f5;">Nuevo Stock</th>
-                                        <th style="text-align: center;">Unidad</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    ${resumenIngredientes.map(ing => {
-                        // Calcular desglose de origen
-                        const manuales = ingresos ? ingresos.filter(m => m.ingrediente_id === ing.id) : [];
-                        const totalManual = manuales.reduce((sum, m) => sum + parseFloat(m.kilos_totales || 0), 0);
-                        const cantidadRequerida = parseFloat(ing.cantidad || 0);
+                } else {
+                    // 🏭 CARRO INTERNO: HOJA DE RECOLECCIÓN DE INGREDIENTES (POR SECTOR)
+                    const resumenDestMap = sustitucionesData?.resumen_por_destino || {};
+                    const listaSustituciones = Array.isArray(sustitucionesData?.sustituciones) ? sustitucionesData.sustituciones : [];
+                    const filasRecoleccion = [];
 
-                        // LÓGICA DE TRAZABILIDAD REVERSA (SOLICITADA POR USUARIO)
-                        // 🧮 LÓGICA ROBUSTA BASADA EN SNAPSHOT (FWD CALCULATION)
-                        // Igual que en frontend
-                        const stockDisponibleSnapshot = parseFloat(ing.stock_snapshot || ing.stock_actual || 0);
+                    ingredientesPersonales.forEach(ing => {
+                        const sec = normalizarSectorOrden(ing);
+                        const cantReceta = parseFloat(ing.cantidad || 0);
+                        const infoS = ing.id ? resumenDestMap[ing.id] : null;
+                        const sustTotal = infoS ? parseFloat(infoS.sustituido_total || 0) : 0;
+                        const aPesarNeto = sustTotal > 0 ? Math.max(0, cantReceta - sustTotal) : cantReceta;
 
-                        // 3. Stock Anterior (Lo que había antes de meter mano)
-                        // Formula: Snapshot - Manual
-                        const stockAnterior = stockDisponibleSnapshot - totalManual;
+                        let nota = '';
+                        if (sustTotal > 0) {
+                            const detOrig = (infoS.items || []).map(it => {
+                                const secO = normalizarSectorOrden({ sector_codigo: it.origen_sector_codigo, sector_letra: it.origen_sector_letra });
+                                return `+${Number(it.cantidad || 0).toFixed(2)} ${it.origen_unidad || ing.unidad_medida || ''} ${it.origen_nombre} [${secO.corto}]`;
+                            }).join(', ');
+                            nota = `Receta: ${cantReceta.toFixed(2)} | ${detOrig} → <strong>Pesar neto: ${aPesarNeto.toFixed(2)}</strong>`;
+                        }
 
-                        // 4. Stock Nuevo (Lo que quedó después de consumir)
-                        // Formula: Snapshot - Requerido
-                        const stockNuevo = stockDisponibleSnapshot - cantidadRequerida;
+                        filasRecoleccion.push({
+                            es_remanente: false,
+                            sector_codigo: sec.codigo,
+                            sector_letra: sec.etiqueta,
+                            nombre: ing.nombre || 'Sin nombre',
+                            cantidad: aPesarNeto,
+                            unidad: ing.unidad_medida || 'Kilo',
+                            nota
+                        });
+                    });
 
-                        // Estilo para alertas
-                        const stockAnteriorInsuficiente = stockAnterior < cantidadRequerida;
-                        // Si era insuficiente, lo mostramos en rojo (a menos que haya ingresado manual para cubrirlo)
-                        const colorStockAnterior = stockAnterior < 0 ? '#dc3545' : '#000';
+                    // Agregar cada remanente/sustituto en su propio sector físico de origen
+                    listaSustituciones.forEach(s => {
+                        const secO = normalizarSectorOrden({ sector_codigo: s.origen_sector_codigo, sector_letra: s.origen_sector_letra });
+                        const secD = normalizarSectorOrden({ sector_codigo: s.destino_sector_codigo, sector_letra: s.destino_sector_letra });
+                        const etiquetaCero = s.origen_barrio_a_cero ? ' — <strong>Barrer saldo a 0</strong>' : '';
+                        filasRecoleccion.push({
+                            es_remanente: true,
+                            sector_codigo: secO.codigo,
+                            sector_letra: secO.etiqueta,
+                            nombre: s.origen_nombre,
+                            cantidad: parseFloat(s.cantidad || 0),
+                            unidad: s.origen_unidad || 'Kilo',
+                            nota: `⚡ REMANENTE para <strong>${s.destino_nombre || '#' + s.destino_id}</strong> [${secD.corto}]${etiquetaCero}`
+                        });
+                    });
 
-                        return `
+                    filasRecoleccion.sort(compararPorSector);
+
+                    if (filasRecoleccion.length > 0) {
+                        htmlIngredientes += `
+                            <div class="seccion">
+                                <h2>📍 HOJA DE RECOLECCIÓN DE INGREDIENTES (POR SECTOR)</h2>
+                                <table>
+                                    <thead>
                                         <tr>
-                                            <td><strong>${ing.nombre || 'Sin nombre'}</strong></td>
-                                            <td style="text-align: center; background: #e3f2fd; color: ${colorStockAnterior};">
-                                                ${stockAnterior.toFixed(2)}
-                                            </td>
-                                            <td style="text-align: center; background: #fff3e0;">
-                                                ${totalManual > 0 ? `+${totalManual.toFixed(2)}` : '-'}
-                                            </td>
-                                            <td style="text-align: center;">${cantidadRequerida.toFixed(2)}</td>
-                                            <td style="text-align: center; background: #f5f5f5; font-weight: bold;">
-                                                ${stockNuevo.toFixed(2)}
-                                            </td>
-                                            <td style="text-align: center;">${ing.unidad_medida || ''}</td>
+                                            <th style="width: 115px;">Sector</th>
+                                            <th>Ingrediente</th>
+                                            <th style="text-align: center; width: 95px;">A Pesar / Retirar</th>
+                                            <th style="text-align: center; width: 65px;">Unidad</th>
+                                            <th>Detalle / Balanza</th>
                                         </tr>
-                                        `;
-                    }).join('')}
-                                </tbody>
-                            </table>
-                            <p style="margin-top: 5px; font-size: 9px; color: #666; font-style: italic;">
-                                * <strong>Stock Anterior:</strong> Existencia en sistema al momento de iniciar.<br>
-                                * <strong>Gestión Manual:</strong> Bultos/Kilos agregados por operario.<br>
-                                * <strong>Requerido:</strong> Consumo total de la receta.<br>
-                                * <strong>Nuevo Stock:</strong> Resultado (Anterior + Manual - Requerido).
-                            </p>
-                        </div>
+                                    </thead>
+                                    <tbody>
+                                        ${filasRecoleccion.map(f => {
+                                            const secCls = f.sector_letra === 'Sin sector' ? 'sector-pill sector-pill-sin' : 'sector-pill';
+                                            return `
+                                                <tr class="${f.es_remanente ? 'fila-remanente' : ''}">
+                                                    <td><span class="${secCls}">${f.sector_letra}</span></td>
+                                                    <td><strong>${f.es_remanente ? '🌾 ' : ''}${f.nombre}</strong></td>
+                                                    <td style="text-align: center; font-weight: bold; font-size: 13px;">${f.cantidad.toFixed(2)}</td>
+                                                    <td style="text-align: center;">${f.unidad}</td>
+                                                    <td style="font-size: 9px;">${f.nota || '-'}</td>
+                                                </tr>
+                                            `;
+                                        }).join('')}
+                                    </tbody>
+                                </table>
+                            </div>
                         `;
+                    }
                 }
             }
 
@@ -914,9 +1036,10 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
         })()}
 
         ${(() => {
-            // 📦 SECCIÓN DE INSUMOS NECESARIOS (PACKAGING)
-            const insumos = resumenIngredientes ? resumenIngredientes.filter(ing => !!ing.es_insumo) : [];
-            if (insumos.length === 0) return '';
+            // 📦 SECCIÓN DE INSUMOS NECESARIOS (PACKAGING) — Omitir por completo si el carro no lleva insumos
+            const insumosRaw = resumenIngredientes ? resumenIngredientes.filter(ing => !!ing.es_insumo) : [];
+            if (insumosRaw.length === 0) return '';
+            const insumos = [...insumosRaw].sort(compararPorSector);
 
             return `
                 <div class="seccion">
@@ -924,6 +1047,7 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
                     <table>
                         <thead>
                             <tr>
+                                <th style="width: 115px;">Sector</th>
                                 <th>Insumo</th>
                                 <th style="text-align: center;">Cantidad Necesaria</th>
                                 <th style="text-align: center;">Stock Actual</th>
@@ -933,6 +1057,8 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
                         </thead>
                         <tbody>
                             ${insumos.map(ing => {
+                                const sec = normalizarSectorOrden(ing);
+                                const secCls = sec.etiqueta === 'Sin sector' ? 'sector-pill sector-pill-sin' : 'sector-pill';
                                 const cantidadNecesaria = parseFloat(ing.cantidad || 0);
                                 const stockActual = parseFloat(ing.stock_actual || 0);
                                 const diferencia = stockActual - cantidadNecesaria;
@@ -942,8 +1068,9 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
 
                                 return `
                                     <tr>
+                                        <td><span class="${secCls}">${sec.etiqueta}</span></td>
                                         <td><strong>${ing.nombre || 'Sin nombre'}</strong></td>
-                                        <td style="text-align: center; font-weight: bold; font-size: 11px;">${cantidadNecesaria.toFixed(0)}</td>
+                                        <td style="text-align: center; font-weight: bold; font-size: 12px;">${cantidadNecesaria.toFixed(0)}</td>
                                         <td style="text-align: center; font-weight: bold; font-size: 11px; ${tieneStock ? 'color: #28a745;' : 'color: #dc3545;'}">
                                             ${stockActual.toFixed(0)}
                                         </td>
@@ -1019,81 +1146,81 @@ function generarHTMLOrden({ carroId, operario, articulos, mixes, ingresos, resum
                     `;
             }
 
-            // SECCIÓN B: SUSTITUCIONES Y REFUERZOS (Ingredientes)
-            if (sustitucionesIngredientes.length > 0) {
-                console.log('\n🔍 DEBUG PDF - SUSTITUCIONES:');
-                console.log('==========================================');
-                console.log('Total de sustituciones:', sustitucionesIngredientes.length);
-                sustitucionesIngredientes.forEach((sust, index) => {
-                    console.log(`\nSustitución ${index + 1}:`);
-                    console.log('- Datos completos:', sust);
-                    console.log('- articulo_descripcion:', sust.articulo_descripcion);
-                    console.log('- ingrediente_nombre:', sust.ingrediente_nombre);
-                    console.log('- kilos_totales:', sust.kilos_totales);
-                    console.log('- observaciones:', sust.observaciones);
-                    console.log('- ingrediente_destino_nombre:', sust.ingrediente_destino_nombre);
-                });
-                console.log('==========================================\n');
+            // SECCIÓN B: REMANENTES Y SUSTITUCIONES REGISTRADAS
+            const sustListStruct = Array.isArray(sustitucionesData?.sustituciones) ? sustitucionesData.sustituciones : [];
+            const haySustituciones = sustListStruct.length > 0 || sustitucionesIngredientes.length > 0;
+            if (haySustituciones) {
+                const filasSust = sustListStruct.length > 0
+                    ? sustListStruct.map(s => {
+                        const secO = normalizarSectorOrden({ sector_codigo: s.origen_sector_codigo, sector_letra: s.origen_sector_letra });
+                        const secD = normalizarSectorOrden({ sector_codigo: s.destino_sector_codigo, sector_letra: s.destino_sector_letra });
+                        const clsO = secO.etiqueta === 'Sin sector' ? 'sector-pill sector-pill-sin' : 'sector-pill';
+                        const clsD = secD.etiqueta === 'Sin sector' ? 'sector-pill sector-pill-sin' : 'sector-pill';
+                        const saldoTxt = s.origen_barrio_a_cero
+                            ? '⚡ Barrido a 0'
+                            : `${Number(s.origen_stock_actual || 0).toFixed(2)} ${s.origen_unidad || ''}`;
+                        return `
+                            <tr class="fila-remanente">
+                                <td><strong>${s.origen_nombre}</strong></td>
+                                <td style="text-align: center;"><span class="${clsO}">${secO.etiqueta}</span></td>
+                                <td style="text-align: center; font-weight: bold;">${Number(s.cantidad || 0).toFixed(2)} ${s.origen_unidad || ''}</td>
+                                <td style="text-align: center;">${saldoTxt}</td>
+                                <td style="background: #e3f2fd;">→ <strong>${s.destino_nombre || 'No especificado'}</strong> <span class="${clsD}">${secD.corto}</span></td>
+                            </tr>
+                        `;
+                    }).join('')
+                    : sustitucionesIngredientes.map(sust => {
+                        const cantidad = parseFloat(sust.kilos_totales || 0);
+                        const ingredienteOrigen = sust.articulo_descripcion || sust.ingrediente_nombre || 'Ingrediente sin nombre';
+                        let ingredienteDestino = sust.ingrediente_destino_nombre || 'No especificado';
+                        if (ingredienteDestino === 'No especificado' && sust.observaciones) {
+                            const match = sust.observaciones.match(/cubrir\s+"?([^"(]+?)"?\s*\(ID:/i);
+                            if (match && match[1]) ingredienteDestino = match[1].trim();
+                        }
+                        const secO = normalizarSectorOrden({ sector_codigo: sust.sector_origen_codigo, sector_letra: sust.sector_origen_letra });
+                        const secD = normalizarSectorOrden({ sector_codigo: sust.sector_destino_codigo, sector_letra: sust.sector_destino_letra });
+                        const clsO = secO.etiqueta === 'Sin sector' ? 'sector-pill sector-pill-sin' : 'sector-pill';
+                        const clsD = secD.etiqueta === 'Sin sector' ? 'sector-pill sector-pill-sin' : 'sector-pill';
+                        const saldoTxt = (sust.stock_origen_actual !== null && sust.stock_origen_actual !== undefined && sust.stock_origen_actual <= 0.005)
+                            ? '⚡ Barrido a 0'
+                            : (sust.stock_origen_actual !== null && sust.stock_origen_actual !== undefined ? Number(sust.stock_origen_actual).toFixed(2) : '-');
+                        return `
+                            <tr class="fila-remanente">
+                                <td><strong>${ingredienteOrigen}</strong></td>
+                                <td style="text-align: center;"><span class="${clsO}">${secO.etiqueta}</span></td>
+                                <td style="text-align: center; font-weight: bold;">${cantidad.toFixed(2)}</td>
+                                <td style="text-align: center;">${saldoTxt}</td>
+                                <td style="background: #e3f2fd;">→ <strong>${ingredienteDestino}</strong> <span class="${clsD}">${secD.corto}</span></td>
+                            </tr>
+                        `;
+                    }).join('');
 
                 html += `
                     <div class="seccion">
-                        <h2>🌾 SUSTITUCIONES Y REFUERZOS</h2>
-                        <p style="margin: 0 0 10px 0; font-size: 11px; color: #666;">
-                            <em>Ingredientes utilizados para cubrir faltantes de otros ingredientes en las recetas</em>
-                        </p>
+                        <h2>🌾 REMANENTES Y SUSTITUCIONES REGISTRADAS</h2>
                         <table>
                             <thead>
                                 <tr>
                                     <th>Ingrediente Utilizado</th>
-                                    <th>Cantidad (kg)</th>
-                                    <th>Asignado a / Cubre</th>
+                                    <th style="width: 110px;">Sector Origen</th>
+                                    <th style="text-align: center;">Cantidad</th>
+                                    <th style="text-align: center;">Saldo Origen</th>
+                                    <th>Asignado a (Destino + Sector)</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                ${sustitucionesIngredientes.map(sust => {
-                    const cantidad = parseFloat(sust.kilos_totales || 0);
-                    const ingredienteOrigen = sust.articulo_descripcion || sust.ingrediente_nombre || 'Ingrediente sin nombre';
-
-                    console.log(`\n🔍 Procesando sustitución para PDF:`);
-                    console.log(`- Ingrediente origen: "${ingredienteOrigen}"`);
-                    console.log(`- Cantidad: ${cantidad}`);
-                    console.log(`- Observaciones: "${sust.observaciones}"`);
-
-                    // Extraer el nombre del ingrediente destino de las observaciones
-                    // Formato esperado: "SUSTITUCIÓN: Usado para cubrir [Nombre] (ID: X)"
-                    let ingredienteDestino = 'No especificado';
-
-                    if (sust.observaciones) {
-                        // Intentar extraer del texto de observaciones
-                        const match = sust.observaciones.match(/cubrir\s+(.+?)\s+\(ID:/i);
-                        if (match && match[1]) {
-                            ingredienteDestino = match[1].trim();
-                            console.log(`✅ Destino extraído: "${ingredienteDestino}"`);
-                        } else {
-                            console.log(`⚠️ No se pudo extraer destino del texto: "${sust.observaciones}"`);
-                        }
-                    }
-
-                    return `
-                                    <tr>
-                                        <td><strong>${ingredienteOrigen}</strong></td>
-                                        <td style="text-align: center; font-weight: bold;">${cantidad.toFixed(2)}</td>
-                                        <td style="background: #e3f2fd; font-style: italic;">→ ${ingredienteDestino}</td>
-                                    </tr>
-                                    `;
-                }).join('')}
+                                ${filasSust}
                             </tbody>
                         </table>
-                        <p style="margin-top: 10px; font-size: 10px; color: #666; font-style: italic;">
-                            💡 <strong>Instrucción:</strong> Buscar la bolsa del "Ingrediente Utilizado", pesar la cantidad indicada 
-                            y agregarlo junto con el ingrediente que está cubriendo en la receta.
+                        <p style="margin-top: 6px; font-size: 9.5px; color: #666; font-style: italic;">
+                            💡 <strong>Balanza:</strong> Los kilos de cada remanente ya están descontados en la columna "A Pesar / Retirar" del ingrediente principal.
                         </p>
                     </div>
-                    `;
+                `;
             }
 
             // Si no hay ningún ingreso
-            if (ingresosArticulos.length === 0 && sustitucionesIngredientes.length === 0) {
+            if (ingresosArticulos.length === 0 && !haySustituciones) {
                 html += '<div class="no-data">No se realizaron ingresos manuales ni sustituciones</div>';
             }
 

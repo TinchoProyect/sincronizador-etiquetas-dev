@@ -1,35 +1,100 @@
 /**
- * Módulo para gestionar la sustitución de ingredientes
- * Permite usar stock de un ingrediente para cubrir la necesidad de otro
+ * Módulo para gestionar la absorción de remanentes y sustitución de ingredientes
+ * en carros de producción interna (en_preparacion y preparado).
  */
 
-// Estado del modal
 const estadoSustitucion = {
     ingredienteDestino: null,
     ingredienteOrigen: null,
     cantidadFaltante: 0,
+    requeridoCarro: 0,
+    yaSustituido: 0,
+    cupoRestante: 0,
+    estadoCarro: 'en_preparacion',
     ingredientesDisponibles: [],
     carroId: null,
     usuarioId: null
 };
 
-/**
- * Abre el modal de sustitución de ingredientes
- * @param {number} ingredienteDestinoId - ID del ingrediente que necesita stock
- * @param {number} cantidadFaltante - Cantidad faltante del ingrediente
- * @param {string} nombreDestino - Nombre del ingrediente destino
- * @param {string} unidadDestino - Unidad de medida del ingrediente destino
- */
-export async function abrirModalSustitucion(ingredienteDestinoId, cantidadFaltante, nombreDestino, unidadDestino) {
-    try {
-        console.log('🔄 Abriendo modal de sustitución:', {
-            ingredienteDestinoId,
-            cantidadFaltante,
-            nombreDestino,
-            unidadDestino
-        });
+const EPSILON_NUM = 0.0001;
+const round4 = (n) => Number((Number(n || 0)).toFixed(4));
 
-        // Obtener carro y usuario activos
+function normalizeUnit(u) {
+    const val = (u || '').toString().trim().toLowerCase();
+    if (val === 'kg' || val === 'kilos' || val === 'kilo') return 'kilo';
+    if (val === 'g' || val === 'gr' || val === 'gramo' || val === 'gramos') return 'gramos';
+    if (val === 'u' || val === 'un' || val === 'unidad' || val === 'unidades') return 'unidad';
+    return val;
+}
+
+function normalizeText(text) {
+    return String(text || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+}
+
+function escaparHtml(str) {
+    return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function actualizarCabeceraDestinoUI() {
+    const elNombre = document.getElementById('sustitucion-ingrediente-destino-nombre');
+    const elReq = document.getElementById('sustitucion-requerido-carro');
+    const elYa = document.getElementById('sustitucion-ya-sustituido');
+    const elCupo = document.getElementById('sustitucion-cupo-restante');
+    const elMaxCupo = document.getElementById('sustitucion-max-cupo');
+    const elFaltWrap = document.getElementById('sustitucion-faltante-wrap');
+    const elFaltVal = document.getElementById('sustitucion-cantidad-faltante');
+    const elUnidadDest = document.getElementById('sustitucion-unidad-destino');
+    const elEstadoBadge = document.getElementById('sustitucion-estado-badge');
+
+    const unidad = estadoSustitucion.ingredienteDestino?.unidad || 'kg';
+    if (elNombre) elNombre.textContent = estadoSustitucion.ingredienteDestino?.nombre || '';
+    if (elReq) elReq.textContent = Number(estadoSustitucion.requeridoCarro || 0).toFixed(2);
+    if (elYa) elYa.textContent = Number(estadoSustitucion.yaSustituido || 0).toFixed(2);
+    if (elCupo) elCupo.textContent = Number(estadoSustitucion.cupoRestante || 0).toFixed(2);
+    if (elMaxCupo) elMaxCupo.textContent = Number(estadoSustitucion.cupoRestante || 0).toFixed(2);
+
+    document.querySelectorAll('.sustitucion-unidad-ref').forEach(el => {
+        el.textContent = unidad;
+    });
+
+    if (elFaltWrap && elFaltVal && elUnidadDest) {
+        if (estadoSustitucion.cantidadFaltante > 0.005) {
+            elFaltWrap.style.display = 'block';
+            elFaltVal.textContent = Number(estadoSustitucion.cantidadFaltante).toFixed(2);
+            elUnidadDest.textContent = unidad;
+        } else {
+            elFaltWrap.style.display = 'none';
+        }
+    }
+
+    if (elEstadoBadge) {
+        if (estadoSustitucion.estadoCarro === 'preparado') {
+            elEstadoBadge.style.display = 'inline-block';
+            elEstadoBadge.textContent = '⚡ En caliente (carro preparado)';
+        } else {
+            elEstadoBadge.style.display = 'none';
+            elEstadoBadge.textContent = '';
+        }
+    }
+}
+
+/**
+ * Abre el modal de absorción de remanentes / sustitución de ingredientes
+ * @param {number} ingredienteDestinoId
+ * @param {number} cantidadFaltante
+ * @param {string} nombreDestino
+ * @param {string} unidadDestino
+ * @param {number|null} cantidadRequerida
+ */
+export async function abrirModalSustitucion(ingredienteDestinoId, cantidadFaltante = 0, nombreDestino = '', unidadDestino = 'Kilo', cantidadRequerida = null) {
+    try {
         const carroId = document.getElementById('workspace-container')?.dataset?.carroId || sessionStorage.getItem('carroActivo');
         const colaboradorData = localStorage.getItem('colaboradorActivo');
 
@@ -39,149 +104,163 @@ export async function abrirModalSustitucion(ingredienteDestinoId, cantidadFaltan
         }
 
         const colaborador = JSON.parse(colaboradorData);
+        const faltanteNum = Math.max(0, parseFloat(cantidadFaltante) || 0);
+        const reqNum = (cantidadRequerida !== null && cantidadRequerida !== undefined && !isNaN(parseFloat(cantidadRequerida)))
+            ? Math.max(0, parseFloat(cantidadRequerida))
+            : faltanteNum;
 
-        // Guardar estado
         estadoSustitucion.ingredienteDestino = {
-            id: ingredienteDestinoId,
+            id: Number(ingredienteDestinoId),
             nombre: nombreDestino,
-            unidad: unidadDestino
+            unidad: unidadDestino || 'Kilo'
         };
-        estadoSustitucion.cantidadFaltante = cantidadFaltante;
-        estadoSustitucion.carroId = carroId;
-        estadoSustitucion.usuarioId = colaborador.id;
+        estadoSustitucion.cantidadFaltante = faltanteNum;
+        estadoSustitucion.requeridoCarro = reqNum;
+        estadoSustitucion.yaSustituido = 0;
+        estadoSustitucion.cupoRestante = reqNum;
+        estadoSustitucion.estadoCarro = window._carroActivoInfo?.estado || 'en_preparacion';
+        estadoSustitucion.carroId = Number(carroId);
+        estadoSustitucion.usuarioId = Number(colaborador.id);
         estadoSustitucion.ingredienteOrigen = null;
 
-        // Actualizar UI del modal
-        document.getElementById('sustitucion-ingrediente-destino-nombre').textContent = nombreDestino;
-        document.getElementById('sustitucion-cantidad-faltante').textContent = cantidadFaltante.toFixed(2);
-        document.getElementById('sustitucion-unidad-destino').textContent = unidadDestino;
-
-        // Limpiar búsqueda y selección
-        // NOTA: Aquí sí limpiamos al abrir de cero
-        document.getElementById('sustitucion-buscar-origen').value = '';
-        document.getElementById('sustitucion-cantidad-container').style.display = 'none';
-        document.getElementById('sustitucion-btn-confirmar').disabled = true;
+        // Reset UI
+        const buscarInput = document.getElementById('sustitucion-buscar-origen');
+        const contCant = document.getElementById('sustitucion-cantidad-container');
+        const btnConfirmar = document.getElementById('sustitucion-btn-confirmar');
+        const previewBox = document.getElementById('sustitucion-preview-balanza');
+        const restBox = document.getElementById('sustitucion-faltante-restante');
+        if (buscarInput) buscarInput.value = '';
+        if (contCant) contCant.style.display = 'none';
+        if (btnConfirmar) btnConfirmar.disabled = true;
+        if (previewBox) { previewBox.style.display = 'none'; previewBox.innerHTML = ''; }
+        if (restBox) restBox.style.display = 'none';
         limpiarMensajeValidacion();
+        actualizarCabeceraDestinoUI();
 
-        // Cargar ingredientes disponibles
-        await cargarIngredientesDisponibles();
-
-        // Mostrar modal
+        // Mostrar modal y cargar datos reales del backend en paralelo
         const modal = document.getElementById('modal-sustitucion-ingredientes');
         modal.classList.add('show');
-
-        // Bloquear scroll del body (UX MEJORADA)
         document.body.style.overflow = 'hidden';
-        console.log('🔒 Scroll del body bloqueado');
 
+        await cargarDatosSustitucion();
     } catch (error) {
         console.error('Error al abrir modal de sustitución:', error);
         mostrarError('No se pudo abrir el modal de sustitución');
     }
 }
 
-/**
- * Cierra el modal de sustitución
- */
 function cerrarModalSustitucion() {
     const modal = document.getElementById('modal-sustitucion-ingredientes');
-    modal.classList.remove('show');
-
-    // Desbloquear scroll del body (UX MEJORADA)
+    if (modal) modal.classList.remove('show');
     document.body.style.overflow = '';
-    console.log('🔓 Scroll del body desbloqueado');
 
-    // Limpiar estado
     estadoSustitucion.ingredienteDestino = null;
     estadoSustitucion.ingredienteOrigen = null;
     estadoSustitucion.cantidadFaltante = 0;
+    estadoSustitucion.requeridoCarro = 0;
+    estadoSustitucion.yaSustituido = 0;
+    estadoSustitucion.cupoRestante = 0;
     estadoSustitucion.ingredientesDisponibles = [];
 
-    // Limpiar UI
-    document.getElementById('sustitucion-buscar-origen').value = '';
-    document.getElementById('sustitucion-cantidad-input').value = '';
-    document.getElementById('sustitucion-cantidad-container').style.display = 'none';
+    const buscarInput = document.getElementById('sustitucion-buscar-origen');
+    const cantInput = document.getElementById('sustitucion-cantidad-input');
+    const contCant = document.getElementById('sustitucion-cantidad-container');
+    const previewBox = document.getElementById('sustitucion-preview-balanza');
+    if (buscarInput) buscarInput.value = '';
+    if (cantInput) cantInput.value = '';
+    if (contCant) contCant.style.display = 'none';
+    if (previewBox) { previewBox.style.display = 'none'; previewBox.innerHTML = ''; }
     limpiarMensajeValidacion();
 }
 
-/**
- * Carga la lista de ingredientes con stock disponible
- */
-async function cargarIngredientesDisponibles() {
+async function cargarDatosSustitucion() {
     try {
-        const response = await fetch(
-            `http://localhost:3002/api/produccion/ingredientes-con-stock?carroId=${estadoSustitucion.carroId}`
-        );
+        const [respIng, respSust] = await Promise.all([
+            fetch(`/api/produccion/ingredientes-con-stock?carroId=${estadoSustitucion.carroId}`),
+            fetch(`/api/produccion/carro/${estadoSustitucion.carroId}/sustituciones`)
+        ]);
 
-        if (!response.ok) {
+        if (!respIng.ok) {
             throw new Error('Error al obtener ingredientes con stock');
         }
 
-        const ingredientes = await response.json();
+        if (respSust.ok) {
+            const dataSust = await respSust.json();
+            if (dataSust.estado_carro) estadoSustitucion.estadoCarro = dataSust.estado_carro;
+            const infoDest = dataSust.resumen_por_destino?.[estadoSustitucion.ingredienteDestino.id];
+            if (infoDest) {
+                estadoSustitucion.requeridoCarro = round4(infoDest.requerido);
+                estadoSustitucion.yaSustituido = round4(infoDest.sustituido_total);
+                estadoSustitucion.cupoRestante = round4(infoDest.cupo_restante);
+            }
+        }
 
-        const normalizeUnit = (u) => {
-            const val = (u || '').toString().trim().toLowerCase();
-            if (val === 'kg' || val === 'kilos' || val === 'kilo') return 'kilo';
-            if (val === 'g' || val === 'gr' || val === 'gramo' || val === 'gramos') return 'gramos';
-            if (val === 'u' || val === 'un' || val === 'unidad' || val === 'unidades') return 'unidad';
-            return val;
-        };
+        actualizarCabeceraDestinoUI();
+
+        const ingredientes = await respIng.json();
         const destUnit = normalizeUnit(estadoSustitucion.ingredienteDestino.unidad);
 
-        // Filtrar ingredientes con la misma unidad de medida y stock > 0
-        // REGLA DE EXCLUSIÓN: No incluir ingredientes cuyo nombre contenga "(mix)"
-        estadoSustitucion.ingredientesDisponibles = ingredientes.filter(ing => {
-            if (ing.id === estadoSustitucion.ingredienteDestino.id) return false;
+        estadoSustitucion.ingredientesDisponibles = (Array.isArray(ingredientes) ? ingredientes : []).filter(ing => {
+            if (Number(ing.id) === Number(estadoSustitucion.ingredienteDestino.id)) return false;
+            if (ing.es_insumo === true) return false;
             if (normalizeUnit(ing.unidad_medida) !== destUnit) return false;
-            if (parseFloat(ing.stock_actual) <= 0) return false;
-            
-            // Excluir explícitamente los combinados
-            const nombreNormalizado = (ing.nombre || '').toLowerCase();
+            if (parseFloat(ing.stock_actual) < 0.005) return false;
+            const nombreNormalizado = String(ing.nombre || '').toLowerCase();
             if (nombreNormalizado.includes('(mix)')) return false;
-
             return true;
         });
 
-        console.log(`✅ ${estadoSustitucion.ingredientesDisponibles.length} ingredientes disponibles para sustitución (Filtro normalizado y excluyente de mix)`);
+        filtrarIngredientes();
 
-        renderizarListaIngredientes(estadoSustitucion.ingredientesDisponibles);
-
+        if (estadoSustitucion.cupoRestante <= EPSILON_NUM) {
+            mostrarMensajeValidacion(
+                `El requerimiento de "${estadoSustitucion.ingredienteDestino.nombre}" en este carro (${estadoSustitucion.requeridoCarro.toFixed(2)} ${estadoSustitucion.ingredienteDestino.unidad}) ya está cubierto al 100% con sustituciones/remanentes.`,
+                'warning'
+            );
+        }
     } catch (error) {
-        console.error('Error al cargar ingredientes disponibles:', error);
+        console.error('Error al cargar datos de sustitución:', error);
         mostrarError('No se pudieron cargar los ingredientes disponibles');
     }
 }
 
-/**
- * Renderiza la lista de ingredientes disponibles
- * @param {Array} ingredientes - Lista de ingredientes a mostrar
- */
 function renderizarListaIngredientes(ingredientes) {
     const contenedor = document.getElementById('sustitucion-lista-ingredientes');
+    if (!contenedor) return;
 
     if (!ingredientes || ingredientes.length === 0) {
         contenedor.innerHTML = `
             <div class="no-ingredientes-disponibles">
                 <div class="icono">📦</div>
-                <p>No hay ingredientes disponibles con la misma unidad de medida (${estadoSustitucion.ingredienteDestino.unidad})</p>
+                <p>No hay ingredientes alimenticios disponibles con la misma unidad de medida (${escaparHtml(estadoSustitucion.ingredienteDestino?.unidad || '')})</p>
             </div>
         `;
         return;
     }
 
+    const cupo = Number(estadoSustitucion.cupoRestante || 0);
     let html = '';
     ingredientes.forEach(ing => {
-        // Convertir stock_actual a número de forma segura
         const stockActual = parseFloat(ing.stock_actual) || 0;
+        const sectorTxt = ing.sector_codigo
+            ? `Sector ${ing.sector_codigo}`
+            : (ing.sector_letra || 'Sin sector');
+        const badgeCero = (cupo > 0 && stockActual <= cupo + EPSILON_NUM)
+            ? `<span class="badge-remanente-cero" title="Todo el saldo cabe en este carro">⚡ Barrer a 0</span>`
+            : '';
 
         html += `
             <div class="ingrediente-origen-item" data-ingrediente-id="${ing.id}" onclick="seleccionarIngredienteOrigen(${ing.id})">
                 <div>
-                    <div class="nombre">${ing.nombre}${ing.sector_letra ? ` [Sector ${ing.sector_letra}]` : ''}</div>
+                    <div class="nombre">
+                        ${escaparHtml(ing.nombre)}
+                        <span class="sector-badge-sust">${escaparHtml(sectorTxt)}</span>
+                        ${badgeCero}
+                    </div>
                 </div>
-                <div>
+                <div style="white-space: nowrap;">
                     <span class="stock">${stockActual.toFixed(2)}</span>
-                    <span class="unidad">${ing.unidad_medida}</span>
+                    <span class="unidad">${escaparHtml(ing.unidad_medida)}</span>
                 </div>
             </div>
         `;
@@ -190,128 +269,145 @@ function renderizarListaIngredientes(ingredientes) {
     contenedor.innerHTML = html;
 }
 
-/**
- * Selecciona un ingrediente origen para la sustitución
- * @param {number} ingredienteId - ID del ingrediente seleccionado
- */
 window.seleccionarIngredienteOrigen = function (ingredienteId) {
-    // Buscar el ingrediente en la lista
-    const ingrediente = estadoSustitucion.ingredientesDisponibles.find(ing => ing.id === ingredienteId);
+    const ingrediente = estadoSustitucion.ingredientesDisponibles.find(ing => Number(ing.id) === Number(ingredienteId));
+    if (!ingrediente) return;
 
-    if (!ingrediente) {
-        console.error('Ingrediente no encontrado:', ingredienteId);
-        return;
-    }
-
-    // Convertir stock_actual a número de forma segura
-    const stockActual = parseFloat(ingrediente.stock_actual) || 0;
-
-    // Guardar selección con stock parseado
+    const stockActual = round4(parseFloat(ingrediente.stock_actual) || 0);
     estadoSustitucion.ingredienteOrigen = {
         ...ingrediente,
         stock_actual: stockActual
     };
 
-    // Actualizar UI - marcar como seleccionado
     document.querySelectorAll('.ingrediente-origen-item').forEach(item => {
         item.classList.remove('selected');
     });
-    document.querySelector(`[data-ingrediente-id="${ingredienteId}"]`).classList.add('selected');
+    const elItem = document.querySelector(`[data-ingrediente-id="${ingredienteId}"]`);
+    if (elItem) elItem.classList.add('selected');
 
-    // Mostrar input de cantidad
     const contenedorCantidad = document.getElementById('sustitucion-cantidad-container');
-    contenedorCantidad.style.display = 'block';
+    if (contenedorCantidad) contenedorCantidad.style.display = 'block';
 
-    // Actualizar información de cantidad máxima
     document.getElementById('sustitucion-max-disponible').textContent = stockActual.toFixed(2);
     document.getElementById('sustitucion-unidad-max').textContent = ingrediente.unidad_medida;
     document.getElementById('sustitucion-unidad-input').textContent = ingrediente.unidad_medida;
+    const elMaxCupo = document.getElementById('sustitucion-max-cupo');
+    if (elMaxCupo) elMaxCupo.textContent = `${estadoSustitucion.cupoRestante.toFixed(2)} ${estadoSustitucion.ingredienteDestino.unidad}`;
 
-    // Establecer valor sugerido (el menor entre faltante y disponible)
-    const cantidadSugerida = Math.min(estadoSustitucion.cantidadFaltante, stockActual);
-    document.getElementById('sustitucion-cantidad-input').value = cantidadSugerida.toFixed(2);
-    document.getElementById('sustitucion-cantidad-input').max = stockActual;
+    // Sugerir inteligentemente: si hay faltante, cubrir faltante; si no hay faltante (caso barrido de remanente), sugerir todo el saldo del origen topeado al cupo del carro
+    const baseSugerida = estadoSustitucion.cantidadFaltante > 0.005
+        ? estadoSustitucion.cantidadFaltante
+        : stockActual;
+    const cantidadSugerida = Math.max(0, round4(Math.min(baseSugerida, stockActual, estadoSustitucion.cupoRestante)));
 
-    // Validar cantidad inicial
+    const inputCant = document.getElementById('sustitucion-cantidad-input');
+    inputCant.value = cantidadSugerida > 0 ? cantidadSugerida.toFixed(2) : '';
+    inputCant.max = Math.min(stockActual, estadoSustitucion.cupoRestante);
+
     validarCantidad();
-
-    console.log('✅ Ingrediente origen seleccionado:', ingrediente.nombre);
 };
 
-/**
- * Valida la cantidad ingresada y actualiza el feedback visual
- */
+function actualizarPreviewBalanza(cantidad) {
+    const previewBox = document.getElementById('sustitucion-preview-balanza');
+    if (!previewBox) return;
+
+    const origen = estadoSustitucion.ingredienteOrigen;
+    const destino = estadoSustitucion.ingredienteDestino;
+    if (!origen || !destino || !cantidad || cantidad <= 0) {
+        previewBox.style.display = 'none';
+        previewBox.innerHTML = '';
+        return;
+    }
+
+    const stockDespues = Math.max(0, round4(origen.stock_actual - cantidad));
+    const totalSustituido = round4(estadoSustitucion.yaSustituido + cantidad);
+    const netoPrincipal = Math.max(0, round4(estadoSustitucion.requeridoCarro - totalSustituido));
+    const unidad = origen.unidad_medida || destino.unidad || 'kg';
+    const marcaCero = stockDespues <= 0.005 ? ' <strong>(queda en cero ✓)</strong>' : '';
+
+    previewBox.style.display = 'block';
+    previewBox.innerHTML = `
+        <div>📦 <strong>${escaparHtml(origen.nombre)}:</strong> ${origen.stock_actual.toFixed(2)} → ${stockDespues.toFixed(2)} ${escaparHtml(unidad)}${marcaCero}</div>
+        <div>⚖️ <strong>Balanza para este carro:</strong> ${netoPrincipal.toFixed(2)} ${escaparHtml(unidad)} <strong>${escaparHtml(destino.nombre)}</strong> + ${totalSustituido.toFixed(2)} ${escaparHtml(unidad)} sustituido/remanente = ${estadoSustitucion.requeridoCarro.toFixed(2)} ${escaparHtml(unidad)}</div>
+    `;
+}
+
 function validarCantidad() {
     const input = document.getElementById('sustitucion-cantidad-input');
     const cantidad = parseFloat(String(input.value || '').replace(',', '.'));
     const btnConfirmar = document.getElementById('sustitucion-btn-confirmar');
+    const origen = estadoSustitucion.ingredienteOrigen;
 
     limpiarMensajeValidacion();
-
-    // Remover borde rojo si existe
     input.style.borderColor = '';
 
-    // Validar que haya cantidad
-    if (!cantidad || cantidad <= 0) {
-        mostrarMensajeValidacion('Debe ingresar una cantidad mayor a 0', 'error');
-        input.style.borderColor = '#dc3545';
+    if (!origen) {
         btnConfirmar.disabled = true;
-        actualizarFaltanteRestante(0);
+        actualizarPreviewBalanza(0);
+        actualizarCupoRestanteUI(0);
         return false;
     }
 
-    // VALIDACIÓN BLOQUEANTE: No exceder el stock disponible
-    if (cantidad > estadoSustitucion.ingredienteOrigen.stock_actual) {
+    if (estadoSustitucion.cupoRestante <= EPSILON_NUM) {
+        mostrarMensajeValidacion('El cupo de este ingrediente en el carro ya está cubierto por completo.', 'error');
+        btnConfirmar.disabled = true;
+        actualizarPreviewBalanza(0);
+        actualizarCupoRestanteUI(0);
+        return false;
+    }
+
+    if (!cantidad || isNaN(cantidad) || cantidad <= 0) {
+        mostrarMensajeValidacion('Debe ingresar una cantidad mayor a 0', 'error');
+        input.style.borderColor = '#dc3545';
+        btnConfirmar.disabled = true;
+        actualizarPreviewBalanza(0);
+        actualizarCupoRestanteUI(0);
+        return false;
+    }
+
+    if (cantidad > origen.stock_actual + EPSILON_NUM) {
         mostrarMensajeValidacion(
-            `❌ La cantidad no puede exceder el stock disponible (${estadoSustitucion.ingredienteOrigen.stock_actual.toFixed(2)} ${estadoSustitucion.ingredienteOrigen.unidad_medida})`,
+            `❌ La cantidad no puede exceder el saldo disponible (${origen.stock_actual.toFixed(2)} ${origen.unidad_medida})`,
             'error'
         );
         input.style.borderColor = '#dc3545';
         btnConfirmar.disabled = true;
-        actualizarFaltanteRestante(0);
+        actualizarPreviewBalanza(0);
+        actualizarCupoRestanteUI(0);
         return false;
     }
 
-    // Advertencia si la cantidad es mayor al faltante
-    if (cantidad > estadoSustitucion.cantidadFaltante) {
+    if (cantidad > estadoSustitucion.cupoRestante + EPSILON_NUM) {
         mostrarMensajeValidacion(
-            `⚠️ La cantidad ingresada (${cantidad.toFixed(2)}) es mayor al faltante (${estadoSustitucion.cantidadFaltante.toFixed(2)}). Se asignará el excedente.`,
-            'warning'
+            `❌ La cantidad (${cantidad.toFixed(2)}) supera el cupo restante requerido por el carro (${estadoSustitucion.cupoRestante.toFixed(2)} ${estadoSustitucion.ingredienteDestino.unidad}).`,
+            'error'
         );
+        input.style.borderColor = '#dc3545';
+        btnConfirmar.disabled = true;
+        actualizarPreviewBalanza(0);
+        actualizarCupoRestanteUI(0);
+        return false;
     }
 
-    // Actualizar feedback visual de faltante restante
-    actualizarFaltanteRestante(cantidad);
-
-    // Validación exitosa
+    actualizarPreviewBalanza(cantidad);
+    actualizarCupoRestanteUI(cantidad);
     btnConfirmar.disabled = false;
     return true;
 }
 
-/**
- * Actualiza el feedback visual del faltante restante
- * @param {number} cantidadAsignada - Cantidad que se va a asignar
- */
-function actualizarFaltanteRestante(cantidadAsignada) {
+function actualizarCupoRestanteUI(cantidadAsignada) {
     const contenedor = document.getElementById('sustitucion-faltante-restante');
     const valorSpan = document.getElementById('sustitucion-faltante-restante-valor');
     const unidadSpan = document.getElementById('sustitucion-faltante-restante-unidad');
-
     if (!contenedor || !valorSpan || !unidadSpan) return;
 
-    // Calcular faltante restante
-    const faltanteRestante = Math.max(0, estadoSustitucion.cantidadFaltante - cantidadAsignada);
+    const netoPrincipal = Math.max(0, round4(estadoSustitucion.cupoRestante - cantidadAsignada));
+    valorSpan.textContent = netoPrincipal.toFixed(2);
+    unidadSpan.textContent = estadoSustitucion.ingredienteDestino?.unidad || 'kg';
 
-    // Actualizar valores
-    valorSpan.textContent = faltanteRestante.toFixed(2);
-    unidadSpan.textContent = estadoSustitucion.ingredienteDestino.unidad;
-
-    // Mostrar/ocultar según si hay faltante restante
     if (cantidadAsignada > 0) {
         contenedor.style.display = 'flex';
-
-        // Cambiar estilo según si está completo o no
-        if (faltanteRestante <= 0.01) {
+        if (netoPrincipal <= 0.01) {
             contenedor.classList.add('completo');
             valorSpan.textContent = '0.00';
         } else {
@@ -322,183 +418,103 @@ function actualizarFaltanteRestante(cantidadAsignada) {
     }
 }
 
-/**
- * Muestra un mensaje de validación
- * @param {string} mensaje - Mensaje a mostrar
- * @param {string} tipo - Tipo de mensaje ('error' o 'warning')
- */
 function mostrarMensajeValidacion(mensaje, tipo) {
     const contenedor = document.getElementById('sustitucion-mensaje-validacion');
+    if (!contenedor) return;
     contenedor.textContent = mensaje;
     contenedor.className = `mensaje-validacion ${tipo}`;
 }
 
-/**
- * Limpia el mensaje de validación
- */
 function limpiarMensajeValidacion() {
     const contenedor = document.getElementById('sustitucion-mensaje-validacion');
+    if (!contenedor) return;
     contenedor.textContent = '';
     contenedor.className = 'mensaje-validacion';
 }
 
-/**
- * Confirma la sustitución y registra los movimientos
- * FLUJO CONTINUO: No cierra el modal, permite seguir asignando
- */
 async function confirmarSustitucion() {
+    const btnConfirmar = document.getElementById('sustitucion-btn-confirmar');
+    const loader = document.getElementById('sustitucion-loading');
+
     try {
-        // Validar antes de proceder
-        if (!validarCantidad()) {
-            console.warn('⚠️ Validación fallida, no se puede confirmar');
-            return;
-        }
+        if (!validarCantidad()) return;
 
         const valorInput = document.getElementById('sustitucion-cantidad-input').value;
         const cantidad = parseFloat(String(valorInput || '').replace(',', '.'));
-        const ingredienteOrigenNombre = estadoSustitucion.ingredienteOrigen.nombre;
-        const ingredienteOrigenId = estadoSustitucion.ingredienteOrigen.id;
+        const origen = estadoSustitucion.ingredienteOrigen;
+        const destino = estadoSustitucion.ingredienteDestino;
 
-        console.log('🔄 Confirmando sustitución:', {
-            origen: ingredienteOrigenNombre,
-            destino: estadoSustitucion.ingredienteDestino.nombre,
-            cantidad: cantidad,
-            carroId: estadoSustitucion.carroId
-        });
+        loader.classList.add('show');
+        btnConfirmar.disabled = true;
 
-        // Mostrar indicador de carga
-        document.getElementById('sustitucion-loading').classList.add('show');
-        document.getElementById('sustitucion-btn-confirmar').disabled = true;
-
-        // Realizar la sustitución
-        const response = await fetch('http://localhost:3002/api/produccion/sustituir-ingrediente', {
+        const response = await fetch('/api/produccion/sustituir-ingrediente', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                ingredienteOrigenId: ingredienteOrigenId,
-                ingredienteDestinoId: estadoSustitucion.ingredienteDestino.id,
-                cantidad: cantidad,
+                ingredienteOrigenId: origen.id,
+                ingredienteDestinoId: destino.id,
+                cantidad,
                 carroId: estadoSustitucion.carroId,
                 usuarioId: estadoSustitucion.usuarioId
             })
         });
 
+        const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-            const errorData = await response.json().catch(() => ({}));
-            throw new Error(errorData.detalle || errorData.error || 'Error al realizar la sustitución');
+            throw new Error(data.error || data.detalle || 'Error al realizar la sustitución');
         }
 
-        const resultado = await response.json();
-        console.log('✅ Sustitución realizada exitosamente:', resultado);
+        mostrarNotificacionModalExito(`✅ ${data.mensaje || 'Remanente aplicado correctamente'}`);
 
-        // 🔧 CORRECCIÓN RACE CONDITION: Esperar a que la transacción se confirme completamente
-        console.log('⏳ Esperando confirmación completa de la transacción en BD...');
-        await new Promise(resolve => setTimeout(resolve, 800)); // 800ms para asegurar commit
-
-        // 🔄 FLUJO CONTINUO: NO cerrar modal, actualizar en tiempo real
-
-        // 1. Mostrar notificación de éxito DENTRO del modal
-        mostrarNotificacionModalExito(
-            `✅ Asignados ${cantidad.toFixed(2)} ${estadoSustitucion.ingredienteOrigen.unidad_medida} de "${ingredienteOrigenNombre}"`
-        );
-
-        // 2. Actualizar faltante en el header del modal
-        estadoSustitucion.cantidadFaltante = Math.max(0, estadoSustitucion.cantidadFaltante - cantidad);
-        document.getElementById('sustitucion-cantidad-faltante').textContent = estadoSustitucion.cantidadFaltante.toFixed(2);
-        console.log(`📊 Nuevo faltante: ${estadoSustitucion.cantidadFaltante.toFixed(2)}`);
-
-        // 3. Actualizar stock del ingrediente origen en la lista
-        const ingredienteEnLista = estadoSustitucion.ingredientesDisponibles.find(ing => ing.id === ingredienteOrigenId);
-        if (ingredienteEnLista) {
-            ingredienteEnLista.stock_actual = Math.max(0, parseFloat(ingredienteEnLista.stock_actual) - cantidad);
-            console.log(`📦 Stock actualizado de "${ingredienteOrigenNombre}": ${ingredienteEnLista.stock_actual.toFixed(2)}`);
+        // Actualizar estado interno desde respuesta real del servidor
+        if (data.destino) {
+            estadoSustitucion.requeridoCarro = round4(data.destino.requerido);
+            estadoSustitucion.yaSustituido = round4(data.destino.sustituido_total);
+            estadoSustitucion.cupoRestante = round4(data.destino.cupo_restante);
         }
+        estadoSustitucion.cantidadFaltante = Math.max(0, round4(estadoSustitucion.cantidadFaltante - cantidad));
+        actualizarCabeceraDestinoUI();
 
-        // 4. Recargar lista de ingredientes (filtra los que quedaron sin stock)
-        estadoSustitucion.ingredientesDisponibles = estadoSustitucion.ingredientesDisponibles.filter(ing =>
-            parseFloat(ing.stock_actual) > 0
-        );
-
-        // --- UX MEJORADA: PERSISTENCIA DEL FILTRO ---
-        // En lugar de renderizar todo, volvemos a llamar a filtrarIngredientes
-        // para que respete lo que el usuario escribió en el buscador.
+        // Actualizar saldo de origen en la lista local
+        const ingLista = estadoSustitucion.ingredientesDisponibles.find(i => Number(i.id) === Number(origen.id));
+        if (ingLista && data.origen) {
+            ingLista.stock_actual = Number(data.origen.stock_despues);
+        }
+        estadoSustitucion.ingredientesDisponibles = estadoSustitucion.ingredientesDisponibles.filter(i => parseFloat(i.stock_actual) >= 0.005);
         filtrarIngredientes();
 
-        // 5. Limpiar selección actual
+        // Limpiar selección actual manteniendo buscador
         estadoSustitucion.ingredienteOrigen = null;
         document.getElementById('sustitucion-cantidad-container').style.display = 'none';
         document.getElementById('sustitucion-cantidad-input').value = '';
         document.getElementById('sustitucion-faltante-restante').style.display = 'none';
-
-        // NO borramos el buscador (document.getElementById('sustitucion-buscar-origen').value = '')
-        // para que persista el filtro.
-
+        const previewBox = document.getElementById('sustitucion-preview-balanza');
+        if (previewBox) { previewBox.style.display = 'none'; previewBox.innerHTML = ''; }
         limpiarMensajeValidacion();
 
-        // 6. Actualizar resumen de ingredientes en el fondo (sin cerrar modal)
-        console.log('🔄 Actualizando resumen de ingredientes en segundo plano...');
-
-        // 🔧 CORRECCIÓN: Llamar directamente a las funciones SIN debounce
-        const carroId = document.getElementById('workspace-container')?.dataset?.carroId || sessionStorage.getItem('carroActivo');
+        // Refrescar panel de ingredientes e ingresos manuales inmediatamente (transacción ya committed)
+        const carroId = estadoSustitucion.carroId;
         const colaboradorData = localStorage.getItem('colaboradorActivo');
-
         if (carroId && colaboradorData) {
             const colaborador = JSON.parse(colaboradorData);
-
-            // Llamar directamente a obtenerResumenIngredientesCarro y mostrarResumenIngredientes
-            // SIN pasar por actualizarResumenIngredientes (que tiene debounce)
             if (typeof window.obtenerResumenIngredientesCarro === 'function' &&
                 typeof window.mostrarResumenIngredientes === 'function') {
-                console.log('📊 Obteniendo ingredientes actualizados del servidor...');
                 const ingredientes = await window.obtenerResumenIngredientesCarro(carroId, colaborador.id);
-                console.log('📊 Ingredientes recibidos:', ingredientes.length);
                 await window.mostrarResumenIngredientes(ingredientes);
-                console.log('✅ Resumen de ingredientes actualizado DIRECTAMENTE');
-            }
-
-            // También actualizar resumen de mixes DIRECTAMENTE solo en carros externos
-            if (window._carroActivoInfo?.tipo_carro === 'externa') {
-                if (typeof window.obtenerResumenMixesCarro === 'function' &&
-                    typeof window.mostrarResumenMixes === 'function') {
-                    console.log('🧪 Obteniendo mixes actualizados del servidor...');
-                    const mixes = await window.obtenerResumenMixesCarro(carroId, colaborador.id);
-                    console.log('🧪 Mixes recibidos:', mixes.length);
-                    window.mostrarResumenMixes(mixes);
-                    console.log('✅ Resumen de mixes actualizado DIRECTAMENTE');
-                }
-            } else {
-                const seccionMixes = document.getElementById('resumen-mixes');
-                if (seccionMixes) seccionMixes.style.display = 'none';
             }
         }
-
-        // Actualizar tabla de "Ingresos Manuales Realizados"
         if (typeof window.actualizarInformeIngresosManuales === 'function') {
             await window.actualizarInformeIngresosManuales();
-            console.log('✅ Tabla de ingresos manuales actualizada');
         }
-
-        // 7. Si el faltante llegó a 0, mostrar mensaje de completado
-        if (estadoSustitucion.cantidadFaltante <= 0.01) {
-            mostrarNotificacionModalExito('🎉 ¡Faltante completamente cubierto!');
-            console.log('🎉 Faltante completamente cubierto');
-        }
-
     } catch (error) {
         console.error('Error al confirmar sustitución:', error);
         mostrarMensajeValidacion(error.message, 'error');
+        btnConfirmar.disabled = false;
     } finally {
-        // Ocultar indicador de carga
-        document.getElementById('sustitucion-loading').classList.remove('show');
+        loader.classList.remove('show');
     }
 }
 
-/**
- * Muestra una notificación de éxito DENTRO del modal
- * @param {string} mensaje - Mensaje a mostrar
- */
 function mostrarNotificacionModalExito(mensaje) {
     const modalBody = document.querySelector('.modal-sustitucion-body');
     if (!modalBody) return;
@@ -512,101 +528,43 @@ function mostrarNotificacionModalExito(mensaje) {
         transform: translateX(-50%);
         background-color: #28a745;
         color: white;
-        padding: 10px 20px;
+        padding: 10px 18px;
         border-radius: 4px;
         z-index: 1000;
         box-shadow: 0 2px 8px rgba(0,0,0,0.2);
         font-size: 13px;
         font-weight: 600;
-        animation: slideDown 0.3s ease-out;
+        max-width: 90%;
+        text-align: center;
     `;
 
     modalBody.style.position = 'relative';
     modalBody.appendChild(notification);
 
     setTimeout(() => {
-        if (notification.parentNode) {
-            notification.style.animation = 'fadeOut 0.3s ease-out';
-            setTimeout(() => {
-                if (notification.parentNode) {
-                    notification.parentNode.removeChild(notification);
-                }
-            }, 300);
-        }
-    }, 2500);
+        if (notification.parentNode) notification.parentNode.removeChild(notification);
+    }, 3000);
 }
 
-/**
- * Filtra la lista de ingredientes según el término de búsqueda
- * Soporta múltiples bloques (AND) y es Accent/Case Insensitive
- */
 function filtrarIngredientes() {
     const input = document.getElementById('sustitucion-buscar-origen');
     if (!input) return;
 
     const terminoRaw = input.value.trim();
-
     if (!terminoRaw) {
         renderizarListaIngredientes(estadoSustitucion.ingredientesDisponibles);
         return;
     }
 
-    // Función auxiliar para normalizar texto: pasa todo a minúsculas y quita tildes/diéresis
-    const normalizeText = (text) => 
-        (text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-
-    // Separar en tokens eliminando espacios vacíos
-    const tokens = normalizeText(terminoRaw).split(/\s+/).filter(t => t.length > 0);
-
-    // Filtrar los ingredientes disponibles aplicando lógica AND en múltiples términos
-    const ingredientesFiltrados = estadoSustitucion.ingredientesDisponibles.filter(ing => {
-        const nombreNormalizado = normalizeText(ing.nombre);
-        // Filtrado múltiple: el nombre del ingrediente debe incluir TODOS los tokens tipeados
-        return tokens.every(token => nombreNormalizado.includes(token));
+    const tokens = normalizeText(terminoRaw).split(/\s+/).filter(Boolean);
+    const filtrados = estadoSustitucion.ingredientesDisponibles.filter(ing => {
+        const bolsa = normalizeText(`${ing.nombre || ''} ${ing.sector_letra || ''} ${ing.sector_codigo ? 'sector ' + ing.sector_codigo : ''}`);
+        return tokens.every(t => bolsa.includes(t));
     });
 
-    renderizarListaIngredientes(ingredientesFiltrados);
+    renderizarListaIngredientes(filtrados);
 }
 
-/**
- * Muestra una notificación de éxito global
- */
-function mostrarNotificacionExito(mensaje) {
-    const notification = document.createElement('div');
-    notification.textContent = mensaje;
-    notification.style.cssText = `
-        position: fixed;
-        top: 20px;
-        right: 20px;
-        background-color: #28a745;
-        color: white;
-        padding: 15px 20px;
-        border-radius: 4px;
-        z-index: 10000;
-        max-width: 400px;
-        box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-        animation: slideIn 0.3s ease-out;
-        font-size: 14px;
-        line-height: 1.4;
-    `;
-
-    document.body.appendChild(notification);
-
-    setTimeout(() => {
-        if (notification.parentNode) {
-            notification.style.animation = 'fadeOut 0.3s ease-out';
-            setTimeout(() => {
-                if (notification.parentNode) {
-                    notification.parentNode.removeChild(notification);
-                }
-            }, 300);
-        }
-    }, 4000);
-}
-
-/**
- * Muestra un mensaje de error
- */
 function mostrarError(mensaje) {
     const notification = document.createElement('div');
     notification.textContent = mensaje;
@@ -618,29 +576,20 @@ function mostrarError(mensaje) {
         color: white;
         padding: 15px 20px;
         border-radius: 4px;
-        z-index: 10000;
+        z-index: 100050;
         max-width: 400px;
         box-shadow: 0 4px 12px rgba(0,0,0,0.15);
         font-size: 14px;
-        line-height: 1.4;
     `;
-
     document.body.appendChild(notification);
-
     setTimeout(() => {
-        if (notification.parentNode) {
-            notification.parentNode.removeChild(notification);
-        }
-    }, 3000);
+        if (notification.parentNode) notification.parentNode.removeChild(notification);
+    }, 3500);
 }
 
-/**
- * Hace el modal draggable (movible)
- */
 function hacerModalDraggable() {
     const modal = document.querySelector('.modal-sustitucion-content');
     const header = document.querySelector('.modal-sustitucion-header');
-
     if (!modal || !header) return;
 
     let isDragging = false;
@@ -651,119 +600,70 @@ function hacerModalDraggable() {
     let xOffset = 0;
     let yOffset = 0;
 
-    header.style.cursor = 'move';
-
-    header.addEventListener('mousedown', dragStart);
-    document.addEventListener('mousemove', drag);
-    document.addEventListener('mouseup', dragEnd);
-
-    function dragStart(e) {
-        // No iniciar drag si se hace clic en el botón de cerrar
-        if (e.target.classList.contains('close-modal') || e.target.closest('.close-modal')) {
-            return;
-        }
-
+    header.addEventListener('mousedown', (e) => {
+        if (e.target.classList.contains('close-modal') || e.target.closest('.close-modal')) return;
         initialX = e.clientX - xOffset;
         initialY = e.clientY - yOffset;
-
         isDragging = true;
-    }
-
-    function drag(e) {
-        if (isDragging) {
-            e.preventDefault();
-
-            currentX = e.clientX - initialX;
-            currentY = e.clientY - initialY;
-
-            xOffset = currentX;
-            yOffset = currentY;
-
-            setTranslate(currentX, currentY, modal);
-        }
-    }
-
-    function dragEnd(e) {
+    });
+    document.addEventListener('mousemove', (e) => {
+        if (!isDragging) return;
+        e.preventDefault();
+        currentX = e.clientX - initialX;
+        currentY = e.clientY - initialY;
+        xOffset = currentX;
+        yOffset = currentY;
+        modal.style.transform = `translate(${currentX}px, ${currentY}px)`;
+    });
+    document.addEventListener('mouseup', () => {
         initialX = currentX;
         initialY = currentY;
-
         isDragging = false;
-    }
-
-    function setTranslate(xPos, yPos, el) {
-        el.style.transform = `translate(${xPos}px, ${yPos}px)`;
-    }
+    });
 }
 
-/**
- * Usa el máximo stock disponible
- */
 function usarMaximo() {
-    if (!estadoSustitucion.ingredienteOrigen) {
-        return;
-    }
-
-    const stockActual = estadoSustitucion.ingredienteOrigen.stock_actual;
+    if (!estadoSustitucion.ingredienteOrigen) return;
+    const stockActual = round4(estadoSustitucion.ingredienteOrigen.stock_actual);
+    const cupo = round4(estadoSustitucion.cupoRestante);
+    const val = Math.min(stockActual, cupo);
     const input = document.getElementById('sustitucion-cantidad-input');
-
-    input.value = stockActual.toFixed(2);
-    validarCantidad();
-
-    console.log(`✅ Cantidad establecida al máximo: ${stockActual.toFixed(2)}`);
+    input.value = val > 0 ? val.toFixed(2) : '';
+    const valido = validarCantidad();
+    if (valido && stockActual > cupo + EPSILON_NUM) {
+        mostrarMensajeValidacion(
+            `Se topeó al cupo restante del carro (${cupo.toFixed(2)} ${estadoSustitucion.ingredienteDestino.unidad}). El saldo restante de origen quedará disponible.`,
+            'warning'
+        );
+    }
 }
 
-// Event Listeners
 document.addEventListener('DOMContentLoaded', () => {
-    console.log('🔧 [SUSTITUCION] Inicializando event listeners...');
-
-    // Botón confirmar
     const btnConfirmar = document.getElementById('sustitucion-btn-confirmar');
-    if (btnConfirmar) {
-        btnConfirmar.addEventListener('click', confirmarSustitucion);
-        console.log('✅ [SUSTITUCION] Listener de confirmar agregado');
-    }
+    if (btnConfirmar) btnConfirmar.addEventListener('click', confirmarSustitucion);
 
-    // Botones cerrar modal - SOLO con botón X, NO con clic fuera
     const modal = document.getElementById('modal-sustitucion-ingredientes');
     if (modal) {
-        // Asignar a todos los botones con clase close-modal (la X del header)
-        const closeButtons = modal.querySelectorAll('.close-modal');
-        closeButtons.forEach(btn => {
+        modal.querySelectorAll('.close-modal').forEach(btn => {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 cerrarModalSustitucion();
             });
         });
-        console.log('✅ [SUSTITUCION] Listeners de cerrar agregados');
-
-        // NO cerramos al hacer clic en el backdrop (fondo oscuro)
     }
 
-    // Input de búsqueda
     const inputBusqueda = document.getElementById('sustitucion-buscar-origen');
-    if (inputBusqueda) {
-        inputBusqueda.addEventListener('input', filtrarIngredientes);
-        console.log('✅ [SUSTITUCION] Listener de búsqueda agregado');
-    }
+    if (inputBusqueda) inputBusqueda.addEventListener('input', filtrarIngredientes);
 
-    // Input de cantidad
     const inputCantidad = document.getElementById('sustitucion-cantidad-input');
     if (inputCantidad) {
         inputCantidad.addEventListener('input', validarCantidad);
         inputCantidad.addEventListener('change', validarCantidad);
-        console.log('✅ [SUSTITUCION] Listeners de cantidad agregados');
     }
 
-    // Hacer el modal draggable
-    setTimeout(() => {
-        hacerModalDraggable();
-        console.log('✅ [SUSTITUCION] Modal configurado como draggable');
-    }, 100);
+    setTimeout(hacerModalDraggable, 100);
 });
 
-// Exportar funciones para uso global
 window.abrirModalSustitucion = abrirModalSustitucion;
 window.usarMaximo = usarMaximo;
 window.seleccionarIngredienteOrigen = seleccionarIngredienteOrigen;
-
-console.log('✅ Módulo de sustitución de ingredientes cargado');

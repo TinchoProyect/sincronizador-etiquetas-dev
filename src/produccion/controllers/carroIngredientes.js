@@ -14,8 +14,8 @@ function extraerLetraSector(descripcion, nombre) {
 
     let letraPura = null;
 
-    // 1. Buscar explícitamente el patrón "Sector X" con un espacio (capturando sólo la letra/número)
-    const matchSector = texto.match(/Sector\s+([A-Z0-9])/i);
+    // 1. Buscar explícitamente el patrón "Sector X" o typo histórico "Sectro X"
+    const matchSector = texto.match(/Sect(?:or|ro)\s+([A-Z0-9]{1,2})/i);
     if (matchSector) {
         letraPura = matchSector[1].toUpperCase();
     } else {
@@ -112,7 +112,9 @@ async function obtenerIngredientesHistoricos(carroId, tipoCarro) {
                 COALESCE(i.es_insumo, false) as es_insumo
             FROM ingredientes_movimientos im
             JOIN ingredientes i ON im.ingrediente_id = i.id
-            WHERE im.carro_id = $1 AND im.kilos < 0
+            WHERE im.carro_id = $1
+              AND im.kilos < 0
+              AND COALESCE(im.observaciones, '') NOT ILIKE 'SUSTITUCIÓN:%'
             GROUP BY im.ingrediente_id, i.nombre, i.unidad_medida, i.stock_actual, i.sector_id, i.es_insumo
         `;
     } else {
@@ -685,6 +687,9 @@ async function obtenerIngredientesBaseCarro(carroId, usuarioId) {
                                     i.stock_actual,
                                     COALESCE(i.stock_bultos, 0) as stock_bultos,
                                     COALESCE(i.es_insumo, false) as es_insumo,
+                                    i.sector_id,
+                                    (SELECT descripcion FROM sectores_ingredientes WHERE id = i.sector_id LIMIT 1) as sector_descripcion,
+                                    (SELECT nombre FROM sectores_ingredientes WHERE id = i.sector_id LIMIT 1) as sector_nombre,
                                     i.nombre as ingrediente_nombre,
                                     i.articulo_vinculado_numero,
                                     COALESCE((
@@ -732,16 +737,21 @@ async function obtenerIngredientesBaseCarro(carroId, usuarioId) {
                                 console.log(`⚠️ No se encontró el ingrediente ${ingrediente.id} `);
                             }
 
+                            const stockRow = stockResult.rows[0];
+                            const sectorLetraFallback = stockRow
+                                ? (extraerLetraSector(stockRow.sector_descripcion, stockRow.sector_nombre) || stockRow.sector_nombre || stockRow.sector_descripcion || null)
+                                : null;
+
                             return {
                                 ...ingrediente,
-                                es_insumo: Boolean(stockResult.rows[0]?.es_insumo ?? ingrediente.es_insumo),
+                                es_insumo: Boolean(stockRow?.es_insumo ?? ingrediente.es_insumo),
                                 stock_actual: Number(parseFloat(stockActual).toPrecision(10)),
-                                stock_bultos: parseFloat(stockResult.rows[0]?.stock_bultos || 0),
-                                articulo_vinculado_numero: stockResult.rows[0]?.articulo_vinculado_numero || null,
-                                ap_stock_disponible: parseFloat(stockResult.rows[0]?.ap_stock_disponible || 0),
-                                lotes_cajas_cerradas: stockResult.rows[0]?.lotes_cajas_cerradas || [],
+                                stock_bultos: parseFloat(stockRow?.stock_bultos || 0),
+                                articulo_vinculado_numero: stockRow?.articulo_vinculado_numero || null,
+                                ap_stock_disponible: parseFloat(stockRow?.ap_stock_disponible || 0),
+                                lotes_cajas_cerradas: stockRow?.lotes_cajas_cerradas || [],
                                 origen_mix_id: ingrediente.origen_mix_id, // Preservar origen_mix_id
-                                sector_letra: ingrediente.sector_letra
+                                sector_letra: ingrediente.sector_letra || sectorLetraFallback
                             };
                         }
 

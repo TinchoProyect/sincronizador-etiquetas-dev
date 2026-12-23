@@ -1109,26 +1109,39 @@ router.get('/ingredientes/:id/composicion', async (req, res) => {
             return res.status(404).json({ error: 'Mix no encontrado' });
         }
 
-        // Obtener composición del mix
+        // Obtener composición del mix (incluyendo sector físico)
         const composicionQuery = `
             SELECT 
                 ic.ingrediente_id,
                 ic.cantidad,
                 i.nombre as nombre_ingrediente,
                 i.unidad_medida,
+                i.sector_id,
+                s.nombre as sector_nombre,
+                s.descripcion as sector_descripcion,
                 COALESCE(i.costo_patron, 0.00) as costo_patron
             FROM ingrediente_composicion ic
             JOIN ingredientes i ON i.id = ic.ingrediente_id
+            LEFT JOIN sectores_ingredientes s ON s.id = i.sector_id
             WHERE ic.mix_id = $1
             ORDER BY i.nombre
         `;
         const composicionResult = await req.db.query(composicionQuery, [mixId]);
+        const { extraerSectorInfo } = require('../controllers/sustitucionIngredientes');
+        const composicionEnriquecida = composicionResult.rows.map((comp) => {
+            const sec = extraerSectorInfo(comp.sector_descripcion, comp.sector_nombre);
+            return {
+                ...comp,
+                sector_codigo: sec.codigo,
+                sector_letra: sec.etiqueta
+            };
+        });
 
         // ✅ CÁLCULO EN VIVO: Rendimiento económico de la fórmula activa (Comentarios en español según políticas)
         let costoTotalConsolidado = 0;
         const recetaBaseKg = parseFloat(mixResult.rows[0].receta_base_kg || 1.00) || 1.00;
         
-        composicionResult.rows.forEach(comp => {
+        composicionEnriquecida.forEach(comp => {
             const cantidadComp = parseFloat(comp.cantidad || 0);
             const costoComp = parseFloat(comp.costo_patron || 0);
             costoTotalConsolidado += cantidadComp * costoComp;
@@ -1138,7 +1151,7 @@ router.get('/ingredientes/:id/composicion', async (req, res) => {
 
         res.json({
             mix: mixResult.rows[0],
-            composicion: composicionResult.rows,
+            composicion: composicionEnriquecida,
             costoFormulaUnitario: costoFormulaUnitario
         });
     } catch (error) {
@@ -3859,7 +3872,13 @@ router.get('/carro/:id/ingresos-manuales', async (req, res) => {
                     COALESCE(svm.origen_ingreso, 'simple') as tipo_articulo,
                     'stock_ventas_movimientos' as fuente_datos,
                     svm.observaciones,
-                    NULL as ingrediente_destino_nombre
+                    NULL::integer as ingrediente_destino_id,
+                    NULL::text as ingrediente_destino_nombre,
+                    s_orig.nombre as sector_origen_nombre,
+                    s_orig.descripcion as sector_origen_descripcion,
+                    NULL::text as sector_destino_nombre,
+                    NULL::text as sector_destino_descripcion,
+                    NULL::numeric as stock_origen_actual
                 FROM stock_ventas_movimientos svm
                 LEFT JOIN articulos a ON a.numero = svm.articulo_numero
                 LEFT JOIN ingredientes_movimientos im ON im.carro_id = svm.carro_id 
@@ -3867,13 +3886,13 @@ router.get('/carro/:id/ingresos-manuales', async (req, res) => {
                     AND im.tipo = 'ingreso'
                     AND ABS(im.kilos - ABS(svm.kilos)) < 0.01
                 LEFT JOIN ingredientes i ON i.id = im.ingrediente_id
+                LEFT JOIN sectores_ingredientes s_orig ON s_orig.id = i.sector_id
                 WHERE svm.carro_id = $1 
                   AND svm.tipo = 'ingreso a producción'
 
                 UNION ALL
 
-                -- Parte 2: Sustituciones de ingredientes (movimientos cruzados)
-                -- 🔧 SIMPLIFICADO: Solo buscar egresos y extraer destino de observaciones
+                -- Parte 2: Sustituciones / absorción de remanentes (con sectores origen y destino)
                 SELECT
                     im_egreso.id,
                     im_egreso.fecha,
@@ -3887,9 +3906,19 @@ router.get('/carro/:id/ingresos-manuales', async (req, res) => {
                     'sustitucion' as tipo_articulo,
                     'ingredientes_movimientos' as fuente_datos,
                     im_egreso.observaciones,
-                    NULL as ingrediente_destino_nombre
+                    i_dest.id as ingrediente_destino_id,
+                    i_dest.nombre as ingrediente_destino_nombre,
+                    s_orig.nombre as sector_origen_nombre,
+                    s_orig.descripcion as sector_origen_descripcion,
+                    s_dest.nombre as sector_destino_nombre,
+                    s_dest.descripcion as sector_destino_descripcion,
+                    COALESCE(i_origen.stock_actual, 0)::numeric(14,4) as stock_origen_actual
                 FROM ingredientes_movimientos im_egreso
                 JOIN ingredientes i_origen ON i_origen.id = im_egreso.ingrediente_id
+                LEFT JOIN sectores_ingredientes s_orig ON s_orig.id = i_origen.sector_id
+                LEFT JOIN ingredientes i_dest
+                  ON i_dest.id = NULLIF((regexp_match(im_egreso.observaciones, '\\(ID:\\s*(\\d+)\\)'))[1], '')::integer
+                LEFT JOIN sectores_ingredientes s_dest ON s_dest.id = i_dest.sector_id
                 WHERE im_egreso.carro_id = $1 
                   AND im_egreso.tipo = 'egreso'
                   AND im_egreso.observaciones LIKE 'SUSTITUCIÓN:%'
@@ -4003,7 +4032,23 @@ router.get('/carro/:id/ingresos-manuales', async (req, res) => {
                 })));
             }
 
-            res.json(result.rows);
+            const { extraerSectorInfo } = require('../controllers/sustitucionIngredientes');
+            const filasEnriquecidas = result.rows.map((row) => {
+                if (row.tipo_articulo !== 'sustitucion' && !row.sector_origen_nombre && !row.sector_origen_descripcion) {
+                    return row;
+                }
+                const secOrig = extraerSectorInfo(row.sector_origen_descripcion, row.sector_origen_nombre);
+                const secDest = extraerSectorInfo(row.sector_destino_descripcion, row.sector_destino_nombre);
+                return {
+                    ...row,
+                    sector_origen_codigo: secOrig.codigo,
+                    sector_origen_letra: secOrig.etiqueta,
+                    sector_destino_codigo: secDest.codigo,
+                    sector_destino_letra: secDest.etiqueta
+                };
+            });
+
+            res.json(filasEnriquecidas);
         } catch (error) {
             console.error('❌ Error al obtener ingresos manuales:', error);
             console.error('❌ Stack trace:', error.stack);
@@ -5085,16 +5130,18 @@ router.post('/compras/dividir-presupuesto', async (req, res) => {
 });
 
 // ==========================================
-// RUTAS PARA SUSTITUCIÓN DE INGREDIENTES
+// RUTAS PARA SUSTITUCIÓN / ABSORCIÓN DE REMANENTES
 // ==========================================
 
 const {
     obtenerIngredientesConStock,
-    sustituirIngrediente
+    obtenerResumenSustitucionesCarro,
+    sustituirIngrediente,
+    eliminarSustitucion
 } = require('../controllers/sustitucionIngredientes');
 
 /**
- * Obtener ingredientes con stock disponible para sustitución
+ * Obtener ingredientes alimenticios con stock disponible para sustitución (con sector físico)
  * GET /api/produccion/ingredientes-con-stock?carroId=X
  */
 router.get('/ingredientes-con-stock', async (req, res) => {
@@ -5106,180 +5153,116 @@ router.get('/ingredientes-con-stock', async (req, res) => {
         }
 
         console.log(`🔍 [SUSTITUCION] Obteniendo ingredientes con stock para carro ${carroId}`);
-        const ingredientes = await obtenerIngredientesConStock(parseInt(carroId));
+        const ingredientes = await obtenerIngredientesConStock(parseInt(carroId, 10), req.db);
         res.json(ingredientes);
     } catch (error) {
         console.error('❌ [SUSTITUCION] Error al obtener ingredientes con stock:', error);
-        res.status(500).json({
+        res.status(error.statusCode || 500).json({
             error: 'Error al obtener ingredientes con stock',
+            codigo: error.code || undefined,
             detalle: error.message
         });
     }
 });
 
 /**
- * Realizar sustitución de ingredientes
+ * Obtener resumen de sustituciones/remanentes activos y cupos netos por ingrediente destino
+ * GET /api/produccion/carro/:id/sustituciones
+ */
+router.get('/carro/:id/sustituciones', async (req, res) => {
+    try {
+        const resumen = await obtenerResumenSustitucionesCarro(req.params.id, req.db);
+        res.json(resumen);
+    } catch (error) {
+        const status = error.statusCode || 500;
+        if (status >= 500) {
+            console.error('❌ [SUSTITUCION] Error en GET /carro/:id/sustituciones:', error);
+        }
+        res.status(status).json({
+            error: error.message || 'Error al obtener sustituciones del carro',
+            codigo: error.code || undefined
+        });
+    }
+});
+
+/**
+ * Realizar sustitución / absorción de remanente de ingredientes
  * POST /api/produccion/sustituir-ingrediente
- * Body: { ingredienteOrigenId, ingredienteDestinoId, cantidad, carroId, usuarioId }
+ * Body: { ingredienteOrigenId, ingredienteDestinoId, cantidad, carroId, usuarioId, motivo? }
  */
 router.post('/sustituir-ingrediente', async (req, res) => {
     try {
-        const { ingredienteOrigenId, ingredienteDestinoId, cantidad, carroId, usuarioId } = req.body;
+        const { ingredienteOrigenId, ingredienteDestinoId, cantidad, carroId, usuarioId, motivo } = req.body || {};
 
         console.log('\n🔄 [SUSTITUCION] Solicitud de sustitución recibida');
-        console.log('==========================================');
-        console.log('Datos:', {
-            ingredienteOrigenId,
-            ingredienteDestinoId,
-            cantidad,
-            carroId,
-            usuarioId
-        });
+        console.log('Datos:', { ingredienteOrigenId, ingredienteDestinoId, cantidad, carroId, usuarioId });
 
-        const cantidadNumerica = parseFloat(String(cantidad || '').replace(',', '.'));
+        const cantidadNumerica = parseFloat(String(cantidad ?? '').replace(',', '.'));
 
-        // Validar datos de entrada
         if (!ingredienteOrigenId || !ingredienteDestinoId || isNaN(cantidadNumerica) || !carroId || !usuarioId) {
             return res.status(400).json({
-                error: 'Faltan datos requeridos para la sustitución'
+                error: 'Faltan datos requeridos para la sustitución',
+                codigo: 'DATOS_INCOMPLETOS'
             });
         }
 
         if (cantidadNumerica <= 0) {
             return res.status(400).json({
-                error: 'La cantidad debe ser mayor a 0'
+                error: 'La cantidad debe ser mayor a 0',
+                codigo: 'CANTIDAD_INVALIDA'
             });
         }
 
-        // Realizar la sustitución
         const resultado = await sustituirIngrediente({
-            ingredienteOrigenId: parseInt(ingredienteOrigenId),
-            ingredienteDestinoId: parseInt(ingredienteDestinoId),
+            ingredienteOrigenId: parseInt(ingredienteOrigenId, 10),
+            ingredienteDestinoId: parseInt(ingredienteDestinoId, 10),
             cantidad: cantidadNumerica,
-            carroId: parseInt(carroId),
-            usuarioId: parseInt(usuarioId)
-        });
+            carroId: parseInt(carroId, 10),
+            usuarioId: parseInt(usuarioId, 10),
+            motivo: motivo || null
+        }, req.db);
 
         res.json(resultado);
     } catch (error) {
-        console.error('❌ [SUSTITUCION] Error al sustituir ingrediente:', error);
-        res.status(500).json({
+        const status = error.statusCode || 500;
+        if (status >= 500) {
+            console.error('❌ [SUSTITUCION] Error al sustituir ingrediente:', error);
+        }
+        res.status(status).json({
             error: error.message || 'Error al realizar la sustitución',
+            codigo: error.code || undefined,
             detalle: error.message
         });
     }
 });
 
 /**
- * Eliminar una sustitución de ingredientes
+ * Eliminar una sustitución de ingredientes de forma determinista
  * DELETE /api/produccion/sustitucion/:id
- * Body: { carro_id }
+ * Body: { carro_id, usuarioId? }
  */
 router.delete('/sustitucion/:id', async (req, res) => {
     try {
-        const movimientoId = parseInt(req.params.id);
-        const { carro_id } = req.body;
+        const movimientoId = parseInt(req.params.id, 10);
+        const { carro_id, usuarioId } = req.body || {};
 
-        console.log('🗑️ [SUSTITUCION] Eliminando sustitución:', { movimientoId, carro_id });
+        const resultado = await eliminarSustitucion(
+            movimientoId,
+            parseInt(carro_id, 10),
+            usuarioId !== undefined && usuarioId !== null ? parseInt(usuarioId, 10) : null,
+            req.db
+        );
 
-        // Obtener el movimiento de egreso para encontrar su par de ingreso
-        const queryMovimiento = `
-            SELECT 
-                im.id,
-                im.ingrediente_id,
-                im.kilos,
-                im.observaciones
-            FROM ingredientes_movimientos im
-            WHERE im.id = $1 
-              AND im.carro_id = $2
-              AND im.tipo = 'egreso'
-              AND im.observaciones LIKE 'SUSTITUCIÓN:%'
-        `;
-
-        const movimientoResult = await req.db.query(queryMovimiento, [movimientoId, carro_id]);
-
-        if (movimientoResult.rows.length === 0) {
-            return res.status(404).json({ error: 'Movimiento de sustitución no encontrado' });
-        }
-
-        const movimientoEgreso = movimientoResult.rows[0];
-
-        // Extraer el ID del ingrediente destino de las observaciones
-        const match = movimientoEgreso.observaciones.match(/\(ID: (\d+)\)/);
-        const ingredienteDestinoId = match ? parseInt(match[1]) : null;
-
-        if (!ingredienteDestinoId) {
-            return res.status(400).json({ error: 'No se pudo determinar el ingrediente destino' });
-        }
-
-        console.log('🔍 Movimiento de egreso encontrado:', {
-            id: movimientoEgreso.id,
-            ingrediente_origen_id: movimientoEgreso.ingrediente_id,
-            ingrediente_destino_id: ingredienteDestinoId,
-            kilos: movimientoEgreso.kilos
-        });
-
-        // Buscar el movimiento de ingreso correspondiente
-        const queryMovimientoIngreso = `
-            SELECT id
-            FROM ingredientes_movimientos
-            WHERE ingrediente_id = $1
-              AND carro_id = $2
-              AND tipo = 'ingreso'
-              AND ABS(kilos - $3) < 0.01
-              AND observaciones LIKE '%SUSTITUCIÓN:%'
-              AND fecha >= (SELECT fecha FROM ingredientes_movimientos WHERE id = $4) - INTERVAL '1 minute'
-              AND fecha <= (SELECT fecha FROM ingredientes_movimientos WHERE id = $4) + INTERVAL '1 minute'
-            ORDER BY fecha ASC
-            LIMIT 1
-        `;
-
-        const movimientoIngresoResult = await req.db.query(queryMovimientoIngreso, [
-            ingredienteDestinoId,
-            carro_id,
-            Math.abs(movimientoEgreso.kilos),
-            movimientoId
-        ]);
-
-        if (movimientoIngresoResult.rows.length === 0) {
-            return res.status(404).json({ error: 'No se encontró el movimiento de ingreso correspondiente' });
-        }
-
-        const movimientoIngresoId = movimientoIngresoResult.rows[0].id;
-        console.log('🔍 Movimiento de ingreso encontrado:', movimientoIngresoId);
-
-        // Eliminar ambos movimientos en una transacción
-        await req.db.query('BEGIN');
-
-        try {
-            // Eliminar movimiento de egreso
-            await req.db.query('DELETE FROM ingredientes_movimientos WHERE id = $1', [movimientoId]);
-            console.log('✅ Movimiento de egreso eliminado');
-
-            // Eliminar movimiento de ingreso
-            await req.db.query('DELETE FROM ingredientes_movimientos WHERE id = $1', [movimientoIngresoId]);
-            console.log('✅ Movimiento de ingreso eliminado');
-
-            await req.db.query('COMMIT');
-            console.log('✅ Transacción confirmada');
-
-            res.json({
-                success: true,
-                mensaje: 'Sustitución eliminada correctamente',
-                movimientos_eliminados: {
-                    egreso: movimientoId,
-                    ingreso: movimientoIngresoId
-                }
-            });
-
-        } catch (error) {
-            await req.db.query('ROLLBACK');
-            throw error;
-        }
-
+        res.json(resultado);
     } catch (error) {
-        console.error('❌ [SUSTITUCION] Error al eliminar sustitución:', error);
-        res.status(500).json({ error: error.message });
+        const status = error.statusCode || 500;
+        if (status >= 500) {
+            console.error('❌ [SUSTITUCION] Error al eliminar sustitución:', error);
+        }
+        res.status(status).json({
+            error: error.message || 'Error al eliminar la sustitución',
+            codigo: error.code || undefined
+        });
     }
 });
 
