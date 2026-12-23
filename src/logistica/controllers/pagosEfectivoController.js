@@ -523,10 +523,11 @@ exports.obtenerSobrePublico = async (req, res) => {
 exports.delegarSobrePublico = async (req, res) => {
     try {
         const { token } = req.params;
-        const { monto, colaborador_nombre, nota, fijado_por } = req.body || {};
+        const { monto, modo_abierto, colaborador_nombre, nota, fijado_por } = req.body || {};
         const resultado = await PagosEfectivoService.delegarSobreDesdeDueno({
             tokenDueno: token,
             monto,
+            modoAbierto: Boolean(modo_abierto),
             colaboradorNombre: colaborador_nombre,
             nota,
             fijadoPor: fijado_por

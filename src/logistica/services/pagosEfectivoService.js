@@ -1157,19 +1157,24 @@ class PagosEfectivoService {
     }
 
     /**
-     * Delegar preparación a un colaborador fijando el monto exacto sobre el mismo sobre (solo token_publico).
+     * Delegar preparación a un colaborador sobre el mismo sobre (solo token_publico).
+     * Soporta tanto monto fijo bloqueado (monto > 0) como monto abierto a completar por quien arma (modoAbierto = true).
      */
-    static async delegarSobreDesdeDueno({ tokenDueno, monto, colaboradorNombre, nota, fijadoPor }) {
+    static async delegarSobreDesdeDueno({ tokenDueno, monto, modoAbierto = false, colaboradorNombre, nota, fijadoPor }) {
         const cleanToken = String(tokenDueno || '').trim();
         if (!cleanToken) {
             return { ok: false, status: 400, code: 'TOKEN_INVALIDO', error: 'Token de titular requerido.' };
         }
 
-        const montoNum = parseFloat(monto);
-        if (!Number.isFinite(montoNum) || montoNum <= 0) {
-            return { ok: false, status: 400, code: 'MONTO_INVALIDO', error: 'Debes definir un monto mayor a $0 para delegar el sobre.' };
+        const esAbierto = Boolean(modoAbierto) || monto === null || monto === undefined || String(monto).trim() === '';
+        let montoRedondeado = null;
+        if (!esAbierto) {
+            const montoNum = parseFloat(monto);
+            if (!Number.isFinite(montoNum) || montoNum <= 0) {
+                return { ok: false, status: 400, code: 'MONTO_INVALIDO', error: 'Debes definir un monto mayor a $0 para delegar con monto fijo.' };
+            }
+            montoRedondeado = Math.round(montoNum * 100) / 100;
         }
-        const montoRedondeado = Math.round(montoNum * 100) / 100;
 
         return await ejecutarTransaccion(async (client) => {
             const res = await client.query(
@@ -1209,11 +1214,51 @@ class PagosEfectivoService {
                 };
             }
 
-            const tokColab = s.token_colaborador || (crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex'));
             const clienteNombre = s.cliente_nombre_resuelto || s.cliente_id;
-            const fijadoPorFinal = String(fijadoPor || '').trim() || clienteNombre || 'Titular';
-            const colabFinal = String(colaboradorNombre || '').trim() || s.colaborador_nombre || 'Colaborador';
+            const colabFinal = String(colaboradorNombre || '').trim() || s.colaborador_nombre || null;
             const notaFinal = nota !== undefined && nota !== null ? (String(nota).trim() || null) : s.observaciones_cliente;
+
+            if (esAbierto) {
+                const updAbierto = await client.query(
+                    `UPDATE public.factura_pagos_efectivo
+                     SET monto_declarado = NULL,
+                         monto_bloqueado = FALSE,
+                         monto_fijado_por = NULL,
+                         monto_fijado_at = NULL,
+                         token_colaborador = NULL,
+                         delegado_at = COALESCE(delegado_at, NOW()),
+                         colaborador_nombre = $1,
+                         observaciones_cliente = $2,
+                         cliente_nombre_snapshot = COALESCE(NULLIF(TRIM(cliente_nombre_snapshot), ''), $3),
+                         sincronizado_supabase = false,
+                         fecha_actualizacion = NOW()
+                     WHERE id = $4
+                     RETURNING *`,
+                    [colabFinal, notaFinal, clienteNombre, s.id]
+                );
+                const actAb = updAbierto.rows[0];
+                return {
+                    ok: true,
+                    rol_acceso: 'DUENO',
+                    modo_monto: 'ABIERTO',
+                    codigo_sobre: actAb.codigo_sobre,
+                    cliente_id: actAb.cliente_id,
+                    cliente_nombre: clienteNombre,
+                    monto_declarado: null,
+                    monto_bloqueado: false,
+                    monto_fijado_por: null,
+                    monto_fijado_at: null,
+                    delegado_at: actAb.delegado_at,
+                    colaborador_nombre: actAb.colaborador_nombre,
+                    observaciones_cliente: actAb.observaciones_cliente,
+                    estado: actAb.estado,
+                    token_publico: actAb.token_publico,
+                    token_colaborador: null
+                };
+            }
+
+            const tokColab = s.token_colaborador || (crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex'));
+            const fijadoPorFinal = String(fijadoPor || '').trim() || clienteNombre || 'Titular';
 
             const upd = await client.query(
                 `UPDATE public.factura_pagos_efectivo
@@ -1230,13 +1275,14 @@ class PagosEfectivoService {
                      fecha_actualizacion = NOW()
                  WHERE id = $7
                  RETURNING *`,
-                [montoRedondeado, fijadoPorFinal, tokColab, colabFinal, notaFinal, clienteNombre, s.id]
+                [montoRedondeado, fijadoPorFinal, tokColab, colabFinal || 'Colaborador', notaFinal, clienteNombre, s.id]
             );
 
             const actualizado = upd.rows[0];
             return {
                 ok: true,
                 rol_acceso: 'DUENO',
+                modo_monto: 'FIJO',
                 codigo_sobre: actualizado.codigo_sobre,
                 cliente_id: actualizado.cliente_id,
                 cliente_nombre: clienteNombre,
