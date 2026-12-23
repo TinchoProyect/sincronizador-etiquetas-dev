@@ -50,7 +50,8 @@ pool.query('SELECT NOW()', async (err, res) => {
                 ADD COLUMN IF NOT EXISTS id_domicilio_entrega INTEGER REFERENCES public.clientes_domicilios(id),
                 ADD COLUMN IF NOT EXISTS responsable_cargo VARCHAR(80) DEFAULT NULL,
                 ADD COLUMN IF NOT EXISTS ultimo_envio_checkin_at TIMESTAMPTZ DEFAULT NULL,
-                ADD COLUMN IF NOT EXISTS ultimo_envio_checkin_info JSONB DEFAULT NULL;
+                ADD COLUMN IF NOT EXISTS ultimo_envio_checkin_info JSONB DEFAULT NULL,
+                ADD COLUMN IF NOT EXISTS motivo_no_entrega TEXT DEFAULT NULL;
 
                 ALTER TABLE public.ordenes_tratamiento_detalles
                 ADD COLUMN IF NOT EXISTS tipo_bulto VARCHAR(40) DEFAULT 'Bolsa',
@@ -61,6 +62,9 @@ pool.query('SELECT NOW()', async (err, res) => {
                 ADD COLUMN IF NOT EXISTS articulo_numero_sugerido VARCHAR(100) DEFAULT NULL,
                 ADD COLUMN IF NOT EXISTS articulo_descripcion_sugerida TEXT DEFAULT NULL,
                 ADD COLUMN IF NOT EXISTS articulo_origen_sugerencia VARCHAR(40) DEFAULT NULL;
+
+                ALTER TABLE public.entregas_eventos
+                ALTER COLUMN id_presupuesto DROP NOT NULL;
             `);
             console.log('✅ [LOGISTICA] Columnas de domicilio, cargo, envío y trazabilidad Art/Lote verificadas/agregadas en ordenes_tratamiento');
 

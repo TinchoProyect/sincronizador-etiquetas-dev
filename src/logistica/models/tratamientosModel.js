@@ -350,6 +350,10 @@ class TratamientosModel {
                          WHEN estado_logistico IN ('PENDIENTE_CLIENTE', 'PENDIENTE_VALIDACION') THEN $8
                          ELSE estado_logistico
                      END,
+                     motivo_no_entrega = CASE
+                         WHEN $9::boolean = true THEN NULL
+                         ELSE motivo_no_entrega
+                     END,
                      responsable_nombre = $2,
                      responsable_apellido = $3,
                      responsable_cargo = $4,
@@ -365,7 +369,8 @@ class TratamientosModel {
                     responsable_celular || null,
                     chofer_nombre || null,
                     fecha_evento || null,
-                    estadoObjetivo
+                    estadoObjetivo,
+                    Boolean(marcar_retirado_ahora)
                 ]
             );
 

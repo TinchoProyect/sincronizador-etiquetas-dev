@@ -2,6 +2,7 @@ const { pool } = require('../config/database');
 const { obtenerClienteUnificado, resolverDestinatariosAlertaEntrega } = require('./clienteResolver');
 const whatsappMensajesService = require('../../shared/whatsappMensajesService');
 const { calcularVentanasRuta } = require('./rutaEtaService');
+const { esMismoPuntoFisico } = require('./paradasFisicasHelper');
 const {
     parsearTelefonoWhatsappNodoLocal,
     construirMensajeInicioRutaNodoLocal,
@@ -38,6 +39,7 @@ async function obtenerDestinatariosInicioRuta(rutaId, opciones = {}) {
                 p.tipo_comprobante,
                 p.estado,
                 p.orden_entrega,
+                p.id_domicilio_entrega,
                 COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Sin nombre') as cliente_nombre,
                 cd.direccion as domicilio_direccion,
                 cd.localidad as domicilio_localidad,
@@ -59,6 +61,7 @@ async function obtenerDestinatariosInicioRuta(rutaId, opciones = {}) {
                 ot.id, 
                 ot.id_cliente, 
                 ot.orden_entrega,
+                cd.id as id_domicilio_entrega,
                 COALESCE(NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.nombre || ' ' || COALESCE(c.apellido, '')), ''), c.otros, 'Sin nombre') as cliente_nombre,
                 cd.direccion as domicilio_direccion,
                 cd.localidad as domicilio_localidad,
@@ -102,6 +105,7 @@ async function obtenerDestinatariosInicioRuta(rutaId, opciones = {}) {
                 s.codigo_sobre,
                 COALESCE(c.cliente_id::text, NULLIF(LTRIM(TRIM(bc.lomas_soft_id), '0'), ''), s.cliente_id) as id_cliente,
                 s.orden_entrega,
+                cd.id as id_domicilio_entrega,
                 COALESCE(c.nombre, bc.cliente_nombre, bc.razon_social, s.cliente_id) as cliente_nombre,
                 cd.direccion as domicilio_direccion,
                 COALESCE(cd.localidad, c.localidad) as domicilio_localidad,
@@ -130,8 +134,51 @@ async function obtenerDestinatariosInicioRuta(rutaId, opciones = {}) {
             ORDER BY s.orden_entrega ASC NULLS LAST, s.id ASC
         `, [idNum]);
 
-        // 3. Agrupar paradas por cliente único
-        const clientesMap = new Map();
+        // 3. Agrupar paradas por cliente + punto físico (<= 120 m unifica misma puerta; > 120 m separa sucursales reales)
+        const paradasPorClienteMap = new Map(); // cId -> Array<paradaObj>
+        const todasLasParadasCliente = [];
+
+        const obtenerOCrearParadaFisica = ({ cId, nombre, domId, direccion, localidad, lat, lng, ordenEntrega }) => {
+            if (!paradasPorClienteMap.has(cId)) {
+                paradasPorClienteMap.set(cId, []);
+            }
+            const listaCli = paradasPorClienteMap.get(cId);
+            const candDom = { id: domId || null, direccion: direccion || '', latitud: lat, longitud: lng };
+            let parada = listaCli.find(st => esMismoPuntoFisico(st._anchorDom, candDom));
+
+            if (!parada) {
+                const dirTexto = [direccion, localidad].filter(Boolean).join(', ');
+                parada = {
+                    cliente_id: cId,
+                    nombre,
+                    direccion: dirTexto || 'Sin dirección asignada',
+                    latitud: lat,
+                    longitud: lng,
+                    _anchorDom: candDom,
+                    cantidad_items: 0,
+                    orden_entrega: ordenEntrega !== null ? parseInt(ordenEntrega, 10) : 999,
+                    pedidos: [],
+                    retiros: [],
+                    sobres: []
+                };
+                listaCli.push(parada);
+                todasLasParadasCliente.push(parada);
+            } else {
+                if (parada.latitud === null && lat !== null && lng !== null) {
+                    parada.latitud = lat;
+                    parada.longitud = lng;
+                    parada._anchorDom.latitud = lat;
+                    parada._anchorDom.longitud = lng;
+                }
+                if ((!parada.direccion || parada.direccion === 'Sin dirección asignada') && direccion) {
+                    parada.direccion = [direccion, localidad].filter(Boolean).join(', ');
+                }
+            }
+            if (ordenEntrega !== null && ordenEntrega < parada.orden_entrega) {
+                parada.orden_entrega = parseInt(ordenEntrega, 10);
+            }
+            return parada;
+        };
 
         for (const p of resPedidos.rows) {
             const rawCId = String(p.id_cliente || '').trim();
@@ -139,29 +186,17 @@ async function obtenerDestinatariosInicioRuta(rutaId, opciones = {}) {
             if (!cId) continue;
             const lat = normalizarCoordValida(p.domicilio_latitud);
             const lng = normalizarCoordValida(p.domicilio_longitud);
-            if (!clientesMap.has(cId)) {
-                const dirTexto = [p.domicilio_direccion, p.domicilio_localidad].filter(Boolean).join(', ');
-                clientesMap.set(cId, {
-                    cliente_id: cId,
-                    nombre: p.cliente_nombre,
-                    direccion: dirTexto || 'Sin dirección asignada',
-                    latitud: lat,
-                    longitud: lng,
-                    cantidad_items: Number(p.cantidad_items || 0),
-                    orden_entrega: p.orden_entrega !== null ? parseInt(p.orden_entrega, 10) : 999,
-                    pedidos: [],
-                    retiros: [],
-                    sobres: []
-                });
-            } else {
-                const itemExist = clientesMap.get(cId);
-                itemExist.cantidad_items += Number(p.cantidad_items || 0);
-                if (itemExist.latitud === null && lat !== null && lng !== null) {
-                    itemExist.latitud = lat;
-                    itemExist.longitud = lng;
-                }
-            }
-            const item = clientesMap.get(cId);
+            const item = obtenerOCrearParadaFisica({
+                cId,
+                nombre: p.cliente_nombre,
+                domId: p.id_domicilio_entrega,
+                direccion: p.domicilio_direccion,
+                localidad: p.domicilio_localidad,
+                lat,
+                lng,
+                ordenEntrega: p.orden_entrega
+            });
+            item.cantidad_items += Number(p.cantidad_items || 0);
             const esOrdenRetiro = (p.tipo_comprobante === 'Orden de Retiro' || p.estado === 'Orden de Retiro');
             if (esOrdenRetiro) {
                 if (!item.retiros.includes(p.id)) {
@@ -169,9 +204,6 @@ async function obtenerDestinatariosInicioRuta(rutaId, opciones = {}) {
                 }
             } else if (!item.pedidos.includes(p.id)) {
                 item.pedidos.push(p.id);
-            }
-            if (p.orden_entrega !== null && p.orden_entrega < item.orden_entrega) {
-                item.orden_entrega = p.orden_entrega;
             }
         }
 
@@ -181,34 +213,19 @@ async function obtenerDestinatariosInicioRuta(rutaId, opciones = {}) {
             if (!cId) continue;
             const lat = normalizarCoordValida(r.domicilio_latitud);
             const lng = normalizarCoordValida(r.domicilio_longitud);
-            if (!clientesMap.has(cId)) {
-                const dirTexto = [r.domicilio_direccion, r.domicilio_localidad].filter(Boolean).join(', ');
-                clientesMap.set(cId, {
-                    cliente_id: cId,
-                    nombre: r.cliente_nombre,
-                    direccion: dirTexto || 'Sin dirección asignada',
-                    latitud: lat,
-                    longitud: lng,
-                    cantidad_items: 0,
-                    orden_entrega: r.orden_entrega !== null ? parseInt(r.orden_entrega, 10) : 999,
-                    pedidos: [],
-                    retiros: [],
-                    sobres: []
-                });
-            } else {
-                const itemExist = clientesMap.get(cId);
-                if (itemExist.latitud === null && lat !== null && lng !== null) {
-                    itemExist.latitud = lat;
-                    itemExist.longitud = lng;
-                }
-            }
-            const item = clientesMap.get(cId);
+            const item = obtenerOCrearParadaFisica({
+                cId,
+                nombre: r.cliente_nombre,
+                domId: r.id_domicilio_entrega,
+                direccion: r.domicilio_direccion,
+                localidad: r.domicilio_localidad,
+                lat,
+                lng,
+                ordenEntrega: r.orden_entrega
+            });
             const rtLabel = `RT-${r.id}`;
             if (!item.retiros.includes(rtLabel)) {
                 item.retiros.push(rtLabel);
-            }
-            if (r.orden_entrega !== null && r.orden_entrega < item.orden_entrega) {
-                item.orden_entrega = r.orden_entrega;
             }
         }
 
@@ -218,41 +235,33 @@ async function obtenerDestinatariosInicioRuta(rutaId, opciones = {}) {
             if (!cId) continue;
             const lat = normalizarCoordValida(s.domicilio_latitud);
             const lng = normalizarCoordValida(s.domicilio_longitud);
-            if (!clientesMap.has(cId)) {
-                const dirTexto = [s.domicilio_direccion, s.domicilio_localidad].filter(Boolean).join(', ');
-                clientesMap.set(cId, {
-                    cliente_id: cId,
-                    nombre: s.cliente_nombre,
-                    direccion: dirTexto || 'Sin dirección asignada',
-                    latitud: lat,
-                    longitud: lng,
-                    cantidad_items: 0,
-                    orden_entrega: s.orden_entrega !== null ? parseInt(s.orden_entrega, 10) : 999,
-                    pedidos: [],
-                    retiros: [],
-                    sobres: []
-                });
-            } else {
-                const itemExist = clientesMap.get(cId);
-                if (itemExist.latitud === null && lat !== null && lng !== null) {
-                    itemExist.latitud = lat;
-                    itemExist.longitud = lng;
-                }
-            }
-            const item = clientesMap.get(cId);
+            const item = obtenerOCrearParadaFisica({
+                cId,
+                nombre: s.cliente_nombre,
+                domId: s.id_domicilio_entrega,
+                direccion: s.domicilio_direccion,
+                localidad: s.domicilio_localidad,
+                lat,
+                lng,
+                ordenEntrega: s.orden_entrega
+            });
             if (s.codigo_sobre && !item.sobres.includes(s.codigo_sobre)) {
                 item.sobres.push(s.codigo_sobre);
             }
-            if (s.orden_entrega !== null && s.orden_entrega < item.orden_entrega) {
-                item.orden_entrega = s.orden_entrega;
-            }
         }
 
-        // 4. Resolver contactos de WhatsApp para cada cliente
+        // 4. Resolver contactos de WhatsApp para cada parada física
         const clientesLista = [];
-        for (const cliente of clientesMap.values()) {
-            const clienteUnificado = await obtenerClienteUnificado(pool, cliente.cliente_id);
-            const destinatarios = resolverDestinatariosAlertaEntrega(clienteUnificado);
+        const cacheContactoCliente = new Map();
+        for (const cliente of todasLasParadasCliente) {
+            if (!cacheContactoCliente.has(cliente.cliente_id)) {
+                const cu = await obtenerClienteUnificado(pool, cliente.cliente_id);
+                cacheContactoCliente.set(cliente.cliente_id, {
+                    clienteUnificado: cu,
+                    destinatarios: resolverDestinatariosAlertaEntrega(cu)
+                });
+            }
+            const { clienteUnificado, destinatarios } = cacheContactoCliente.get(cliente.cliente_id);
 
             let tipoParada = 'ENTREGA';
             if (cliente.pedidos.length === 0 && cliente.retiros.length === 0 && cliente.sobres.length > 0) {
@@ -565,9 +574,13 @@ async function despacharNotificacionesInicioRuta(rutaId, clientesSeleccionadosId
                 : `el sobre #${c.sobres[0]}`;
             mensaje = `LAMDA en camino para retirar ${txtSob}.${sufijoHoraSobrio}\nMuchas gracias.`;
         } else if (c.tipo_parada === 'ENTREGA_Y_RETIRO') {
-            const textoPedidos = c.pedidos.length > 1
+            const txtPed = c.pedidos.length > 1
                 ? `pedidos #${c.pedidos.join(', #')}`
                 : `pedido #${c.pedidos[0]}`;
+            const txtRet = c.retiros.length > 1
+                ? `retiros #${c.retiros.join(', #')}`
+                : `retiro #${c.retiros[0]}`;
+            const textoPedidos = `${txtPed} y ${txtRet}`;
             mensaje = whatsappMensajesService.construirMensajeInicioRuta({ textoPedidos, ventanaHoraria });
         } else if (c.tipo_parada === 'SOLO_RETIRO') {
             const txtRet = c.retiros.length > 1

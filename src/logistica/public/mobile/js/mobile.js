@@ -274,6 +274,7 @@ async function cargarRutaActiva(rutaIdForzada = null) {
                     estado: 'Orden de Tratamiento',
                     estado_logistico: r.estado_logistico === 'EN_CAMINO' ? 'RETIRADO' : r.estado_logistico, // EN_CAMINO en el server es que ya viaja en camión, ergo RETIRADO visualmente.
                     estado_tratamiento: r.estado_tratamiento,
+                    motivo_no_entrega: r.motivo_no_entrega || null,
                     responsable_nombre: r.responsable_nombre || null,
                     responsable_apellido: r.responsable_apellido || null,
                     responsable_cargo: r.responsable_cargo || null,
@@ -282,6 +283,7 @@ async function cargarRutaActiva(rutaIdForzada = null) {
                     total: 0,
                     cliente: r.cliente,
                     domicilio: r.domicilio,
+                    domicilios_alternativos: r.domicilios_alternativos || null,
                     detalles: r.detalles 
                 }));
                 state.entregas = [...state.entregas, ...retirosAdaptados];

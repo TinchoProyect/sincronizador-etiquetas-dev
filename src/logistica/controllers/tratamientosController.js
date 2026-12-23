@@ -25,6 +25,8 @@ const {
     obtenerInfoEnvioOrden,
     registrarEnvioLinkCheckin
 } = require('../services/retirosCheckinService');
+const { sincronizarParadasFisicasEnRuta } = require('../services/paradasFisicasHelper');
+const { enviarAvisoWhatsAppRetiroTratamiento } = require('../services/retirosNotificacionService');
 const {
     MAX_VIDEO_UPLOAD_BYTES,
     agregarFotoEvidencia,
@@ -265,6 +267,7 @@ async function generarQRChofer(req, res) {
 
         if (id_ruta) {
             await pool.query('UPDATE public.ordenes_tratamiento SET id_ruta = $1 WHERE id = $2', [id_ruta, orden.id]);
+            await sincronizarParadasFisicasEnRuta(pool, id_ruta);
         }
 
         const generatedLink = construirUrlPublicaCheckinRetiro(orden.codigo_qr_hash, req);
@@ -952,6 +955,7 @@ async function checkInChofer(req, res) {
             return res.status(400).json({ success: false, error: valEtiq.error });
         }
 
+        const marcarRetiradoAhora = formData.marcar_retirado_ahora === true || formData.marcar_retirado_ahora === 'true';
         const localData = await TratamientosModel.guardarCheckinChofer(hash, {
             ...formData,
             kilos: kilosVal,
@@ -965,15 +969,24 @@ async function checkInChofer(req, res) {
             numero_lote_informado: valEtiq.numero_lote_informado,
             sin_datos_etiqueta: valEtiq.sin_datos_etiqueta,
             motivo_sin_etiqueta: valEtiq.motivo_sin_etiqueta,
-            marcar_retirado_ahora: formData.marcar_retirado_ahora === true || formData.marcar_retirado_ahora === 'true'
+            marcar_retirado_ahora: marcarRetiradoAhora
         });
 
         dispararSyncRetirosBackground();
 
+        let resultadoWa = { enviado: false, destinatarios: [], errores: [] };
+        const debeNotificar = formData.notificar !== false && formData.notificar !== 'false';
+        if (marcarRetiradoAhora && debeNotificar && localData?.id_orden) {
+            resultadoWa = await enviarAvisoWhatsAppRetiroTratamiento(pool, localData.id_orden);
+        }
+
         res.status(200).json({
             success: true,
             message: localData.estado_logistico === 'EN_CAMINO' ? 'Retiro relevado y subido al camión' : 'Carga contingente registrada',
-            data: localData
+            data: localData,
+            whatsapp_enviado: resultadoWa.enviado,
+            destinatarios: resultadoWa.destinatarios,
+            whatsapp_errores: resultadoWa.errores
         });
     } catch (err) {
         console.error('[TRATAMIENTOS] Error en checkInChofer:', err);

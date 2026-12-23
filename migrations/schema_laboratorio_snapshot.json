@@ -9020,7 +9020,7 @@
         "character_maximum_length": null,
         "numeric_precision": 32,
         "numeric_scale": 0,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": null
       },
       "receptor_nombre": {
@@ -25261,6 +25261,16 @@
         "ordinal_position": 19,
         "data_type": "jsonb",
         "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "motivo_no_entrega": {
+        "ordinal_position": 20,
+        "data_type": "text",
+        "udt_name": "text",
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,

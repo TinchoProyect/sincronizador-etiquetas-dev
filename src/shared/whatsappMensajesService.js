@@ -285,6 +285,95 @@ function construirMensajePedidoListoRetiro({ clienteNombre = '', numeroPedido = 
     return `${saludo} ${pedParte} ya está listo para retirar por nuestro depósito.\nAvisanos por acá antes de pasar para coordinar el horario. Muchas gracias.`;
 }
 
+function sanitizarTextoSobrioWa(raw, maxLen = 70) {
+    const clean = String(raw ?? '')
+        .replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '')
+        .replace(/https?:\/\/\S+|www\.\S+/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!clean) return '';
+    return clean.length > maxLen ? `${clean.slice(0, maxLen - 3).trim()}...` : clean;
+}
+
+function pluralizarTipoBultoSobrio(cant, tipoRaw) {
+    const n = Math.max(1, parseInt(cant, 10) || 1);
+    const base = sanitizarTextoSobrioWa(tipoRaw || 'bulto', 24).toLowerCase() || 'bulto';
+    if (n === 1) return `1 ${base}`;
+    if (base.endsWith('s')) return `${n} ${base}`;
+    return `${n} ${base}s`;
+}
+
+function formatearNumeroSobrio(val) {
+    const num = Number(String(val ?? '').replace(',', '.'));
+    if (!Number.isFinite(num) || num <= 0) return '';
+    return Number.isInteger(num)
+        ? String(num)
+        : String(Math.round(num * 100) / 100).replace('.', ',');
+}
+
+/**
+ * Construye el mensaje corto y sobrio de confirmación de retiro en domicilio del cliente (Opción B).
+ * Deja constancia física mínima (bultos / kilos / producto) cuando está disponible y cae en fallback limpio al #ID.
+ * Cero emojis, cero URLs.
+ */
+function construirMensajeRetiroConfirmado({
+    codigoRetiro = '',
+    detalles = [],
+    itemsComerciales = []
+} = {}) {
+    const codClean = sanitizarTextoSobrioWa(String(codigoRetiro || '').replace(/^#+/, ''), 32);
+    const prefijo = codClean ? `Retiro #${codClean} realizado` : 'Retiro realizado';
+
+    const bloquesDetalle = [];
+
+    if (Array.isArray(detalles) && detalles.length > 0) {
+        for (const d of detalles) {
+            if (!d || typeof d !== 'object') continue;
+            const bultosNum = parseInt(d.bultos, 10);
+            const kilosFmt = formatearNumeroSobrio(d.kilos);
+            const desc = sanitizarTextoSobrioWa(
+                d.descripcion_externa || d.articulo_descripcion_sugerida || d.descripcion || '',
+                65
+            );
+            const cantPesoParts = [];
+            if (Number.isInteger(bultosNum) && bultosNum > 0) {
+                cantPesoParts.push(pluralizarTipoBultoSobrio(bultosNum, d.tipo_bulto || 'bulto'));
+            }
+            if (kilosFmt) {
+                cantPesoParts.push(`${kilosFmt} kg`);
+            }
+            const cantPesoStr = cantPesoParts.join(' - ');
+            const lineaFisica = [cantPesoStr, desc].filter(Boolean).join(', ');
+            if (lineaFisica) {
+                bloquesDetalle.push(lineaFisica);
+            }
+        }
+    } else if (Array.isArray(itemsComerciales) && itemsComerciales.length > 0) {
+        const validos = itemsComerciales
+            .filter(it => it && (it.descripcion || it.descripcion_bunker || it.articulo))
+            .map(it => {
+                const q = formatearNumeroSobrio(it.cantidad) || '1';
+                const nom = sanitizarTextoSobrioWa(it.descripcion_bunker || it.descripcion || it.articulo, 48);
+                return nom ? `${q} u. ${nom}` : '';
+            })
+            .filter(Boolean);
+
+        if (validos.length > 0) {
+            if (validos.length <= 2) {
+                bloquesDetalle.push(validos.join('; '));
+            } else {
+                bloquesDetalle.push(`${validos.slice(0, 2).join('; ')} y ${validos.length - 2} mas`);
+            }
+        }
+    }
+
+    const resumenFisico = bloquesDetalle.join('; ').trim();
+    if (resumenFisico) {
+        return `${prefijo} (${resumenFisico}).\nMuchas gracias.`;
+    }
+    return `${prefijo}.\nMuchas gracias.`;
+}
+
 function construirMensajeCambioTitularidadFiscal({ razonSocial = '', cuit = '' } = {}) {
     const rs = String(razonSocial || '').trim();
     const cuitFmt = formatearCuitAR(cuit);
@@ -307,6 +396,7 @@ module.exports = {
     construirMensajePresupuesto,
     construirMensajeInicioRuta,
     construirMensajeEntregaConfirmada,
+    construirMensajeRetiroConfirmado,
     construirMensajeRetiroDeposito,
     construirMensajePedidoListoRetiro,
     construirMensajeCambioTitularidadFiscal

@@ -2491,29 +2491,53 @@ function renderizarTarjetaRuta(ruta) {
 }
 
 /**
- * Agrupar presupuestos por Cliente + Domicilio (lógica de Paradas)
- * Regla de Negocio LAMDA: Todo lo que pertenece a un cliente en la hoja de ruta
- * (Pedido + Sobre + Retiro) se unifica determinísticamente en la misma parada.
+ * Agrupar presupuestos por Cliente + Punto Físico de Visita (lógica de Paradas)
+ * Regla de Negocio LAMDA: Operaciones de un mismo cliente en la hoja de ruta
+ * (Pedido + Sobre + Retiro) se unifican determinísticamente cuando comparten domicilio
+ * o están dentro del radio de mismo local físico (<= 120 m), y se mantienen separadas
+ * cuando corresponden a sucursales reales distantes (> 120 m).
  */
 function agruparPresupuestosEnParadas(presupuestos) {
     if (!presupuestos || presupuestos.length === 0) return [];
 
+    const RADIO_MISMO_LOCAL_M = 120;
     const normClienteId = (p) => String(p.id_cliente || p.cliente_id || '').trim().replace(/^0+/, '');
-
-    // Mapa auxiliar: si un cliente tiene un pedido/retiro con domicilio definido en la ruta,
-    // cualquier sobre (o item sin domicilio específico distinto) de ese mismo cliente se acopla a esa parada.
-    const domicilioPrincipalPorCliente = new Map();
-    presupuestos.forEach(p => {
-        if (esNodoLocalItem(p)) return;
-        const cid = normClienteId(p);
-        const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
-        if (cid && p.id_domicilio_entrega && (!domicilioPrincipalPorCliente.has(cid) || !esSobre)) {
-            domicilioPrincipalPorCliente.set(cid, p.id_domicilio_entrega);
-        }
-    });
+    const normCoord = (v) => {
+        if (v === null || v === undefined || v === '' || v === 'null') return null;
+        const n = Number(v);
+        return Number.isFinite(n) && n !== 0 ? n : null;
+    };
+    const distanciaMetros = (lat1, lng1, lat2, lng2) => {
+        const la1 = normCoord(lat1), lo1 = normCoord(lng1);
+        const la2 = normCoord(lat2), lo2 = normCoord(lng2);
+        if (la1 === null || lo1 === null || la2 === null || lo2 === null) return null;
+        const toRad = (d) => (d * Math.PI) / 180;
+        const dLat = toRad(la2 - la1);
+        const dLng = toRad(lo2 - lo1);
+        const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(la1)) * Math.cos(toRad(la2)) * Math.sin(dLng / 2) ** 2;
+        return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    };
+    const esDirGenerica = (d) => /^(sin direcci[oó]n( asignada| registrada)?|retiro en cliente|retiro mantenimiento|retiro de sobre|domicilio cliente|presentaci[oó]n comercial)$/i.test(String(d || '').trim()) || !String(d || '').trim();
+    const normDir = (d) => {
+        if (esDirGenerica(d)) return '';
+        return String(d).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+            .replace(/\b(calle|avenida|av\.?|diagonal|diag\.?|dg\.?|nro\.?|num\.?|n°|no\.?)\b/g, ' ')
+            .replace(/[^a-z0-9]+/g, ' ').trim();
+    };
+    const mismoPuntoFisico = (a, b) => {
+        const idA = (a.domId !== null && a.domId !== undefined && String(a.domId) !== '' && String(a.domId) !== 'default') ? String(a.domId) : null;
+        const idB = (b.domId !== null && b.domId !== undefined && String(b.domId) !== '' && String(b.domId) !== 'default') ? String(b.domId) : null;
+        if (idA && idB && idA === idB) return true;
+        const dist = distanciaMetros(a.lat, a.lng, b.lat, b.lng);
+        if (dist !== null) return dist <= RADIO_MISMO_LOCAL_M;
+        if ((!idA && esDirGenerica(a.dir)) || (!idB && esDirGenerica(b.dir))) return true;
+        const nA = normDir(a.dir), nB = normDir(b.dir);
+        return Boolean(nA && nB && nA === nB);
+    };
 
     const paradas = [];
-    const mapaParadas = new Map(); // Key: "idClienteNorm_idDomicilio"
+    const mapaParadas = new Map();
+    const anclasPorCliente = new Map(); // cid -> Array<{ key, domId, lat, lng, dir }>
 
     presupuestos.forEach(p => {
         if (esNodoLocalItem(p)) {
@@ -2536,14 +2560,42 @@ function agruparPresupuestosEnParadas(presupuestos) {
             mapaParadas.get(key).presupuestos.push(p);
             return;
         }
-        const cid = normClienteId(p);
-        const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
-        // Si es un sobre de un cliente que ya tiene parada en la ruta, o si no tiene domicilio propio, unificar con el domicilio del cliente en la ruta
-        const domId = (esSobre && domicilioPrincipalPorCliente.has(cid))
-            ? domicilioPrincipalPorCliente.get(cid)
-            : (p.id_domicilio_entrega || domicilioPrincipalPorCliente.get(cid) || 'default');
+        if (String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial') {
+            const key = `PR_${String(p.id).replace(/^PR-/i, '')}`;
+            if (!mapaParadas.has(key)) {
+                const nuevaParada = { key, presupuestos: [] };
+                paradas.push(nuevaParada);
+                mapaParadas.set(key, nuevaParada);
+            }
+            mapaParadas.get(key).presupuestos.push(p);
+            return;
+        }
 
-        const key = `${cid}_${domId}`;
+        const cid = normClienteId(p);
+        const cand = {
+            domId: p.id_domicilio_entrega ?? null,
+            lat: p.latitud ?? p.domicilio_latitud ?? null,
+            lng: p.longitud ?? p.domicilio_longitud ?? null,
+            dir: p.domicilio_direccion ?? ''
+        };
+
+        if (!anclasPorCliente.has(cid)) anclasPorCliente.set(cid, []);
+        const anclasCli = anclasPorCliente.get(cid);
+        let anclaMatch = anclasCli.find(anc => mismoPuntoFisico(anc, cand));
+
+        let key;
+        if (anclaMatch) {
+            key = anclaMatch.key;
+            if (normCoord(anclaMatch.lat) === null && normCoord(cand.lat) !== null) {
+                anclaMatch.lat = cand.lat;
+                anclaMatch.lng = cand.lng;
+            }
+            if (!anclaMatch.domId && cand.domId) anclaMatch.domId = cand.domId;
+        } else {
+            const idxSuc = anclasCli.length + 1;
+            key = `${cid}_${cand.domId || ('loc' + idxSuc)}`;
+            anclasCli.push({ key, ...cand });
+        }
 
         if (!mapaParadas.has(key)) {
             const nuevaParada = {
@@ -2557,7 +2609,6 @@ function agruparPresupuestosEnParadas(presupuestos) {
         mapaParadas.get(key).presupuestos.push(p);
     });
 
-    // Mantener el orden relativo basado en el primer elemento de cada grupo
     return paradas;
 }
 

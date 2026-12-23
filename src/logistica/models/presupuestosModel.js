@@ -355,6 +355,7 @@ async function obtenerPresupuestosDisponibles(pool) {
             p.id_cliente,
             NULL as agente,
             'Retiro de Mantenimiento' as nota,
+            p.motivo_no_entrega,
             p.estado_tratamiento,
             c.cliente_id,
             COALESCE(NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.nombre || ' ' || COALESCE(c.apellido, '')), ''), c.otros, 'Sin nombre') as cliente_nombre,
@@ -655,6 +656,7 @@ async function obtenerPresupuestosPorRuta(pool, rutaId) {
             p.orden_entrega,
             NULL as comprobante_lomasoft,
             NULL as id_factura_lomasoft,
+            p.motivo_no_entrega,
             p.estado_tratamiento,
             c.cliente_id,
             COALESCE(NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.nombre || ' ' || COALESCE(c.apellido, '')), ''), c.otros, 'Sin nombre') as cliente_nombre,
@@ -721,6 +723,7 @@ async function obtenerPresupuestosPorRuta(pool, rutaId) {
             )
         )
         WHERE p.id_ruta = $1
+        ORDER BY COALESCE(p.orden_entrega, 999) ASC, p.id ASC
     `;
     const treatResult = await pool.query(queryTreatments, [rutaId]);
 

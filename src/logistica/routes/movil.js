@@ -60,6 +60,14 @@ const {
 } = require('../services/retirosCheckinService');
 const { eliminarEvidenciasDeOrden } = require('../services/retirosEvidenciasService');
 const { marcarRetiroCanceladoEnSupabaseB2B } = require('../../actualizaPrecios/syncB2BRetiros');
+const {
+    filtrarDomiciliosAlternativosReales,
+    sincronizarParadasFisicasEnRuta
+} = require('../services/paradasFisicasHelper');
+const {
+    enviarAvisoWhatsAppRetiroTratamiento,
+    enviarAvisoWhatsAppOrdenRetiroComercial
+} = require('../services/retirosNotificacionService');
 
 /**
  * Helper: envía un aviso corto por WhatsApp al cliente confirmando que su sobre fue retirado por el chofer.
@@ -582,8 +590,13 @@ router.get('/ruta-activa', async (req, res) => {
                 cd.instrucciones_entrega as domicilio_instrucciones,
                 cd.latitud,
                 cd.longitud,
-                (SELECT json_agg(json_build_object('id', d.id, 'direccion', d.direccion, 'localidad', d.localidad, 'latitud', d.latitud, 'longitud', d.longitud)) 
-                 FROM clientes_domicilios d WHERE d.id_cliente = c.id OR d.id_cliente::text = c.cliente_id::text) as domicilios_alternativos,
+                (SELECT json_agg(json_build_object('id', d.id, 'alias', d.alias, 'direccion', d.direccion, 'localidad', d.localidad, 'latitud', d.latitud, 'longitud', d.longitud) ORDER BY d.es_predeterminado DESC, d.id ASC) 
+                 FROM clientes_domicilios d
+                 WHERE d.activo = true
+                   AND (
+                       (bc.id IS NOT NULL AND d.bunker_cliente_id = bc.id)
+                       OR (d.bunker_cliente_id IS NULL AND (d.id_cliente = c.id OR d.id_cliente::text = c.cliente_id::text))
+                   )) as domicilios_alternativos,
                 COALESCE(
                     (SELECT ROUND(SUM(pd.cantidad * COALESCE(pd.precio1, 0)) * (1 - (CASE WHEN COALESCE(p.descuento, 0) > 1 THEN p.descuento / 100.0 ELSE COALESCE(p.descuento, 0) END)), 2)
                      FROM presupuestos_detalles pd
@@ -595,6 +608,10 @@ router.get('/ruta-activa', async (req, res) => {
                 (SELECT m.supabase_pedido_id::text FROM public.b2b_pedidos_mapeo m WHERE m.local_presupuesto_id = p.id LIMIT 1) as supabase_pedido_id
             FROM presupuestos p
             INNER JOIN clientes c ON ltrim(p.id_cliente::text, '0') = c.cliente_id::text
+            LEFT JOIN public.bunker_clientes bc ON (
+                (bc.lomas_soft_id IS NOT NULL AND ltrim(bc.lomas_soft_id, '0') = c.cliente_id::text)
+                OR bc.codigo_bunker_cliente = p.id_cliente
+            )
             LEFT JOIN clientes_domicilios cd ON p.id_domicilio_entrega = cd.id
             LEFT JOIN LATERAL (
                 SELECT entregado_a_tercero, receptor_nombre, receptor_vinculo,
@@ -658,7 +675,17 @@ router.get('/ruta-activa', async (req, res) => {
                 latitud: e.latitud,
                 longitud: e.longitud
             },
-            domicilios_alternativos: e.domicilios_alternativos
+            domicilios_alternativos: filtrarDomiciliosAlternativosReales(
+                {
+                    id: e.domicilio_id,
+                    alias: e.domicilio_alias,
+                    direccion: e.domicilio_direccion,
+                    localidad: e.domicilio_localidad,
+                    latitud: e.latitud,
+                    longitud: e.longitud
+                },
+                e.domicilios_alternativos
+            )
         }));
 
         console.log(`[MOVIL] ✅ Ruta activa encontrada: ${ruta.nombre_ruta} con ${entregas.length} entregas comerciales`);
@@ -677,14 +704,23 @@ router.get('/ruta-activa', async (req, res) => {
                 o.responsable_cargo,
                 o.responsable_celular,
                 o.ultimo_envio_checkin_at,
+                o.motivo_no_entrega,
                 c.cliente_id,
                 COALESCE(NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.nombre || ' ' || COALESCE(c.apellido, '')), ''), c.otros, 'Sin nombre') as cliente_nombre,
                 COALESCE(c.telefono, c.celular) as cliente_telefono,
                 cd.id as domicilio_id,
+                cd.alias as domicilio_alias,
                 COALESCE(cd.direccion, 'Retiro en Cliente') as domicilio_direccion,
                 COALESCE(cd.localidad, c.localidad) as domicilio_localidad,
                 cd.latitud as domicilio_latitud,
                 cd.longitud as domicilio_longitud,
+                (SELECT json_agg(json_build_object('id', d.id, 'alias', d.alias, 'direccion', d.direccion, 'localidad', d.localidad, 'latitud', d.latitud, 'longitud', d.longitud) ORDER BY d.es_predeterminado DESC, d.id ASC)
+                 FROM clientes_domicilios d
+                 WHERE d.activo = true
+                   AND (
+                       (bc.id IS NOT NULL AND d.bunker_cliente_id = bc.id)
+                       OR (d.bunker_cliente_id IS NULL AND (d.id_cliente = c.id OR d.id_cliente = o.id_cliente))
+                   )) as domicilios_alternativos,
                 (SELECT json_agg(json_build_object(
                     'articulo_numero', d.articulo_numero,
                     'descripcion_externa', d.descripcion_externa,
@@ -726,37 +762,43 @@ router.get('/ruta-activa', async (req, res) => {
             )
             WHERE o.id_ruta = $1
             AND o.estado_logistico IN ('PENDIENTE_CLIENTE', 'PENDIENTE_VALIDACION', 'EN_CAMINO', 'PENDIENTE_DEVOLUCION_CLIENTE')
-            ORDER BY o.id ASC
+            ORDER BY COALESCE(o.orden_entrega, 999) ASC, o.id ASC
         `;
         const resultRetiros = await req.db.query(queryRetiros, [ruta.id]);
         
-        const retirosMantenimiento = resultRetiros.rows.map(r => ({
-            id_orden: r.id_orden,
-            es_retiro_tratamiento: true,
-            orden_entrega: r.orden_entrega,
-            estado_logistico: r.estado_logistico,
-            estado_tratamiento: r.estado_tratamiento,
-            hash: r.codigo_qr_hash,
-            fecha_creacion: r.fecha_creacion,
-            responsable_nombre: r.responsable_nombre || null,
-            responsable_apellido: r.responsable_apellido || null,
-            responsable_cargo: r.responsable_cargo || null,
-            responsable_celular: r.responsable_celular || null,
-            ultimo_envio_checkin_at: r.ultimo_envio_checkin_at || null,
-            cliente: {
-                id: r.cliente_id,
-                nombre: r.cliente_nombre,
-                telefono: r.cliente_telefono
-            },
-            domicilio: {
+        const retirosMantenimiento = resultRetiros.rows.map(r => {
+            const domObj = {
                 id: r.domicilio_id,
+                alias: r.domicilio_alias || null,
                 direccion: r.domicilio_direccion,
                 localidad: r.domicilio_localidad,
                 latitud: r.domicilio_latitud,
                 longitud: r.domicilio_longitud
-            },
-            detalles: r.detalles || []
-        }));
+            };
+            return {
+                id_orden: r.id_orden,
+                es_retiro_tratamiento: true,
+                orden_entrega: r.orden_entrega,
+                estado_logistico: r.estado_logistico,
+                estado_tratamiento: r.estado_tratamiento,
+                motivo_no_entrega: r.motivo_no_entrega || null,
+                hash: r.codigo_qr_hash,
+                fecha_creacion: r.fecha_creacion,
+                responsable_nombre: r.responsable_nombre || null,
+                responsable_apellido: r.responsable_apellido || null,
+                responsable_cargo: r.responsable_cargo || null,
+                responsable_celular: r.responsable_celular || null,
+                ultimo_envio_checkin_at: r.ultimo_envio_checkin_at || null,
+                cliente: {
+                    id: r.cliente_id,
+                    nombre: r.cliente_nombre,
+                    telefono: r.cliente_telefono
+                },
+                domicilio: domObj,
+                domicilios_alternativos: filtrarDomiciliosAlternativosReales(domObj, r.domicilios_alternativos),
+                detalles: r.detalles || []
+            };
+        });
 
         console.log(`[MOVIL] ✅ Retiros de Mantenimiento encontrados: ${retirosMantenimiento.length}`);
 
@@ -1738,6 +1780,67 @@ router.post('/entregas/incidencia', async (req, res) => {
             });
         }
 
+        // Soporte para Tickets de Retiro / Tratamiento (RT-<id>)
+        if (/^RT-\d+$/i.test(String(id_presupuesto || '').trim())) {
+            const rtId = parseInt(String(id_presupuesto).trim().replace(/^RT-/i, ''), 10);
+            await client.query('BEGIN');
+            const rtRes = await client.query(
+                `SELECT id, id_cliente, id_ruta, estado_logistico, estado_tratamiento
+                 FROM public.ordenes_tratamiento
+                 WHERE id = $1
+                 FOR UPDATE`,
+                [rtId]
+            );
+            if (rtRes.rowCount === 0) {
+                await client.query('ROLLBACK');
+                return res.status(404).json({ success: false, error: 'Ticket de retiro no encontrado.' });
+            }
+            const rtRow = rtRes.rows[0];
+            if (['EN_CAMINO', 'RETIRADO', 'INGRESADO_LOCAL', 'ENTREGADO'].includes(rtRow.estado_logistico)) {
+                await client.query('ROLLBACK');
+                return res.status(400).json({
+                    success: false,
+                    error: 'Este retiro ya fue subido al camión y debe permanecer en la Hoja de Ruta.'
+                });
+            }
+
+            await client.query(
+                `INSERT INTO public.entregas_eventos
+                 (id_orden_tratamiento, receptor_nombre, receptor_vinculo, dni_receptor,
+                  latitud_confirmacion, longitud_confirmacion, fecha_entrega, observaciones, tipo_evento, motivo_incidencia)
+                 VALUES ($1, 'Chofer', 'Incidencia Retiro', null, $2, $3, NOW(), $4, 'INCIDENCIA_RETIRO', $4)`,
+                [
+                    rtRow.id,
+                    latitud ? parseFloat(latitud) : null,
+                    longitud ? parseFloat(longitud) : null,
+                    motivo
+                ]
+            );
+
+            await client.query(
+                `UPDATE public.ordenes_tratamiento
+                 SET id_ruta = NULL,
+                     orden_entrega = 999,
+                     motivo_no_entrega = $1,
+                     estado_logistico = CASE
+                         WHEN estado_tratamiento = 'COMPLETADO' THEN 'INGRESADO_LOCAL'
+                         ELSE estado_logistico
+                     END
+                 WHERE id = $2`,
+                [motivo, rtRow.id]
+            );
+
+            await client.query('COMMIT');
+            console.log(`[MOVIL-INCIDENCIA] ✅ Retiro #RT-${rtRow.id} devuelto a Pendientes con motivo: ${motivo}`);
+            return res.json({
+                success: true,
+                id_presupuesto: `RT-${rtRow.id}`,
+                es_retiro_tratamiento: true,
+                devuelto_al_pool: true,
+                message: 'Retiro no concretado registrado con éxito y devuelto a pendientes.'
+            });
+        }
+
         await client.query('BEGIN');
 
         // 1. Obtener información del presupuesto y el cliente
@@ -2162,6 +2265,7 @@ router.post('/entregas/confirmar', async (req, res) => {
                  SET secuencia = $2,
                      estado = $3,
                      estado_logistico = $4,
+                     motivo_no_entrega = CASE WHEN $5 = true THEN motivo_no_entrega ELSE NULL END,
                      fecha_entrega_real = CASE WHEN $5 = true THEN fecha_entrega_real ELSE NOW() END,
                      fecha_actualizacion = NOW()
                  WHERE id = $1`,
@@ -2217,11 +2321,20 @@ router.post('/entregas/confirmar', async (req, res) => {
                 } catch (_) {}
             }
 
+            let resultadoWaRetiro = { enviado: false, destinatarios: [], errores: [] };
+            const debeNotificarRetiroCom = notificar_cliente !== false && notificar_cliente !== 'false';
+            if (!esRechazo && estadoFinal === 'RETIRADO' && debeNotificarRetiroCom) {
+                resultadoWaRetiro = await enviarAvisoWhatsAppOrdenRetiroComercial(req.db, id_presupuesto);
+            }
+
             console.log(`[MOVIL] ✅ ${estadoFinal === 'RETIRADO' ? 'Retiro confirmado' : 'Entrega confirmada'} exitosamente`);
 
             res.json({
                 success: true,
                 estado_logistico: estadoFinal,
+                whatsapp_enviado: resultadoWaRetiro.enviado,
+                destinatarios: resultadoWaRetiro.destinatarios,
+                whatsapp_errores: resultadoWaRetiro.errores,
                 message: estadoFinal === 'RETIRADO' ? 'Retiro confirmado correctamente' : 'Entrega confirmada correctamente'
             });
 
@@ -2277,13 +2390,27 @@ router.post('/retiros/:id/validar', async (req, res) => {
             await client.query(`
                 UPDATE ordenes_tratamiento 
                 SET estado_logistico = 'EN_CAMINO', 
+                    motivo_no_entrega = NULL,
                     fecha_validacion_chofer = NOW(),
                     chofer_nombre = COALESCE($2, chofer_nombre)
                 WHERE id = $1
             `, [id, choferNombre]);
             
             await client.query('COMMIT');
-            res.json({ success: true, message: 'Validación exitosa (EN_CAMINO)' });
+
+            let resultadoWa = { enviado: false, destinatarios: [], errores: [] };
+            const notificar = req.body?.notificar;
+            if (notificar !== false && notificar !== 'false') {
+                resultadoWa = await enviarAvisoWhatsAppRetiroTratamiento(req.db, id);
+            }
+
+            res.json({
+                success: true,
+                message: 'Validación exitosa (EN_CAMINO)',
+                whatsapp_enviado: resultadoWa.enviado,
+                destinatarios: resultadoWa.destinatarios,
+                whatsapp_errores: resultadoWa.errores
+            });
         } catch(err) {
             await client.query('ROLLBACK');
             throw err;
@@ -2496,12 +2623,23 @@ router.post('/retiros/en-ruta', async (req, res) => {
                 });
             }
 
+            await sincronizarParadasFisicasEnRuta(client, rutaIdNum);
+
             await client.query('COMMIT');
             console.log(`📦 [MOVIL] Retiro en ruta RT-${nuevaOrden.id} creado en EN_CAMINO | Ruta #${rutaIdNum} | Cliente #${clienteIdNum} | ${kilosVal} kg / ${bultosVal} bulto(s)`);
+
+            let resultadoWa = { enviado: false, destinatarios: [], errores: [] };
+            const notificar = req.body?.notificar;
+            if (notificar !== false && notificar !== 'false') {
+                resultadoWa = await enviarAvisoWhatsAppRetiroTratamiento(req.db, nuevaOrden.id);
+            }
 
             res.status(201).json({
                 success: true,
                 message: `Retiro RT-${nuevaOrden.id} cargado en la Hoja de Ruta.`,
+                whatsapp_enviado: resultadoWa.enviado,
+                destinatarios: resultadoWa.destinatarios,
+                whatsapp_errores: resultadoWa.errores,
                 data: {
                     id_orden: nuevaOrden.id,
                     hash: nuevaOrden.codigo_qr_hash,
@@ -2560,6 +2698,7 @@ router.post('/retiros/:id/contingencia', async (req, res) => {
             const ordUpd = await client.query(`
                 UPDATE ordenes_tratamiento 
                 SET estado_logistico = 'EN_CAMINO',
+                    motivo_no_entrega = NULL,
                     fecha_validacion_chofer = NOW(),
                     responsable_nombre = COALESCE(NULLIF($2, ''), responsable_nombre),
                     responsable_apellido = COALESCE(NULLIF($3, ''), responsable_apellido),
@@ -2587,7 +2726,20 @@ router.post('/retiros/:id/contingencia', async (req, res) => {
             }
             
             await client.query('COMMIT');
-            res.json({ success: true, message: 'Carga manual de contingencia exitosa' });
+
+            let resultadoWa = { enviado: false, destinatarios: [], errores: [] };
+            const notificar = req.body?.notificar;
+            if (notificar !== false && notificar !== 'false') {
+                resultadoWa = await enviarAvisoWhatsAppRetiroTratamiento(req.db, id);
+            }
+
+            res.json({
+                success: true,
+                message: 'Carga manual de contingencia exitosa',
+                whatsapp_enviado: resultadoWa.enviado,
+                destinatarios: resultadoWa.destinatarios,
+                whatsapp_errores: resultadoWa.errores
+            });
         } catch(err) {
             await client.query('ROLLBACK');
             throw err;
@@ -3309,6 +3461,43 @@ router.post('/sobres-efectivo/:id/notificar-retiro', async (req, res) => {
 });
 
 /**
+ * @route POST /api/logistica/movil/retiros/:id/notificar
+ * @desc Envía o reenvía el aviso corto por WhatsApp confirmando el retiro al cliente (RT-* u Orden de Retiro Comercial)
+ * @access Privado
+ */
+router.post('/retiros/:id/notificar', async (req, res) => {
+    try {
+        const rawId = String(req.params.id || '').trim();
+        const tipo = String(req.body?.tipo || '').trim().toLowerCase();
+        const esComercial = tipo === 'comercial' || (!rawId.toUpperCase().startsWith('RT-') && tipo !== 'tratamiento' && req.body?.es_orden_retiro === true);
+
+        const resultadoWa = esComercial
+            ? await enviarAvisoWhatsAppOrdenRetiroComercial(req.db, rawId)
+            : await enviarAvisoWhatsAppRetiroTratamiento(req.db, rawId);
+
+        if (!resultadoWa.enviado) {
+            return res.status(400).json({
+                success: false,
+                error: (resultadoWa.errores || []).join(' | ') || 'No se pudo enviar el aviso de retiro por WhatsApp.',
+                codigo_retiro: resultadoWa.codigo_retiro || rawId
+            });
+        }
+
+        res.json({
+            success: true,
+            whatsapp_enviado: true,
+            codigo_retiro: resultadoWa.codigo_retiro || rawId,
+            destinatarios: resultadoWa.destinatarios,
+            mensajeTexto: resultadoWa.mensajeTexto,
+            mensaje: `Aviso de retiro (#${resultadoWa.codigo_retiro || rawId}) enviado por WhatsApp.`
+        });
+    } catch (error) {
+        console.error('❌ [MOVIL] Error al notificar retiro por WhatsApp:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+/**
  * @route GET /api/logistica/movil/rutas-historial
  * @desc Obtener historial de rutas finalizadas del chofer
  * @access Privado (requiere token)
@@ -3716,6 +3905,7 @@ router.put('/rutas/:id/reordenar', validarTokenMovil, async (req, res) => {
                     }
                 }
             }
+            await sincronizarParadasFisicasEnRuta(client, id);
             await client.query('COMMIT');
             res.json({ success: true, message: 'Reordenado via PWA' });
         } catch (e) {
@@ -3767,17 +3957,28 @@ router.put('/rutas/nodo-local/:pedidoId/ubicacion', validarTokenMovil, async (re
  */
 router.put('/pedidos/:id/domicilio', validarTokenMovil, async (req, res) => {
     const { id } = req.params;
-    const { id_domicilio_entrega } = req.body;
+    const { id_domicilio_entrega, ids_parada } = req.body;
     try {
-        const idStr = String(id);
-        if (idStr.startsWith('SOB-')) {
-            const cleanSobreId = parseInt(idStr.replace('SOB-', ''), 10);
-            await req.db.query(`UPDATE public.factura_pagos_efectivo SET id_domicilio_entrega = $1, fecha_actualizacion = NOW() WHERE id = $2`, [id_domicilio_entrega, cleanSobreId]);
-        } else if (idStr.startsWith('RT-')) {
-            const cleanRtId = parseInt(idStr.replace('RT-', ''), 10);
-            await req.db.query(`UPDATE ordenes_tratamiento SET id_domicilio_entrega = $1 WHERE id = $2`, [id_domicilio_entrega, cleanRtId]);
-        } else {
-            await req.db.query(`UPDATE presupuestos SET id_domicilio_entrega = $1 WHERE id = $2`, [id_domicilio_entrega, id]);
+        const listaIds = Array.isArray(ids_parada) && ids_parada.length > 0 ? ids_parada : [id];
+        for (const rawItem of listaIds) {
+            const idStr = String(rawItem || '').trim();
+            if (!idStr) continue;
+            if (idStr.toUpperCase().startsWith('SOB-')) {
+                const cleanSobreId = parseInt(idStr.toUpperCase().replace('SOB-', ''), 10);
+                if (!isNaN(cleanSobreId)) {
+                    await req.db.query(`UPDATE public.factura_pagos_efectivo SET id_domicilio_entrega = $1, fecha_actualizacion = NOW() WHERE id = $2`, [id_domicilio_entrega, cleanSobreId]);
+                }
+            } else if (idStr.toUpperCase().startsWith('RT-')) {
+                const cleanRtId = parseInt(idStr.toUpperCase().replace('RT-', ''), 10);
+                if (!isNaN(cleanRtId)) {
+                    await req.db.query(`UPDATE ordenes_tratamiento SET id_domicilio_entrega = $1 WHERE id = $2`, [id_domicilio_entrega, cleanRtId]);
+                }
+            } else {
+                const cleanPresuId = parseInt(idStr, 10);
+                if (!isNaN(cleanPresuId)) {
+                    await req.db.query(`UPDATE presupuestos SET id_domicilio_entrega = $1 WHERE id = $2`, [id_domicilio_entrega, cleanPresuId]);
+                }
+            }
         }
         res.json({ success: true });
     } catch(err) { res.status(500).json({ success: false, error: err.message }); }
@@ -3931,10 +4132,21 @@ router.delete('/rutas/:id/pedidos/:presupuestoId', validarTokenMovil, async (req
     try {
         if (String(presupuestoId).startsWith('RT-')) {
             const idOrden = presupuestoId.replace('RT-', '');
+            const checkRt = await req.db.query(
+                `SELECT estado_logistico FROM ordenes_tratamiento WHERE id = $1 AND id_ruta = $2`,
+                [idOrden, id]
+            );
+            if (checkRt.rows.length > 0 && ['EN_CAMINO', 'ENTREGADO', 'RETIRADO', 'INGRESADO_LOCAL'].includes(checkRt.rows[0].estado_logistico)) {
+                return res.status(400).json({
+                    success: false,
+                    error: `Imposible desvincular: El retiro RT-${idOrden} ya fue subido al camión y debe permanecer en la Hoja de Ruta.`
+                });
+            }
             await req.db.query(
                 `UPDATE ordenes_tratamiento 
-                 SET id_ruta = NULL
-                 WHERE id = $1 AND id_ruta = $2 AND estado_logistico NOT IN ('ENTREGADO', 'RETIRADO', 'INGRESADO_LOCAL')`,
+                 SET id_ruta = NULL,
+                     orden_entrega = 999
+                 WHERE id = $1 AND id_ruta = $2 AND estado_logistico NOT IN ('EN_CAMINO', 'ENTREGADO', 'RETIRADO', 'INGRESADO_LOCAL')`,
                 [idOrden, id]
             );
         } else if (String(presupuestoId).startsWith('PR-')) {

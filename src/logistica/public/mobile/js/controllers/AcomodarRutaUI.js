@@ -116,21 +116,35 @@ function dibujarMapa() {
 function renderizarListaCompacta() {
     const list = document.getElementById('lista-acomodar');
     list.innerHTML = paradasTemporales.map((parada, index) => {
-        const pE = parada.entregas[0];
+        const pE = parada.entregas.find(e => !(e.es_sobre_efectivo || String(e.id_presupuesto).startsWith('SOB-')) && e.domicilio?.direccion)
+            || parada.entregas[0];
         const esNl = Boolean(pE.es_nodo_local || /^NL-\d+$/i.test(String(pE.id_presupuesto || '')));
         const esPm = Boolean(pE.es_pool_mayorista || /^PM-\d+$/i.test(String(pE.id_presupuesto || '')));
         const nlId = esNl ? Number(pE.pedido_nodo_id || String(pE.id_presupuesto || '').replace(/^NL-/i, '')) : 0;
-        const badgeBg = esPm ? '#4f46e5' : (pE.es_nodo_local ? '#059669' : '#2563eb');
+        const tieneRetiro = !esNl && !esPm && parada.entregas.some(e =>
+            e.es_orden_retiro === true || e.tipo_comprobante === 'Orden de Retiro' || e.estado === 'Orden de Retiro'
+            || (e.estado === 'Orden de Tratamiento' && e.estado_tratamiento !== 'COMPLETADO')
+        );
+        const tieneEntrega = !esNl && !esPm && parada.entregas.some(e =>
+            !(e.es_sobre_efectivo || String(e.id_presupuesto).startsWith('SOB-'))
+            && !(e.es_orden_retiro === true || e.tipo_comprobante === 'Orden de Retiro' || e.estado === 'Orden de Retiro')
+            && !(e.estado === 'Orden de Tratamiento' && e.estado_tratamiento !== 'COMPLETADO')
+        );
+        const esMixta = tieneEntrega && tieneRetiro;
+        const badgeBg = esPm ? '#4f46e5' : (pE.es_nodo_local ? '#059669' : (esMixta ? '#ea580c' : '#2563eb'));
         const pref = esPm
             ? `🤝 [Pool #${pE.codigo_orden || pE.id_presupuesto}] `
             : (pE.es_nodo_local ? `🛵 [${pE.nodo_nombre_marca || 'Tienda'} #${pE.codigo_pedido || ''}] ` : '');
+        const tagMixta = esMixta
+            ? `<span style="margin-left:6px; background:#ffedd5; color:#c2410c; border:1px solid #fdba74; padding:2px 6px; border-radius:4px; font-size:0.72rem; font-weight:800;">📦+🔄 ${parada.entregas.length}</span>`
+            : (parada.entregas.length > 1 ? `<span style="margin-left:6px; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:2px 6px; border-radius:4px; font-size:0.72rem; font-weight:800;">${parada.entregas.length} ítems</span>` : '');
         return `
             <div class="acomodar-item" data-key="${parada.key}" style="display: flex; align-items: center; padding: 14px; border-bottom: 1px solid #cbd5e1; background: white;">
                 <div class="drag-handle" style="cursor: grab; padding-right: 16px; color: #94a3b8; font-size: 1.5rem;">☰</div>
                 <div style="flex: 1; overflow: hidden;">
                     <div style="font-weight: 800; color: #1e293b; font-size: 1rem; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">
                         <span style="background: ${badgeBg}; color: white; padding: 3px 8px; border-radius: 6px; font-size: 0.85rem; margin-right: 8px; display: inline-block; width: 28px; text-align: center;">${index + 1}</span>
-                        ${pref}${pE.cliente.nombre || 'Cliente #'+pE.cliente.id}
+                        ${pref}${pE.cliente.nombre || 'Cliente #'+pE.cliente.id}${tagMixta}
                     </div>
                     <div style="color: #64748b; font-size: 0.85rem; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
                         📍 ${pE.domicilio.direccion || 'Sin dirección registrada'}

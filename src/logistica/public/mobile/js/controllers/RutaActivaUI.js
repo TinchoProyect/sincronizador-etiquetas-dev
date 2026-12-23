@@ -16,6 +16,106 @@ function esOrdenRetiroComercial(item) {
         || item.estado === 'Orden de Retiro';
 }
 
+const RADIO_MISMO_LOCAL_MOVIL_M = 120;
+
+function normalizarCoordMovil(v) {
+    if (v === null || v === undefined || v === '' || v === 'null') return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n !== 0 ? n : null;
+}
+
+function calcularDistanciaMetrosMovil(lat1, lng1, lat2, lng2) {
+    const la1 = normalizarCoordMovil(lat1);
+    const lo1 = normalizarCoordMovil(lng1);
+    const la2 = normalizarCoordMovil(lat2);
+    const lo2 = normalizarCoordMovil(lng2);
+    if (la1 === null || lo1 === null || la2 === null || lo2 === null) return null;
+    const toRad = (deg) => (deg * Math.PI) / 180;
+    const dLat = toRad(la2 - la1);
+    const dLng = toRad(lo2 - lo1);
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(la1)) * Math.cos(toRad(la2)) * Math.sin(dLng / 2) ** 2;
+    return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function esDireccionGenericaMovil(dir) {
+    const s = String(dir ?? '').trim();
+    if (!s) return true;
+    return /^(sin direcci[oó]n( asignada| registrada)?|retiro en cliente|retiro mantenimiento|retiro de sobre|domicilio cliente|presentaci[oó]n comercial)$/i.test(s);
+}
+
+function normalizarDireccionComparacionMovil(dir) {
+    if (esDireccionGenericaMovil(dir)) return '';
+    return String(dir)
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\b(calle|avenida|av\.?|diagonal|diag\.?|dg\.?|nro\.?|num\.?|n°|no\.?)\b/g, ' ')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+}
+
+function esMismoPuntoFisicoMovil(domA, domB, radioMetros = RADIO_MISMO_LOCAL_MOVIL_M) {
+    const idA = (domA && domA.id !== null && domA.id !== undefined && String(domA.id).trim() !== '' && String(domA.id) !== 'sin_dom' && String(domA.id) !== 'default')
+        ? String(domA.id).trim()
+        : null;
+    const idB = (domB && domB.id !== null && domB.id !== undefined && String(domB.id).trim() !== '' && String(domB.id) !== 'sin_dom' && String(domB.id) !== 'default')
+        ? String(domB.id).trim()
+        : null;
+
+    if (idA && idB && idA === idB) return true;
+
+    const dist = calcularDistanciaMetrosMovil(domA?.latitud ?? domA?.lat, domA?.longitud ?? domA?.lng, domB?.latitud ?? domB?.lat, domB?.longitud ?? domB?.lng);
+    if (dist !== null) {
+        return dist <= radioMetros;
+    }
+
+    const dirA = domA?.direccion ?? '';
+    const dirB = domB?.direccion ?? '';
+    if ((!idA && esDireccionGenericaMovil(dirA)) || (!idB && esDireccionGenericaMovil(dirB))) {
+        return true;
+    }
+
+    const nA = normalizarDireccionComparacionMovil(dirA);
+    const nB = normalizarDireccionComparacionMovil(dirB);
+    return Boolean(nA && nB && nA === nB);
+}
+
+function filtrarDomiciliosAlternativosParadaMovil(domActual, entregasParada = []) {
+    const candidatos = [];
+    for (const ent of entregasParada) {
+        if (Array.isArray(ent?.domicilios_alternativos)) {
+            for (const d of ent.domicilios_alternativos) {
+                if (d && d.id != null) candidatos.push(d);
+            }
+        }
+    }
+    if (candidatos.length === 0) return [];
+
+    const resultado = [];
+    const actualId = domActual?.id != null ? String(domActual.id) : null;
+    const matchActual = actualId ? candidatos.find(d => String(d.id) === actualId) : null;
+    if (matchActual) {
+        resultado.push(matchActual);
+    } else if (actualId && domActual?.direccion) {
+        resultado.push({
+            id: domActual.id,
+            alias: domActual.alias || null,
+            direccion: domActual.direccion,
+            localidad: domActual.localidad || null,
+            latitud: domActual.latitud ?? null,
+            longitud: domActual.longitud ?? null
+        });
+    }
+
+    for (const cand of candidatos) {
+        if (actualId && String(cand.id) === actualId) continue;
+        if (!resultado.some(prev => esMismoPuntoFisicoMovil(prev, cand, RADIO_MISMO_LOCAL_MOVIL_M))) {
+            resultado.push(cand);
+        }
+    }
+    return resultado;
+}
+
 function renderizarEntregas() {
     const container = document.getElementById('entregas-container');
 
@@ -178,13 +278,16 @@ function renderizarEntregas() {
             : `<div class="entrega-badge badge-pendiente">${pendientes} Pendiente(s)</div>`;
 
         let dropdownDomicilios = '';
-        if (primerEntrega.domicilios_alternativos && primerEntrega.domicilios_alternativos.length > 1) {
+        const alternativosRealesParada = (!esNodoLocalParada && !esPoolMayoristaParada && !esVisitaPreventaParada)
+            ? filtrarDomiciliosAlternativosParadaMovil(primerEntrega.domicilio, parada.entregas)
+            : [];
+        if (alternativosRealesParada.length > 1) {
             dropdownDomicilios = `
                 <div style="margin-top: 1rem; padding: 10px; background: #eff6ff; border: 2px solid #3b82f6; border-radius: 8px; box-shadow: 0 2px 4px rgba(59,130,246,0.15);">
                     <label style="display: block; font-size: 0.8rem; color: #1e3a8a; font-weight: 800; margin-bottom: 6px; text-transform: uppercase;">🔄 Destino Alternativo Disponible:</label>
                     <div style="position: relative;">
-                        <select onchange="window.cambiarDomicilio(${primerEntrega.cliente.id}, this.value)" style="width: 100%; padding: 12px 35px 12px 12px; font-size: 0.95rem; font-weight: bold; background-color: white; color: #1e3a8a; border: 1px solid #bfdbfe; border-radius: 6px; appearance: none; outline: none; cursor: pointer;">
-                            ${primerEntrega.domicilios_alternativos.map(d => `<option value="${d.id}" ${parseInt(d.id) === parseInt(primerEntrega.domicilio.id) ? 'selected' : ''}>📍 ${d.direccion} ${d.localidad ? '('+d.localidad+')' : ''}</option>`).join('')}
+                        <select onchange="window.cambiarDomicilio('${parada.key}', this.value)" style="width: 100%; padding: 12px 35px 12px 12px; font-size: 0.95rem; font-weight: bold; background-color: white; color: #1e3a8a; border: 1px solid #bfdbfe; border-radius: 6px; appearance: none; outline: none; cursor: pointer;">
+                            ${alternativosRealesParada.map(d => `<option value="${d.id}" ${parseInt(d.id, 10) === parseInt(primerEntrega.domicilio?.id, 10) ? 'selected' : ''}>📍 ${escRetiroHtml(d.direccion || '')} ${d.localidad ? '(' + escRetiroHtml(d.localidad) + ')' : ''}</option>`).join('')}
                         </select>
                         <div style="position: absolute; right: 12px; top: 14px; pointer-events: none; color: #3b82f6; font-size: 0.9rem; font-weight: bold;">▼</div>
                     </div>
@@ -527,6 +630,15 @@ function renderizarEntregas() {
                                 ✏️ Modificar
                             </button>
                             ${completado ? `
+                            ${entrega.hash ? `
+                            <button class="btn-confirmar-sm"
+                                    id="btn-pdf-view-${entrega.hash}"
+                                    onclick="window.descargarYCompartirPDF('${entrega.hash}', false)"
+                                    title="Ver comprobante PDF de respaldo"
+                                    style="padding: 0.45rem 0.6rem; font-weight: 700; font-size: 0.78rem; border-radius: 0.5rem; background: #f8fafc; color: #475569; border: 1px solid #cbd5e1;">
+                                📄 PDF
+                            </button>
+                            ` : ''}
                             <button class="btn-confirmar-sm" 
                                     onclick="window.anularRetiroEnRuta(${entrega.id_orden_real})" 
                                     style="padding: 0.5rem; font-weight: bold; border-radius: 0.5rem; background: #fee2e2; color: #dc2626; border: 1px solid #fca5a5; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">
@@ -596,17 +708,23 @@ function renderizarEntregas() {
                                 style="padding: 0.5rem; font-weight: bold; border-radius: 0.5rem; background: #fee2e2; color: #dc2626; border: 1px solid #fca5a5; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">
                             ❌ Quitar
                         </button>
-                        ${!esOrdenTratamiento ? `
                         <button class="btn-confirmar-sm" 
-                                onclick="window.registrarIncidencia('${entrega.id_presupuesto}', ${esOrdenRetiro ? 'true' : 'false'})" 
+                                onclick="window.registrarIncidencia('${entrega.id_presupuesto}', ${esItemRetiro ? 'true' : 'false'})" 
+                                ${(state.ruta && state.ruta.en_pausa) ? 'disabled' : ''}
                                 style="padding: 0.5rem; font-weight: bold; border-radius: 0.5rem; background: #ffedd5; color: #ea580c; border: 1px solid #fed7aa; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">
-                            ${esOrdenRetiro ? '⚠️ No Retirado' : '⚠️ No Entregado'}
+                            ${esItemRetiro ? '⚠️ No Retirado' : '⚠️ No Entregado'}
                         </button>
-                        ` : ''}
                         ` : `
                         ${!esOrdenTratamiento && !esOrdenRetiro ? `
                         <button class="btn-confirmar-sm" 
                                 onclick="confirmarEntrega('${entrega.id_presupuesto}', 'entrega')" 
+                                style="padding: 0.5rem 0.75rem; font-weight: bold; border-radius: 0.5rem; background: #25d366; color: white; border: none; box-shadow: 0 2px 4px rgba(37,211,102,0.25);">
+                            📲 Avisar WhatsApp
+                        </button>
+                        ` : ''}
+                        ${esItemRetiro ? `
+                        <button class="btn-confirmar-sm" 
+                                onclick="window.enviarAvisoRetiroMovil('${entrega.id_presupuesto}', ${esOrdenRetiro ? 'true' : 'false'})" 
                                 style="padding: 0.5rem 0.75rem; font-weight: bold; border-radius: 0.5rem; background: #25d366; color: white; border: none; box-shadow: 0 2px 4px rgba(37,211,102,0.25);">
                             📲 Avisar WhatsApp
                         </button>
@@ -676,19 +794,15 @@ function agruparEntregasEnParadas(entregas) {
     if (!entregas || entregas.length === 0) return [];
 
     const normCid = (e) => String(e.cliente?.id || '').trim().replace(/^0+/, '');
-
-    // Mapa auxiliar: vincular sobres con la parada principal del mismo cliente en la ruta
-    const domPrincipalPorCliente = new Map();
-    entregas.forEach(e => {
-        const cid = normCid(e);
-        const esSobre = e.es_sobre_efectivo === true || String(e.id_presupuesto).startsWith('SOB-');
-        if (cid && e.domicilio?.id && (!domPrincipalPorCliente.has(cid) || !esSobre)) {
-            domPrincipalPorCliente.set(cid, e.domicilio.id);
-        }
-    });
+    const prioridadInternaItem = (e) => {
+        if (e.es_sobre_efectivo === true || String(e.id_presupuesto).startsWith('SOB-')) return 3;
+        if (esOrdenRetiroComercial(e) || (e.estado === 'Orden de Tratamiento' && e.estado_tratamiento !== 'COMPLETADO')) return 2;
+        return 1; // Entregas primero
+    };
 
     const paradas = [];
     const mapaParadas = new Map();
+    const anclasPorCliente = new Map(); // cid -> Array<{ key, dom }>
 
     entregas.forEach(entrega => {
         if (entrega.es_nodo_local === true || /^NL-\d+$/i.test(String(entrega.id_presupuesto || ''))) {
@@ -711,12 +825,49 @@ function agruparEntregasEnParadas(entregas) {
             mapaParadas.get(key).entregas.push(entrega);
             return;
         }
+        if (entrega.es_visita_preventa === true || String(entrega.id_presupuesto || '').startsWith('PR-') || entrega.estado === 'Visita Comercial') {
+            const key = `PR_${entrega.id_prospecto_real || String(entrega.id_presupuesto).replace(/^PR-/i, '')}`;
+            if (!mapaParadas.has(key)) {
+                const nuevaParada = { key, entregas: [] };
+                paradas.push(nuevaParada);
+                mapaParadas.set(key, nuevaParada);
+            }
+            mapaParadas.get(key).entregas.push(entrega);
+            return;
+        }
+
         const cid = normCid(entrega);
-        const esSobre = entrega.es_sobre_efectivo === true || String(entrega.id_presupuesto).startsWith('SOB-');
-        const domId = (esSobre && domPrincipalPorCliente.has(cid))
-            ? domPrincipalPorCliente.get(cid)
-            : (entrega.domicilio?.id || domPrincipalPorCliente.get(cid) || 'sin_dom');
-        const key = `${cid}_${domId}`;
+        const candDom = {
+            id: entrega.domicilio?.id ?? null,
+            direccion: entrega.domicilio?.direccion ?? '',
+            latitud: entrega.domicilio?.latitud ?? null,
+            longitud: entrega.domicilio?.longitud ?? null
+        };
+
+        if (!anclasPorCliente.has(cid)) {
+            anclasPorCliente.set(cid, []);
+        }
+        const anclasCli = anclasPorCliente.get(cid);
+        const anclaMatch = anclasCli.find(anc => esMismoPuntoFisicoMovil(anc.dom, candDom, RADIO_MISMO_LOCAL_MOVIL_M));
+
+        let key;
+        if (anclaMatch) {
+            key = anclaMatch.key;
+            if (normalizarCoordMovil(anclaMatch.dom.latitud) === null && normalizarCoordMovil(candDom.latitud) !== null) {
+                anclaMatch.dom.latitud = candDom.latitud;
+                anclaMatch.dom.longitud = candDom.longitud;
+            }
+            if (!anclaMatch.dom.id && candDom.id) {
+                anclaMatch.dom.id = candDom.id;
+            }
+            if (esDireccionGenericaMovil(anclaMatch.dom.direccion) && !esDireccionGenericaMovil(candDom.direccion)) {
+                anclaMatch.dom.direccion = candDom.direccion;
+            }
+        } else {
+            const idxSuc = anclasCli.length + 1;
+            key = `${cid}_${candDom.id || ('loc' + idxSuc)}`;
+            anclasCli.push({ key, dom: { ...candDom } });
+        }
 
         if (!mapaParadas.has(key)) {
             const nuevaParada = {
@@ -730,8 +881,205 @@ function agruparEntregasEnParadas(entregas) {
         mapaParadas.get(key).entregas.push(entrega);
     });
 
+    // En paradas con múltiples operaciones (ej: Pedido + Retiro + Sobre), ordenar internamente: Pedido -> Retiro -> Sobre
+    paradas.forEach(p => {
+        if (p.entregas.length > 1) {
+            p.entregas.sort((a, b) => prioridadInternaItem(a) - prioridadInternaItem(b));
+        }
+    });
+
     return paradas;
 }
+
+/**
+ * Recordatorio anti-olvido intra-parada: si al asentar una entrega/retiro/sobre en un local
+ * todavía queda otra gestión pendiente en ESA MISMA parada física, alerta de inmediato con acción a 1 toque.
+ * Retorna `true` si mostró el recordatorio intra-parada.
+ */
+window.verificarPendientesMismaParada = async function(idRecienProcesado) {
+    try {
+        if (!idRecienProcesado || typeof Swal === 'undefined') return false;
+        const lista = Array.isArray(state?.entregas) ? state.entregas : [];
+        if (lista.length === 0) return false;
+
+        const idBuscado = String(idRecienProcesado).trim().toUpperCase();
+        const paradas = agruparEntregasEnParadas(lista);
+        const paradaActual = paradas.find(p =>
+            p.entregas.some(e => String(e.id_presupuesto || '').trim().toUpperCase() === idBuscado)
+        );
+        if (!paradaActual || paradaActual.entregas.length <= 1) return false;
+
+        const esPendienteItem = (e) => {
+            if (e.es_pool_mayorista || /^PM-\d+$/i.test(String(e.id_presupuesto || ''))) {
+                const pendPm = Number(e.cajas_pendientes_entrega ?? Math.max(0, Number(e.cajas_aprobadas_qc || 0) - Number(e.cajas_entregadas || 0)));
+                return pendPm > 0;
+            }
+            return !['ENTREGADO', 'RETIRADO', 'RECHAZADO', 'REPROGRAMADO'].includes(e.estado_logistico);
+        };
+
+        const pendientes = paradaActual.entregas.filter(e =>
+            String(e.id_presupuesto || '').trim().toUpperCase() !== idBuscado && esPendienteItem(e)
+        );
+        if (pendientes.length === 0) return false;
+
+        const sig = pendientes[0];
+        const nombreCli = paradaActual.entregas[0]?.cliente?.nombre || 'este comercio';
+
+        const describirItemPendiente = (it) => {
+            const idStr = String(it.id_presupuesto || '');
+            const esSobre = it.es_sobre_efectivo === true || idStr.startsWith('SOB-') || it.estado === 'Sobre de Efectivo';
+            const esTrat = it.estado === 'Orden de Tratamiento';
+            const esEntMant = esTrat && it.estado_tratamiento === 'COMPLETADO';
+            const esRetCom = esOrdenRetiroComercial(it);
+
+            if (esSobre) {
+                const codS = it.codigo_sobre || idStr.replace(/^SOB-/i, '');
+                return `💵 <strong>Sobre #${escRetiroHtml(codS)}</strong> (retirar sobre físico)`;
+            }
+            if (esTrat && !esEntMant) {
+                const idRt = idStr.toUpperCase().startsWith('RT-') ? idStr : `RT-${idStr}`;
+                if (Array.isArray(it.detalles) && it.detalles.length > 0) {
+                    const d = it.detalles[0];
+                    return `↩️ <strong>Retiro #${escRetiroHtml(idRt)}</strong> (${d.bultos || 1} ${escRetiroHtml(d.tipo_bulto || 'bulto')} · ${d.kilos} kg · ${escRetiroHtml(d.descripcion_externa || 'Pre-retiro listo')})`;
+                }
+                return `↩️ <strong>Retiro #${escRetiroHtml(idRt)}</strong> (relevar bultos y retirar)`;
+            }
+            if (esRetCom) {
+                return `🔄 <strong>Orden de Retiro #${escRetiroHtml(idStr)}</strong>`;
+            }
+            if (esEntMant) {
+                return `📦 <strong>Entrega Mantenimiento #${escRetiroHtml(idStr)}</strong>`;
+            }
+            return `📦 <strong>Pedido #${escRetiroHtml(idStr)}</strong>`;
+        };
+
+        const sigIdStr = String(sig.id_presupuesto || '');
+        const sigEsSobre = sig.es_sobre_efectivo === true || sigIdStr.startsWith('SOB-') || sig.estado === 'Sobre de Efectivo';
+        const sigEsTrat = sig.estado === 'Orden de Tratamiento';
+        const sigEsEntMant = sigEsTrat && sig.estado_tratamiento === 'COMPLETADO';
+        const sigEsRetCom = esOrdenRetiroComercial(sig);
+        const sigEsRetiro = (sigEsTrat && !sigEsEntMant) || sigEsRetCom;
+        const sigTieneCheckin = sigEsTrat && Array.isArray(sig.detalles) && sig.detalles.length > 0;
+
+        let textoConfirmBtn = '👉 Gestionar ahora';
+        if (sigEsSobre) {
+            textoConfirmBtn = `💵 Retirar Sobre #${sig.codigo_sobre || sigIdStr.replace(/^SOB-/i, '')}`;
+        } else if (sigEsTrat && !sigEsEntMant) {
+            textoConfirmBtn = sigTieneCheckin
+                ? `🔄 Validar Retiro #${sigIdStr}`
+                : `📝 Relevar y Retirar #${sigIdStr}`;
+        } else if (sigEsRetCom) {
+            textoConfirmBtn = `🔄 Retirar #${sigIdStr} ahora`;
+        } else {
+            textoConfirmBtn = `📦 Entregar #${sigIdStr} ahora`;
+        }
+
+        const tituloModal = pendientes.length === 1
+            ? '⚠️ Queda 1 gestión en este local'
+            : `⚠️ Quedan ${pendientes.length} gestiones en este local`;
+
+        const resAlerta = await Swal.fire({
+            title: tituloModal,
+            html: `
+                <div style="text-align: left; font-size: 0.92rem; color: #334155;">
+                    <p style="margin: 0 0 10px 0;">Antes de retirarte de <strong>${escRetiroHtml(nombreCli)}</strong>, recordá resolver:</p>
+                    <div style="background: #fff7ed; border: 1.5px solid #fdba74; border-left: 5px solid #ea580c; border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;">
+                        ${pendientes.map(it => `<div style="font-size: 0.88rem; color: #7c2d12;">• ${describirItemPendiente(it)}</div>`).join('')}
+                    </div>
+                </div>
+            `,
+            icon: 'warning',
+            showCancelButton: true,
+            showDenyButton: sigEsRetiro,
+            confirmButtonText: textoConfirmBtn,
+            denyButtonText: '⚠️ No se pudo retirar',
+            cancelButtonText: 'Ver en la tarjeta',
+            confirmButtonColor: sigEsRetiro ? '#ea580c' : (sigEsSobre ? '#7c3aed' : '#2563eb'),
+            denyButtonColor: '#b45309',
+            cancelButtonColor: '#64748b'
+        });
+
+        if (resAlerta.isConfirmed) {
+            if (sigEsSobre) {
+                const idSob = sig.id_sobre_real || sigIdStr.replace(/^SOB-/i, '');
+                const codSob = sig.codigo_sobre || idSob;
+                window.confirmarRetiroSobreEnRuta(idSob, codSob);
+            } else if (sigEsTrat && !sigEsEntMant) {
+                if (sigTieneCheckin) {
+                    window.abrirValidarRetiro(sig.id_orden_real || sigIdStr.replace(/^RT-/i, ''), sig);
+                } else if (sig.hash) {
+                    window.abrirModalContingencia(sig.hash, false, true);
+                } else {
+                    window.abrirContingenciaRetiro(sig.id_orden_real || sigIdStr.replace(/^RT-/i, ''), sig);
+                }
+            } else if (sigEsRetCom) {
+                confirmarEntrega(sigIdStr, 'retiro');
+            } else if (sigEsEntMant) {
+                confirmarEntrega(sigIdStr, 'entrega_tratamiento');
+            } else {
+                confirmarEntrega(sigIdStr, 'entrega');
+            }
+        } else if (resAlerta.isDenied && sigEsRetiro) {
+            window.registrarIncidencia(sigIdStr, true);
+        }
+
+        return true;
+    } catch (err) {
+        console.warn('[INTRA-PARADA] Error verificando pendientes de la parada:', err);
+        return false;
+    }
+};
+
+window.enviarAvisoRetiroMovil = async (idItem, esComercial = false) => {
+    const idStr = String(idItem || '').trim();
+    const labelCod = (!esComercial && !idStr.toUpperCase().startsWith('RT-')) ? `RT-${idStr}` : idStr;
+
+    const resConfirm = await Swal.fire({
+        title: `📲 Avisar Retiro #${escRetiroHtml(labelCod)}`,
+        text: `¿Enviar confirmación corta por WhatsApp al cliente por el retiro #${labelCod}?`,
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonText: '📲 Enviar WhatsApp',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#25d366',
+        cancelButtonColor: '#64748b'
+    });
+    if (!resConfirm.isConfirmed) return;
+
+    Swal.fire({
+        title: 'Enviando WhatsApp...',
+        allowOutsideClick: false,
+        didOpen: () => Swal.showLoading()
+    });
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/logistica/movil/retiros/${encodeURIComponent(idStr)}/notificar`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${state.sesion.token}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                tipo: esComercial ? 'comercial' : 'tratamiento',
+                es_orden_retiro: Boolean(esComercial)
+            })
+        });
+        const data = await res.json();
+        if (res.ok && data.success && data.whatsapp_enviado) {
+            await Swal.fire({
+                icon: 'success',
+                title: '📲 ¡WhatsApp Enviado!',
+                text: `Se envió la confirmación de retiro (#${data.codigo_retiro || labelCod}) a ${(data.destinatarios || []).join(', ')}.`,
+                timer: 2200,
+                showConfirmButton: false
+            });
+        } else {
+            Swal.fire('No se pudo enviar', data.error || 'Verifique que el cliente tenga WhatsApp activo.', 'warning');
+        }
+    } catch (err) {
+        Swal.fire('Error de Red', 'No se pudo conectar con el servidor.', 'error');
+    }
+};
 
 async function despacharWhatsAppSobreRetiradoMovil(idSobreReal, codigoSobre) {
     // 1. Intentar endpoint directo de móvil
@@ -895,6 +1243,7 @@ window.confirmarRetiroSobreEnRuta = async (idSobreReal, codigoSobre) => {
                 showConfirmButton: false
             });
             await cargarRutaActiva();
+            await window.verificarPendientesMismaParada(`SOB-${idSobreReal}`);
         } else {
             Swal.fire('Error', data.error || 'No se pudo registrar el retiro del sobre.', 'error');
         }
@@ -1213,22 +1562,35 @@ window.abrirModalVisitaPreventaEnRuta = async (idProspectoReal) => {
     }
 };
 
-window.cambiarDomicilio = (clienteId, nuevoDomicilioId) => {
-    state.entregas.forEach(e => {
-        if (parseInt(e.cliente.id) === parseInt(clienteId) && e.domicilios_alternativos) {
-            const nuevoObj = e.domicilios_alternativos.find(d => parseInt(d.id) === parseInt(nuevoDomicilioId));
-            if (nuevoObj) {
-                e.domicilio = nuevoObj;
+window.cambiarDomicilio = (paradaKeyOrClienteId, nuevoDomicilioId) => {
+    const paradasActuales = agruparEntregasEnParadas(state.entregas);
+    const paradaTarget = paradasActuales.find(p => String(p.key) === String(paradaKeyOrClienteId))
+        || paradasActuales.find(p => parseInt(p.entregas[0]?.cliente?.id, 10) === parseInt(paradaKeyOrClienteId, 10));
 
-                // Fire & Forget: Alertar en background al server del persist
-                fetch(`${API_BASE_URL}/api/logistica/movil/pedidos/${e.id_presupuesto}/domicilio`, {
-                    method: 'PUT',
-                    headers: { 'Authorization': `Bearer ${state.sesion.token}`, 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ id_domicilio_entrega: nuevoObj.id })
-                }).catch(err => console.error("Error silencioso mutando domicilio físico", err));
-            }
+    const entregasAfectadas = paradaTarget
+        ? paradaTarget.entregas
+        : state.entregas.filter(e => parseInt(e.cliente?.id, 10) === parseInt(paradaKeyOrClienteId, 10));
+
+    let nuevoObj = null;
+    for (const e of entregasAfectadas) {
+        if (Array.isArray(e.domicilios_alternativos)) {
+            nuevoObj = e.domicilios_alternativos.find(d => parseInt(d.id, 10) === parseInt(nuevoDomicilioId, 10));
+            if (nuevoObj) break;
         }
-    });
+    }
+
+    if (nuevoObj && entregasAfectadas.length > 0) {
+        const idsParada = entregasAfectadas.map(e => e.id_presupuesto);
+        entregasAfectadas.forEach(e => {
+            e.domicilio = { ...e.domicilio, ...nuevoObj };
+        });
+
+        fetch(`${API_BASE_URL}/api/logistica/movil/pedidos/${encodeURIComponent(idsParada[0])}/domicilio`, {
+            method: 'PUT',
+            headers: { 'Authorization': `Bearer ${state.sesion.token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id_domicilio_entrega: nuevoObj.id, ids_parada: idsParada })
+        }).catch(err => console.error('Error silencioso mutando domicilio físico de parada', err));
+    }
     renderizarEntregas();
 };
 
@@ -1649,6 +2011,122 @@ async function confirmarEntregaPoolMayoristaUi(presupuestoId) {
     }
 }
 
+async function confirmarOrdenRetiroComercialUi(presupuestoId) {
+    const listaEntregas = Array.isArray(state?.entregas) ? state.entregas : (window.state?.entregas || []);
+    const entregaData = listaEntregas.find(e => String(e.id_presupuesto) === String(presupuestoId));
+    const nombreComercio = entregaData?.cliente?.nombre || 'Cliente';
+
+    let items = [];
+    try {
+        const resDet = await fetch(`${API_BASE_URL}/api/logistica/movil/pedidos/${encodeURIComponent(presupuestoId)}/detalles`, {
+            headers: { 'Authorization': `Bearer ${state.sesion.token}` }
+        });
+        const dataDet = await resDet.json();
+        if (dataDet.success && Array.isArray(dataDet.data)) {
+            items = dataDet.data;
+        }
+    } catch (_) {}
+
+    const itemsHtml = items.length > 0
+        ? `
+            <div style="margin: 10px 0; max-height: 150px; overflow-y: auto; background: #fff7ed; border: 1px solid #fdba74; border-radius: 6px; padding: 8px 10px;">
+                <div style="font-size: 0.78rem; font-weight: 800; color: #9a3412; margin-bottom: 4px;">Mercadería a retirar:</div>
+                ${items.map(it => `<div style="font-size: 0.84rem; color: #7c2d12; padding: 2px 0;">• <strong>${parseFloat(it.cantidad)} u.</strong> — ${escRetiroHtml(it.descripcion_bunker || it.descripcion || it.articulo || '')}</div>`).join('')}
+            </div>
+        `
+        : '';
+
+    const leerFormRetCom = () => ({
+        receptor_nombre: document.getElementById('retcom-receptor-nombre')?.value.trim() || nombreComercio,
+        observaciones: document.getElementById('retcom-obs')?.value.trim() || null
+    });
+
+    const { value: formVal, isConfirmed, isDenied } = await Swal.fire({
+        title: `🔄 Confirmar Retiro #${escRetiroHtml(presupuestoId)}`,
+        html: `
+            <div style="text-align: left; font-size: 0.9rem; color: #334155;">
+                <div style="font-weight: 700; color: #1e293b; margin-bottom: 6px;">🏪 ${escRetiroHtml(nombreComercio)}</div>
+                ${itemsHtml}
+                <label style="display:block; font-weight:700; font-size:0.82rem; margin-top:8px; margin-bottom:4px;">Quién entrega la mercadería (opcional)</label>
+                <input id="retcom-receptor-nombre" type="text" placeholder="Ej: Encargado / Mostrador" style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:6px; box-sizing:border-box; margin-bottom:8px;">
+                <label style="display:block; font-weight:700; font-size:0.82rem; margin-bottom:4px;">Observaciones (opcional)</label>
+                <input id="retcom-obs" type="text" placeholder="Ej: Mercadería cerrada OK" style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:6px; box-sizing:border-box;">
+            </div>
+        `,
+        showCancelButton: true,
+        showDenyButton: true,
+        confirmButtonText: '📢 Retirar y Avisar WhatsApp',
+        denyButtonText: '💾 Solo Retirar',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#ea580c',
+        denyButtonColor: '#059669',
+        cancelButtonColor: '#64748b',
+        preConfirm: leerFormRetCom,
+        preDeny: leerFormRetCom
+    });
+
+    if (!isConfirmed && !isDenied) return;
+    const notificarWa = Boolean(isConfirmed);
+
+    let latitud = null;
+    let longitud = null;
+    if (navigator.geolocation) {
+        await new Promise(resolve => {
+            navigator.geolocation.getCurrentPosition(
+                pos => { latitud = pos.coords.latitude; longitud = pos.coords.longitude; resolve(); },
+                () => resolve(),
+                { timeout: 1500, enableHighAccuracy: true }
+            );
+        });
+    }
+
+    Swal.fire({
+        title: notificarWa ? 'Confirmando retiro y avisando...' : 'Registrando retiro...',
+        allowOutsideClick: false,
+        didOpen: () => Swal.showLoading()
+    });
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/logistica/movil/entregas/confirmar`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${state.sesion.token}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                id_presupuesto: presupuestoId,
+                tipo_confirmacion: 'detallada',
+                nuevo_estado: 'RETIRADO',
+                receptor_nombre: formVal?.receptor_nombre || nombreComercio,
+                observaciones: formVal?.observaciones || null,
+                latitud,
+                longitud,
+                notificar_cliente: notificarWa
+            })
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+            await Swal.fire({
+                icon: 'success',
+                title: '✅ ¡Retiro Registrado!',
+                text: notificarWa
+                    ? (data.whatsapp_enviado
+                        ? `El retiro #${presupuestoId} quedó asentado y se envió el aviso corto por WhatsApp.`
+                        : `El retiro #${presupuestoId} quedó asentado (WhatsApp no enviado: ${(data.whatsapp_errores || []).join(', ') || 'sin contacto activo'}).`)
+                    : `El retiro #${presupuestoId} quedó asentado en la Hoja de Ruta.`,
+                timer: 2000,
+                showConfirmButton: false
+            });
+            await cargarRutaActiva();
+            await window.verificarPendientesMismaParada(presupuestoId);
+        } else {
+            Swal.fire('Error', data.error || 'No se pudo confirmar el retiro.', 'error');
+        }
+    } catch (err) {
+        Swal.fire('Error de Red', err.message || 'No se pudo conectar con el servidor.', 'error');
+    }
+}
+
 function confirmarEntrega(presupuestoId, tipoPedido = 'entrega') {
     console.log('[ENTREGA] Confirmar', tipoPedido, 'de presupuesto:', presupuestoId);
 
@@ -1662,9 +2140,10 @@ function confirmarEntrega(presupuestoId, tipoPedido = 'entrega') {
         return;
     }
 
-    const entregaEnRuta = (window.state?.entregas || []).find(e => String(e.id_presupuesto) === String(presupuestoId));
+    const entregaEnRuta = (window.state?.entregas || state?.entregas || []).find(e => String(e.id_presupuesto) === String(presupuestoId));
     if (esOrdenRetiroComercial(entregaEnRuta)) {
-        tipoPedido = 'retiro';
+        confirmarOrdenRetiroComercialUi(presupuestoId);
+        return;
     }
 
     // FASE 3 Intercepción: Retiros de Mantenimiento
@@ -2724,7 +3203,7 @@ window.abrirValidarRetiro = (idOrden, ordenData) => {
     const respInfo = [respNom, ordenData.responsable_cargo ? `(${ordenData.responsable_cargo})` : '', ordenData.responsable_celular].filter(Boolean).join(' · ');
 
     Swal.fire({
-        title: '✔️ Validar Retiro',
+        title: `✔️ Validar Retiro #RT-${idOrden}`,
         html: `
             <div style="text-align: left;">
                 <p style="margin-bottom:4px;"><strong>Cliente:</strong> ${escRetiroHtml(ordenData.cliente?.nombre || '')}</p>
@@ -2738,59 +3217,75 @@ window.abrirValidarRetiro = (idOrden, ordenData) => {
         `,
         icon: 'info',
         showCancelButton: true,
-        confirmButtonColor: '#059669',
+        showDenyButton: true,
+        confirmButtonColor: '#ea580c',
+        denyButtonColor: '#059669',
         cancelButtonColor: '#64748b',
-        confirmButtonText: 'Validar y Retirar',
+        confirmButtonText: '📢 Retirar y Avisar WhatsApp',
+        denyButtonText: '💾 Solo Retirar',
         cancelButtonText: 'Cancelar',
         didOpen: () => window.montarBloqueEvidenciaChofer(idOrden)
     }).then((result) => {
-        if (result.isConfirmed) {
-            window.ejecutarValidacionRetiro(idOrden, ordenData.hash);
+        if (result.isConfirmed || result.isDenied) {
+            window.ejecutarValidacionRetiro(idOrden, ordenData.hash, Boolean(result.isConfirmed));
         }
     });
 };
 
-window.ejecutarValidacionRetiro = async (idOrden, hash) => {
+window.ejecutarValidacionRetiro = async (idOrden, hash, notificarWa = true) => {
+    Swal.fire({
+        title: notificarWa ? 'Registrando retiro y avisando...' : 'Registrando retiro...',
+        allowOutsideClick: false,
+        didOpen: () => Swal.showLoading()
+    });
     try {
         const response = await fetch(`${API_BASE_URL}/api/logistica/movil/retiros/${idOrden}/validar`, {
             method: 'POST',
-            headers: { 'Authorization': `Bearer ${state.sesion.token}` }
+            headers: {
+                'Authorization': `Bearer ${state.sesion.token}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ notificar: notificarWa })
         });
         const data = await response.json();
         if (data.success) {
             await Swal.fire({
-                title: '✅ ¡Retirado!',
-                html: `
-                    <p style="margin-bottom: 20px;">El retiro ha sido marcado como EN CAMINO.</p>
-                    <div style="display: flex; flex-direction: column; gap: 10px;">
-                        <button onclick="descargarYCompartirPDF('${hash}', false)" id="btn-pdf-view-${hash}"
-                                style="padding: 12px; background: #dc2626; color: white; border: none; border-radius: 6px; font-weight: bold; cursor: pointer;">
-                            📄 Generar Informe PDF
-                        </button>
-                        <button onclick="descargarYCompartirPDF('${hash}', true)" id="btn-pdf-share-${hash}"
-                                style="padding: 12px; background: #25D366; color: white; border: none; border-radius: 6px; font-weight: bold; cursor: pointer;">
-                            💬 Compartir Archivo por WhatsApp
-                        </button>
-                    </div>
-                `,
+                title: '✅ ¡Retiro Registrado!',
+                text: notificarWa
+                    ? (data.whatsapp_enviado
+                        ? `Retiro #RT-${idOrden} subido al camión y aviso corto enviado por WhatsApp.`
+                        : `Retiro #RT-${idOrden} subido al camión (WhatsApp no enviado: ${(data.whatsapp_errores || []).join(', ') || 'sin contacto activo'}).`)
+                    : `Retiro #RT-${idOrden} subido al camión.`,
                 icon: 'success',
-                showConfirmButton: true,
-                confirmButtonText: 'Cerrar'
+                timer: 2000,
+                showConfirmButton: false
             });
-            cargarRutaActiva();
+            await cargarRutaActiva();
+            await window.verificarPendientesMismaParada(`RT-${idOrden}`);
         } else Swal.fire('Error', data.error || 'No se pudo validar el retiro', 'error');
     } catch(err) { Swal.fire('Error', 'Falla de conexión de Red', 'error'); }
 };
 
 window.abrirContingenciaRetiro = (idOrden, ordenData) => {
+    if (ordenData && ordenData.hash && ordenData.hash !== 'null' && ordenData.hash !== 'undefined') {
+        window.abrirModalContingencia(ordenData.hash, false, true);
+        return;
+    }
+
+    const leerFormCont = () => ({
+        desc: document.getElementById('swal-desc')?.value || '',
+        kilos: (document.getElementById('swal-kilos')?.value || '').replace(',', '.'),
+        bultos: document.getElementById('swal-bultos')?.value || ''
+    });
+
     Swal.fire({
-        title: '⚠️ Carga Contingencia (Manual)',
+        title: `📦 Relevar y Retirar #RT-${idOrden}`,
         html: `
             <div style="text-align: left;">
-                <p style="font-size: 0.9rem; color: #64748b; margin-bottom: 1rem;">El cliente no completó el Pre-Checkin. Ingrese los bultos percibidos.</p>
-                <input id="swal-desc" class="swal2-input" placeholder="Descripción de la mercancía" style="width: 80%; display: flex; box-sizing: border-box; margin: 0 auto 10px auto;">
+                <p style="font-size: 0.9rem; color: #64748b; margin-bottom: 1rem;">El cliente no completó el Pre-Checkin. Ingrese los bultos recibidos.</p>
+                <input id="swal-desc" class="swal2-input" placeholder="Descripción de la mercadería" style="width: 88%; display: flex; box-sizing: border-box; margin: 0 auto 10px auto;">
                 <div style="display: flex; gap: 10px; justify-content: center; margin-bottom: 10px;">
-                    <input id="swal-kilos" type="number" class="swal2-input" placeholder="Kilos (Ej: 21.5)" step="0.1" style="width: 45%; margin:0;">
+                    <input id="swal-kilos" type="number" class="swal2-input" placeholder="Kilos (Ej: 5)" step="0.1" style="width: 45%; margin:0;">
                     <input id="swal-bultos" type="number" class="swal2-input" placeholder="Bultos" style="width: 45%; margin:0;">
                 </div>
                 ${htmlBloqueEvidenciaChofer()}
@@ -2798,30 +3293,44 @@ window.abrirContingenciaRetiro = (idOrden, ordenData) => {
         `,
         focusConfirm: false,
         showCancelButton: true,
-        confirmButtonText: 'Guardar y Retirar',
+        showDenyButton: true,
+        confirmButtonText: '📢 Retirar y Avisar WhatsApp',
+        denyButtonText: '💾 Solo Retirar',
         cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#ea580c',
+        denyButtonColor: '#059669',
         didOpen: () => window.montarBloqueEvidenciaChofer(idOrden),
-        preConfirm: () => {
-            return {
-                desc: document.getElementById('swal-desc').value,
-                kilos: document.getElementById('swal-kilos').value.replace(',', '.'),
-                bultos: document.getElementById('swal-bultos').value
-            }
-        }
+        preConfirm: leerFormCont,
+        preDeny: leerFormCont
     }).then(async (result) => {
-        if (result.isConfirmed) {
-            const val = result.value;
+        if (result.isConfirmed || result.isDenied) {
+            const val = result.value || leerFormCont();
+            const notificarWa = Boolean(result.isConfirmed);
             if (!val.kilos || !val.bultos) return Swal.fire('Error', 'Debe especificar Kilos y Bultos', 'error');
             try {
                 const response = await fetch(`${API_BASE_URL}/api/logistica/movil/retiros/${idOrden}/contingencia`, {
                     method: 'POST',
                     headers: { 'Authorization': `Bearer ${state.sesion.token}`, 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ descripcion_externa: val.desc || 'S/D', kilos: parseFloat(val.kilos), bultos: parseFloat(val.bultos) })
+                    body: JSON.stringify({
+                        descripcion_externa: val.desc || 'S/D',
+                        kilos: parseFloat(val.kilos),
+                        bultos: parseFloat(val.bultos),
+                        notificar: notificarWa
+                    })
                 });
                 const data = await response.json();
                 if (data.success) {
-                    Swal.fire('✅ Contingencia Exitosa', 'El retiro subió al camión.', 'success');
-                    cargarRutaActiva();
+                    await Swal.fire({
+                        icon: 'success',
+                        title: '✅ ¡Retiro Registrado!',
+                        text: notificarWa && data.whatsapp_enviado
+                            ? `Retiro #RT-${idOrden} subido al camión y aviso enviado por WhatsApp.`
+                            : `Retiro #RT-${idOrden} subido al camión.`,
+                        timer: 2000,
+                        showConfirmButton: false
+                    });
+                    await cargarRutaActiva();
+                    await window.verificarPendientesMismaParada(`RT-${idOrden}`);
                 } else Swal.fire('Error', data.error, 'error');
             } catch(err) { Swal.fire('Error de Red', err.toString(), 'error'); }
         }
@@ -3110,6 +3619,31 @@ function inicializarControlesModalContingenciaMovil() {
     }
 }
 
+function configurarBotonesSubmitContingenciaMovil(marcarRetirado) {
+    const btnMain = document.getElementById('btn-submit-contingencia');
+    const btnSinWa = document.getElementById('btn-submit-contingencia-sin-wa');
+    const notiInput = document.getElementById('checkin-notificar-wa');
+    if (notiInput) notiInput.value = '1';
+    if (marcarRetirado) {
+        if (btnMain) {
+            btnMain.textContent = '📢 Guardar, Retirar y Avisar WhatsApp';
+            btnMain.style.background = '#ea580c';
+        }
+        if (btnSinWa) {
+            btnSinWa.style.display = 'block';
+            btnSinWa.textContent = '💾 Solo Guardar y Retirar';
+        }
+    } else {
+        if (btnMain) {
+            btnMain.textContent = '💾 Guardar Cambios';
+            btnMain.style.background = '#2563eb';
+        }
+        if (btnSinWa) {
+            btnSinWa.style.display = 'none';
+        }
+    }
+}
+
 window.abrirModalRetiroEnRutaCheckin = async (clienteId, clienteNombre, domicilioId = null) => {
     try {
         const modal = document.getElementById('modal-contingencia-checkin');
@@ -3161,7 +3695,7 @@ window.abrirModalRetiroEnRutaCheckin = async (clienteId, clienteNombre, domicili
             banner.style.display = 'block';
         }
         if (titulo) titulo.textContent = '📦 Cargar Retiro / Devolución';
-        if (btnSubmit) btnSubmit.textContent = 'Confirmar y Subir al Camión';
+        configurarBotonesSubmitContingenciaMovil(true);
 
         const ahora = new Date();
         ahora.setMinutes(ahora.getMinutes() - ahora.getTimezoneOffset());
@@ -3257,9 +3791,7 @@ window.abrirModalContingencia = async (hash, esEdicion, marcarRetiradoAhora = fa
                 ? '✏️ Modificar Retiro'
                 : (marcarRetiradoAhora ? '📦 Relevar y Retirar en el Lugar' : '📋 Carga Contingente (Check-in)');
         }
-        if (btnSubmit) {
-            btnSubmit.textContent = marcarRetiradoAhora ? '✅ Guardar y Retirar Ahora' : 'Confirmar Check-in';
-        }
+        configurarBotonesSubmitContingenciaMovil(Boolean(marcarRetiradoAhora));
         
         // ALWAYS load chofer dropdown first (before reset to avoid visual flash)
         const selectChofer = document.getElementById('checkin-chofer-nombre');
@@ -3372,14 +3904,17 @@ window.cerrarModalContingencia = () => {
 window.guardarCheckinContingencia = async (event) => {
     event.preventDefault();
     const btnSubmit = document.getElementById('btn-submit-contingencia');
+    const btnSinWa = document.getElementById('btn-submit-contingencia-sin-wa');
     const textoOriginalBtn = btnSubmit.textContent;
     btnSubmit.disabled = true;
+    if (btnSinWa) btnSinWa.disabled = true;
     btnSubmit.textContent = 'Guardando...';
 
     const hash = (document.getElementById('checkin-hash')?.value || '').trim();
     const clienteIdRuta = (document.getElementById('checkin-cliente-id')?.value || '').trim();
     const domicilioIdRuta = (document.getElementById('checkin-domicilio-id')?.value || '').trim();
     const marcarRetirado = document.getElementById('checkin-marcar-retirado')?.value === '1';
+    const notificarWa = document.getElementById('checkin-notificar-wa')?.value !== '0';
     const esRetiroEnRuta = (!hash && clienteIdRuta !== '');
     
     // Captura y Sanitización
@@ -3390,6 +3925,7 @@ window.guardarCheckinContingencia = async (event) => {
     if (isNaN(kilosVal) || kilosVal <= 0) {
         Swal.fire('Atención', 'Los Kilos deben ser expresados en valores numéricos mayores a 0', 'warning');
         btnSubmit.disabled = false;
+        if (btnSinWa) btnSinWa.disabled = false;
         btnSubmit.textContent = textoOriginalBtn;
         return;
     }
@@ -3406,6 +3942,7 @@ window.guardarCheckinContingencia = async (event) => {
         if (boxSinEtiq) boxSinEtiq.style.display = 'block';
         Swal.fire('Faltan datos de etiqueta', 'Ingresá Código de Artículo y Nº de Lote, o explicá brevemente por qué no están disponibles.', 'warning');
         btnSubmit.disabled = false;
+        if (btnSinWa) btnSinWa.disabled = false;
         btnSubmit.textContent = textoOriginalBtn;
         return;
     }
@@ -3426,7 +3963,8 @@ window.guardarCheckinContingencia = async (event) => {
         motivo_sin_etiqueta: sinEtiq ? motSinEtiq : null,
         chofer_nombre: document.getElementById('checkin-chofer-nombre').value.trim(),
         fecha_evento: document.getElementById('checkin-fecha').value,
-        marcar_retirado_ahora: marcarRetirado
+        marcar_retirado_ahora: marcarRetirado,
+        notificar: notificarWa
     };
 
     try {
@@ -3460,31 +3998,37 @@ window.guardarCheckinContingencia = async (event) => {
 
         if (data.success) {
             window.cerrarModalContingencia();
-            if (!esRetiroEnRuta && marcarRetirado) {
+            const idOrdenRes = data.data?.id_orden
+                || (state.entregas || []).find(e => e.hash === hash)?.id_orden_real
+                || '';
+            const codRtLabel = idOrdenRes ? `RT-${idOrdenRes}` : 'Retiro';
+
+            if (esRetiroEnRuta || marcarRetirado) {
                 await Swal.fire({
-                    title: '✅ ¡Relevado y Retirado!',
-                    html: `
-                        <p style="margin-bottom: 16px;">El retiro quedó guardado y marcado como EN CAMINO.</p>
-                        <button onclick="descargarYCompartirPDF('${hash}', false)" id="btn-pdf-view-${hash}"
-                                style="padding: 12px; background: #dc2626; color: white; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; width: 100%;">
-                            📄 Generar Informe PDF
-                        </button>
-                    `,
                     icon: 'success',
-                    confirmButtonText: 'Cerrar'
+                    title: '✅ ¡Retiro Registrado!',
+                    text: notificarWa
+                        ? (data.whatsapp_enviado
+                            ? `${codRtLabel} subido al camión y aviso corto enviado por WhatsApp.`
+                            : `${codRtLabel} subido al camión (WhatsApp no enviado: ${(data.whatsapp_errores || []).join(', ') || 'sin contacto activo'}).`)
+                        : `${codRtLabel} subido al camión.`,
+                    timer: 2000,
+                    showConfirmButton: false
                 });
             } else {
-                await Swal.fire(
-                    esRetiroEnRuta ? '📦 Retiro Cargado en Ruta' : '¡Carga Completada!',
-                    esRetiroEnRuta
-                        ? `Retiro RT-${data.data?.id_orden || ''} subido al camión. Al finalizar la Hoja de Ruta viajará a Mantenimiento.`
-                        : 'El check-in se ha guardado exitosamente.',
-                    'success'
-                );
+                await Swal.fire({
+                    icon: 'success',
+                    title: '✅ Cambios Guardados',
+                    text: 'Los datos del retiro se actualizaron correctamente.',
+                    timer: 1600,
+                    showConfirmButton: false
+                });
             }
             
-            // Recargar Ruta Activa para refrescar visualmente las tarjetas y el estado de los botones
-            cargarRutaActiva();
+            await cargarRutaActiva();
+            if ((esRetiroEnRuta || marcarRetirado) && idOrdenRes) {
+                await window.verificarPendientesMismaParada(`RT-${idOrdenRes}`);
+            }
         } else {
             throw new Error(data.error || 'Error al persistir contingencia');
         }
@@ -3493,6 +4037,7 @@ window.guardarCheckinContingencia = async (event) => {
         Swal.fire('Falla de Red', error.message, 'error');
     } finally {
         btnSubmit.disabled = false;
+        if (btnSinWa) btnSinWa.disabled = false;
         btnSubmit.textContent = textoOriginalBtn;
     }
 };
@@ -3994,62 +4539,60 @@ async function onScanSuccess(decodedText, decodedResult) {
             if (typeof cargarRutaActiva === 'function') {
                 await cargarRutaActiva();
             }
-            
-            // Si el cliente tiene retiros de mantenimiento pendientes
-            if (resData.retirosPendientes && resData.retirosPendientes.length > 0) {
-                const ret = resData.retirosPendientes[0];
-                const count = resData.retirosPendientes.length;
-                
+
+            // 1. Verificar primero si quedan gestiones pendientes en ESTA MISMA parada física (ej: Retiro RT-*, Orden de Retiro, Sobre u otro Pedido)
+            const yaMostroIntraParada = (typeof window.verificarPendientesMismaParada === 'function')
+                ? await window.verificarPendientesMismaParada(resData.id_presupuesto || foundEntrega?.id_presupuesto)
+                : false;
+
+            // 2. Solo si no se disparó alerta intra-parada, verificar si el cliente tiene retiros sueltos en el Pool (fuera de esta ruta)
+            const idsYaEnRuta = new Set((state.entregas || []).map(e => String(e.id_presupuesto).toUpperCase()));
+            const retirosFueraDeRuta = Array.isArray(resData.retirosPendientes)
+                ? resData.retirosPendientes.filter(r => !idsYaEnRuta.has(`RT-${r.id_orden}`))
+                : [];
+
+            if (!yaMostroIntraParada && retirosFueraDeRuta.length > 0) {
+                const ret = retirosFueraDeRuta[0];
+                const count = retirosFueraDeRuta.length;
+                const detsHtml = Array.isArray(ret.detalles) && ret.detalles.length > 0
+                    ? `<ul style="margin: 6px 0 0 15px; padding: 0;">${ret.detalles.map(d => `<li>${d.bultos || 1} ${escRetiroHtml(d.tipo_bulto || 'bulto')} · ${parseFloat(d.kilos)} kg — ${escRetiroHtml(d.descripcion_externa || d.codigo_articulo_informado || 'Mercadería')}</li>`).join('')}</ul>`
+                    : `<div style="font-size:0.84rem; color:#92400e; margin-top:4px;">⏳ Check-in pendiente (relevar bultos en el lugar)</div>`;
+
                 const confirmRetiro = await Swal.fire({
                     title: '⚠️ Retiro Pendiente Detectado',
                     html: `
-                        <div style="text-align: left; font-size: 0.95rem;">
-                            <p>El cliente <strong>${ret.cliente_nombre}</strong> posee <strong>${count}</strong> retiro(s) pendiente(s) de ejecución.</p>
+                        <div style="text-align: left; font-size: 0.93rem;">
+                            <p>El cliente <strong>${escRetiroHtml(ret.cliente_nombre)}</strong> posee <strong>${count}</strong> ticket(s) de retiro pendiente(s) en el sistema.</p>
                             <div style="background: #fffbeb; border-left: 4px solid #d97706; padding: 10px; border-radius: 6px; margin-top: 10px;">
-                                <strong>Detalles del retiro:</strong><br>
-                                • Orden: ${ret.orden_entrega}<br>
-                                • Estado: ${ret.estado_logistico}<br>
-                                • Fecha: ${new Date(ret.fecha_creacion).toLocaleDateString()}<br>
-                                <ul style="margin: 5px 0 0 15px; padding: 0;">
-                                    ${ret.detalles.map(d => `<li>${parseFloat(d.kilos)} kg / ${parseInt(d.bultos)} bultos - Art. ${d.articulo_numero}</li>`).join('')}
-                                </ul>
+                                <strong>Ticket #RT-${ret.id_orden}</strong><br>
+                                • Fecha: ${new Date(ret.fecha_creacion).toLocaleDateString('es-AR')}
+                                ${detsHtml}
                             </div>
-                            <p style="margin-top: 10px;">¿Desea registrar la conformidad y retirar las bobinas en este momento?</p>
+                            <p style="margin-top: 10px;">¿Desea relevar y retirar esta mercadería ahora mismo?</p>
                         </div>
                     `,
                     icon: 'warning',
                     showCancelButton: true,
-                    confirmButtonColor: '#059669',
+                    confirmButtonColor: '#ea580c',
                     cancelButtonColor: '#64748b',
-                    confirmButtonText: 'Sí, gestionar ahora',
+                    confirmButtonText: '🔄 Gestionar Retiro Ahora',
                     cancelButtonText: 'Más tarde'
                 });
                 
                 if (confirmRetiro.isConfirmed) {
                     const idOrden = ret.id_orden;
-                    // Buscar si ya lo tenemos adaptado en state.entregas
-                    const localRetiro = state.entregas.find(e => e.id_presupuesto === `RT-${idOrden}`);
-                    
-                    if (localRetiro) {
-                        if (localRetiro.estado_logistico === 'PENDIENTE_CLIENTE') {
-                            window.abrirContingenciaRetiro(idOrden, localRetiro);
-                        } else {
-                            window.abrirValidarRetiro(idOrden, localRetiro);
-                        }
+                    const mockRetiro = {
+                        id_presupuesto: `RT-${idOrden}`,
+                        id_orden_real: idOrden,
+                        hash: ret.codigo_qr_hash,
+                        cliente: { id: ret.cliente_id, nombre: ret.cliente_nombre },
+                        detalles: ret.detalles || [],
+                        estado_logistico: ret.estado_logistico
+                    };
+                    if (ret.estado_logistico === 'PENDIENTE_CLIENTE' || !ret.detalles || ret.detalles.length === 0) {
+                        window.abrirContingenciaRetiro(idOrden, mockRetiro);
                     } else {
-                        // Crear mock para alimentar los modales de contingencia/validación si no está en la ruta
-                        const mockRetiro = {
-                            id_presupuesto: `RT-${idOrden}`,
-                            hash: ret.codigo_qr_hash,
-                            cliente: { id: ret.cliente_id, nombre: ret.cliente_nombre },
-                            detalles: ret.detalles || [],
-                            estado_logistico: ret.estado_logistico
-                        };
-                        if (ret.estado_logistico === 'PENDIENTE_CLIENTE') {
-                            window.abrirContingenciaRetiro(idOrden, mockRetiro);
-                        } else {
-                            window.abrirValidarRetiro(idOrden, mockRetiro);
-                        }
+                        window.abrirValidarRetiro(idOrden, mockRetiro);
                     }
                 }
             }

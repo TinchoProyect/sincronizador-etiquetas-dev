@@ -4,6 +4,7 @@
  */
 
 const { pool } = require('../config/database');
+const { sincronizarParadasFisicasEnRuta } = require('../services/paradasFisicasHelper');
 const {
     esIdNodoLocal,
     parsearIdNodoLocal,
@@ -62,7 +63,7 @@ class RutasModel {
                 (SELECT COUNT(*) FROM public.nodos_pedidos_vecinos nl WHERE nl.id_ruta_lamda = r.id AND COALESCE(nl.es_simulacion, false) = false AND COALESCE(nl.estado_operativo, '') <> 'ANULADO') +
                 (SELECT COUNT(*) FROM public.pool_ordenes pm WHERE pm.id_ruta_lamda = r.id) as cantidad_presupuestos,
                 (SELECT COUNT(*) FROM presupuestos p WHERE p.id_ruta = r.id AND p.estado_logistico IN ('ENTREGADO', 'RETIRADO')) +
-                (SELECT COUNT(*) FROM ordenes_tratamiento t WHERE t.id_ruta = r.id AND t.estado_logistico IN ('ENTREGADO', 'RETIRADO')) +
+                (SELECT COUNT(*) FROM ordenes_tratamiento t WHERE t.id_ruta = r.id AND t.estado_logistico IN ('ENTREGADO', 'RETIRADO', 'EN_CAMINO', 'INGRESADO_LOCAL')) +
                 (SELECT COUNT(*) FROM public.factura_pagos_efectivo s WHERE s.id_ruta = r.id AND s.estado IN ('EN_TRANSITO', 'RECIBIDO_LOCAL', 'ACREDITADO')) +
                 (SELECT COUNT(*) FROM public.bunker_prospectos pr WHERE pr.id_ruta = r.id AND pr.activo = true AND pr.estado_ruta IN ('VISITADO', 'NO_ENCONTRADO', 'NO_CONCRETADA')) +
                 (SELECT COUNT(*) FROM public.nodos_pedidos_vecinos nl WHERE nl.id_ruta_lamda = r.id AND COALESCE(nl.es_simulacion, false) = false AND nl.estado_entrega_lamda = 'ENTREGADO') +
@@ -250,6 +251,7 @@ class RutasModel {
                 p.orden_entrega,
                 p.estado_logistico,
                 p.estado_tratamiento,
+                p.motivo_no_entrega,
                 false as bloqueo_entrega,
                 p.fecha_creacion as fecha_asignacion_ruta,
                 NULL as comprobante_lomasoft,
@@ -313,7 +315,7 @@ class RutasModel {
                 )
             )
             WHERE p.id_ruta = $1
-            ORDER BY p.id ASC
+            ORDER BY COALESCE(p.orden_entrega, 999) ASC, p.id ASC
         `;
 
         const resultadoTratamientos = await pool.query(queryTratamientos, [id]);
@@ -797,25 +799,8 @@ class RutasModel {
                 }
             }
 
-            // Sincronizar id_domicilio_entrega y orden_entrega de sobres en la ruta cuando el mismo cliente ya tiene un presupuesto en la ruta
-            await client.query(`
-                UPDATE public.factura_pagos_efectivo s
-                SET id_domicilio_entrega = COALESCE(sub.id_domicilio_entrega, s.id_domicilio_entrega),
-                    orden_entrega = COALESCE(sub.orden_entrega, s.orden_entrega)
-                FROM (
-                    SELECT DISTINCT ON (s2.id)
-                        s2.id as sobre_id,
-                        p.id_domicilio_entrega,
-                        p.orden_entrega
-                    FROM public.factura_pagos_efectivo s2
-                    LEFT JOIN public.bunker_clientes bc ON bc.codigo_bunker_cliente = s2.cliente_id OR bc.lomas_soft_id = s2.cliente_id
-                    INNER JOIN public.presupuestos p ON p.id_ruta = s2.id_ruta
-                        AND ltrim(p.id_cliente, '0') = COALESCE(NULLIF(LTRIM(TRIM(bc.lomas_soft_id), '0'), ''), LTRIM(TRIM(s2.cliente_id), '0'))
-                    WHERE s2.id_ruta = $1
-                    ORDER BY s2.id, p.orden_entrega ASC NULLS LAST, p.id ASC
-                ) sub
-                WHERE s.id = sub.sobre_id
-            `, [id_ruta]);
+            // Sincronizar orden_entrega e id_domicilio_entrega por punto físico (<= 120m unifica parada; > 120m preserva sucursales separadas)
+            await sincronizarParadasFisicasEnRuta(client, id_ruta);
 
             await client.query('COMMIT');
 

@@ -167,6 +167,7 @@
                     <input type="hidden" id="checkin-cliente-id" value="">
                     <input type="hidden" id="checkin-domicilio-id" value="">
                     <input type="hidden" id="checkin-marcar-retirado" value="0">
+                    <input type="hidden" id="checkin-notificar-wa" value="1">
                     <div id="checkin-cliente-banner" style="display: none; margin-bottom: 14px; padding: 10px 12px; background: #eff6ff; border-left: 4px solid #2563eb; border-radius: 6px; font-size: 0.92rem; color: #1e3a8a; font-weight: 700;"></div>
                     
                     <div style="display: flex; gap: 10px; margin-bottom: 12px;">
@@ -268,9 +269,14 @@
                         </div>
                     </div>
                     
-                    <button type="submit" id="btn-submit-contingencia" style="width: 100%; padding: 12px; background: #2563eb; color: white; border: none; border-radius: 6px; font-weight: bold; font-size: 1.05rem;">
-                        Confirmar Check-in
-                    </button>
+                    <div style="display: flex; flex-direction: column; gap: 8px;">
+                        <button type="submit" id="btn-submit-contingencia" onclick="const n = document.getElementById('checkin-notificar-wa'); if (n) n.value = '1';" style="width: 100%; padding: 12px; background: #ea580c; color: white; border: none; border-radius: 6px; font-weight: bold; font-size: 1.02rem; cursor: pointer;">
+                            📢 Guardar, Retirar y Avisar WhatsApp
+                        </button>
+                        <button type="submit" id="btn-submit-contingencia-sin-wa" onclick="const n = document.getElementById('checkin-notificar-wa'); if (n) n.value = '0';" style="display: none; width: 100%; padding: 10px; background: #059669; color: white; border: none; border-radius: 6px; font-weight: bold; font-size: 0.95rem; cursor: pointer;">
+                            💾 Solo Guardar y Retirar
+                        </button>
+                    </div>
                 </form>
             </div>
         </div>
@@ -298,12 +304,12 @@
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/Sortable.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <script src="/js/modules/envioCheckinRetiroModal.js?v=20261211_retiros_v2"></script>
-    <script src="js/mobile.js?v=22_retiros_v1"></script>
+    <script src="js/mobile.js?v=20261223_paradas_retiros_v1"></script>
     <script src="js/controllers/DomiciliosUI.js?v=5"></script>
-    <script src="js/controllers/AcomodarRutaUI.js?v=18"></script>
+    <script src="js/controllers/AcomodarRutaUI.js?v=20261223_paradas_retiros_v1"></script>
     <script src="js/controllers/SelectorRutaUI.js?v=3"></script>
-    <script src="js/controllers/PendientesUI.js?v=20261211_retiros_v4"></script>
-    <script src="js/controllers/RutaActivaUI.js?v=20261212_retiros_v7"></script>
+    <script src="js/controllers/PendientesUI.js?v=20261223_paradas_retiros_v1"></script>
+    <script src="js/controllers/RutaActivaUI.js?v=20261223_paradas_retiros_v1"></script>
     <script src="js/controllers/HistorialUI.js?v=20261211_retiros_v4"></script>
     <script>
         document.addEventListener('DOMContentLoaded', () => {
