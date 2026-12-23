@@ -11,6 +11,7 @@ const {
     resolverModoAbastecimientoEfectivo,
     normalizarModoAbastecimiento
 } = require('../../shared/clasificadorLdnService');
+const { calcularCoberturaFiscalInformal } = require('../../produccion/services/gobernanzaIvaService');
 
 /**
  * Servicio de Búnker (Core Financiero)
@@ -3276,6 +3277,13 @@ class BunkerService {
                 b.expresado_en_unidades,
                 COALESCE(b.no_producido_por_lambda, false) AS no_producido_por_lambda,
                 COALESCE(b.modo_abastecimiento, 'AUTO') AS modo_abastecimiento,
+                COALESCE(b.compra_tiene_credito_fiscal, true) AS compra_tiene_credito_fiscal,
+                COALESCE(b.estado_fiscal_compra, 'SIN_VALIDAR') AS estado_fiscal_compra,
+                COALESCE(b.cobertura_fiscal_informal_activa, false) AS cobertura_fiscal_informal_activa,
+                COALESCE(b.cobertura_fiscal_informal_modo, 'PARIDAD_GANANCIA') AS cobertura_fiscal_informal_modo,
+                b.cobertura_fiscal_informal_pct,
+                NULLIF(BTRIM(COALESCE(b.origen_desarme_pack_codigo, '')), '') AS origen_desarme_pack_codigo,
+                b.origen_desarme_unidades,
                 CASE 
                     WHEN b.kilos_unidad > 0 THEN 
                         COALESCE(
@@ -3606,20 +3614,39 @@ class BunkerService {
                     const cBase = la.costo_base_sobrescrito !== null ? parseFloat(la.costo_base_sobrescrito) : liveIngredienteCost;
                     const baseCostoVivo = (cBase * factor) + liveInsumoCost;
 
-                    // Calcular margen implícito en base al costo del bulto
-                    const ivaCoeff = 1 + (parseFloat(la.iva) / 100);
+                    // Calcular margen implícito en base al costo del bulto (incluyendo cobertura fiscal informal si aplica)
+                    const modoIvaLa = String(la.modo_iva || 'COMPLETO').toUpperCase();
+                    const ivaBaseLa = parseFloat(la.iva !== null && la.iva !== undefined ? la.iva : (art.porcentaje_iva ?? 21)) || 0;
+                    let ivaEfLa = ivaBaseLa;
+                    if (modoIvaLa === 'MEDIO') ivaEfLa = ivaBaseLa / 2;
+                    else if (modoIvaLa === 'SIN' || modoIvaLa === 'EXENTO') ivaEfLa = 0;
+                    const ivaCoeff = 1 + (ivaEfLa / 100);
+                    const cobInfo = calcularCoberturaFiscalInformal({
+                        costoBulto: baseCostoVivo,
+                        ivaVentaPct: ivaEfLa,
+                        iibbPct: 4,
+                        tieneCreditoFiscal: art.compra_tiene_credito_fiscal !== false,
+                        coberturaActiva: art.cobertura_fiscal_informal_activa === true,
+                        modo: art.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA',
+                        tasaFijaPct: art.cobertura_fiscal_informal_pct
+                    });
+                    const coberturaMonto = cobInfo.cobertura_monto || 0;
                     const precioS_iva = parseFloat(la.precio_final) / ivaCoeff;
-                    const costoOperativo = parseFloat(la.costo_tiempo);
+                    const costoOperativo = la.mano_obra_activa !== false ? (parseFloat(la.costo_tiempo) || 0) : 0;
 
                     let margenImplicito = 0;
                     if (baseCostoVivo > 0) {
-                        margenImplicito = ((precioS_iva - costoOperativo) / baseCostoVivo - 1) * 100;
+                        margenImplicito = ((precioS_iva - costoOperativo - coberturaMonto) / baseCostoVivo - 1) * 100;
                     }
 
                     const targetMargen = parseFloat(la.margen_ganancia);
                     const diffMargen = targetMargen - margenImplicito;
-                    const precioEsperado = (baseCostoVivo * (1 + targetMargen / 100) + costoOperativo) * ivaCoeff;
-                    const costo_desactualizado = Math.abs(diffMargen) > 0.1 && Math.abs(parseFloat(la.precio_final || 0) - precioEsperado) > 1.5; // Desvío superior al 0.1% y > $1.50 (evita falsos positivos por redondeo entero)
+                    const rawPrecioEsp = (baseCostoVivo * (1 + targetMargen / 100) + coberturaMonto + costoOperativo) * ivaCoeff;
+                    const precioEsperado = String(canalLista || '').toUpperCase() === 'NODOS'
+                        ? Math.round(rawPrecioEsp)
+                        : rawPrecioEsp;
+                    const esManual = String(la.modo_calculo || 'AUTOMATIC').toUpperCase() === 'MANUAL';
+                    const costo_desactualizado = !esManual && Math.abs(diffMargen) > 0.1 && Math.abs(parseFloat(la.precio_final || 0) - precioEsperado) > 1.5; // Desvío superior al 0.1% y > $1.50 (evita falsos positivos por redondeo entero)
 
                     // Buscar margen heredado
                     const keyPatron = `${la.lista_id}_${baseIng}`;
@@ -4847,6 +4874,13 @@ class BunkerService {
             tiene_receta_fisica: tieneRecetaFisicaGp,
             receta_dormida: Boolean(tieneRecetaFisicaGp && modoEfectivoGp === 'COMPRA_DIRECTA'),
             no_producido_por_lambda: Boolean(articulo.no_producido_por_lambda),
+            compra_tiene_credito_fiscal: articulo.compra_tiene_credito_fiscal !== false,
+            estado_fiscal_compra: articulo.estado_fiscal_compra || 'SIN_VALIDAR',
+            cobertura_fiscal_informal_activa: Boolean(articulo.cobertura_fiscal_informal_activa),
+            cobertura_fiscal_informal_modo: articulo.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA',
+            cobertura_fiscal_informal_pct: articulo.cobertura_fiscal_informal_pct !== undefined ? articulo.cobertura_fiscal_informal_pct : null,
+            origen_desarme_pack_codigo: articulo.origen_desarme_pack_codigo || null,
+            origen_desarme_unidades: articulo.origen_desarme_unidades || null,
             descripcion: articulo.descripcion || null,
             descripcion_generada: articulo.descripcion_generada || null,
             codigo_barras: articulo.codigo_barras || null,

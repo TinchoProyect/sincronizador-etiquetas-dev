@@ -586,6 +586,44 @@ function renderizarArticulosBunkerLDN1() {
         return 'Sin Familia';
     }
 
+    // Single Source of Truth frontend para cobertura fiscal informal (paridad exacta con gobernanzaIvaService / costosGrafoService)
+    window.calcularCoberturaFiscalInformalArt = function(art, costoBulto, ivaVentaPct, iibbPct = 4) {
+        const costo = Number(costoBulto) || 0;
+        if (!art || art.compra_tiene_credito_fiscal !== false || art.cobertura_fiscal_informal_activa !== true || costo <= 0) {
+            return 0;
+        }
+        const modo = String(art.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA').trim().toUpperCase();
+        let factor = 0;
+        if (modo === 'TASA_FIJA' || modo === 'FIJA' || modo === 'MODALIDAD_B') {
+            factor = Math.max(0, Number(art.cobertura_fiscal_informal_pct || 0)) / 100;
+        } else {
+            const ivaDec = Math.max(0, Number(ivaVentaPct ?? 21)) / 100;
+            const iibbDec = Math.max(0, Number(iibbPct ?? 4)) / 100;
+            const denom = 1 - ivaDec - (iibbDec * (1 + ivaDec));
+            factor = denom > 0.05 ? (ivaDec / denom) : ivaDec;
+        }
+        return Math.round((costo * factor + 1e-11) * 100) / 100;
+    };
+
+    const desarmeHijosByPackMap = new Map();
+    todos.forEach(a => {
+        const pCod = String(a?.origen_desarme_pack_codigo || '').trim().toUpperCase();
+        const pUn = parseInt(a?.origen_desarme_unidades, 10) || 0;
+        if (!pCod || pUn < 2) return;
+        if (!desarmeHijosByPackMap.has(pCod)) desarmeHijosByPackMap.set(pCod, []);
+        desarmeHijosByPackMap.get(pCod).push({
+            articulo_id: a.articulo_id,
+            descripcion_generada: a.descripcion_generada || a.descripcion || a.articulo_id,
+            origen_desarme_unidades: pUn
+        });
+    });
+    const listasCanalByIdMap = new Map();
+    (master.listasPrecios || []).forEach(lp => {
+        if (lp && lp.id !== undefined) {
+            listasCanalByIdMap.set(Number(lp.id), String(lp.canal_comercial || 'MAYORISTA').toUpperCase());
+        }
+    });
+
     // Helper Unificado de Finanzas Búnker (Single Source of Truth)
     function obtenerFinanzasBunkerArticulo(art) {
         const kilosUnidad = parseFloat(art.kilos_unidad || 0);
@@ -620,10 +658,18 @@ function renderizarArticulosBunkerLDN1() {
         if (costoBulto > 0 && articulosDelArt.length > 0) {
             articulosDelArt.forEach(la => {
                 if (la.disponible === false) return;
+                if (String(la.modo_calculo || 'AUTOMATIC').toUpperCase() === 'MANUAL') return;
                 const m = parseFloat(la.margen_ganancia || 0);
                 const mo = (art.receta_dormida !== true && la.mano_obra_activa !== false) ? parseFloat(la.costo_tiempo || 0) : 0;
-                const ivaLa = parseFloat(la.iva !== null && la.iva !== undefined ? la.iva : porcentajeIva);
-                const pEsp = (costoBulto * (1 + (m / 100)) + mo) * (1 + (ivaLa / 100));
+                const ivaBase = parseFloat(la.iva !== null && la.iva !== undefined ? la.iva : porcentajeIva);
+                const modoIva = String(la.modo_iva || 'COMPLETO').toUpperCase();
+                let ivaEf = ivaBase;
+                if (modoIva === 'MEDIO') ivaEf = ivaBase / 2;
+                else if (modoIva === 'SIN' || modoIva === 'EXENTO') ivaEf = 0;
+                const cobMonto = window.calcularCoberturaFiscalInformalArt(art, costoBulto, ivaEf);
+                const rawPEsp = (costoBulto * (1 + (m / 100)) + cobMonto + mo) * (1 + (ivaEf / 100));
+                const canalLista = listasCanalByIdMap.get(Number(la.lista_id)) || String(la.canal_comercial || 'MAYORISTA').toUpperCase();
+                const pEsp = canalLista === 'NODOS' ? Math.round(rawPEsp) : rawPEsp;
                 const pGrab = parseFloat(la.precio_final || 0);
                 if (Math.abs(pEsp - pGrab) > 2.0) listasDesfasadasCount++;
             });
@@ -713,6 +759,19 @@ function renderizarArticulosBunkerLDN1() {
         };
 
         const badgeIva = `<span class="art-badge-tipo warning" title="IVA Implícito en Búnker">IVA ${porcentajeIva}%</span>`;
+        const origenDesarmePack = String(art.origen_desarme_pack_codigo || '').trim();
+        const origenDesarmeUnid = parseInt(art.origen_desarme_unidades, 10) || 0;
+        const hijosDesarme = desarmeHijosByPackMap.get(String(art.articulo_id || '').trim().toUpperCase()) || [];
+        let badgeDesarmeHtml = '';
+        if (origenDesarmePack && origenDesarmeUnid >= 2) {
+            badgeDesarmeHtml = `<div style="margin-top: 4px;"><span style="display:inline-flex;align-items:center;gap:4px;width:100%;box-sizing:border-box;padding:2px 6px;border-radius:4px;background:rgba(6,182,212,0.16);border:1px solid rgba(6,182,212,0.42);color:#67e8f9;font-size:0.67rem;font-weight:700;" title="Unidad derivada por desarme Top-Down: su costo y disponibilidad provienen del pack cerrado [${origenDesarmePack}] ÷ ${origenDesarmeUnid}">🔓 Desarme ← ${origenDesarmePack} (÷${origenDesarmeUnid})</span></div>`;
+        } else if (hijosDesarme.length > 0) {
+            const listaHijosTxt = hijosDesarme.map(h => `${h.articulo_id} (×${h.origen_desarme_unidades})`).join(', ');
+            badgeDesarmeHtml = `<div style="margin-top: 4px;"><span style="display:inline-flex;align-items:center;gap:4px;width:100%;box-sizing:border-box;padding:2px 6px;border-radius:4px;background:rgba(99,102,241,0.16);border:1px solid rgba(99,102,241,0.42);color:#a5b4fc;font-size:0.67rem;font-weight:700;" title="Pack origen: al actualizar su costo se propaga automáticamente a ${listaHijosTxt}">📦 Abastece a ${listaHijosTxt}</span></div>`;
+        }
+        const badgeCoberturaFiscalHtml = (art.compra_tiene_credito_fiscal === false && art.cobertura_fiscal_informal_activa === true)
+            ? `<div style="margin-top: 3px;"><span style="display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:4px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.32);color:#6ee7b7;font-size:0.63rem;font-weight:700;" title="Compra sin crédito fiscal con cobertura informal activa (${art.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA'})">🛡️ Cobertura ${String(art.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA') === 'TASA_FIJA' ? `${Number(art.cobertura_fiscal_informal_pct || 0)}%` : 'PARIDAD'}</span></div>`
+            : '';
         const badgeDescalceFacturaHtml = infoDescalceFact ? (() => {
             const partes = [];
             if (infoDescalceFact.descalce_iva) partes.push(`IVA Factura ${infoDescalceFact.iva_factura}%`);
@@ -757,6 +816,8 @@ function renderizarArticulosBunkerLDN1() {
                     ✏️ ($${costoKilo.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg)
                 </button>
             </div>
+            ${badgeDesarmeHtml}
+            ${badgeCoberturaFiscalHtml}
             ${badgeCompraDirectaHtml}
             ${badgeDescalceFacturaHtml}
             ${finanzas.listasDesfasadasCount > 0 ? `<div style="margin-top: 4px; padding: 3px 6px; border-radius: 4px; background: rgba(239, 68, 68, 0.18); border: 1px solid rgba(239, 68, 68, 0.45); display: flex; justify-content: space-between; align-items: center; font-size: 0.68rem; color: #fca5a5;" title="Hay ${finanzas.listasDesfasadasCount} lista(s) de venta cuyo precio final grabado en BD no refleja este costo de ${costoBaseBulto.toLocaleString('es-AR', {minimumFractionDigits: 2})}/bulto"><span>⚠️ ${finanzas.listasDesfasadasCount} lista(s) s/recalcular</span><button onclick="event.stopPropagation(); abrirEdicionManualCostoIva('${art.articulo_id}')" style="background: #ef4444; color: white; border: none; border-radius: 3px; padding: 1px 6px; font-size: 0.66rem; font-weight: 700; cursor: pointer;">⚡ Impactar</button></div>` : ''}
@@ -2978,6 +3039,51 @@ window.abrirEdicionManualCostoIva = async function(articuloId) {
     if (!art) return;
 
     const kilosUnidad = parseFloat(art.kilos_unidad) || 1;
+    const origenDesarmePack = String(art.origen_desarme_pack_codigo || '').trim();
+    const origenDesarmeUnid = parseInt(art.origen_desarme_unidades, 10) || 0;
+
+    // Caso 1: Unidad derivada por desarme Top-Down -> bloquear edición directa ciega y redirigir al Pack Origen
+    if (origenDesarmePack && origenDesarmeUnid >= 2) {
+        const resDeriv = await Swal.fire({
+            icon: 'info',
+            title: '🔓 Artículo derivado de un Pack cerrado',
+            html: `
+                <div style="text-align: left; font-size: 0.86rem; color: #e2e8f0; line-height: 1.55;">
+                    <p style="margin-bottom: 8px;">El costo de compra de <strong>[${art.articulo_id}] ${art.descripcion_generada || art.descripcion}</strong> se calcula automáticamente desarmando el pack origen:</p>
+                    <div style="padding: 8px 10px; border-radius: 6px; background: rgba(6,182,212,0.14); border: 1px solid rgba(6,182,212,0.4); color: #67e8f9; font-weight: 700; margin-bottom: 10px;">
+                        📦 [${origenDesarmePack}] ÷ ${origenDesarmeUnid} u. = costo unitario de [${art.articulo_id}]
+                    </div>
+                    <p style="font-size: 0.80rem; color: #cbd5e1; margin-bottom: 6px;">• Para actualizar el <strong>costo de compra</strong> (porque aumentó el proveedor), editalo siempre en <strong>${origenDesarmePack}</strong>.</p>
+                    <p style="font-size: 0.80rem; color: #cbd5e1;">• Para ajustar solo el <strong>precio de venta en tiendas</strong> (sin cambiar el costo), hacelo en <strong>Centro de Nodos → 💰 Márgenes LAMDA</strong>.</p>
+                </div>
+            `,
+            background: '#151e2e',
+            color: '#f3f4f6',
+            showCancelButton: true,
+            showDenyButton: true,
+            confirmButtonColor: '#0284c7',
+            denyButtonColor: '#10b981',
+            cancelButtonColor: '#64748b',
+            confirmButtonText: `📡 Editar Pack ${origenDesarmePack} en Radar`,
+            denyButtonText: `✏️ Edición rápida de ${origenDesarmePack}`,
+            cancelButtonText: 'Cerrar'
+        });
+        if (resDeriv.isConfirmed && typeof window.abrirConsolaImpactoCascada === 'function') {
+            await window.abrirConsolaImpactoCascada({
+                modo: 'DISPARADOR',
+                tipoDisparador: 'ARTICULO_BUNKER',
+                articuloId: origenDesarmePack
+            });
+        } else if (resDeriv.isDenied) {
+            await window.abrirEdicionManualCostoIva(origenDesarmePack);
+        }
+        return;
+    }
+
+    const hijosDesarmeEd = (master.articulosBunker || []).filter(h =>
+        String(h?.origen_desarme_pack_codigo || '').trim().toUpperCase() === String(art.articulo_id || '').trim().toUpperCase()
+        && (parseInt(h?.origen_desarme_unidades, 10) || 0) >= 2
+    );
     const finanzasActuales = (typeof window.obtenerFinanzasBunkerArticulo === 'function')
         ? window.obtenerFinanzasBunkerArticulo(art)
         : { costoBulto: parseFloat(art.costo_base) || 0, costoKilo: (parseFloat(art.costo_base) || 0) / kilosUnidad, porcentajeIva: parseFloat(art.porcentaje_iva || art.iva || 21) };
@@ -3021,7 +3127,32 @@ window.abrirEdicionManualCostoIva = async function(articuloId) {
              ⚪ <em>No se detectó ingrediente en fábrica directamente vinculado a este artículo.</em>
            </div>`;
 
-    const { value: formValues } = await Swal.fire({
+    const coberturaChipHTML = (art.compra_tiene_credito_fiscal === false && art.cobertura_fiscal_informal_activa === true)
+        ? `<div style="margin-top: 10px; padding: 7px 9px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 6px; font-size: 0.76rem; color: #6ee7b7;">
+             🛡️ <strong>Cobertura fiscal activa:</strong> ${String(art.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA') === 'TASA_FIJA' ? `TASA_FIJA (${Number(art.cobertura_fiscal_informal_pct || 0)}%)` : 'PARIDAD_GANANCIA'} — se preservará automáticamente al recalcular listas.
+           </div>`
+        : '';
+
+    const hijosDesarmePreviewHTML = hijosDesarmeEd.length > 0
+        ? `<div style="margin-top: 10px; padding: 8px 10px; background: rgba(99, 102, 241, 0.12); border: 1px solid rgba(99, 102, 241, 0.38); border-radius: 6px; font-size: 0.76rem; color: #c7d2fe;">
+             📦 <strong>Pack Origen de Desarme:</strong> al guardar se actualizará automáticamente el costo base de:<br/>
+             ${hijosDesarmeEd.map(h => {
+                 const un = parseInt(h.origen_desarme_unidades, 10) || 1;
+                 const cPrev = (costoBaseBulto / un).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                 return `· <strong>[${h.articulo_id}]</strong> (${un} u./pack) ➜ <strong id="swal-desarme-hijo-${h.articulo_id}">$${cPrev}</strong>/u.`;
+             }).join('<br/>')}
+             <div style="margin-top: 8px; display: flex; align-items: center; gap: 8px;">
+               <input type="checkbox" id="swal-sync-nodos-desarme" style="width: 15px; height: 15px; cursor: pointer;">
+               <label for="swal-sync-nodos-desarme" style="font-size: 0.76rem; font-weight: 700; color: #7dd3fc; cursor: pointer;">
+                 🏘️ Propagar también a Lista Base Nodos (L8) y Tiendas Nodos
+               </label>
+             </div>
+           </div>`
+        : '';
+
+    const hijosPreviewJs = hijosDesarmeEd.map(h => ({ id: h.articulo_id, un: parseInt(h.origen_desarme_unidades, 10) || 1 }));
+
+    const swalResult = await Swal.fire({
         title: `✏️ Edición Manual de Costo e IVA`,
         html: `
             <div style="text-align: left; font-size: 0.85rem; color: #e2e8f0;">
@@ -3029,11 +3160,7 @@ window.abrirEdicionManualCostoIva = async function(articuloId) {
                 
                 <div style="margin-bottom: 12px;">
                     <label style="display: block; font-weight: 600; margin-bottom: 4px; color: #38bdf8;">💰 Nuevo Costo por Kilo ($/kg):</label>
-                    <input id="swal-costo-kilo" type="number" step="0.01" class="swal2-input" style="width: 100%; margin: 0; background: #0f172a; color: #fff; border: 1px solid #334155;" value="${costoKiloActual.toFixed(2)}" oninput="
-                        const k = ${kilosUnidad};
-                        const v = parseFloat(this.value) || 0;
-                        document.getElementById('swal-preview-bulto').innerText = '$' + (v * k).toLocaleString('es-AR', {minimumFractionDigits:2});
-                    ">
+                    <input id="swal-costo-kilo" type="number" step="0.01" class="swal2-input" style="width: 100%; margin: 0; background: #0f172a; color: #fff; border: 1px solid #334155;" value="${costoKiloActual.toFixed(2)}">
                     <span style="font-size: 0.75rem; color: #f59e0b; display: block; margin-top: 4px;">
                         ➡️ Costo Bulto resultante: <strong id="swal-preview-bulto">$${costoBaseBulto.toLocaleString('es-AR', {minimumFractionDigits: 2})}</strong>
                     </span>
@@ -3048,6 +3175,8 @@ window.abrirEdicionManualCostoIva = async function(articuloId) {
                     </select>
                 </div>
 
+                ${coberturaChipHTML}
+                ${hijosDesarmePreviewHTML}
                 ${ingInfoHTML}
 
                 ${ingVinculado ? `
@@ -3063,25 +3192,63 @@ window.abrirEdicionManualCostoIva = async function(articuloId) {
         background: '#151e2e',
         color: '#f3f4f6',
         showCancelButton: true,
+        showDenyButton: hijosDesarmeEd.length > 0,
         confirmButtonColor: '#10b981',
+        denyButtonColor: '#0284c7',
         cancelButtonColor: '#64748b',
         confirmButtonText: '⚡ Guardar e Impactar en BD',
+        denyButtonText: '📡 Previsualizar en Radar',
         cancelButtonText: 'Cancelar',
         focusConfirm: false,
+        didOpen: () => {
+            const inpCk = document.getElementById('swal-costo-kilo');
+            if (inpCk) {
+                inpCk.addEventListener('input', () => {
+                    const v = parseFloat(inpCk.value) || 0;
+                    const bulto = v * kilosUnidad;
+                    const prevB = document.getElementById('swal-preview-bulto');
+                    if (prevB) prevB.innerText = '$' + bulto.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                    hijosPreviewJs.forEach(hp => {
+                        const elH = document.getElementById(`swal-desarme-hijo-${hp.id}`);
+                        if (elH) elH.innerText = '$' + (bulto / hp.un).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                    });
+                });
+            }
+        },
+        preDeny: () => {
+            const costoKilo = parseFloat(document.getElementById('swal-costo-kilo')?.value);
+            return { costoBulto: Number.isFinite(costoKilo) && costoKilo > 0 ? Number((costoKilo * kilosUnidad).toFixed(2)) : null };
+        },
         preConfirm: () => {
             const costoKilo = parseFloat(document.getElementById('swal-costo-kilo').value);
             const iva = parseFloat(document.getElementById('swal-iva').value);
             const syncIng = document.getElementById('swal-sync-ingrediente')?.checked || false;
+            const syncNodos = document.getElementById('swal-sync-nodos-desarme')?.checked || false;
 
             if (isNaN(costoKilo) || costoKilo <= 0) {
                 Swal.showValidationMessage('Por favor ingrese un costo por kilo válido mayor a 0');
                 return false;
             }
-            return { costoKilo, iva, syncIng };
+            return { costoKilo, iva, syncIng, syncNodos };
         }
     });
 
-    if (!formValues) return;
+    if (swalResult.isDenied) {
+        const denyCostoBulto = swalResult.value?.costoBulto;
+        if (typeof window.abrirConsolaImpactoCascada === 'function') {
+            await window.abrirConsolaImpactoCascada({
+                modo: 'DISPARADOR',
+                tipoDisparador: 'ARTICULO_BUNKER',
+                articuloId: art.articulo_id,
+                nuevoCostoBase: denyCostoBulto,
+                autoSimular: denyCostoBulto !== null
+            });
+        }
+        return;
+    }
+
+    const formValues = swalResult.value;
+    if (!swalResult.isConfirmed || !formValues) return;
 
     try {
         Swal.fire({
@@ -3097,7 +3264,8 @@ window.abrirEdicionManualCostoIva = async function(articuloId) {
                 articulo_id: articuloId,
                 ingrediente_id: formValues.syncIng && ingVinculado ? ingVinculado.id : null,
                 costo_kilo_manual: formValues.costoKilo,
-                iva_manual: formValues.iva
+                iva_manual: formValues.iva,
+                sincronizar_nodos: Boolean(formValues.syncNodos)
             })
         });
 

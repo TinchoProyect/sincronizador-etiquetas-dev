@@ -267,6 +267,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         const pack = window._packOrigenSeleccionado;
         const units = parseInt(desarmeUnitsInput?.value, 10) || 0;
         if (!pack || units < 2) return;
+        window._fiscalHeredadaDePack = {
+            heredar_fiscal_pack: true,
+            alicuota_iva_compra_real: pack.alicuota_iva_compra_real !== undefined ? pack.alicuota_iva_compra_real : null,
+            compra_tiene_credito_fiscal: pack.compra_tiene_credito_fiscal !== false,
+            estado_fiscal_compra: pack.estado_fiscal_compra || 'SIN_VALIDAR',
+            cobertura_fiscal_informal_activa: Boolean(pack.cobertura_fiscal_informal_activa),
+            cobertura_fiscal_informal_modo: pack.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA',
+            cobertura_fiscal_informal_pct: pack.cobertura_fiscal_informal_pct !== undefined ? pack.cobertura_fiscal_informal_pct : null
+        };
         const costoPack = parseFloat(pack.costo_base || 0);
         if (costoPack > 0) {
             const costoUnit = (costoPack / units);
@@ -277,15 +286,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             if (typeof window.recalcularTodaLaGrilla === 'function') window.recalcularTodaLaGrilla();
         }
-        window._fiscalHeredadaDePack = {
-            heredar_fiscal_pack: true,
-            alicuota_iva_compra_real: pack.alicuota_iva_compra_real !== undefined ? pack.alicuota_iva_compra_real : null,
-            compra_tiene_credito_fiscal: pack.compra_tiene_credito_fiscal !== false,
-            estado_fiscal_compra: pack.estado_fiscal_compra || 'SIN_VALIDAR',
-            cobertura_fiscal_informal_activa: Boolean(pack.cobertura_fiscal_informal_activa),
-            cobertura_fiscal_informal_modo: pack.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA',
-            cobertura_fiscal_informal_pct: pack.cobertura_fiscal_informal_pct !== undefined ? pack.cobertura_fiscal_informal_pct : null
-        };
         const badgeF = document.getElementById('badge_fiscal_heredada_pack');
         if (badgeF) {
             badgeF.innerHTML = `✅ Costo unitario aplicado${costoPack > 0 ? ' ($' + (costoPack / units).toFixed(2) + ')' : ''} y condición fiscal del pack [${pack.articulo_id}] lista para guardarse con este artículo.`;
@@ -3748,6 +3748,13 @@ window.hidratarFormularioEdicion = async function(id, options = {}) {
         const origDesarmeUnInp = document.getElementById('origen_desarme_unidades');
         const badgeFiscalPack = document.getElementById('badge_fiscal_heredada_pack');
         window._fiscalHeredadaDePack = null;
+        window._estadoFiscalArticuloActual = {
+            compra_tiene_credito_fiscal: art.compra_tiene_credito_fiscal !== false,
+            estado_fiscal_compra: art.estado_fiscal_compra || 'SIN_VALIDAR',
+            cobertura_fiscal_informal_activa: Boolean(art.cobertura_fiscal_informal_activa),
+            cobertura_fiscal_informal_modo: art.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA',
+            cobertura_fiscal_informal_pct: art.cobertura_fiscal_informal_pct !== undefined ? art.cobertura_fiscal_informal_pct : null
+        };
         if (badgeFiscalPack) { badgeFiscalPack.style.display = 'none'; badgeFiscalPack.innerHTML = ''; }
         if (origDesarmeInp && origDesarmeUnInp) {
             if (!esModoClon && art.origen_desarme_pack_codigo) {
@@ -4913,9 +4920,31 @@ window.recalcularTodaLaGrilla = function() {
     });
 };
 
+function calcularCoberturaFiscalBunkerLocal(costoBase, ivaPct, estadoFiscal) {
+    const costo = Number(costoBase) || 0;
+    if (!estadoFiscal || estadoFiscal.compra_tiene_credito_fiscal !== false || estadoFiscal.cobertura_fiscal_informal_activa !== true || costo <= 0) {
+        return 0;
+    }
+    const modo = String(estadoFiscal.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA').trim().toUpperCase();
+    let factor = 0;
+    if (modo === 'TASA_FIJA' || modo === 'FIJA' || modo === 'MODALIDAD_B') {
+        factor = Math.max(0, Number(estadoFiscal.cobertura_fiscal_informal_pct || 0)) / 100;
+    } else {
+        const ivaDec = Math.max(0, Number(ivaPct ?? 21)) / 100;
+        const iibbDec = 0.04;
+        const denom = 1 - ivaDec - (iibbDec * (1 + ivaDec));
+        factor = denom > 0.05 ? (ivaDec / denom) : ivaDec;
+    }
+    return Math.round((costo * factor + 1e-11) * 100) / 100;
+}
+
 window.recalcularFilaPorMargen = function(listaId) {
     const costoBase = parseInputValue(document.getElementById('costo_base')) || 0;
     const ivaPct = parseInputValue(document.getElementById('porcentaje_iva')) || 0;
+    const estadoFiscal = window._fiscalHeredadaDePack || window._estadoFiscalArticuloActual || null;
+    const cobMonto = calcularCoberturaFiscalBunkerLocal(costoBase, ivaPct, estadoFiscal);
+    const chkLista = document.querySelector(`input[name="listas_asignadas"][value="${listaId}"]`);
+    const esCanalNodos = (chkLista && String(chkLista.dataset.canal || '').toUpperCase() === 'NODOS') || Number(listaId) === 8;
     
     const margenInput = document.querySelector(`.input-margen-dinamico[data-listaid="${listaId}"]`);
     if (!margenInput) return;
@@ -4935,10 +4964,11 @@ window.recalcularFilaPorMargen = function(listaId) {
     }
 
     const costoTiempo = (window.estadoRecetaArticulo && window.estadoRecetaArticulo.activa && window.estadoRecetaArticulo.costoTiempo) ? window.estadoRecetaArticulo.costoTiempo : 0;
-    let precio_s_iva = (costoBase * (1 + (margen / 100))) + costoTiempo;
+    let precio_s_iva = (costoBase * (1 + (margen / 100))) + cobMonto + costoTiempo;
     let iibb = precio_s_iva * 0.04;
     let neta = precio_s_iva - costoBase - iibb;
-    let precio_c_iva = precio_s_iva * (1 + (ivaPct / 100));
+    let rawPrecioCIva = precio_s_iva * (1 + (ivaPct / 100));
+    let precio_c_iva = esCanalNodos ? Math.round(rawPrecioCIva) : rawPrecioCIva;
 
     document.getElementById(`s_iva_${listaId}`).innerText = formatCurrencyARG(precio_s_iva);
     document.getElementById(`iibb_${listaId}`).innerText = formatCurrencyARG(iibb);
@@ -4954,6 +4984,8 @@ window.recalcularFilaPorMargen = function(listaId) {
 window.recalcularFilaPorPrecioFinal = function(listaId) {
     const costoBase = parseInputValue(document.getElementById('costo_base')) || 0;
     const ivaPct = parseInputValue(document.getElementById('porcentaje_iva')) || 0;
+    const estadoFiscal = window._fiscalHeredadaDePack || window._estadoFiscalArticuloActual || null;
+    const cobMonto = calcularCoberturaFiscalBunkerLocal(costoBase, ivaPct, estadoFiscal);
     
     const precioInput = document.getElementById(`precio_final_${listaId}`);
     if (!precioInput) return;
@@ -4988,7 +5020,7 @@ window.recalcularFilaPorPrecioFinal = function(listaId) {
             margenInput.value = '0,00';
             return;
         }
-        let nuevoMargen = ((precio_s_iva / costoBase) - 1) * 100;
+        let nuevoMargen = (((precio_s_iva - cobMonto) / costoBase) - 1) * 100;
         margenInput.value = new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(nuevoMargen);
     }
 };

@@ -3308,7 +3308,8 @@
             laSim.margen_simulado,
             costoTiempo,
             parseFloat(la.iva) || 0,
-            la.modo_iva
+            la.modo_iva,
+            art
           );
         } else {
             laSim.margen_simulado = calcularMargenGanancia(
@@ -3316,7 +3317,8 @@
               laSim.precio_simulado,
               costoTiempo,
               parseFloat(la.iva) || 0,
-              la.modo_iva
+              la.modo_iva,
+              art
             );
           }
         });
@@ -8187,28 +8189,51 @@
       return calcularCostoBaseKiloArticulo(articuloId);
     }
 
-    function calcularPrecioFinal(costoBase, margen, costoTiempo, ivaPorcentaje, modoIva) {
-      const modoNorm = String(modoIva || '').toUpperCase();
-      let ivaAplicado = ivaPorcentaje;
-      if (modoNorm === 'MEDIO') ivaAplicado = ivaPorcentaje / 2;
-      else if (modoNorm === 'SIN' || modoNorm === 'EXENTO') ivaAplicado = 0;
-      
-      const ivaCoeff = 1 + (ivaAplicado / 100);
-      return (costoBase * (1 + (margen / 100)) + costoTiempo) * ivaCoeff;
+    function obtenerCoberturaFiscalPizarra(artFiscal, costoBase, ivaAplicado) {
+      if (typeof window.calcularCoberturaFiscalInformalArt === 'function') {
+        return window.calcularCoberturaFiscalInformalArt(artFiscal, costoBase, ivaAplicado, 4);
+      }
+      const costo = Number(costoBase) || 0;
+      if (!artFiscal || artFiscal.compra_tiene_credito_fiscal !== false || artFiscal.cobertura_fiscal_informal_activa !== true || costo <= 0) {
+        return 0;
+      }
+      const modo = String(artFiscal.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA').trim().toUpperCase();
+      let factor = 0;
+      if (modo === 'TASA_FIJA' || modo === 'FIJA' || modo === 'MODALIDAD_B') {
+        factor = Math.max(0, Number(artFiscal.cobertura_fiscal_informal_pct || 0)) / 100;
+      } else {
+        const ivaDec = Math.max(0, Number(ivaAplicado ?? 21)) / 100;
+        const iibbDec = 0.04;
+        const denom = 1 - ivaDec - (iibbDec * (1 + ivaDec));
+        factor = denom > 0.05 ? (ivaDec / denom) : ivaDec;
+      }
+      return Math.round((costo * factor + 1e-11) * 100) / 100;
     }
 
-    function calcularMargenGanancia(costoBase, precioFinal, costoTiempo, ivaPorcentaje, modoIva) {
-      if (costoBase <= 0) return 0;
-      
+    function calcularPrecioFinal(costoBase, margen, costoTiempo, ivaPorcentaje, modoIva, artFiscal = null) {
       const modoNorm = String(modoIva || '').toUpperCase();
       let ivaAplicado = ivaPorcentaje;
       if (modoNorm === 'MEDIO') ivaAplicado = ivaPorcentaje / 2;
       else if (modoNorm === 'SIN' || modoNorm === 'EXENTO') ivaAplicado = 0;
-      
+
+      const cobMonto = obtenerCoberturaFiscalPizarra(artFiscal, costoBase, ivaAplicado);
+      const ivaCoeff = 1 + (ivaAplicado / 100);
+      return (costoBase * (1 + (margen / 100)) + cobMonto + costoTiempo) * ivaCoeff;
+    }
+
+    function calcularMargenGanancia(costoBase, precioFinal, costoTiempo, ivaPorcentaje, modoIva, artFiscal = null) {
+      if (costoBase <= 0) return 0;
+
+      const modoNorm = String(modoIva || '').toUpperCase();
+      let ivaAplicado = ivaPorcentaje;
+      if (modoNorm === 'MEDIO') ivaAplicado = ivaPorcentaje / 2;
+      else if (modoNorm === 'SIN' || modoNorm === 'EXENTO') ivaAplicado = 0;
+
+      const cobMonto = obtenerCoberturaFiscalPizarra(artFiscal, costoBase, ivaAplicado);
       const ivaCoeff = 1 + (ivaAplicado / 100);
       const precioS_iva = precioFinal / ivaCoeff;
-      
-      return ((precioS_iva - costoTiempo) / costoBase - 1) * 100;
+
+      return ((precioS_iva - costoTiempo - cobMonto) / costoBase - 1) * 100;
     }
 
     // =========================================================================
@@ -11783,7 +11808,9 @@
       const costoBaseSinInsumosLista = costoInsumoBase + costoRecetaOtros;
       const costoNetoBulto = costoBaseSinInsumosLista + costoInsumosPackaging;
       const costoTotalOperativoBulto = costoNetoBulto + moFracc;
-      const precioSinIva = (costoNetoBulto * (1 + margen / 100)) + moFracc;
+      const artCascada = (data.articulosBunker || []).find(a => String(a.articulo_id || '').trim().toLowerCase() === String(articuloId || '').trim().toLowerCase()) || null;
+      const cobMontoCascada = obtenerCoberturaFiscalPizarra(artCascada, costoNetoBulto, ivaVal);
+      const precioSinIva = (costoNetoBulto * (1 + margen / 100)) + cobMontoCascada + moFracc;
       const precioFinalCalculado = precioSinIva * (1 + ivaVal / 100);
       const precioActualBD = parseFloat(laFracc?.precio_final) || 0;
       const diffPesos = precioFinalCalculado - precioActualBD;
@@ -11884,7 +11911,8 @@
             laSim.margen_simulado,
             costoTiempo,
             parseFloat(laActual ? laActual.iva : 0) || 0,
-            laActual ? laActual.modo_iva : 'CON'
+            laActual ? laActual.modo_iva : 'CON',
+            artObj
           );
         }
 
@@ -11912,7 +11940,7 @@
         const gananciaNetaSim = precioSinIvaSim - costoTiempo - laSim.costo_base_simulado;
         const gananciaSinIibbSim = gananciaNetaSim - iibbSim;
         const ivaVentaSim = precioSinIvaSim * (parseFloat(laSim.iva || laActual?.iva || 21) / 100);
-        const ivaCompraSim = laSim.costo_base_simulado * (21 / 100); // 21% IVA compra
+        const ivaCompraSim = (artObj && artObj.compra_tiene_credito_fiscal === false) ? 0 : (laSim.costo_base_simulado * (21 / 100));
         const diferenciaIvaSim = ivaVentaSim - ivaCompraSim;
         const diferenciaARendirSim = Math.max(0, diferenciaIvaSim);
         const gananciaRealSim = gananciaSinIibbSim - diferenciaARendirSim;
@@ -11923,7 +11951,7 @@
         const gananciaNetaAct = precioSinIvaAct - costoTiempo - costoBultoBD;
         const gananciaSinIibbAct = gananciaNetaAct - iibbAct;
         const ivaVentaAct = precioSinIvaAct * (parseFloat(laActual ? laActual.iva : 21) / 100);
-        const ivaCompraAct = costoBultoBD * (21 / 100);
+        const ivaCompraAct = (artObj && artObj.compra_tiene_credito_fiscal === false) ? 0 : (costoBultoBD * (21 / 100));
         const diferenciaIvaAct = ivaVentaAct - ivaCompraAct;
         const diferenciaARendirAct = Math.max(0, diferenciaIvaAct);
         const gananciaRealAct = gananciaSinIibbAct - diferenciaARendirAct;
@@ -12230,6 +12258,7 @@
       const laSim = listasArticulosSim[key];
       if (!laSim) return;
 
+      const artFiscalM = (window.pizarraSimulacionMaster?.articulosBunker || []).find(a => String(a.articulo_id || '').trim().toLowerCase() === String(laSim.articulo_numero || '').trim().toLowerCase()) || null;
       laSim.margen_simulado = valNum;
       const moActiva = laSim.mano_obra_activa !== false;
       const moVal = moActiva ? (parseFloat(laSim.costo_tiempo) || 0) : 0;
@@ -12238,7 +12267,8 @@
         valNum,
         moVal,
         parseFloat(laSim.iva) || 0,
-        laSim.modo_iva
+        laSim.modo_iva,
+        artFiscalM
       );
 
       recalcularCascada();
@@ -12257,6 +12287,7 @@
       const laSim = listasArticulosSim[key];
       if (!laSim) return;
 
+      const artFiscalP = (window.pizarraSimulacionMaster?.articulosBunker || []).find(a => String(a.articulo_id || '').trim().toLowerCase() === String(laSim.articulo_numero || '').trim().toLowerCase()) || null;
       laSim.precio_simulado = valNum;
       const moActP = laSim.mano_obra_activa !== false;
       const moValP = moActP ? (parseFloat(laSim.costo_tiempo_simulado ?? laSim.costo_tiempo) || 0) : 0;
@@ -12265,7 +12296,8 @@
         valNum,
         moValP,
         parseFloat(laSim.iva) || 0,
-        laSim.modo_iva
+        laSim.modo_iva,
+        artFiscalP
       );
 
       recalcularCascada();

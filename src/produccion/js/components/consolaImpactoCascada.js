@@ -1825,6 +1825,49 @@
         STATE.incluirCanalNodos = false;
         STATE.nodosSeleccionados.clear();
 
+        if (opts && opts.modo === 'DISPARADOR') {
+            STATE.skusFiltroExplicito = null;
+            STATE.etiquetaFiltroExplicito = '';
+            STATE.modo = 'DISPARADOR';
+            STATE.tipoDisparador = String(opts.tipoDisparador || 'ARTICULO_BUNKER').toUpperCase() === 'INGREDIENTE'
+                ? 'INGREDIENTE'
+                : 'ARTICULO_BUNKER';
+            STATE.itemSeleccionado = null;
+            STATE.calidadSeleccionadaId = null;
+            STATE.simulacionActual = null;
+            STATE.cargando = true;
+            renderizarModal();
+            const radar = await cargarRadarEnSegundoPlano();
+            STATE.cargando = false;
+            if (radar) {
+                const sels = obtenerSelectores();
+                if (STATE.tipoDisparador === 'INGREDIENTE' && opts.ingredienteId) {
+                    const hitIng = (sels.ingredientes || []).find(i => Number(i.id) === Number(opts.ingredienteId));
+                    if (hitIng) STATE.itemSeleccionado = { key: String(hitIng.id), costo: Number(hitIng.costo_patron || 0) };
+                } else if (opts.articuloId) {
+                    const targetSku = String(opts.articuloId).trim().toUpperCase();
+                    const hitArt = (sels.articulos_bunker || []).find(a => String(a.articulo_id || '').trim().toUpperCase() === targetSku);
+                    if (hitArt) STATE.itemSeleccionado = { key: String(hitArt.articulo_id), costo: Number(hitArt.costo_base || 0) };
+                }
+            }
+            renderizarModal();
+            const inpSearch = document.getElementById('cascada-search-input');
+            if (inpSearch && opts.articuloId && STATE.tipoDisparador === 'ARTICULO_BUNKER') {
+                inpSearch.value = String(opts.articuloId).trim();
+            }
+            const inpCosto = document.getElementById('cascada-nuevo-costo-input');
+            const costoPre = opts.nuevoCostoBase !== undefined && opts.nuevoCostoBase !== null && opts.nuevoCostoBase !== ''
+                ? Number(opts.nuevoCostoBase)
+                : (STATE.itemSeleccionado ? Number(STATE.itemSeleccionado.costo || 0) : NaN);
+            if (inpCosto && Number.isFinite(costoPre) && costoPre > 0) {
+                inpCosto.value = String(costoPre);
+            }
+            if (opts.autoSimular === true && STATE.itemSeleccionado && Number.isFinite(costoPre) && costoPre > 0) {
+                await simularActual();
+            }
+            return;
+        }
+
         if (opts && Array.isArray(opts.skusEnfocados) && opts.skusEnfocados.length > 0) {
             STATE.skusFiltroExplicito = new Set(opts.skusEnfocados.map(normSkuJs).filter(Boolean));
             STATE.etiquetaFiltroExplicito = String(opts.etiquetaFiltro || '');

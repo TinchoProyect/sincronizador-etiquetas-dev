@@ -7,9 +7,84 @@ const gobernanzaIvaService = require('../services/gobernanzaIvaService');
 const ALICUOTAS_IVA_VALIDAS = new Set([0, 10.5, 21, 27]);
 
 /**
+ * Calcula precio_final respetando la cobertura fiscal informal opt-in (PARIDAD_GANANCIA / TASA_FIJA)
+ * con paridad exacta respecto a `costosGrafoService.calcularPrecioB2BLista`.
+ */
+function calcularPrecioFinalConCoberturaFiscal({
+    costoTotalConInsumos = 0,
+    margen = 0,
+    costoTiempo = 0,
+    ivaEfectivo = 21,
+    canalComercial = 'MAYORISTA',
+    artFiscal = null
+}) {
+    const baseBulto = Number(costoTotalConInsumos) || 0;
+    const cobInfo = gobernanzaIvaService.calcularCoberturaFiscalInformal({
+        costoBulto: baseBulto,
+        ivaVentaPct: ivaEfectivo,
+        iibbPct: 4,
+        tieneCreditoFiscal: artFiscal ? artFiscal.compra_tiene_credito_fiscal !== false : true,
+        coberturaActiva: artFiscal ? artFiscal.cobertura_fiscal_informal_activa === true : false,
+        modo: artFiscal?.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA',
+        tasaFijaPct: artFiscal?.cobertura_fiscal_informal_pct ?? null
+    });
+    const coberturaMonto = cobInfo.cobertura_monto || 0;
+    const neto = (baseBulto * (1 + (Number(margen) || 0) / 100)) + coberturaMonto + (Number(costoTiempo) || 0);
+    const rawConIva = neto * (1 + (Number(ivaEfectivo) || 0) / 100);
+    const esCanalNodos = String(canalComercial || '').trim().toUpperCase() === 'NODOS';
+    return {
+        precioFinal: esCanalNodos ? Math.round(rawConIva) : Number(rawConIva.toFixed(2)),
+        coberturaMonto
+    };
+}
+
+/**
+ * Propaga en la misma transacción el nuevo costo de un Pack Origen hacia el `costo_base`
+ * de los artículos unitarios derivados por desarme Top-Down (`origen_desarme_pack_codigo`).
+ */
+async function propagarCostoPackOrigenAHijosDesarmeTx(client, { packSku, nuevoCostoPack }) {
+    const skuNorm = String(packSku || '').trim();
+    const costoPack = Number(nuevoCostoPack) || 0;
+    if (!skuNorm || costoPack <= 0) return [];
+
+    const hijosRes = await client.query(
+        `SELECT articulo_id, origen_desarme_unidades, costo_base
+         FROM public.bunker_articulos
+         WHERE UPPER(BTRIM(origen_desarme_pack_codigo)) = UPPER(BTRIM($1))
+           AND COALESCE(origen_desarme_unidades, 0) >= 2
+         ORDER BY articulo_id ASC`,
+        [skuNorm]
+    );
+    const actualizados = [];
+    for (const h of hijosRes.rows) {
+        const unid = Math.max(2, parseInt(h.origen_desarme_unidades, 10) || 2);
+        const costoAnterior = Number(h.costo_base || 0);
+        const costoNuevo = Number((costoPack / unid).toFixed(2));
+        if (Math.abs(costoNuevo - costoAnterior) >= 0.01) {
+            await client.query(
+                `UPDATE public.bunker_articulos
+                 SET costo_base = $1,
+                     updated_at = NOW()
+                 WHERE articulo_id = $2`,
+                [costoNuevo, h.articulo_id]
+            );
+        }
+        actualizados.push({
+            articulo_id: h.articulo_id,
+            unidades_por_pack: unid,
+            costo_anterior: costoAnterior,
+            costo_nuevo: costoNuevo,
+            cambio: Math.abs(costoNuevo - costoAnterior) >= 0.01
+        });
+    }
+    return actualizados;
+}
+
+/**
  * Helper compartido transaccional: actualiza `porcentaje_iva` en `bunker_articulos`
  * y recalcula `iva` y `precio_final` en `bunker_lista_articulos` respetando
- * `canal_comercial = 'NODOS'`, `modo_iva`, `bunker_lista_insumos` y `mano_obra_activa`.
+ * `canal_comercial = 'NODOS'`, `modo_iva`, `modo_calculo = 'MANUAL'`,
+ * `cobertura_fiscal_informal`, `bunker_lista_insumos` y `mano_obra_activa`.
  */
 async function aplicarIvaTransactionalASku(client, {
     sku,
@@ -23,7 +98,11 @@ async function aplicarIvaTransactionalASku(client, {
     if (!skuClean) return null;
 
     const resArt = await client.query(
-        `SELECT articulo_id, costo_base, kilos_unidad, porcentaje_iva
+        `SELECT articulo_id, costo_base, kilos_unidad, porcentaje_iva,
+                COALESCE(compra_tiene_credito_fiscal, true) AS compra_tiene_credito_fiscal,
+                COALESCE(cobertura_fiscal_informal_activa, false) AS cobertura_fiscal_informal_activa,
+                COALESCE(cobertura_fiscal_informal_modo, 'PARIDAD_GANANCIA') AS cobertura_fiscal_informal_modo,
+                cobertura_fiscal_informal_pct
          FROM public.bunker_articulos
          WHERE LOWER(TRIM(articulo_id)) = LOWER(TRIM($1))
          LIMIT 1`,
@@ -48,6 +127,7 @@ async function aplicarIvaTransactionalASku(client, {
     const resListas = await client.query(
         `SELECT la.id, la.lista_id, la.costo_tiempo, COALESCE(la.mano_obra_activa, true) AS mano_obra_activa,
                 la.margen_ganancia, la.iva, COALESCE(la.modo_iva, 'COMPLETO') AS modo_iva,
+                COALESCE(la.modo_calculo, 'AUTOMATIC') AS modo_calculo,
                 la.precio_final, la.costo_base_sobrescrito, COALESCE(la.disponible, true) AS disponible,
                 COALESCE(blp.canal_comercial, 'MAYORISTA') AS canal_comercial
          FROM public.bunker_lista_articulos la
@@ -59,6 +139,9 @@ async function aplicarIvaTransactionalASku(client, {
 
     let listasModificadas = 0;
     for (const la of resListas.rows) {
+        if (String(la.modo_calculo || 'AUTOMATIC').toUpperCase() === 'MANUAL') {
+            continue;
+        }
         const esCanalNodos = String(la.canal_comercial || '').toUpperCase() === 'NODOS';
         if (esCanalNodos && la.disponible === false) {
             continue;
@@ -88,7 +171,14 @@ async function aplicarIvaTransactionalASku(client, {
         else if (modoIva === 'SIN' || modoIva === 'EXENTO') ivaEfectivo = 0;
 
         const costoTotalConInsumos = baseCostoLista + costoInsumosLista;
-        const precioFinal = Number((((costoTotalConInsumos * (1 + (margen / 100))) + costoTiempo) * (1 + (ivaEfectivo / 100))).toFixed(2));
+        const { precioFinal } = calcularPrecioFinalConCoberturaFiscal({
+            costoTotalConInsumos,
+            margen,
+            costoTiempo,
+            ivaEfectivo,
+            canalComercial: la.canal_comercial,
+            artFiscal: art
+        });
 
         cambiosHistorial.push({
             articulo_numero: skuOficial,
@@ -609,78 +699,110 @@ class ConciliacionController {
                 );
             }
 
-            // 2. Recalcular precio_final, iva y costo_base_sobrescrito en public.bunker_lista_articulos para todas las listas
+            // 2. Recalcular precio_final, iva y costo_base_sobrescrito en public.bunker_lista_articulos para todas las listas mayoristas
+            //    respetando cobertura_fiscal_informal, modo_iva, mano_obra_activa, bunker_lista_insumos y modo_calculo='MANUAL'.
+            const resArtFiscalConc = await client.query(
+                `SELECT articulo_id, kilos_unidad, porcentaje_iva,
+                        COALESCE(compra_tiene_credito_fiscal, true) AS compra_tiene_credito_fiscal,
+                        COALESCE(cobertura_fiscal_informal_activa, false) AS cobertura_fiscal_informal_activa,
+                        COALESCE(cobertura_fiscal_informal_modo, 'PARIDAD_GANANCIA') AS cobertura_fiscal_informal_modo,
+                        cobertura_fiscal_informal_pct
+                 FROM public.bunker_articulos
+                 WHERE TRIM(articulo_id) = $1
+                 LIMIT 1`,
+                [String(articulo_id).trim()]
+            );
+            const artFiscalConc = resArtFiscalConc.rows[0] || {};
             let costoKiloVal = parseFloat(costo_kilo_calculado) || 0;
             if (!costoKiloVal || costoKiloVal <= 0) {
-                const resK = await client.query(
-                    `SELECT kilos_unidad FROM public.bunker_articulos WHERE TRIM(articulo_id) = $1 LIMIT 1`,
-                    [String(articulo_id).trim()]
-                );
-                const ku = resK.rows[0] ? (parseFloat(resK.rows[0].kilos_unidad) || 1) : 1;
+                const ku = artFiscalConc.kilos_unidad ? (parseFloat(artFiscalConc.kilos_unidad) || 1) : 1;
                 costoKiloVal = costoBaseVal / ku;
             }
 
-            // Capturar precios anteriores para el historial (excluyendo canal NODOS: gobernanza humana)
-            const resPrevListas = await client.query(
-                `SELECT lista_id, costo_base_sobrescrito, precio_final, iva
-                 FROM public.bunker_lista_articulos
-                 WHERE TRIM(articulo_numero) = $1
-                   AND lista_id IN (SELECT id FROM public.bunker_listas_precios WHERE UPPER(COALESCE(canal_comercial, 'MAYORISTA')) <> 'NODOS')`,
+            // Capturar listas mayoristas (excluyendo canal NODOS: gobernanza humana)
+            const resListasConc = await client.query(
+                `SELECT la.id, la.lista_id, la.costo_base_sobrescrito, la.precio_final, la.iva,
+                        la.margen_ganancia, COALESCE(la.costo_tiempo, 0) AS costo_tiempo,
+                        COALESCE(la.mano_obra_activa, true) AS mano_obra_activa,
+                        COALESCE(la.modo_iva, 'COMPLETO') AS modo_iva,
+                        COALESCE(la.modo_calculo, 'AUTOMATIC') AS modo_calculo,
+                        COALESCE(blp.canal_comercial, 'MAYORISTA') AS canal_comercial
+                 FROM public.bunker_lista_articulos la
+                 JOIN public.bunker_listas_precios blp ON blp.id = la.lista_id
+                 WHERE TRIM(la.articulo_numero) = $1
+                   AND UPPER(COALESCE(blp.canal_comercial, 'MAYORISTA')) <> 'NODOS'`,
                 [String(articulo_id).trim()]
             );
 
-            if (porcentajeIvaVal !== null) {
+            const cambiosHistorial = [];
+            for (const la of resListasConc.rows) {
+                if (String(la.modo_calculo || 'AUTOMATIC').toUpperCase() === 'MANUAL') {
+                    continue;
+                }
+                const resInsLista = await client.query(
+                    `SELECT SUM(COALESCE(li.cantidad, 0) * COALESCE(ing.costo_patron, ba.costo_base, li.costo_unitario_capturado, 0)) AS total_insumos
+                     FROM public.bunker_lista_insumos li
+                     LEFT JOIN public.ingredientes ing ON ing.id::text = li.insumo_articulo_numero
+                     LEFT JOIN public.bunker_articulos ba ON ba.articulo_id = li.insumo_articulo_numero
+                     WHERE li.lista_articulo_id = $1 AND COALESCE(li.incluido, true) = true`,
+                    [la.id]
+                );
+                const costoInsumosLista = parseFloat(resInsLista.rows[0]?.total_insumos) || 0;
+                const costoTiempo = la.mano_obra_activa !== false ? (parseFloat(la.costo_tiempo) || 0) : 0;
+                const margen = parseFloat(la.margen_ganancia) || 0;
+                const ivaLista = porcentajeIvaVal !== null
+                    ? porcentajeIvaVal
+                    : (la.iva !== null && la.iva !== undefined ? parseFloat(la.iva) : (parseFloat(artFiscalConc.porcentaje_iva) || 21));
+                const modoIva = String(la.modo_iva || 'COMPLETO').toUpperCase();
+                let ivaEfectivo = ivaLista;
+                if (modoIva === 'MEDIO') ivaEfectivo = ivaLista / 2;
+                else if (modoIva === 'SIN' || modoIva === 'EXENTO') ivaEfectivo = 0;
+
+                const { precioFinal } = calcularPrecioFinalConCoberturaFiscal({
+                    costoTotalConInsumos: costoBaseVal + costoInsumosLista,
+                    margen,
+                    costoTiempo,
+                    ivaEfectivo,
+                    canalComercial: la.canal_comercial,
+                    artFiscal: artFiscalConc
+                });
+
+                cambiosHistorial.push({
+                    articulo_numero: String(articulo_id).trim(),
+                    lista_id: la.lista_id,
+                    costo_anterior: parseFloat(la.costo_base_sobrescrito || 0),
+                    costo_nuevo: costoKiloVal,
+                    precio_anterior: parseFloat(la.precio_final || 0),
+                    precio_nuevo: precioFinal,
+                    porcentaje_iva: ivaLista,
+                    origen_cambio: 'CONCILIACION_IA',
+                    usuario: usuario_id ? String(usuario_id) : 'OPERADOR'
+                });
+
                 await client.query(
                     `UPDATE public.bunker_lista_articulos
                      SET costo_base_sobrescrito = $1::numeric,
                          iva = $2::numeric,
-                         precio_final = ($3::numeric * (1 + (COALESCE(margen_ganancia, 0) / 100)) + COALESCE(costo_tiempo, 0)) * (1 + ($2::numeric / 100)),
+                         precio_final = $3::numeric,
                          updated_at = NOW()
-                     WHERE TRIM(articulo_numero) = $4
-                       AND lista_id IN (SELECT id FROM public.bunker_listas_precios WHERE UPPER(COALESCE(canal_comercial, 'MAYORISTA')) <> 'NODOS')`,
-                    [costoKiloVal, porcentajeIvaVal, costoBaseVal, String(articulo_id).trim()]
-                );
-            } else {
-                await client.query(
-                    `UPDATE public.bunker_lista_articulos
-                     SET costo_base_sobrescrito = $1::numeric,
-                         precio_final = ($2::numeric * (1 + (COALESCE(margen_ganancia, 0) / 100)) + COALESCE(costo_tiempo, 0)) * (1 + (COALESCE(iva, 0) / 100)),
-                         updated_at = NOW()
-                     WHERE TRIM(articulo_numero) = $3
-                       AND lista_id IN (SELECT id FROM public.bunker_listas_precios WHERE UPPER(COALESCE(canal_comercial, 'MAYORISTA')) <> 'NODOS')`,
-                    [costoKiloVal, costoBaseVal, String(articulo_id).trim()]
+                     WHERE id = $4`,
+                    [costoKiloVal, ivaLista, precioFinal, la.id]
                 );
             }
 
-            // Registrar auditoría de variaciones en la base de datos
-            const resPostListas = await client.query(
-                `SELECT lista_id, costo_base_sobrescrito, precio_final, iva
-                 FROM public.bunker_lista_articulos
-                 WHERE TRIM(articulo_numero) = $1
-                   AND lista_id IN (SELECT id FROM public.bunker_listas_precios WHERE UPPER(COALESCE(canal_comercial, 'MAYORISTA')) <> 'NODOS')`,
-                [String(articulo_id).trim()]
-            );
-            const mapPrev = new Map();
-            resPrevListas.rows.forEach(p => mapPrev.set(p.lista_id, p));
-            const cambiosHistorial = resPostListas.rows.map(post => {
-                const prev = mapPrev.get(post.lista_id) || {};
-                return {
-                    articulo_numero: String(articulo_id).trim(),
-                    lista_id: post.lista_id,
-                    costo_anterior: parseFloat(prev.costo_base_sobrescrito || 0),
-                    costo_nuevo: parseFloat(post.costo_base_sobrescrito || 0),
-                    precio_anterior: parseFloat(prev.precio_final || 0),
-                    precio_nuevo: parseFloat(post.precio_final || 0),
-                    porcentaje_iva: parseFloat(post.iva || porcentajeIvaVal || 21),
+            if (cambiosHistorial.length > 0) {
+                await historialPreciosService.registrarCambiosLote({
+                    client,
+                    cambios: cambiosHistorial,
                     origen_cambio: 'CONCILIACION_IA',
                     usuario: usuario_id ? String(usuario_id) : 'OPERADOR'
-                };
-            });
-            await historialPreciosService.registrarCambiosLote({
-                client,
-                cambios: cambiosHistorial,
-                origen_cambio: 'CONCILIACION_IA',
-                usuario: usuario_id ? String(usuario_id) : 'OPERADOR'
+                });
+            }
+
+            // 2.1. Propagar costo_base a hijos derivados por desarme Top-Down (Pack origen -> Unidad derivada)
+            const hijosDesarmeConc = await propagarCostoPackOrigenAHijosDesarmeTx(client, {
+                packSku: String(articulo_id).trim(),
+                nuevoCostoPack: costoBaseVal
             });
 
             // 2.2. Actualizar el costo_patron del ingrediente vinculado en public.ingredientes SOLAMENTE si se solicita explícitamente
@@ -869,7 +991,9 @@ class ConciliacionController {
                 cascada_pendiente_radar: true,
                 ingredientes_actualizados_ids: ingredientesHooksConc,
                 calibres_secundarios_protegidos: calibresSecundariosProtegidos,
+                hijos_desarme_actualizados: hijosDesarmeConc,
                 message: `Costo base del artículo ${articulo_id} actualizado con éxito a $${costoBaseVal.toFixed(2)}/bulto.`
+                    + (hijosDesarmeConc.length > 0 ? ` Hijo(s) desarme sincronizado(s): ${hijosDesarmeConc.map(h => `${h.articulo_id}=$${h.costo_nuevo.toFixed(2)}`).join(', ')}.` : '')
             });
 
         } catch (err) {
@@ -903,9 +1027,16 @@ class ConciliacionController {
             const skuClean = String(articulo_id).trim();
             await client.query('BEGIN');
 
-            // 1. Obtener costo_base y kilos_unidad del artículo
+            // 1. Obtener costo_base, kilos_unidad y metadatos fiscales del artículo
             const resArt = await client.query(
-                `SELECT articulo_id, costo_base, kilos_unidad, porcentaje_iva FROM public.bunker_articulos WHERE LOWER(TRIM(articulo_id)) = LOWER(TRIM($1)) LIMIT 1`,
+                `SELECT articulo_id, costo_base, kilos_unidad, porcentaje_iva,
+                        COALESCE(compra_tiene_credito_fiscal, true) AS compra_tiene_credito_fiscal,
+                        COALESCE(cobertura_fiscal_informal_activa, false) AS cobertura_fiscal_informal_activa,
+                        COALESCE(cobertura_fiscal_informal_modo, 'PARIDAD_GANANCIA') AS cobertura_fiscal_informal_modo,
+                        cobertura_fiscal_informal_pct
+                 FROM public.bunker_articulos
+                 WHERE LOWER(TRIM(articulo_id)) = LOWER(TRIM($1))
+                 LIMIT 1`,
                 [skuClean]
             );
 
@@ -924,6 +1055,8 @@ class ConciliacionController {
                 : null;
             const articulosNodosActualizados = new Set();
             const cambiosHistorial = [];
+            let hijosDesarmeActualizados = [];
+            let cascadaNodosHijos = null;
 
             if (costo_kilo_manual !== undefined && costo_kilo_manual !== null && parseFloat(costo_kilo_manual) > 0) {
                 costoKiloFinal = Number(parseFloat(costo_kilo_manual).toFixed(4));
@@ -939,10 +1072,11 @@ class ConciliacionController {
                     [nuevoCostoBulto, ivaFinal, skuOficial]
                 );
 
-                // Recalcular bunker_lista_articulos respetando mano_obra_activa, modo_iva e insumos de lista
+                // Recalcular bunker_lista_articulos respetando cobertura_fiscal_informal, mano_obra_activa, modo_iva, modo_calculo='MANUAL' e insumos de lista
                 const resListas = await client.query(
                     `SELECT la.id, la.lista_id, la.costo_tiempo, COALESCE(la.mano_obra_activa, true) AS mano_obra_activa,
                             la.margen_ganancia, la.iva, COALESCE(la.modo_iva, 'COMPLETO') AS modo_iva,
+                            COALESCE(la.modo_calculo, 'AUTOMATIC') AS modo_calculo,
                             la.precio_final, la.costo_base_sobrescrito, COALESCE(la.disponible, true) AS disponible,
                             COALESCE(blp.canal_comercial, 'MAYORISTA') AS canal_comercial
                      FROM public.bunker_lista_articulos la
@@ -953,6 +1087,9 @@ class ConciliacionController {
                 );
 
                 for (const la of resListas.rows) {
+                    if (String(la.modo_calculo || 'AUTOMATIC').toUpperCase() === 'MANUAL') {
+                        continue;
+                    }
                     const esCanalNodos = String(la.canal_comercial || '').toUpperCase() === 'NODOS';
                     if (esCanalNodos && (!sincronizarNodos || la.disponible === false)) {
                         continue;
@@ -981,7 +1118,14 @@ class ConciliacionController {
                     else if (modoIva === 'SIN' || modoIva === 'EXENTO') ivaEfectivo = 0;
 
                     const costoTotalConInsumos = nuevoCostoBulto + costoInsumosLista;
-                    const precioFinal = Number((((costoTotalConInsumos * (1 + (margen / 100))) + costoTiempo) * (1 + (ivaEfectivo / 100))).toFixed(2));
+                    const { precioFinal } = calcularPrecioFinalConCoberturaFiscal({
+                        costoTotalConInsumos,
+                        margen,
+                        costoTiempo,
+                        ivaEfectivo,
+                        canalComercial: la.canal_comercial,
+                        artFiscal: art
+                    });
 
                     cambiosHistorial.push({
                         articulo_numero: skuOficial,
@@ -1013,6 +1157,36 @@ class ConciliacionController {
                         origen_cambio: 'EDICION_MANUAL_LDN1',
                         usuario: req.user ? (req.user.username || req.user.nombre) : 'OPERADOR'
                     });
+                }
+
+                // Propagar costo_base del Pack Origen a unitarios derivados por desarme Top-Down
+                hijosDesarmeActualizados = await propagarCostoPackOrigenAHijosDesarmeTx(client, {
+                    packSku: skuOficial,
+                    nuevoCostoPack: nuevoCostoBulto
+                });
+                if (sincronizarNodos && hijosDesarmeActualizados.length > 0) {
+                    const costosGrafoService = require('../services/costosGrafoService');
+                    const hijosSkus = hijosDesarmeActualizados.map(h => h.articulo_id);
+                    const simHijos = await costosGrafoService.simularCascada(
+                        client,
+                        { tipo: 'FULL_GRAPH' },
+                        {
+                            solo_canal_nodos: true,
+                            ninguna_lista_b2b: true,
+                            incluir_canal_nodos: true,
+                            articulos_incluidos: hijosSkus
+                        }
+                    );
+                    const resHijos = await costosGrafoService.aplicarCascada(client, simHijos, {
+                        solo_canal_nodos: true,
+                        ninguna_lista_b2b: true,
+                        incluir_canal_nodos: true,
+                        omitir_b2b_sync: true,
+                        articulos_incluidos: hijosSkus,
+                        origen_cambio: 'EDICION_MANUAL_PACK_LDN1',
+                        usuario: req.user ? (req.user.username || req.user.nombre) : 'OPERADOR'
+                    });
+                    cascadaNodosHijos = resHijos.resumen || null;
                 }
             } else {
                 const costoBase = parseFloat(art.costo_base) || 0;
@@ -1079,23 +1253,32 @@ class ConciliacionController {
                 }
             }
 
+            const suffixDesarme = hijosDesarmeActualizados.length > 0
+                ? ` Hijo(s) desarme actualizado(s): ${hijosDesarmeActualizados.map(h => `${h.articulo_id} → $${h.costo_nuevo.toFixed(2)}`).join(', ')}.`
+                    + (cascadaNodosHijos ? ` Nodos/L8 sincronizados (${cascadaNodosHijos.ofertas_nodos_modificadas || 0} oferta(s)).` : ' (Nodos pendientes en Radar hasta confirmar.)')
+                : '';
+
             if (!ingActualizado) {
                 return res.json({
                     success: true,
-                    cascada_pendiente_radar: true,
-                    message: `Costo y parámetros del artículo [${skuOficial}] actualizados con éxito ($${costoKiloFinal.toFixed(2)}/kg). El ingrediente de fábrica no fue modificado.`,
+                    cascada_pendiente_radar: !cascadaNodosHijos,
+                    message: `Costo y parámetros del artículo [${skuOficial}] actualizados con éxito ($${costoKiloFinal.toFixed(2)}/kg). El ingrediente de fábrica no fue modificado.${suffixDesarme}`,
                     costoKilo: costoKiloFinal,
-                    listasActualizadasCount: cambiosHistorial.length
+                    listasActualizadasCount: cambiosHistorial.length,
+                    hijos_desarme_actualizados: hijosDesarmeActualizados,
+                    cascada_nodos_hijos: cascadaNodosHijos
                 });
             }
 
             return res.json({
                 success: true,
-                cascada_pendiente_radar: true,
-                message: `Costo y parámetros actualizados con éxito: SKU [${skuOficial}] e Ingrediente "${ingActualizado.nombre}" a $${costoKiloFinal.toFixed(2)}/kg.`,
+                cascada_pendiente_radar: !cascadaNodosHijos,
+                message: `Costo y parámetros actualizados con éxito: SKU [${skuOficial}] e Ingrediente "${ingActualizado.nombre}" a $${costoKiloFinal.toFixed(2)}/kg.${suffixDesarme}`,
                 ingrediente: ingActualizado,
                 costoKilo: costoKiloFinal,
-                listasActualizadasCount: cambiosHistorial.length
+                listasActualizadasCount: cambiosHistorial.length,
+                hijos_desarme_actualizados: hijosDesarmeActualizados,
+                cascada_nodos_hijos: cascadaNodosHijos
             });
 
         } catch (err) {
@@ -1546,10 +1729,22 @@ class ConciliacionController {
                 );
                 articulosActualizados.push({ articulo_id: sku, costo_base: costoBaseMaestro, porcentaje_iva: ivaAplicar });
 
-                // 3. Obtener listas activas y actualizar precio_final (sumando insumos propios de la lista solo si aplica y sin duplicar empaque de receta)
+                // 3. Obtener listas activas y estado fiscal del artículo para respetar cobertura_fiscal_informal y modo MANUAL
+                const resArtFiscalProp = await client.query(
+                    `SELECT COALESCE(compra_tiene_credito_fiscal, true) AS compra_tiene_credito_fiscal,
+                            COALESCE(cobertura_fiscal_informal_activa, false) AS cobertura_fiscal_informal_activa,
+                            COALESCE(cobertura_fiscal_informal_modo, 'PARIDAD_GANANCIA') AS cobertura_fiscal_informal_modo,
+                            cobertura_fiscal_informal_pct
+                     FROM public.bunker_articulos
+                     WHERE LOWER(TRIM(articulo_id)) = LOWER(TRIM($1))
+                     LIMIT 1`,
+                    [sku]
+                );
+                const artFiscalProp = resArtFiscalProp.rows[0] || {};
                 const resListas = await client.query(
                     `SELECT la.id, la.lista_id, la.costo_tiempo, COALESCE(la.mano_obra_activa, true) AS mano_obra_activa,
                             la.margen_ganancia, la.iva, COALESCE(la.modo_iva, 'COMPLETO') AS modo_iva,
+                            COALESCE(la.modo_calculo, 'AUTOMATIC') AS modo_calculo,
                             la.precio_final, la.costo_base_sobrescrito, COALESCE(la.disponible, true) AS disponible,
                             COALESCE(blp.canal_comercial, 'MAYORISTA') AS canal_comercial
                      FROM public.bunker_lista_articulos la
@@ -1560,6 +1755,9 @@ class ConciliacionController {
                 );
 
                 for (const la of resListas.rows) {
+                    if (String(la.modo_calculo || 'AUTOMATIC').toUpperCase() === 'MANUAL') {
+                        continue;
+                    }
                     const esCanalNodos = String(la.canal_comercial || '').toUpperCase() === 'NODOS';
                     if (esCanalNodos && la.disponible === false) {
                         continue;
@@ -1627,7 +1825,14 @@ class ConciliacionController {
                     if (modoIva === 'MEDIO') ivaEfectivo = ivaLista / 2;
                     else if (modoIva === 'SIN' || modoIva === 'EXENTO') ivaEfectivo = 0;
 
-                    const precioFinal = Number((((costoTotalBultoConTodosInsumos * (1 + (margen / 100))) + costoTiempo) * (1 + (ivaEfectivo / 100))).toFixed(2));
+                    const { precioFinal } = calcularPrecioFinalConCoberturaFiscal({
+                        costoTotalConInsumos: costoTotalBultoConTodosInsumos,
+                        margen,
+                        costoTiempo,
+                        ivaEfectivo,
+                        canalComercial: la.canal_comercial,
+                        artFiscal: artFiscalProp
+                    });
 
                     cambiosHistorialFracciones.push({
                         articulo_numero: sku,

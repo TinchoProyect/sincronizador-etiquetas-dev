@@ -2076,6 +2076,26 @@ let gp_loteVal = null;
 let gp_stockUnidadesVal = 0;
 let gp_stockKilosVal = 0;
 let gp_factorPresentacion = 1.00;
+let gp_estadoFiscalActual = null;
+
+function calcularCoberturaFiscalGp(costoBulto, ivaVentaPct, iibbPct = 4) {
+    const costo = Number(costoBulto) || 0;
+    const ef = gp_estadoFiscalActual;
+    if (!ef || ef.compra_tiene_credito_fiscal !== false || ef.cobertura_fiscal_informal_activa !== true || costo <= 0) {
+        return 0;
+    }
+    const modo = String(ef.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA').trim().toUpperCase();
+    let factor = 0;
+    if (modo === 'TASA_FIJA' || modo === 'FIJA' || modo === 'MODALIDAD_B') {
+        factor = Math.max(0, Number(ef.cobertura_fiscal_informal_pct || 0)) / 100;
+    } else {
+        const ivaDec = Math.max(0, Number(ivaVentaPct ?? 21)) / 100;
+        const iibbDec = Math.max(0, Number(iibbPct ?? 4)) / 100;
+        const denom = 1 - ivaDec - (iibbDec * (1 + ivaDec));
+        factor = denom > 0.05 ? (ivaDec / denom) : ivaDec;
+    }
+    return Math.round((costo * factor + 1e-11) * 100) / 100;
+}
 
 // Utilidad de Debounce estándar en español
 function debounce(func, delay) {
@@ -2193,6 +2213,7 @@ window.abrirGestorPrecios = async function(articulo_id, descripcion, iva, opcion
     gp_parentCostoLomasoft = null;
     gp_parentKilosUnidad = 1;
     gp_parentDescripcion = '';
+    gp_estadoFiscalActual = null;
     
     const alertPadreDiv = document.getElementById('gp-alerta-ingrediente-padre');
     if (alertPadreDiv) alertPadreDiv.style.display = 'none';
@@ -2274,6 +2295,13 @@ window.abrirGestorPrecios = async function(articulo_id, descripcion, iva, opcion
             gp_stockUnidadesVal = data.stock_unidades || 0;
             gp_stockKilosVal = data.stock_kilos || 0;
             gp_factorPresentacion = parseFloat(data.kilos_unidad) > 0 ? parseFloat(data.kilos_unidad) : 1.00;
+            gp_estadoFiscalActual = {
+                compra_tiene_credito_fiscal: data.compra_tiene_credito_fiscal !== false,
+                estado_fiscal_compra: data.estado_fiscal_compra || 'SIN_VALIDAR',
+                cobertura_fiscal_informal_activa: Boolean(data.cobertura_fiscal_informal_activa),
+                cobertura_fiscal_informal_modo: data.cobertura_fiscal_informal_modo || 'PARIDAD_GANANCIA',
+                cobertura_fiscal_informal_pct: data.cobertura_fiscal_informal_pct !== undefined ? data.cobertura_fiscal_informal_pct : null
+            };
             
             const factorEl = document.getElementById('gp-factor-presentacion');
             if (factorEl) {
@@ -4319,14 +4347,17 @@ window.recalcularTodasLasListasFinancieras = function() {
             margen = parseFloat(list.margen_patron_heredado);
         }
 
+        const cobMontoList = calcularCoberturaFiscalGp(cBulto, ivaVal);
+        const esCanalNodosList = String(list.canal_comercial || '').toUpperCase() === 'NODOS' || Number(list.lista_id) === 8;
         if (list.modo_calculo === 'AUTOMATIC') {
-            const precioS_ivaBase = cBulto * (1 + (margen / 100)) + cTiempo;
-            list.precio_final = precioS_ivaBase * ivaCoeff;
+            const precioS_ivaBase = cBulto * (1 + (margen / 100)) + cobMontoList + cTiempo;
+            const rawPf = precioS_ivaBase * ivaCoeff;
+            list.precio_final = esCanalNodosList ? Math.round(rawPf) : rawPf;
         } else {
             const precioFinal = parseFloat(list.precio_final) || 0;
             const precioS_iva = precioFinal / ivaCoeff;
             if (cBulto > 0) {
-                list.margen_ganancia = ((precioS_iva - cTiempo) / cBulto - 1) * 100;
+                list.margen_ganancia = ((precioS_iva - cTiempo - cobMontoList) / cBulto - 1) * 100;
             }
         }
     });
@@ -4385,7 +4416,7 @@ function calcularGananciaRealListaModal(list, simDescuentoVal = 0) {
     const gananciaNeta = precioS_ivaDescontado - cTiempo - cBulto;
     const gananciaSinIIBB = gananciaNeta - iibb;
     const ivaVenta = precioS_ivaDescontado * (ivaVal / 100);
-    const ivaCompra = cBulto * ((parseFloat(gp_ivaGlobal) || 0) / 100);
+    const ivaCompra = (gp_estadoFiscalActual && gp_estadoFiscalActual.compra_tiene_credito_fiscal === false) ? 0 : (cBulto * ((parseFloat(gp_ivaGlobal) || 0) / 100));
     const diferenciaARendir = Math.max(0, ivaVenta - ivaCompra);
     const gananciaReal = gananciaSinIIBB - diferenciaARendir;
     return { cBase, cBulto, cTiempo, ivaVal, precioFinalBase, gananciaReal };
@@ -4654,15 +4685,19 @@ window.recalcularPreciosGestor = function() {
     const simDescEl = document.getElementById('gp-sim-descuento');
     const simDescuentoVal = simDescEl ? (parseFloat(simDescEl.value) || 0) : 0;
 
+    const cobMontoGp = calcularCoberturaFiscalGp(cBulto, ivaVal);
+    const esCanalNodosGp = String(list.canal_comercial || '').toUpperCase() === 'NODOS' || Number(list.lista_id) === 8;
+
     if (list.modo_calculo === 'AUTOMATIC') {
         // Evitar sobreescritura si el usuario está enfocado
         if (document.activeElement.id !== 'gp-margen' && margenInput) {
             margenInput.value = margen.toFixed(2);
         }
         
-        // Precio Final del Bulto = [ Costo Total Bulto * (1 + Margen/100) + Costo Tiempo ] * (1 + IVA)
-        const precioS_ivaBase = cBulto * (1 + (margen / 100)) + cTiempo;
-        const precioFinalBase = precioS_ivaBase * ivaCoeff;
+        // Precio Final del Bulto = [ Costo Total Bulto * (1 + Margen/100) + Cobertura Fiscal + Costo Tiempo ] * (1 + IVA)
+        const precioS_ivaBase = cBulto * (1 + (margen / 100)) + cobMontoGp + cTiempo;
+        const rawPrecioFinalBase = precioS_ivaBase * ivaCoeff;
+        const precioFinalBase = esCanalNodosGp ? Math.round(rawPrecioFinalBase) : rawPrecioFinalBase;
         
         list.precio_final = precioFinalBase;
         if (document.activeElement.id !== 'gp-precio-final') {
@@ -4680,7 +4715,7 @@ window.recalcularPreciosGestor = function() {
         
         // Cálculo complementario de IVA y Diferencia a rendir (AFIP)
         const ivaVenta = precioS_ivaDescontado * (ivaVal / 100);
-        const ivaCompra = cBulto * (gp_ivaGlobal / 100);
+        const ivaCompra = (gp_estadoFiscalActual && gp_estadoFiscalActual.compra_tiene_credito_fiscal === false) ? 0 : (cBulto * (gp_ivaGlobal / 100));
         const diferenciaIva = ivaVenta - ivaCompra;
         const diferenciaARendir = Math.max(0, diferenciaIva);
         const gananciaReal = gananciaSinIIBB - diferenciaARendir;
@@ -4718,11 +4753,11 @@ window.recalcularPreciosGestor = function() {
             document.getElementById('gp-precio-final').value = precioFinalBase.toFixed(2);
         }
         
-        // Margen Implícito = ( (Precio Final / (1+IVA) - Costo Tiempo) / Costo Total Bulto - 1 ) * 100
+        // Margen Implícito = ( (Precio Final / (1+IVA) - Costo Tiempo - Cobertura Fiscal) / Costo Total Bulto - 1 ) * 100
         const precioS_ivaBase = precioFinalBase / ivaCoeff;
         let margenImplicito = 0;
         if (cBulto > 0) {
-            margenImplicito = ((precioS_ivaBase - cTiempo) / cBulto - 1) * 100;
+            margenImplicito = ((precioS_ivaBase - cTiempo - cobMontoGp) / cBulto - 1) * 100;
         }
         
         list.margen_porcentaje = margenImplicito; // compatibilidad
@@ -4742,7 +4777,7 @@ window.recalcularPreciosGestor = function() {
         
         // Cálculo complementario de IVA y Diferencia a rendir (AFIP)
         const ivaVenta = precioS_ivaDescontado * (ivaVal / 100);
-        const ivaCompra = cBulto * (gp_ivaGlobal / 100);
+        const ivaCompra = (gp_estadoFiscalActual && gp_estadoFiscalActual.compra_tiene_credito_fiscal === false) ? 0 : (cBulto * (gp_ivaGlobal / 100));
         const diferenciaIva = ivaVenta - ivaCompra;
         const diferenciaARendir = Math.max(0, diferenciaIva);
         const gananciaReal = gananciaSinIIBB - diferenciaARendir;
@@ -8832,16 +8867,18 @@ function recalcularValoresDeListaEnMemoria(l) {
         margen = parseFloat(l.margen_patron_heredado);
     }
     
+    const cobMontoSec = calcularCoberturaFiscalGp(cBulto, ivaVal);
+    const esCanalNodosSec = String(l.canal_comercial || '').toUpperCase() === 'NODOS' || Number(l.lista_id) === 8;
     if (l.modo_calculo === 'AUTOMATIC') {
-        const precioS_ivaBase = cBulto * (1 + (margen / 100)) + cTiempo;
-        const precioFinalBase = precioS_ivaBase * ivaCoeff;
-        l.precio_final = precioFinalBase;
+        const precioS_ivaBase = cBulto * (1 + (margen / 100)) + cobMontoSec + cTiempo;
+        const rawPfSec = precioS_ivaBase * ivaCoeff;
+        l.precio_final = esCanalNodosSec ? Math.round(rawPfSec) : rawPfSec;
     } else {
         // Modo MANUAL
         const precioFinalBase = parseFloat(l.precio_final) || 0;
         let margenImplicito = 0;
         if (cBulto > 0) {
-            margenImplicito = (((precioFinalBase / ivaCoeff) - cTiempo) / cBulto - 1) * 100;
+            margenImplicito = (((precioFinalBase / ivaCoeff) - cTiempo - cobMontoSec) / cBulto - 1) * 100;
         }
         l.margen_porcentaje = margenImplicito;
         l.margen_ganancia = margenImplicito;
