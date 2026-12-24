@@ -555,19 +555,29 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
                     return;
                 }
 
-                let pushnameWa = !msg.fromMe ? (msg._data?.notifyName || null) : null;
+                let pushnameWa = !msg.fromMe ? (msg._data?.notifyName || msg._data?.pushname || null) : null;
 
                 // Si WhatsApp entrega un JID @lid (Linked Identity), resolver su número telefónico @c.us real desde WAWebChatCollection
                 if (chatId.endsWith('@lid') && client && client.pupPage) {
                     try {
                         const resolved = await client.pupPage.evaluate((lid) => {
                             try {
+                                const esSoloTel = (s) => !s || !/[a-záéíóúñ]/i.test(String(s));
+                                const elegirNombre = (...cands) => {
+                                    for (const x of cands) {
+                                        if (x && !esSoloTel(x)) return String(x).trim();
+                                    }
+                                    for (const x of cands) {
+                                        if (x && String(x).trim()) return String(x).trim();
+                                    }
+                                    return null;
+                                };
                                 const ChatCollection = window.require('WAWebChatCollection').ChatCollection;
                                 const chat = ChatCollection.get(lid);
                                 if (chat && chat.contact && chat.contact.phoneNumber) {
                                     return {
                                         phone: chat.contact.phoneNumber._serialized || (chat.contact.phoneNumber.user + '@c.us'),
-                                        name: chat.name || chat.formattedTitle || null
+                                        name: elegirNombre(chat.name, chat.contact.name, chat.contact.pushname, chat.contact.verifiedName, chat.formattedTitle)
                                     };
                                 }
                             } catch (e) {}
@@ -611,25 +621,24 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
                     timestampMs
                 });
 
-                // 🎙️ Solo transcribir automáticamente en segundo plano si es un audio ENTRANTE (!msg.fromMe)
-                // y pertenece estrictamente a un Cliente Búnker (nunca chats personales ni audios propios)
+                // 🎙️ Transcribir en segundo plano:
+                //   a) Audios ENTRANTES (!msg.fromMe) de Clientes Búnker y Prospectos comerciales.
+                //   b) Audios SALIENTES cortos (msg.fromMe, <= 35s) para detectar promesas de retomar ("estoy en reparto, más tarde te paso").
                 const directPathAudio = msg._data?.directPath || msg.directPath || null;
                 const mediaKeyAudio = msg._data?.mediaKey || msg.mediaKey || null;
-                if (
-                    !msg.fromMe &&
-                    resRegMsg &&
-                    resRegMsg.es_cliente_bunker &&
-                    (msg.type === 'ptt' || msg.type === 'audio') &&
-                    cleanMsgId &&
-                    directPathAudio &&
-                    mediaKeyAudio
-                ) {
-                    enfilelarTranscripcionAudioWa({
-                        msgId: cleanMsgId,
-                        chatId,
-                        directPath: directPathAudio,
-                        mediaKey: mediaKeyAudio
-                    });
+                const duracionAudioSeg = Number(msg.duration || msg._data?.duration || 0);
+                const esAudioMsg = (msg.type === 'ptt' || msg.type === 'audio') && cleanMsgId && directPathAudio && mediaKeyAudio;
+                if (esAudioMsg && resRegMsg) {
+                    const esEntranteComercial = !msg.fromMe && (resRegMsg.es_cliente_bunker || ['PROSPECTO', 'PROSPECTO_NODO'].includes(resRegMsg.categoria_contacto));
+                    const esSalienteCorto = Boolean(msg.fromMe) && (duracionAudioSeg === 0 || duracionAudioSeg <= 35);
+                    if (esEntranteComercial || esSalienteCorto) {
+                        enfilelarTranscripcionAudioWa({
+                            msgId: cleanMsgId,
+                            chatId,
+                            directPath: directPathAudio,
+                            mediaKey: mediaKeyAudio
+                        });
+                    }
                 }
             } catch (errMsg) {
                 console.warn('⚠️ [WHATSAPP-SERVICE] Error procesando message_create para CRM:', errMsg.message);
@@ -1500,7 +1509,23 @@ const sincronizarNoLeidosRapido = async () => {
                         }
                         if (!phoneChatId.endsWith('@c.us')) continue;
 
-                        const pushnameWa = c.name || c.formattedTitle || (c.contact && (c.contact.pushname || c.contact.name)) || null;
+                        const esSoloTel = (s) => !s || !/[a-záéíóúñ]/i.test(String(s));
+                        const elegirNombre = (...cands) => {
+                            for (const x of cands) {
+                                if (x && !esSoloTel(x)) return String(x).trim();
+                            }
+                            for (const x of cands) {
+                                if (x && String(x).trim()) return String(x).trim();
+                            }
+                            return null;
+                        };
+                        const pushnameWa = elegirNombre(
+                            c.name,
+                            c.contact && c.contact.name,
+                            c.contact && c.contact.pushname,
+                            c.contact && c.contact.verifiedName,
+                            c.formattedTitle
+                        );
                         const rawMsgs = (c.msgs && typeof c.msgs.getModelsArray === 'function')
                             ? c.msgs.getModelsArray()
                             : [];
@@ -1531,6 +1556,7 @@ const sincronizarNoLeidosRapido = async () => {
                                     tipoMensaje: m.type || 'chat',
                                     mediaFilename: m.filename || null,
                                     mediaMimetype: m.mimetype || null,
+                                    duration: Number(m.duration || 0),
                                     directPath: (m.type === 'ptt' || m.type === 'audio') ? (m.directPath || null) : null,
                                     mediaKey: (m.type === 'ptt' || m.type === 'audio') ? (m.mediaKey || null) : null,
                                     ack: typeof m.ack === 'number' ? m.ack : 2,
@@ -1562,13 +1588,15 @@ const sincronizarNoLeidosRapido = async () => {
         const umbralAudioRecienteSeg = Math.floor(Date.now() / 1000) - (24 * 3600);
         for (const ch of (chatsNoLeidos || [])) {
             for (const m of (ch.mensajes || [])) {
-                if (!m.fromMe && (m.tipoMensaje === 'ptt' || m.tipoMensaje === 'audio') && m.msgId && m.directPath && m.mediaKey && (!m.timestamp || m.timestamp >= umbralAudioRecienteSeg)) {
-                    enfilelarTranscripcionAudioWa({
-                        msgId: m.msgId,
-                        chatId: ch.chatId,
-                        directPath: m.directPath,
-                        mediaKey: m.mediaKey
-                    });
+                if ((m.tipoMensaje === 'ptt' || m.tipoMensaje === 'audio') && m.msgId && m.directPath && m.mediaKey && (!m.timestamp || m.timestamp >= umbralAudioRecienteSeg)) {
+                    if (!m.fromMe || (Number(m.duration || 0) <= 35)) {
+                        enfilelarTranscripcionAudioWa({
+                            msgId: m.msgId,
+                            chatId: ch.chatId,
+                            directPath: m.directPath,
+                            mediaKey: m.mediaKey
+                        });
+                    }
                 }
             }
         }
@@ -1740,7 +1768,23 @@ const sincronizarChatsRecientes = async ({ maxChats = 45, mensajesPorChat = 30, 
                         const yaExiste = mapaPorTelefono.has(phoneChatId);
                         if (!yaExiste && mapaPorTelefono.size >= limitChats && unreadVal === 0) continue;
 
-                        const pushnameWa = c.name || c.formattedTitle || (c.contact && (c.contact.pushname || c.contact.name)) || null;
+                        const esSoloTel = (s) => !s || !/[a-záéíóúñ]/i.test(String(s));
+                        const elegirNombre = (...cands) => {
+                            for (const x of cands) {
+                                if (x && !esSoloTel(x)) return String(x).trim();
+                            }
+                            for (const x of cands) {
+                                if (x && String(x).trim()) return String(x).trim();
+                            }
+                            return null;
+                        };
+                        const pushnameWa = elegirNombre(
+                            c.name,
+                            c.contact && c.contact.name,
+                            c.contact && c.contact.pushname,
+                            c.contact && c.contact.verifiedName,
+                            c.formattedTitle
+                        );
                         const rawMsgs = (c.msgs && typeof c.msgs.getModelsArray === 'function')
                             ? c.msgs.getModelsArray()
                             : [];
@@ -1768,6 +1812,7 @@ const sincronizarChatsRecientes = async ({ maxChats = 45, mensajesPorChat = 30, 
                                     tipoMensaje: m.type || 'chat',
                                     mediaFilename: m.filename || null,
                                     mediaMimetype: m.mimetype || null,
+                                    duration: Number(m.duration || 0),
                                     directPath: (m.type === 'ptt' || m.type === 'audio') ? (m.directPath || null) : null,
                                     mediaKey: (m.type === 'ptt' || m.type === 'audio') ? (m.mediaKey || null) : null,
                                     ack: typeof m.ack === 'number' ? m.ack : 2,
@@ -1855,13 +1900,30 @@ const sincronizarChatsRecientes = async ({ maxChats = 45, mensajesPorChat = 30, 
                     mensajesImportados++;
 
                     const umbralAudioRecienteSeg = Math.floor(Date.now() / 1000) - (24 * 3600);
-                    if (!m.fromMe && resReg && resReg.es_cliente_bunker && (m.tipoMensaje === 'ptt' || m.tipoMensaje === 'audio') && m.msgId && m.directPath && m.mediaKey && !resReg?.ya_transcrito && (!m.timestamp || m.timestamp >= umbralAudioRecienteSeg)) {
-                        enfilelarTranscripcionAudioWa({
-                            msgId: m.msgId,
-                            chatId: ch.chatId,
-                            directPath: m.directPath,
-                            mediaKey: m.mediaKey
-                        });
+                    const umbralAudioSalienteCortoSeg = Math.floor(Date.now() / 1000) - (6 * 3600);
+                    if (
+                        resReg &&
+                        (m.tipoMensaje === 'ptt' || m.tipoMensaje === 'audio') &&
+                        m.msgId &&
+                        m.directPath &&
+                        m.mediaKey &&
+                        !resReg?.ya_transcrito
+                    ) {
+                        const esEntranteComercial = !m.fromMe
+                            && (resReg.es_cliente_bunker || ['PROSPECTO', 'PROSPECTO_NODO'].includes(resReg.categoria_contacto))
+                            && (!m.timestamp || m.timestamp >= umbralAudioRecienteSeg);
+                        const esSalienteCortoReciente = Boolean(m.fromMe)
+                            && (Number(m.duration || 0) <= 35)
+                            && (!m.timestamp || m.timestamp >= umbralAudioSalienteCortoSeg)
+                            && resReg.categoria_contacto !== 'IGNORADO_BOT';
+                        if (esEntranteComercial || esSalienteCortoReciente) {
+                            enfilelarTranscripcionAudioWa({
+                                msgId: m.msgId,
+                                chatId: ch.chatId,
+                                directPath: m.directPath,
+                                mediaKey: m.mediaKey
+                            });
+                        }
                     }
                 }
 

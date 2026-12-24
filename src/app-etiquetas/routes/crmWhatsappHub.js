@@ -1301,6 +1301,7 @@ router.get('/crm/whatsapp/alertas-pizarra', async (req, res) => {
                 es_cliente_bunker, modo_privacidad, silenciado_hasta,
                 categoria_contacto, categoria_manual,
                 etiqueta_crm, esperando_respuesta, no_leidos,
+                marcado_pendiente_manual, postergado_motivo, postergado_at,
                 ultimo_mensaje_texto, ultimo_mensaje_from_me, ultimo_mensaje_ack,
                 ultimo_mensaje_at
             FROM public.crm_whatsapp_chats
@@ -1509,6 +1510,11 @@ function unificarYEnriquecerFilasChats(rawRows = []) {
 
             if (existente) {
                 existente.esperando_respuesta = Boolean(existente.esperando_respuesta || r.esperando_respuesta);
+                existente.marcado_pendiente_manual = Boolean(existente.marcado_pendiente_manual || r.marcado_pendiente_manual);
+                if (!existente.postergado_motivo && r.postergado_motivo) {
+                    existente.postergado_motivo = r.postergado_motivo;
+                    existente.postergado_at = r.postergado_at || existente.postergado_at;
+                }
                 existente.no_leidos = Math.max(Number(existente.no_leidos || 0), Number(r.no_leidos || 0));
                 existente.cant_mensajes_reales = Number(existente.cant_mensajes_reales || 0) + Number(r.cant_mensajes_reales || 0);
                 existente.in_hoy = Number(existente.in_hoy || 0) + Number(r.in_hoy || 0);
@@ -1658,6 +1664,27 @@ router.get('/crm/whatsapp/bandeja-hoy', async (req, res) => {
         ]);
         const rows = unificarYEnriquecerFilasChats(result.rows);
 
+        const mapearEntradaBandeja = (r) => ({
+            id: r.id,
+            chat_id: r.chat_id,
+            bunker_cliente_id: r.bunker_cliente_id,
+            cliente_nombre: r.cliente_nombre || r.contacto_nombre || r.pushname_wa || r.telefono_normalizado,
+            contacto_nombre: r.contacto_nombre || r.pushname_wa || '',
+            codigo_bunker_cliente: r.codigo_bunker_cliente || '',
+            lomas_soft_id: r.lomas_soft_id || '',
+            categoria_contacto: r.categoria_contacto,
+            no_leidos: Number(r.no_leidos || 0),
+            marcado_pendiente_manual: Boolean(r.marcado_pendiente_manual),
+            postergado_motivo: r.postergado_motivo || null,
+            postergado_at: r.postergado_at || null,
+            silenciado_hasta: r.silenciado_hasta || null,
+            esta_silenciado_temporal: Boolean(r.esta_silenciado_temporal),
+            nota_rapida: r.nota_rapida || null,
+            ultimo_mensaje_texto: r.ultimo_mensaje_texto || '',
+            ultimo_mensaje_at: r.ultimo_mensaje_at,
+            saldo_pendiente: r.saldo_pendiente
+        });
+
         // 1. Carril Entrante: Clientes Búnker, Prospectos y Prospectos Nodo esperando respuesta activa
         const entrantes = rows
             .filter(r =>
@@ -1672,20 +1699,24 @@ router.get('/crm/whatsapp/bandeja-hoy', async (req, res) => {
                 return tb - ta;
             })
             .slice(0, 15)
-            .map(r => ({
-                id: r.id,
-                chat_id: r.chat_id,
-                bunker_cliente_id: r.bunker_cliente_id,
-                cliente_nombre: r.cliente_nombre || r.contacto_nombre || r.pushname_wa || r.telefono_normalizado,
-                contacto_nombre: r.contacto_nombre || r.pushname_wa || '',
-                codigo_bunker_cliente: r.codigo_bunker_cliente || '',
-                lomas_soft_id: r.lomas_soft_id || '',
-                categoria_contacto: r.categoria_contacto,
-                no_leidos: Number(r.no_leidos || 0),
-                ultimo_mensaje_texto: r.ultimo_mensaje_texto || '',
-                ultimo_mensaje_at: r.ultimo_mensaje_at,
-                saldo_pendiente: r.saldo_pendiente
-            }));
+            .map(mapearEntradaBandeja);
+
+        // 1.b Postergados con temporizador futuro (silenciados temporalmente en barra Pizarra pero siempre visibles en Bandeja de Hoy)
+        const postergadosProgramados = rows
+            .filter(r =>
+                r.esperando_respuesta === true &&
+                ['CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO'].includes(r.categoria_contacto) &&
+                r.modo_privacidad === 'ACTIVO' &&
+                r.esta_silenciado_temporal &&
+                (Boolean(r.marcado_pendiente_manual) || Boolean(r.postergado_motivo))
+            )
+            .sort((a, b) => {
+                const ta = a.silenciado_hasta ? new Date(a.silenciado_hasta).getTime() : 0;
+                const tb = b.silenciado_hasta ? new Date(b.silenciado_hasta).getTime() : 0;
+                return ta - tb;
+            })
+            .slice(0, 10)
+            .map(mapearEntradaBandeja);
 
         // 2. Agrupar por cliente Búnker único (quedándonos con el contacto más activo/habitual para el 1-clic)
         const mapaClientes = new Map();
@@ -1762,6 +1793,7 @@ router.get('/crm/whatsapp/bandeja-hoy', async (req, res) => {
         res.json({
             success: true,
             entrantes,
+            postergados_programados: postergadosProgramados,
             agenda: {
                 con_deuda: {
                     total: conDeudaAll.length,
@@ -2811,19 +2843,50 @@ router.post('/crm/whatsapp/chats/:id/enviar', async (req, res) => {
         // Post-proceso 100% no bloqueante: el mensaje YA salió por WhatsApp (:3004 confirmó success).
         try {
             if (Number.isFinite(chatPk) && chatPk > 0) {
+                const esPromesa = crmWhatsappDb.esMensajePromesaRetomarLuego(textoLimpio, 'crm_chat_manual');
+                const esCortesia = crmWhatsappDb.esCierreCortesiaBreve(textoLimpio);
                 const updRes = await pool.query(`
                     UPDATE public.crm_whatsapp_chats
-                    SET esperando_respuesta = false,
-                        no_leidos = 0,
-                        marcado_pendiente_manual = false,
-                        atendido_hasta_at = NOW(),
+                    SET esperando_respuesta = CASE
+                            WHEN $3::boolean THEN true
+                            WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN true
+                            ELSE false
+                        END,
+                        no_leidos = CASE
+                            WHEN $3::boolean THEN GREATEST(COALESCE(no_leidos, 0), 1)
+                            WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN COALESCE(NULLIF(no_leidos, 0), 1)
+                            ELSE 0
+                        END,
+                        marcado_pendiente_manual = CASE
+                            WHEN $3::boolean THEN true
+                            WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN true
+                            ELSE false
+                        END,
+                        postergado_motivo = CASE
+                            WHEN $3::boolean THEN 'PROMESA_RETOMAR'
+                            WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN postergado_motivo
+                            ELSE NULL
+                        END,
+                        postergado_at = CASE
+                            WHEN $3::boolean THEN NOW()
+                            WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN postergado_at
+                            ELSE NULL
+                        END,
+                        silenciado_hasta = CASE
+                            WHEN NOT $3::boolean AND NOT ($4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL) AND postergado_motivo IS NOT NULL THEN NULL
+                            ELSE silenciado_hasta
+                        END,
+                        atendido_hasta_at = CASE
+                            WHEN $3::boolean OR ($4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL) THEN NULL
+                            ELSE NOW()
+                        END,
                         ultimo_mensaje_texto = $2,
                         ultimo_mensaje_from_me = true,
                         ultimo_mensaje_at = NOW(),
                         updated_at = NOW()
                     WHERE id = $1
                     RETURNING *
-                `, [chatPk, textoLimpio]);
+                `, [chatPk, textoLimpio, esPromesa, esCortesia]);
                 if (!chat && updRes.rows.length > 0) {
                     chat = updRes.rows[0];
                 }
@@ -2906,18 +2969,45 @@ router.post('/crm/whatsapp/enviar-directo', async (req, res) => {
         const msgId = extraerMsgIdRespuestaWa(data);
         let dbSyncWarning = null;
         try {
+            const esPromesaDir = crmWhatsappDb.esMensajePromesaRetomarLuego(textoFinal, 'crm_chat_manual');
+            const esCortesiaDir = crmWhatsappDb.esCierreCortesiaBreve(textoFinal);
             await pool.query(`
                 UPDATE public.crm_whatsapp_chats
-                SET esperando_respuesta = false,
-                    no_leidos = 0,
-                    marcado_pendiente_manual = false,
-                    atendido_hasta_at = NOW(),
+                SET esperando_respuesta = CASE
+                        WHEN $3::boolean THEN true
+                        WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN true
+                        ELSE false
+                    END,
+                    no_leidos = CASE
+                        WHEN $3::boolean THEN GREATEST(COALESCE(no_leidos, 0), 1)
+                        WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN COALESCE(NULLIF(no_leidos, 0), 1)
+                        ELSE 0
+                    END,
+                    marcado_pendiente_manual = CASE
+                        WHEN $3::boolean THEN true
+                        WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN true
+                        ELSE false
+                    END,
+                    postergado_motivo = CASE
+                        WHEN $3::boolean THEN 'PROMESA_RETOMAR'
+                        WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN postergado_motivo
+                        ELSE NULL
+                    END,
+                    postergado_at = CASE
+                        WHEN $3::boolean THEN NOW()
+                        WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN postergado_at
+                        ELSE NULL
+                    END,
+                    atendido_hasta_at = CASE
+                        WHEN $3::boolean OR ($4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL) THEN NULL
+                        ELSE NOW()
+                    END,
                     ultimo_mensaje_texto = $2,
                     ultimo_mensaje_from_me = true,
                     ultimo_mensaje_at = NOW(),
                     updated_at = NOW()
                 WHERE RIGHT(REGEXP_REPLACE(COALESCE(telefono_normalizado, ''), '[^0-9]', '', 'g'), 10) = RIGHT($1, 10)
-            `, [telLimpio, textoFinal]);
+            `, [telLimpio, textoFinal, esPromesaDir, esCortesiaDir]);
         } catch (postErr) {
             dbSyncWarning = postErr.message;
         }
@@ -2984,6 +3074,9 @@ router.post('/crm/whatsapp/enviar-documento', async (req, res) => {
                     SET esperando_respuesta = false,
                         no_leidos = 0,
                         marcado_pendiente_manual = false,
+                        postergado_motivo = NULL,
+                        postergado_at = NULL,
+                        silenciado_hasta = CASE WHEN postergado_motivo IS NOT NULL THEN NULL ELSE silenciado_hasta END,
                         atendido_hasta_at = NOW(),
                         ultimo_mensaje_texto = $2,
                         ultimo_mensaje_from_me = true,
@@ -3022,6 +3115,9 @@ router.post('/crm/whatsapp/chats/:id/marcar-atendido', async (req, res) => {
             SET esperando_respuesta = false,
                 no_leidos = 0,
                 marcado_pendiente_manual = false,
+                postergado_motivo = NULL,
+                postergado_at = NULL,
+                silenciado_hasta = CASE WHEN postergado_motivo IS NOT NULL THEN NULL ELSE silenciado_hasta END,
                 atendido_hasta_at = GREATEST(NOW(), COALESCE(ultimo_mensaje_at, NOW())),
                 updated_at = NOW()
             WHERE id = $1
@@ -3075,6 +3171,142 @@ router.post('/crm/whatsapp/chats/:id/marcar-pendiente', async (req, res) => {
     } catch (error) {
         console.error('❌ [CRM-WA-HUB] Error marcando chat pendiente:', error.message);
         res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+function calcularTimestampPosponerArgentina(preset) {
+    const modo = String(preset || 'VISIBLE_YA').trim().toUpperCase();
+    if (!modo || modo === 'VISIBLE_YA' || modo === 'AHORA') {
+        return null;
+    }
+    if (modo === '2H') {
+        return new Date(Date.now() + 2 * 3600 * 1000);
+    }
+    const ymdHoyAr = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Argentina/Buenos_Aires'
+    }).format(new Date());
+
+    if (modo === 'HOY_1930') {
+        const hoy1930 = new Date(`${ymdHoyAr}T19:30:00-03:00`);
+        if (hoy1930.getTime() > Date.now() + 5 * 60 * 1000) {
+            return hoy1930;
+        }
+        // Si ya pasaron las 19:25, posponer automáticamente a mañana 08:30
+        const mananaBase = new Date(new Date(`${ymdHoyAr}T12:00:00-03:00`).getTime() + 86400000);
+        const ymdManana = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(mananaBase);
+        return new Date(`${ymdManana}T08:30:00-03:00`);
+    }
+
+    if (modo === 'MANANA_0830') {
+        const mananaBase = new Date(new Date(`${ymdHoyAr}T12:00:00-03:00`).getTime() + 86400000);
+        const ymdManana = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(mananaBase);
+        return new Date(`${ymdManana}T08:30:00-03:00`);
+    }
+
+    const parsed = new Date(preset);
+    if (!Number.isNaN(parsed.getTime()) && parsed.getTime() > Date.now()) {
+        return parsed;
+    }
+    return null;
+}
+
+/**
+ * POST /api/crm/whatsapp/chats/:id/posponer-ocupado
+ * Flujo 1-clic "Ahora estoy ocupado, verlo más tarde":
+ * - Opcionalmente envía acuse corto por WhatsApp (:3004) sin apagar el pendiente.
+ * - Si el contacto era un número nuevo auto-clasificado como PERSONAL/OCULTO, lo promueve a PROSPECTO (ACTIVO).
+ * - Fija marcado_pendiente_manual = true, postergado_motivo = 'BOTON_OCUPADO' y opcionalmente silenciado_hasta.
+ */
+router.post('/crm/whatsapp/chats/:id/posponer-ocupado', async (req, res) => {
+    try {
+        await crmWhatsappDb.asegurarTablasCrmWhatsapp();
+        const chatPk = parseInt(req.params.id, 10);
+        const {
+            enviar_acuse = true,
+            mensaje_acuse = '',
+            posponer_hasta = 'VISIBLE_YA',
+            nota_rapida = ''
+        } = req.body || {};
+
+        const chatRes = await pool.query('SELECT * FROM public.crm_whatsapp_chats WHERE id = $1 LIMIT 1', [chatPk]);
+        if (chatRes.rows.length === 0) {
+            return res.status(404).json({ success: false, error: 'Chat no encontrado.' });
+        }
+
+        const chatActual = chatRes.rows[0];
+        const textoAcuse = String(mensaje_acuse || '').trim();
+        let acuseEnviado = false;
+        let msgIdAcuse = null;
+
+        if (Boolean(enviar_acuse) && textoAcuse) {
+            const response = await fetchWaServiceConTimeout('http://127.0.0.1:3004/facturacion/whatsapp/enviar-mensaje', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    destinatarios: chatActual.telefono_normalizado,
+                    mensajeTexto: textoAcuse,
+                    permitirManualCrm: true,
+                    origenEnvio: 'lamda_posponer_ocupado'
+                })
+            }, 45000);
+
+            const dataWa = await response.json().catch(() => ({}));
+            if (!response.ok || !dataWa.success) {
+                const errMsg = (Array.isArray(dataWa.detalles) && dataWa.detalles[0]?.error)
+                    ? dataWa.detalles[0].error
+                    : (dataWa.error || dataWa.message || 'No se pudo enviar el aviso corto por WhatsApp.');
+                return res.status(500).json({ success: false, error: errMsg });
+            }
+            acuseEnviado = true;
+            msgIdAcuse = extraerMsgIdRespuestaWa(dataWa);
+        }
+
+        const silenciadoHastaDate = calcularTimestampPosponerArgentina(posponer_hasta);
+        const notaTrim = String(nota_rapida || '').trim();
+        const notaFinal = notaTrim
+            ? (chatActual.nota_rapida ? `${notaTrim}\n${chatActual.nota_rapida}` : notaTrim)
+            : chatActual.nota_rapida;
+
+        const promoverProspecto = !chatActual.bunker_cliente_id
+            && !chatActual.categoria_manual
+            && ['PERSONAL', 'SIN_CLASIFICAR'].includes(String(chatActual.categoria_contacto || '').toUpperCase());
+
+        const upd = await pool.query(`
+            UPDATE public.crm_whatsapp_chats
+            SET esperando_respuesta = true,
+                no_leidos = GREATEST(COALESCE(no_leidos, 0), 1),
+                marcado_pendiente_manual = true,
+                postergado_motivo = 'BOTON_OCUPADO',
+                postergado_at = NOW(),
+                atendido_hasta_at = NULL,
+                silenciado_hasta = $2,
+                nota_rapida = $3,
+                categoria_contacto = CASE WHEN $4::boolean THEN 'PROSPECTO' ELSE categoria_contacto END,
+                modo_privacidad = CASE
+                    WHEN $4::boolean OR (modo_privacidad = 'OCULTO' AND categoria_manual = false)
+                    THEN 'ACTIVO'
+                    ELSE modo_privacidad
+                END,
+                ultimo_mensaje_texto = CASE WHEN $5::boolean THEN $6 ELSE ultimo_mensaje_texto END,
+                ultimo_mensaje_from_me = CASE WHEN $5::boolean THEN true ELSE ultimo_mensaje_from_me END,
+                ultimo_mensaje_at = CASE WHEN $5::boolean THEN NOW() ELSE ultimo_mensaje_at END,
+                updated_at = NOW()
+            WHERE id = $1
+            RETURNING *
+        `, [chatPk, silenciadoHastaDate, notaFinal, promoverProspecto, acuseEnviado, textoAcuse]);
+
+        crmWhatsappDb.invalidarCacheCategoriasCrm();
+
+        return res.json({
+            success: true,
+            acuse_enviado: acuseEnviado,
+            msgId: msgIdAcuse,
+            silenciado_hasta: silenciadoHastaDate ? silenciadoHastaDate.toISOString() : null,
+            data: upd.rows[0]
+        });
+    } catch (error) {
+        console.error('❌ [CRM-WA-HUB] Error en posponer-ocupado:', error.message);
+        return res.status(500).json({ success: false, error: error.message });
     }
 });
 

@@ -2620,9 +2620,12 @@
             const nombrePrincipal = escaparHtml(ch.cliente_nombre || ch.contacto_nombre || ch.telefono_normalizado);
             const codBadge = ch.codigo_bunker_cliente ? `<span style="background:#dcfce7; color:#166534; padding:0px 5px; border-radius:4px; font-size:0.7rem; margin-left:4px;">#${escaparHtml(ch.codigo_bunker_cliente)}</span>` : '';
             const cantNoLeidos = parseInt(ch.no_leidos || 0);
-            const unreadPill = cantNoLeidos > 0
-                ? `<span style="background:#16a34a; color:#fff; padding:0px 6px; border-radius:8px; font-size:0.68rem; font-weight:800; margin-left:4px;">${cantNoLeidos} sin ver</span>`
-                : `<span style="background:#0284c7; color:#fff; padding:0px 6px; border-radius:8px; font-size:0.68rem; font-weight:800; margin-left:4px;">● Marcado no leído</span>`;
+            const esPostergado = Boolean(ch.postergado_motivo);
+            const unreadPill = esPostergado
+                ? `<span style="background:#f59e0b; color:#fff; padding:0px 6px; border-radius:8px; font-size:0.68rem; font-weight:800; margin-left:4px;" title="Prometiste retomar esta conversación">⏳ Retomar</span>`
+                : (cantNoLeidos > 0
+                    ? `<span style="background:#16a34a; color:#fff; padding:0px 6px; border-radius:8px; font-size:0.68rem; font-weight:800; margin-left:4px;">${cantNoLeidos} sin ver</span>`
+                    : `<span style="background:#0284c7; color:#fff; padding:0px 6px; border-radius:8px; font-size:0.68rem; font-weight:800; margin-left:4px;">● Marcado no leído</span>`);
             const haceTxt = formatearTiempoRelativo(ch.ultimo_mensaje_at);
             const previewTxt = escaparHtml(formatearPreviewUnaLineaWa(ch.ultimo_mensaje_texto || 'Mensaje recibido'));
 
@@ -2641,6 +2644,9 @@
                         </button>
                         <button type="button" class="pizarra-wa-btn" style="background: #0284c7; color: white;" onclick="window.respuestaRapidaPizarraWa(${ch.id}, '${nombrePrincipal.replace(/'/g, "\\'")}')" title="Respuesta rápida">
                             ⚡
+                        </button>
+                        <button type="button" class="pizarra-wa-btn" style="background: #fffbeb; color: #b45309; border: 1px solid #fcd34d;" onclick="window.posponerOcupadoRapidoWa(${ch.id}, '${nombrePrincipal.replace(/'/g, "\\'")}')" title="Ahora estoy ocupado: avisar cortito y posponer para más tarde">
+                            ⏳
                         </button>
                         <button type="button" class="pizarra-wa-btn" style="background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1;" onclick="window.marcarChatAtendidoWa(${ch.id})" title="Marcar como visto">
                             ✓
@@ -2712,6 +2718,101 @@
             }
         } catch (err) {
             console.error('Error marcando chat atendido:', err);
+        }
+    };
+
+    /**
+     * Acción 1-clic "Ahora estoy ocupado -> Avisar y posponer para más tarde"
+     * Disponible desde la Pizarra Principal y desde el encabezado de cada chat en la Consola.
+     */
+    window.posponerOcupadoRapidoWa = async function (chatPk, nombreCliente) {
+        if (typeof Swal === 'undefined') return;
+        const h = new Date().getHours();
+        const saludo = h < 13 ? 'Hola, buen día!' : (h < 20 ? 'Hola, buenas tardes!' : 'Hola, buenas noches!');
+        const msgDefault = h >= 19
+            ? `${saludo} Ahora estoy cerrando la jornada, mañana temprano te escribo tranquilo.`
+            : `${saludo} Ahora estoy en pleno reparto/producción, ni bien me desocupe te escribo tranquilo.`;
+        const presetDefault = h >= 18 ? 'MANANA_0830' : '2H';
+
+        const { value: formVal } = await Swal.fire({
+            title: `⏳ Ocupado · Posponer a ${escaparHtml(nombreCliente || 'Contacto')}`,
+            width: 520,
+            html: `
+                <div style="text-align:left; font-size:0.84rem; color:#334155;">
+                    <label style="display:flex; align-items:center; gap:7px; font-weight:800; color:#0f172a; cursor:pointer; margin-bottom:6px;">
+                        <input type="checkbox" id="swal-wa-ocupado-enviar" checked style="width:16px; height:16px; accent-color:#0d9488;" onchange="document.getElementById('swal-wa-ocupado-msg').disabled = !this.checked; document.getElementById('swal-wa-ocupado-msg').style.opacity = this.checked ? '1' : '0.45';">
+                        <span>Enviar aviso corto ahora por WhatsApp</span>
+                    </label>
+                    <textarea id="swal-wa-ocupado-msg" rows="2" style="width:100%; box-sizing:border-box; padding:8px 10px; border-radius:8px; border:1px solid #cbd5e1; font-size:0.84rem; font-family:inherit; margin-bottom:10px;">${escaparHtml(msgDefault)}</textarea>
+
+                    <div style="font-weight:800; color:#0f172a; margin-bottom:5px;">Cuándo volver a avisar en Pizarra:</div>
+                    <input type="hidden" id="swal-wa-ocupado-preset" value="${presetDefault}">
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:10px;">
+                        ${[
+                            { id: 'VISIBLE_YA', label: '📌 Dejar visible ya en Bandeja' },
+                            { id: '2H', label: '🕒 Recordar en 2 horas' },
+                            { id: 'HOY_1930', label: '🌆 Hoy 19:30 hs' },
+                            { id: 'MANANA_0830', label: '🌅 Mañana 08:30 hs' }
+                        ].map(op => {
+                            const sel = op.id === presetDefault;
+                            return `<button type="button" class="swal-wa-ocupado-pill" data-preset="${op.id}" onclick="document.getElementById('swal-wa-ocupado-preset').value='${op.id}'; document.querySelectorAll('.swal-wa-ocupado-pill').forEach(b=>{b.style.background='#f8fafc';b.style.color='#334155';b.style.borderColor='#cbd5e1';}); this.style.background='#fffbeb'; this.style.color='#92400e'; this.style.borderColor='#f59e0b';" style="padding:7px 9px; border-radius:8px; border:1.5px solid ${sel ? '#f59e0b' : '#cbd5e1'}; background:${sel ? '#fffbeb' : '#f8fafc'}; color:${sel ? '#92400e' : '#334155'}; font-size:0.78rem; font-weight:800; cursor:pointer; text-align:left;">${op.label}</button>`;
+                        }).join('')}
+                    </div>
+
+                    <input type="text" id="swal-wa-ocupado-nota" placeholder="Nota opcional (ej: Pasar precios frutos secos)" style="width:100%; box-sizing:border-box; padding:7px 10px; border-radius:8px; border:1px solid #cbd5e1; font-size:0.82rem;">
+                </div>
+            `,
+            showCancelButton: true,
+            confirmButtonColor: '#d97706',
+            confirmButtonText: '⏳ Confirmar',
+            cancelButtonText: 'Cancelar',
+            preConfirm: () => {
+                const enviar = Boolean(document.getElementById('swal-wa-ocupado-enviar')?.checked);
+                const msg = String(document.getElementById('swal-wa-ocupado-msg')?.value || '').trim();
+                const preset = String(document.getElementById('swal-wa-ocupado-preset')?.value || 'VISIBLE_YA');
+                const nota = String(document.getElementById('swal-wa-ocupado-nota')?.value || '').trim();
+                if (enviar && !msg) {
+                    Swal.showValidationMessage('Escribí el aviso corto o destildá el envío por WhatsApp.');
+                    return false;
+                }
+                return { enviar_acuse: enviar, mensaje_acuse: msg, posponer_hasta: preset, nota_rapida: nota };
+            }
+        });
+
+        if (!formVal) return;
+
+        try {
+            Swal.fire({ title: formVal.enviar_acuse ? 'Enviando aviso y agendando...' : 'Agendando para más tarde...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+            const res = await fetch(`/api/crm/whatsapp/chats/${chatPk}/posponer-ocupado`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(formVal)
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+                throw new Error(data.error || 'No se pudo posponer la conversación.');
+            }
+
+            Swal.fire({
+                toast: true,
+                position: 'top-end',
+                icon: 'success',
+                title: formVal.enviar_acuse ? 'Aviso enviado · Quedó en Bandeja de Hoy' : 'Conversación guardada para retomar',
+                timer: 2400,
+                showConfirmButton: false
+            });
+
+            if (typeof window.actualizarAlertasPizarra === 'function') window.actualizarAlertasPizarra();
+            if (estadoConsola.abierta) {
+                await cargarListaChatsConsola();
+                if (estadoConsola.vistaBandejaHoy) {
+                    await window.cargarYRenderizarBandejaHoyWa(false);
+                } else if (Number(estadoConsola.chatActivoId) === Number(chatPk)) {
+                    await seleccionarChatConsola(chatPk, false);
+                }
+            }
+        } catch (err) {
+            Swal.fire('Error', err.message || 'No se pudo posponer el chat.', 'error');
         }
     };
 
@@ -3170,6 +3271,7 @@
         const colConv = document.getElementById('wa-hub-col-conv');
         if (!colConv) return;
         const entrantes = Array.isArray(datos?.entrantes) ? datos.entrantes : [];
+        const postergadosProg = Array.isArray(datos?.postergados_programados) ? datos.postergados_programados : [];
         const ag = datos?.agenda || {
             con_deuda: { total: 0, monto_total: 0, items: [] },
             sin_compra_30d: { total: 0, items: [] },
@@ -3179,7 +3281,55 @@
             weekday: 'long', day: '2-digit', month: '2-digit'
         });
 
-        const bloqueEntrantesHtml = entrantes.length === 0
+        const renderFilaEntranteBandeja = (it, esProgramadoFuturo = false) => {
+            const cod = it.codigo_bunker_cliente ? `<span class="wa-badge-num-bunker">#${escaparHtml(it.codigo_bunker_cliente)}</span>` : '';
+            const nom = escaparHtml(it.cliente_nombre || it.contacto_nombre || 'Cliente');
+            const prev = escaparHtml(formatearPreviewUnaLineaWa(it.ultimo_mensaje_texto || 'Mensaje recibido'));
+            const hace = formatearTiempoRelativo(it.ultimo_mensaje_at);
+            const horaProgTxt = (esProgramadoFuturo && it.silenciado_hasta)
+                ? new Date(it.silenciado_hasta).toLocaleString('es-AR', { weekday: 'short', hour: '2-digit', minute: '2-digit' })
+                : '';
+            const badgeNl = esProgramadoFuturo
+                ? `<span style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;">⏳ Posicionado ${escaparHtml(horaProgTxt)}</span>`
+                : (it.postergado_motivo
+                    ? `<span style="background:#f59e0b; color:#fff; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;" title="Prometiste retomar esta conversación">⏳ Prometido retomar</span>`
+                    : (it.no_leidos > 0
+                        ? `<span style="background:#16a34a; color:#fff; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;">${it.no_leidos}</span>`
+                        : `<span style="background:#0284c7; color:#fff; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;">●</span>`));
+            return `
+                <div class="wa-bandeja-entrante-row" style="${it.postergado_motivo ? 'border-left: 3.5px solid #f59e0b; background: #fffdf7;' : ''}" onclick="window.seleccionarChatConsola(${Number(it.id)}, true)">
+                    <div style="min-width: 0; flex: 1;">
+                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                            <strong style="font-size: 0.87rem; color: #0f172a;">${nom}</strong>
+                            ${cod}
+                            ${badgeNl}
+                            <span style="font-size: 0.71rem; color: #15803d; font-weight: 700;">${hace}</span>
+                        </div>
+                        <div style="font-size: 0.78rem; color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px;">
+                            “${prev}”
+                        </div>
+                    </div>
+                    <button type="button" style="background: ${it.postergado_motivo ? '#d97706' : '#128c7e'}; color: #ffffff; border: none; border-radius: 7px; padding: 6px 11px; font-size: 0.75rem; font-weight: 800; cursor: pointer; white-space: nowrap; flex-shrink: 0;">
+                        ${it.postergado_motivo ? 'Retomar →' : 'Atender →'}
+                    </button>
+                </div>
+            `;
+        };
+
+        const bloquePostergadosFuturosHtml = postergadosProg.length > 0
+            ? `
+                <div style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed #fcd34d;">
+                    <div style="font-size: 0.74rem; font-weight: 800; color: #92400e; margin-bottom: 5px;">
+                        ⏳ Postergados para más tarde (${postergadosProg.length}) — ya guardados para no olvidar:
+                    </div>
+                    <div style="display: flex; flex-direction: column; gap: 6px;">
+                        ${postergadosProg.map(it => renderFilaEntranteBandeja(it, true)).join('')}
+                    </div>
+                </div>
+            `
+            : '';
+
+        const bloqueEntrantesHtml = (entrantes.length === 0 && postergadosProg.length === 0)
             ? `
                 <div style="display: flex; align-items: center; gap: 12px; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; padding: 13px 16px;">
                     <div style="font-size: 1.45rem; flex-shrink: 0;">✅</div>
@@ -3191,34 +3341,9 @@
             `
             : `
                 <div style="display: flex; flex-direction: column; gap: 7px;">
-                    ${entrantes.slice(0, 8).map(it => {
-                        const cod = it.codigo_bunker_cliente ? `<span class="wa-badge-num-bunker">#${escaparHtml(it.codigo_bunker_cliente)}</span>` : '';
-                        const nom = escaparHtml(it.cliente_nombre || it.contacto_nombre || 'Cliente');
-                        const prev = escaparHtml(formatearPreviewUnaLineaWa(it.ultimo_mensaje_texto || 'Mensaje recibido'));
-                        const hace = formatearTiempoRelativo(it.ultimo_mensaje_at);
-                        const badgeNl = it.no_leidos > 0
-                            ? `<span style="background:#16a34a; color:#fff; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;">${it.no_leidos}</span>`
-                            : `<span style="background:#0284c7; color:#fff; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;">●</span>`;
-                        return `
-                            <div class="wa-bandeja-entrante-row" onclick="window.seleccionarChatConsola(${Number(it.id)}, true)">
-                                <div style="min-width: 0; flex: 1;">
-                                    <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                                        <strong style="font-size: 0.87rem; color: #0f172a;">${nom}</strong>
-                                        ${cod}
-                                        ${badgeNl}
-                                        <span style="font-size: 0.71rem; color: #15803d; font-weight: 700;">${hace}</span>
-                                    </div>
-                                    <div style="font-size: 0.78rem; color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px;">
-                                        “${prev}”
-                                    </div>
-                                </div>
-                                <button type="button" style="background: #128c7e; color: #ffffff; border: none; border-radius: 7px; padding: 6px 11px; font-size: 0.75rem; font-weight: 800; cursor: pointer; white-space: nowrap; flex-shrink: 0;">
-                                    Atender →
-                                </button>
-                            </div>
-                        `;
-                    }).join('')}
+                    ${entrantes.slice(0, 8).map(it => renderFilaEntranteBandeja(it, false)).join('')}
                 </div>
+                ${bloquePostergadosFuturosHtml}
             `;
 
         const renderKpiItems = (items, tipo) => {
@@ -3978,6 +4103,9 @@
         if (c.etiqueta_crm && etq && !['PROSPECTO_NODO', 'REUNION_NODO'].includes(c.etiqueta_crm)) {
             badgesTelemetria.push(`<span class="wa-kpi-chip-sm" style="background:${etq.bg}; color:${etq.color};">${etq.label.split(' ')[0]}</span>`);
         }
+        if (c.postergado_motivo) {
+            badgesTelemetria.push(`<span class="wa-kpi-chip-sm" style="background:#fffbeb; color:#b45309; border:1px solid #fcd34d;" title="Conversación postergada para retomar">⏳ Retomar</span>`);
+        }
 
         const nombreContactoHabitual = (c.cliente_nombre && c.contacto_nombre && c.contacto_nombre !== c.cliente_nombre)
             ? `👤 ${escaparHtml(c.contacto_nombre)}`
@@ -4385,6 +4513,7 @@
                 data.chat?.modo_privacidad || '',
                 data.chat?.silenciado_automaticos ? 1 : 0,
                 data.chat?.esta_silenciado_temporal ? 1 : 0,
+                data.chat?.postergado_motivo || '',
                 data.chat?.etiqueta_crm || '',
                 data.chat?.nota_rapida || '',
                 Number(data.rayos_x?.cuenta_corriente?.saldo_actual || 0).toFixed(2),
@@ -4679,6 +4808,12 @@
                         <div style="font-size: 0.72rem; color: #475569; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${subinfo}</div>
                     </div>
                     <div style="display: flex; gap: 5px; align-items: center; flex-wrap: nowrap; flex-shrink: 0;">
+                        ${chat.postergado_motivo ? `
+                            <span style="background:#fffbeb; border:1px solid #f59e0b; color:#b45309; padding:3px 8px; border-radius:6px; font-size:0.7rem; font-weight:800; white-space:nowrap;" title="Prometiste retomar esta conversación">⏳ Retomar</span>
+                        ` : ''}
+                        <button type="button" onclick="window.posponerOcupadoRapidoWa(${chat.id}, '${titulo.replace(/'/g, "\\'")}')" style="background: #fffbeb; border: 1px solid #fcd34d; color: #b45309; padding: 4px 8px; border-radius: 6px; font-size: 0.71rem; font-weight: 800; cursor: pointer; white-space: nowrap;" title="Ahora estoy ocupado: avisar cortito y posponer para más tarde">
+                            ⏳ Ocupado
+                        </button>
                         ${chat.esperando_respuesta ? `
                             <button type="button" onclick="window.marcarChatAtendidoWa(${chat.id})" style="background: #dcfce7; border: 1px solid #86efac; color: #166534; padding: 4px 9px; border-radius: 6px; font-size: 0.72rem; font-weight: 800; cursor: pointer; white-space: nowrap;" title="Marcar conversación como atendida/leída">
                                 ✓ Visto
