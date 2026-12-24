@@ -709,6 +709,33 @@ const invalidarCacheBloqueos = async (req, res) => {
     }
 };
 
+/**
+ * Enviar o quitar una reacción nativa sobre un mensaje de WhatsApp
+ * POST /facturacion/whatsapp/reaccionar-mensaje
+ */
+const reaccionarMensaje = async (req, res) => {
+    try {
+        const { chatId, telefono, msgId, msgFromMe, emoji } = req.body || {};
+        if (!msgId) {
+            return res.status(400).json({ success: false, error: 'Falta msgId para reaccionar.' });
+        }
+        const resultado = await whatsappService.reaccionarMensajeWhatsapp({
+            chatId: chatId || '',
+            telefono: telefono || '',
+            msgId: String(msgId),
+            msgFromMe: Boolean(msgFromMe),
+            emoji: emoji !== undefined && emoji !== null ? String(emoji) : ''
+        });
+        if (!resultado?.success) {
+            return res.status(503).json({ success: false, error: resultado?.error || 'No se pudo reaccionar al mensaje.' });
+        }
+        return res.json(resultado);
+    } catch (error) {
+        console.error('❌ [WHATSAPP-CTRL] Error reaccionando a mensaje:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+};
+
 module.exports = {
     obtenerEstado,
     cerrarSesion,
@@ -720,6 +747,7 @@ module.exports = {
     conectar,
     sincronizarChats,
     transcribirAudiosChat,
+    reaccionarMensaje,
     listarBloqueos,
     invalidarCacheBloqueos
 };

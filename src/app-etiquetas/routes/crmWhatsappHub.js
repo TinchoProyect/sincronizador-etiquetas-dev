@@ -2161,7 +2161,8 @@ router.get('/crm/whatsapp/chats/:id/detalle', async (req, res) => {
             SELECT * FROM (
                 SELECT 
                     id, msg_id, chat_id, from_me, cuerpo, tipo_mensaje,
-                    media_filename, media_mimetype, ack, origen_envio, fecha_mensaje
+                    media_filename, media_mimetype, ack, origen_envio, fecha_mensaje,
+                    COALESCE(reacciones_json, '{}'::jsonb) AS reacciones_json
                 FROM public.crm_whatsapp_mensajes
                 WHERE chat_id = ANY($1)
                 ORDER BY fecha_mensaje DESC, id DESC
@@ -2802,6 +2803,122 @@ function extraerMsgIdRespuestaWa(data) {
         || data.data?.msgId
         || null;
 }
+
+/**
+ * POST /api/crm/whatsapp/chats/:id/mensajes/:msgId/reaccionar
+ * Envía o quita una reacción nativa de WhatsApp sobre una burbuja puntual,
+ * persiste en `crm_whatsapp_mensajes.reacciones_json` y cierra automáticamente
+ * el pendiente en chats normales (preservando siempre los `⏳ Retomar` postergados).
+ */
+router.post('/crm/whatsapp/chats/:id/mensajes/:msgId/reaccionar', async (req, res) => {
+    try {
+        await crmWhatsappDb.asegurarTablasCrmWhatsapp();
+        const chatPk = parseInt(req.params.id, 10);
+        const rawMsgId = String(req.params.msgId || '').trim();
+        const emoji = String(req.body?.emoji ?? '').trim();
+
+        if (!Number.isFinite(chatPk) || chatPk <= 0 || !rawMsgId) {
+            return res.status(400).json({ success: false, error: 'Parámetros de chat o mensaje inválidos.' });
+        }
+        if (emoji.length > 16 || /[\u0000-\u001F<>]/.test(emoji)) {
+            return res.status(400).json({ success: false, error: 'Emoji de reacción inválido.' });
+        }
+
+        const chatRes = await pool.query('SELECT * FROM public.crm_whatsapp_chats WHERE id = $1 LIMIT 1', [chatPk]);
+        if (chatRes.rows.length === 0) {
+            return res.status(404).json({ success: false, error: 'Chat no encontrado.' });
+        }
+        const chat = chatRes.rows[0];
+
+        const shortMsgId = rawMsgId.split('_').pop().trim();
+        const msgRes = await pool.query(`
+            SELECT id, msg_id, chat_id, from_me
+            FROM public.crm_whatsapp_mensajes
+            WHERE (msg_id = $1 OR msg_id = $2)
+              AND chat_id = $3
+            ORDER BY id DESC
+            LIMIT 1
+        `, [shortMsgId, rawMsgId, chat.chat_id]);
+
+        let msgRow = msgRes.rows[0] || null;
+        if (!msgRow) {
+            const msgFallback = await pool.query(`
+                SELECT id, msg_id, chat_id, from_me
+                FROM public.crm_whatsapp_mensajes
+                WHERE msg_id = $1 OR msg_id = $2
+                ORDER BY id DESC
+                LIMIT 1
+            `, [shortMsgId, rawMsgId]);
+            msgRow = msgFallback.rows[0] || null;
+        }
+        if (!msgRow) {
+            return res.status(404).json({ success: false, error: 'Mensaje no encontrado en el historial.' });
+        }
+
+        const esModoLab = String(process.env.DB_NAME || '').trim().toLowerCase() === 'etiquetas_pruebas'
+            && String(process.env.LAMDA_MODO_LABORATORIO || process.env.MODO_LABORATORIO || '').trim().toLowerCase() === 'true';
+
+        let simulatedLab = false;
+        try {
+            const waResp = await fetchWaServiceConTimeout('http://127.0.0.1:3004/facturacion/whatsapp/reaccionar-mensaje', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    chatId: msgRow.chat_id || chat.chat_id,
+                    telefono: chat.telefono_normalizado,
+                    msgId: msgRow.msg_id,
+                    msgFromMe: Boolean(msgRow.from_me),
+                    emoji
+                })
+            }, 20000);
+            const waData = await waResp.json().catch(() => ({}));
+            if (!waResp.ok || !waData.success) {
+                return res.status(waResp.status >= 400 && waResp.status < 600 ? waResp.status : 502).json({
+                    success: false,
+                    error: waData.error || 'No se pudo enviar la reacción por WhatsApp.'
+                });
+            }
+            simulatedLab = Boolean(waData.simulated_lab);
+        } catch (errWa) {
+            if (esModoLab) {
+                simulatedLab = true;
+            } else {
+                return res.status(502).json({
+                    success: false,
+                    error: errWa.message || 'Motor WhatsApp (:3004) no disponible para reaccionar.'
+                });
+            }
+        }
+
+        const resDb = await crmWhatsappDb.registrarReaccionMensajeWhatsapp({
+            msgId: msgRow.msg_id,
+            chatId: msgRow.chat_id,
+            emoji,
+            fromMe: true,
+            aplicarCierrePendiente: true
+        });
+        if (!resDb.ok) {
+            return res.status(500).json({ success: false, error: resDb.error || 'No se pudo guardar la reacción.' });
+        }
+
+        if (resDb.pendiente_cerrado) {
+            fetch('http://127.0.0.1:3004/facturacion/whatsapp/sincronizar-chats', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ marcarVistoChatId: chat.chat_id })
+            }).catch(() => {});
+        }
+
+        return res.json({
+            success: true,
+            simulated_lab: simulatedLab,
+            ...resDb
+        });
+    } catch (error) {
+        console.error('❌ [CRM-WA-HUB] Error en reaccionar mensaje:', error.message);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
 
 /**
  * POST /api/crm/whatsapp/chats/:id/enviar

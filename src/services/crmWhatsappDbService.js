@@ -50,6 +50,8 @@ const CATEGORIAS_COMERCIALES_POSTERGABLES = new Set([
     'PROSPECTO_NODO'
 ]);
 
+const GESTOS_REACCION_NATIVA_LAMDA = ['👍🏼', '✅', '👌🏼', '🙋🏽‍♂️', '🙏🏼'];
+
 function esChatComercialActivoParaPostergar(categoriaContacto, modoPrivacidad = 'ACTIVO') {
     const cat = String(categoriaContacto || '').trim().toUpperCase();
     const priv = String(modoPrivacidad || 'ACTIVO').trim().toUpperCase();
@@ -553,6 +555,9 @@ async function asegurarTablasCrmWhatsapp() {
 
             CREATE INDEX IF NOT EXISTS idx_crm_wa_chats_frente_activo
             ON public.crm_whatsapp_chats(frente_activo, categoria_contacto);
+
+            ALTER TABLE public.crm_whatsapp_mensajes
+            ADD COLUMN IF NOT EXISTS reacciones_json JSONB NOT NULL DEFAULT '{}'::jsonb;
         `);
         await pool.query(`
             ALTER TABLE public.factura_cuenta_corriente_movimientos
@@ -1456,6 +1461,132 @@ async function actualizarTranscripcionAudioMensaje({ msgId, chatId, cuerpoFormat
         console.warn('⚠️ [CRM-WHATSAPP-DB] Error actualizando transcripción de audio:', err.message);
         return null;
     }
+}
+
+/**
+ * Persiste una reacción nativa de WhatsApp (propia o del cliente) en `crm_whatsapp_mensajes.reacciones_json`
+ * y aplica la regla de Cierre Inteligente de Pendiente:
+ * - Si nosotros reaccionamos con un emoji no vacío sobre el último bloque entrante del cliente,
+ *   apaga `esperando_respuesta` automáticamente en chats normales.
+ * - Si el chat tiene una promesa activa (`marcado_pendiente_manual = true` y `postergado_motivo IS NOT NULL`),
+ *   preserva intacto el recordatorio pendiente (`resguardado_por_postergado = true`).
+ */
+async function registrarReaccionMensajeWhatsapp({
+    msgId,
+    chatId = null,
+    emoji = '',
+    fromMe = true,
+    aplicarCierrePendiente = true
+} = {}) {
+    await asegurarTablasCrmWhatsapp();
+    const fullId = String(msgId || '').trim();
+    const rawId = fullId.split('_').pop().trim();
+    if (!rawId) {
+        return { ok: false, error: 'msgId inválido' };
+    }
+
+    const emojiLimpio = String(emoji || '').trim();
+    if (emojiLimpio.length > 16) {
+        return { ok: false, error: 'Reacción inválida' };
+    }
+
+    let msgRow = null;
+    if (chatId) {
+        const resExact = await pool.query(`
+            SELECT id, msg_id, chat_id, from_me, fecha_mensaje, COALESCE(reacciones_json, '{}'::jsonb) AS reacciones_json
+            FROM public.crm_whatsapp_mensajes
+            WHERE (msg_id = $1 OR msg_id = $2)
+              AND chat_id = $3
+            ORDER BY id DESC
+            LIMIT 1
+        `, [rawId, fullId, String(chatId).trim()]);
+        msgRow = resExact.rows[0] || null;
+    }
+
+    if (!msgRow) {
+        const resFallback = await pool.query(`
+            SELECT id, msg_id, chat_id, from_me, fecha_mensaje, COALESCE(reacciones_json, '{}'::jsonb) AS reacciones_json
+            FROM public.crm_whatsapp_mensajes
+            WHERE msg_id = $1 OR msg_id = $2
+            ORDER BY id DESC
+            LIMIT 1
+        `, [rawId, fullId]);
+        msgRow = resFallback.rows[0] || null;
+    }
+
+    if (!msgRow) {
+        return { ok: false, not_found: true, msg_id: rawId };
+    }
+
+    const prevJson = (msgRow.reacciones_json && typeof msgRow.reacciones_json === 'object' && !Array.isArray(msgRow.reacciones_json))
+        ? { ...msgRow.reacciones_json }
+        : {};
+    const campo = fromMe ? 'propia' : 'cliente';
+    const campoAt = fromMe ? 'propia_at' : 'cliente_at';
+    if (!emojiLimpio) {
+        delete prevJson[campo];
+        delete prevJson[campoAt];
+    } else {
+        prevJson[campo] = emojiLimpio;
+        prevJson[campoAt] = new Date().toISOString();
+    }
+
+    await pool.query(`
+        UPDATE public.crm_whatsapp_mensajes
+        SET reacciones_json = $2::jsonb
+        WHERE id = $1
+    `, [msgRow.id, JSON.stringify(prevJson)]);
+
+    let pendienteCerrado = false;
+    let resguardadoPorPostergado = false;
+
+    if (Boolean(fromMe) && emojiLimpio !== '' && Boolean(aplicarCierrePendiente) && msgRow.from_me === false) {
+        // Verificar si existe un bloque entrante más nuevo sin atender (> 2 minutos después)
+        const masNuevoRes = await pool.query(`
+            SELECT 1
+            FROM public.crm_whatsapp_mensajes
+            WHERE chat_id = $1
+              AND from_me = false
+              AND fecha_mensaje > ($2::timestamp + INTERVAL '2 minutes')
+            LIMIT 1
+        `, [msgRow.chat_id, msgRow.fecha_mensaje]);
+
+        if (masNuevoRes.rows.length === 0) {
+            const chatRes = await pool.query(`
+                SELECT id, esperando_respuesta, no_leidos, marcado_pendiente_manual, postergado_motivo, ultimo_mensaje_at
+                FROM public.crm_whatsapp_chats
+                WHERE chat_id = $1
+                LIMIT 1
+            `, [msgRow.chat_id]);
+            const chatRow = chatRes.rows[0] || null;
+            if (chatRow) {
+                if (Boolean(chatRow.marcado_pendiente_manual) && Boolean(chatRow.postergado_motivo)) {
+                    resguardadoPorPostergado = true;
+                } else if (chatRow.esperando_respuesta === true || Number(chatRow.no_leidos || 0) !== 0) {
+                    await pool.query(`
+                        UPDATE public.crm_whatsapp_chats
+                        SET esperando_respuesta = false,
+                            no_leidos = 0,
+                            marcado_pendiente_manual = false,
+                            atendido_hasta_at = GREATEST(NOW(), COALESCE(ultimo_mensaje_at, NOW())),
+                            updated_at = NOW()
+                        WHERE id = $1
+                    `, [chatRow.id]);
+                    pendienteCerrado = true;
+                }
+            }
+        }
+    }
+
+    return {
+        ok: true,
+        msg_id: msgRow.msg_id,
+        chat_id: msgRow.chat_id,
+        from_me_mensaje: Boolean(msgRow.from_me),
+        reacciones_json: prevJson,
+        pendiente_cerrado: pendienteCerrado,
+        resguardado_por_postergado: resguardadoPorPostergado
+    };
 }
 
 /**
@@ -2429,6 +2560,7 @@ module.exports = {
     TIPOS_MENSAJE_PROTOCOLO_IGNORADOS,
     CATEGORIAS_CONTACTO_VALIDAS,
     CATEGORIAS_COMERCIALES_POSTERGABLES,
+    GESTOS_REACCION_NATIVA_LAMDA,
     ROLES_OPERATIVOS_VALIDOS,
     esChatComercialActivoParaPostergar,
     esTipoMensajeProtocoloIgnorado,
@@ -2454,6 +2586,7 @@ module.exports = {
     verificarAudioYaTranscrito,
     actualizarTranscripcionAudioMensaje,
     actualizarAckMensaje,
+    registrarReaccionMensajeWhatsapp,
     deduplicarAdjuntosSalientesDuplicados,
     limpiarMensajesProtocoloHistoricos,
     propagarCategoriaPersonalEnCliente,

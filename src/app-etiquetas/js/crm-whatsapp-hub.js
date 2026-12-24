@@ -46,6 +46,9 @@
         _autoEjecutarAgenteTrasAbrir: null
     };
 
+    const GESTOS_REACCION_NATIVA_LAMDA = ['👍🏼', '✅', '👌🏼', '🙋🏽‍♂️', '🙏🏼'];
+    const GESTOS_ENVIO_RAPIDO_LAMDA = ['👍🏼', '🙋🏽‍♂️', '👌🏼', '✅', '🙏🏼', 'Dale!', 'Gracias!'];
+
     const CATEGORIAS_CONTACTO_UI = {
         CLIENTE_BUNKER: { label: '🏢 Cliente Búnker', corto: '🏢 Cliente', bg: '#dcfce7', color: '#166534', border: '#86efac' },
         PROSPECTO:      { label: '🌱 Prospecto',      corto: '🌱 Prospecto', bg: '#e0f2fe', color: '#0369a1', border: '#7dd3fc' },
@@ -897,6 +900,360 @@
                 background: #d9fdd3;
                 color: #0f172a;
                 border-top-right-radius: 2px;
+            }
+            .wa-bubble {
+                position: relative;
+            }
+            .wa-bubble.has-reaction {
+                margin-bottom: 12px;
+            }
+            .wa-reaction-hover-bar {
+                position: absolute;
+                top: -15px;
+                left: 8px;
+                display: inline-flex;
+                align-items: center;
+                gap: 2px;
+                background: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 999px;
+                padding: 2px 5px;
+                box-shadow: 0 3px 10px rgba(15, 23, 42, 0.13);
+                opacity: 0;
+                pointer-events: none;
+                transform: translateY(3px);
+                transition: opacity 0.14s ease, transform 0.14s ease;
+                z-index: 8;
+            }
+            .wa-bubble:hover .wa-reaction-hover-bar,
+            .wa-bubble:focus-within .wa-reaction-hover-bar,
+            .wa-bubble.reactions-open .wa-reaction-hover-bar {
+                opacity: 1;
+                pointer-events: auto;
+                transform: translateY(0);
+            }
+            .wa-reaction-btn {
+                border: none;
+                background: transparent;
+                cursor: pointer;
+                font-size: 0.92rem;
+                padding: 2px 4px;
+                border-radius: 999px;
+                line-height: 1;
+                transition: background 0.12s, transform 0.1s;
+            }
+            .wa-reaction-btn:hover {
+                background: #f1f5f9;
+                transform: scale(1.12);
+            }
+            .wa-reaction-btn.active {
+                background: #dcfce7;
+                outline: 1px solid #86efac;
+            }
+            .wa-reaction-badge-pill {
+                position: absolute;
+                bottom: -11px;
+                right: 10px;
+                background: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 999px;
+                padding: 1px 6px;
+                font-size: 0.75rem;
+                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+                display: inline-flex;
+                align-items: center;
+                gap: 3px;
+                z-index: 5;
+                cursor: pointer;
+                line-height: 1.2;
+            }
+            .wa-reaction-badge-pill.readonly {
+                cursor: default;
+            }
+            /* Compositor Único y Cápsulas Acopladas */
+            .wa-unified-composer {
+                background: #f0f2f5;
+                border-top: 1px solid #e2e8f0;
+                display: flex;
+                flex-direction: column;
+                flex-shrink: 0;
+            }
+            .wa-composer-capsules-bar {
+                display: none;
+                flex-wrap: wrap;
+                gap: 5px;
+                padding: 6px 12px;
+                background: #f0fdf4;
+                border-bottom: 1px solid #bbf7d0;
+                align-items: center;
+            }
+            .wa-composer-capsule {
+                display: inline-flex;
+                align-items: center;
+                gap: 4px;
+                padding: 2px 8px;
+                border-radius: 999px;
+                border: 1px solid #86efac;
+                background: #ffffff;
+                color: #065f46;
+                font-size: 0.71rem;
+                font-weight: 800;
+                white-space: nowrap;
+            }
+            .wa-composer-capsule.pdf {
+                border-color: #fcd34d;
+                color: #92400e;
+                background: #fffbeb;
+            }
+            .wa-composer-capsule button {
+                border: none;
+                background: transparent;
+                cursor: pointer;
+                font-size: 0.72rem;
+                padding: 0 2px;
+                line-height: 1;
+                color: inherit;
+                font-weight: 900;
+            }
+            .wa-composer-b2-editor-wrap {
+                display: none;
+                padding: 6px 12px;
+                background: #f8fafc;
+                border-bottom: 1px solid #cbd5e1;
+            }
+            .wa-composer-mini-btn {
+                border: 1px solid #cbd5e1;
+                background: #ffffff;
+                color: #334155;
+                border-radius: 8px;
+                padding: 6px 8px;
+                font-size: 0.92rem;
+                line-height: 1;
+                cursor: pointer;
+                flex-shrink: 0;
+                transition: background 0.12s;
+            }
+            .wa-composer-mini-btn:hover {
+                background: #f1f5f9;
+            }
+            .wa-hdr-more-wrap {
+                position: relative;
+                display: inline-flex;
+            }
+            .wa-hdr-more-popover,
+            .wa-gestos-popover {
+                display: none;
+                position: fixed;
+                background: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 10px;
+                box-shadow: 0 14px 32px rgba(15, 23, 42, 0.2), 0 4px 10px rgba(15, 23, 42, 0.08);
+                z-index: 25000;
+                padding: 6px;
+                box-sizing: border-box;
+            }
+            .wa-hdr-more-popover {
+                width: 230px;
+            }
+            .wa-gestos-popover {
+                width: auto;
+                max-width: calc(100vw - 24px);
+            }
+            .wa-hdr-more-popover.open,
+            .wa-gestos-popover.open {
+                display: block;
+            }
+            .wa-gestos-row {
+                display: flex;
+                align-items: center;
+                gap: 4px;
+                flex-wrap: wrap;
+            }
+            .wa-gesto-chip {
+                border: 1px solid #e2e8f0;
+                background: #f8fafc;
+                color: #0f172a;
+                border-radius: 999px;
+                padding: 5px 9px;
+                font-size: 0.86rem;
+                font-weight: 800;
+                cursor: pointer;
+                line-height: 1.1;
+                transition: background 0.12s, border-color 0.12s;
+            }
+            .wa-gesto-chip:hover {
+                background: #dcfce7;
+                border-color: #86efac;
+            }
+            /* Columna 3 Austera: Tarjetas de Opción y Acordeones de Ficha */
+            .wa-option-card {
+                background: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 9px;
+                padding: 8px 10px;
+                cursor: pointer;
+                display: flex;
+                flex-direction: column;
+                gap: 4px;
+                transition: border-color 0.13s, background 0.13s, box-shadow 0.13s;
+            }
+            .wa-option-card:hover {
+                border-color: #0d9488;
+                box-shadow: 0 2px 6px rgba(13, 148, 136, 0.1);
+            }
+            .wa-option-card.selected {
+                border: 1.5px solid #0d9488;
+                background: #f0fdfa;
+            }
+            .wa-option-card-head {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 6px;
+            }
+            .wa-option-card-title {
+                font-size: 0.72rem;
+                font-weight: 800;
+                color: #0f766e;
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                flex-wrap: wrap;
+                min-width: 0;
+            }
+            .wa-option-card-body {
+                font-size: 0.8rem;
+                color: #0f172a;
+                line-height: 1.36;
+                white-space: pre-wrap;
+                word-break: break-word;
+            }
+            .wa-option-card-b2 {
+                font-size: 0.7rem;
+                color: #0369a1;
+                background: #eff6ff;
+                border-radius: 5px;
+                padding: 3px 6px;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            .wa-option-card-actions {
+                display: inline-flex;
+                align-items: center;
+                gap: 4px;
+                flex-shrink: 0;
+            }
+            .wa-option-act-btn {
+                border: 1px solid #cbd5e1;
+                background: #ffffff;
+                color: #0f172a;
+                border-radius: 6px;
+                padding: 2px 7px;
+                font-size: 0.67rem;
+                font-weight: 800;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            .wa-option-act-btn.send {
+                background: #128c7e;
+                border-color: #128c7e;
+                color: #ffffff;
+            }
+            .wa-option-act-btn:disabled {
+                opacity: 0.55;
+                cursor: wait;
+            }
+            .wa-ctx-actions-row {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 5px;
+                align-items: center;
+            }
+            .wa-ctx-action-btn {
+                border: 1px solid #cbd5e1;
+                background: #ffffff;
+                color: #0f172a;
+                border-radius: 7px;
+                padding: 5px 9px;
+                font-size: 0.72rem;
+                font-weight: 800;
+                cursor: pointer;
+                white-space: nowrap;
+                transition: background 0.12s, border-color 0.12s;
+            }
+            .wa-ctx-action-btn:hover {
+                background: #f0fdfa;
+                border-color: #5eead4;
+            }
+            .wa-branch-switcher-drawer {
+                display: none;
+                flex-direction: column;
+                gap: 6px;
+                padding: 7px;
+                background: #f8fafc;
+                border: 1px solid #cbd5e1;
+                border-radius: 8px;
+            }
+            .wa-more-tools-details {
+                border: 1px dashed #cbd5e1;
+                border-radius: 8px;
+                padding: 5px 8px;
+                background: #f8fafc;
+            }
+            .wa-more-tools-details > summary {
+                font-size: 0.72rem;
+                font-weight: 800;
+                color: #475569;
+                cursor: pointer;
+                user-select: none;
+                list-style: none;
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+            }
+            .wa-more-tools-details > summary::-webkit-details-marker {
+                display: none;
+            }
+            .wa-ficha-acc {
+                border: 1px solid #e2e8f0;
+                border-radius: 9px;
+                background: #ffffff;
+                overflow: hidden;
+            }
+            .wa-ficha-acc.urgent {
+                border-color: #fecaca;
+                background: #fffbfa;
+            }
+            .wa-ficha-acc > summary {
+                list-style: none;
+                cursor: pointer;
+                padding: 8px 10px;
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 8px;
+                font-size: 0.77rem;
+                font-weight: 800;
+                color: #0f172a;
+                user-select: none;
+            }
+            .wa-ficha-acc > summary::-webkit-details-marker {
+                display: none;
+            }
+            .wa-ficha-acc[open] > summary {
+                border-bottom: 1px solid #e2e8f0;
+                background: #f8fafc;
+            }
+            .wa-ficha-acc-body {
+                padding: 8px 10px;
+            }
+            .wa-ficha-acc-meta {
+                font-size: 0.72rem;
+                font-weight: 800;
+                color: #475569;
+                white-space: nowrap;
+                flex-shrink: 0;
             }
             .wa-bubble-meta {
                 display: flex;
@@ -2424,7 +2781,9 @@
             area2.value = txtDemo;
             area2.rows = Math.min(5, Math.max(3, txtDemo.split('\n').length + 1));
         }
+        st._opcionAcopladaAlChat = true;
         window.actualizarIndicadorLongitudAsistenteComercialWa();
+        window.renderizarCapsulasCompositorUnificadoWa?.();
     };
 
     function actualizarVisibilidadModoNodosCol3Wa(st) {
@@ -2438,6 +2797,7 @@
         const secPdf = document.getElementById('wa-asist-pdf-section');
         const secQuick = document.getElementById('wa-asist-quick-links-bar');
         const secProd = document.getElementById('wa-asist-prod-section');
+        const prodDrawer = document.getElementById('wa-asist-prod-drawer');
         const lblB2 = document.getElementById('lbl-wa-asist-b2-titulo');
         const lblB3 = document.getElementById('lbl-wa-asist-b3-titulo');
         const inpPrompt = document.getElementById('wa-asist-com-ia-prompt');
@@ -2449,6 +2809,7 @@
         if (secPdf) secPdf.style.display = ocultarComercialB2B ? 'none' : 'flex';
         if (secQuick) secQuick.style.display = ocultarComercialB2B ? 'none' : 'flex';
         if (secProd) secProd.style.display = ocultarComercialB2B ? 'none' : 'flex';
+        if (ocultarComercialB2B && prodDrawer) prodDrawer.style.display = 'none';
         if (ocultarComercialB2B) {
             if (chkPdf) chkPdf.checked = false;
             if (chkPdfCc) chkPdfCc.checked = false;
@@ -2468,11 +2829,339 @@
         }
         if (inpPrompt) {
             inpPrompt.placeholder = esNodos
-                ? 'Instrucción IA (ej: proponer jueves a la tarde o sumar tienda de Moro)...'
+                ? 'Instrucción IA (ej: proponer jueves a la tarde)...'
                 : 'Instrucción IA (ej: sumá nuez x 5kg)...';
         }
         refrescarControlesModoPortalBurbuja2Wa();
+        window.renderizarCapsulasCompositorUnificadoWa?.();
     }
+
+    window.cerrarMenuHdrMoreConsolaWa = function () {
+        const pop = document.getElementById('wa-hdr-more-popover');
+        const btn = document.getElementById('btn-wa-hdr-more');
+        if (pop) pop.classList.remove('open');
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+    };
+
+    window.cerrarMenuGestosConsolaWa = function () {
+        const pop = document.getElementById('wa-gestos-popover');
+        const btn = document.getElementById('btn-wa-gestos-menu');
+        if (pop) pop.classList.remove('open');
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+    };
+
+    window.toggleMenuHdrMoreConsolaWa = function (btn, event) {
+        if (event) event.stopPropagation();
+        const pop = document.getElementById('wa-hdr-more-popover');
+        if (!btn || !pop) return;
+        const abrir = !pop.classList.contains('open');
+        window.cerrarMenuCategoriaConsolaWa();
+        window.cerrarMenuAtajosConsolaWa();
+        window.cerrarMenuRolConsolaWa();
+        window.cerrarMenuGestosConsolaWa();
+        window.cerrarMenuHdrMoreConsolaWa();
+        if (!abrir) return;
+
+        pop.style.visibility = 'hidden';
+        pop.classList.add('open');
+        btn.setAttribute('aria-expanded', 'true');
+        const rect = btn.getBoundingClientRect();
+        const popW = pop.offsetWidth || 230;
+        const popH = pop.offsetHeight || 160;
+        const pad = 10;
+        const left = Math.max(pad, Math.min(rect.right - popW, window.innerWidth - popW - pad));
+        let top = rect.bottom + 5;
+        if (top + popH > window.innerHeight - pad) top = Math.max(pad, rect.top - popH - 5);
+        pop.style.left = `${left}px`;
+        pop.style.top = `${top}px`;
+        pop.style.visibility = 'visible';
+    };
+
+    window.toggleMenuGestosConsolaWa = function (btn, event) {
+        if (event) event.stopPropagation();
+        const pop = document.getElementById('wa-gestos-popover');
+        if (!btn || !pop) return;
+        const abrir = !pop.classList.contains('open');
+        window.cerrarMenuCategoriaConsolaWa();
+        window.cerrarMenuAtajosConsolaWa();
+        window.cerrarMenuRolConsolaWa();
+        window.cerrarMenuHdrMoreConsolaWa();
+        window.cerrarMenuGestosConsolaWa();
+        if (!abrir) return;
+
+        pop.style.visibility = 'hidden';
+        pop.classList.add('open');
+        btn.setAttribute('aria-expanded', 'true');
+        const rect = btn.getBoundingClientRect();
+        const popW = pop.offsetWidth || 260;
+        const popH = pop.offsetHeight || 56;
+        const pad = 10;
+        const left = Math.max(pad, Math.min(rect.left, window.innerWidth - popW - pad));
+        let top = rect.top - popH - 6;
+        if (top < pad) top = Math.min(rect.bottom + 6, window.innerHeight - popH - pad);
+        pop.style.left = `${left}px`;
+        pop.style.top = `${Math.max(pad, top)}px`;
+        pop.style.visibility = 'visible';
+    };
+
+    window.toggleBranchSwitcherCol3Wa = function () {
+        const drw = document.getElementById('wa-branch-switcher-drawer');
+        if (!drw) return;
+        drw.style.display = (drw.style.display === 'none' || !drw.style.display) ? 'flex' : 'none';
+    };
+
+    window.toggleGavetaProductosCol3Wa = function (forzarAbrir = null) {
+        const drw = document.getElementById('wa-asist-prod-drawer');
+        if (!drw) return;
+        const abrir = forzarAbrir === null ? (drw.style.display === 'none' || !drw.style.display) : Boolean(forzarAbrir);
+        drw.style.display = abrir ? 'block' : 'none';
+        if (abrir) {
+            renderizarGridProductosAsistenteComercialWa();
+            setTimeout(() => document.getElementById('wa-asist-com-search')?.focus(), 40);
+        }
+    };
+
+    window.abrirAcordeonFichaCCWa = function (accKey) {
+        if (accKey && estadoConsola.acordeonesAbiertos instanceof Set) {
+            estadoConsola.acordeonesAbiertos.add(accKey);
+        }
+        window.cambiarTabColumna3Wa('FICHA');
+        const el = document.querySelector(`.wa-ficha-acc[data-acc-key="${accKey}"]`);
+        if (el) {
+            el.open = true;
+            el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+    };
+
+    window.enviarGestoRapidoChatWa = async function (chatPk, textoGesto) {
+        window.cerrarMenuGestosConsolaWa();
+        const inp = document.getElementById('wa-hub-input-texto');
+        const txt = String(textoGesto || '').trim();
+        if (!chatPk || !txt) return;
+        if (inp) inp.value = txt;
+        await window.enviarMensajeDesdeConsolaWa(chatPk);
+    };
+
+    window.reaccionarBurbujaChatWa = async function (chatPk, msgId, emoji) {
+        if (!chatPk || !msgId) return;
+        const msgs = estadoConsola.detalleActivo?.mensajes || [];
+        const shortId = String(msgId).split('_').pop().trim();
+        const targetMsg = msgs.find(m => String(m.msg_id || '').split('_').pop().trim() === shortId);
+        const propiaActual = targetMsg?.reacciones_json?.propia || '';
+        const emojiEnviar = (propiaActual && propiaActual === emoji) ? '' : String(emoji || '').trim();
+
+        try {
+            const res = await fetch(`/api/crm/whatsapp/chats/${chatPk}/mensajes/${encodeURIComponent(msgId)}/reaccionar`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ emoji: emojiEnviar })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) {
+                throw new Error(data.error || 'No se pudo aplicar la reacción nativa.');
+            }
+            if (targetMsg) {
+                targetMsg.reacciones_json = data.reacciones_json || {};
+            }
+            estadoConsola._firmaDetalleChat = '';
+            document.querySelectorAll('.wa-bubble.reactions-open').forEach(b => b.classList.remove('reactions-open'));
+            await seleccionarChatConsola(chatPk, false);
+            await cargarListaChatsConsola(true);
+            if (typeof window.actualizarAlertasPizarra === 'function') window.actualizarAlertasPizarra();
+            if (typeof Swal !== 'undefined') {
+                const msgToast = !emojiEnviar
+                    ? 'Reacción quitada'
+                    : (data.pendiente_cerrado
+                        ? `${emojiEnviar} Reacción enviada · Marcado como visto`
+                        : (data.resguardado_por_postergado
+                            ? `${emojiEnviar} Reacción enviada · Pendiente ⏳ resguardado`
+                            : `${emojiEnviar} Reacción enviada`));
+                Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: msgToast, timer: 2100, showConfirmButton: false });
+            }
+        } catch (err) {
+            if (typeof Swal !== 'undefined') {
+                Swal.fire({ toast: true, position: 'top-end', icon: 'error', title: err.message || 'Error al reaccionar', timer: 2800, showConfirmButton: false });
+            }
+        }
+    };
+
+    window.renderizarCapsulasCompositorUnificadoWa = function () {
+        const bar = document.getElementById('wa-composer-capsules-bar');
+        const b2Wrap = document.getElementById('wa-composer-b2-editor-wrap');
+        if (!bar) return;
+
+        const st = (estadoAsistenteComercialWa && Number(estadoAsistenteComercialWa.chatId) === Number(estadoConsola.chatActivoId))
+            ? estadoAsistenteComercialWa
+            : null;
+        if (!st || !st._opcionAcopladaAlChat) {
+            bar.style.display = 'none';
+            bar.innerHTML = '';
+            if (b2Wrap) b2Wrap.style.display = 'none';
+            return;
+        }
+
+        const chkB2 = Boolean(document.getElementById('wa-asist-com-chk-burbuja2')?.checked);
+        const valB2 = String(document.getElementById('wa-asist-com-burbuja2')?.value || '').trim();
+        const chkB3 = Boolean(document.getElementById('wa-asist-com-chk-burbuja3')?.checked);
+        const valB3 = String(document.getElementById('wa-asist-com-burbuja3')?.value || '').trim();
+        const chkPdf = Boolean(document.getElementById('wa-asist-com-chk-pdf')?.checked);
+        const selAlcPdf = document.getElementById('wa-asist-com-sel-alcance-pdf')?.value || st.alcancePdfAdjunto || 'LISTA_COMPLETA';
+        const chkPdfCc = Boolean(document.getElementById('wa-asist-com-chk-pdf-cc')?.checked);
+        const chkPdfEns = Boolean(document.getElementById('wa-asist-com-chk-pdf-ensobrado')?.checked);
+
+        const caps = [];
+        if (chkB2 && valB2) {
+            const labelB2 = /pre-pedido|armar el pedido/i.test(valB2)
+                ? '2️⃣ Link Armador'
+                : (/portal\.lamdaser\.com|Invitación inicial/i.test(valB2)
+                    ? '2️⃣ Link Portal'
+                    : (/tienda\.lamdaser\.com\/tienda\//i.test(valB2)
+                        ? '2️⃣ Tienda Ejemplo'
+                        : (/lamda\.ser\.martin/i.test(valB2)
+                            ? '2️⃣ Datos Bancarios'
+                            : (/Entrega:|Pago:/i.test(valB2)
+                                ? '2️⃣ Operatoria'
+                                : (/ensobrado/i.test(valB2)
+                                    ? '2️⃣ Link Ensobrado'
+                                    : (/punto de entrega/i.test(valB2) ? '2️⃣ Punto de Entrega' : '2️⃣ Precios / Globo 2'))))));
+            caps.push(`<span class="wa-composer-capsule"><span>${escaparHtml(labelB2)}</span><button type="button" onclick="window.toggleEditorCapsulaB2Wa()" title="Ver o editar texto de la burbuja 2">✎</button><button type="button" onclick="window.desacoplarCapsulaCompositorWa('b2')" title="Quitar">×</button></span>`);
+        }
+        if (chkB3 && valB3) {
+            caps.push(`<span class="wa-composer-capsule"><span>3️⃣ Globo 3</span><button type="button" onclick="window.toggleEditorCapsulaB2Wa()" title="Ver o editar texto">✎</button><button type="button" onclick="window.desacoplarCapsulaCompositorWa('b3')" title="Quitar">×</button></span>`);
+        }
+        if (chkPdf) {
+            const lblAlc = selAlcPdf === 'HABITUALES' ? 'Habituales' : (selAlcPdf === 'ACTUALIZACIONES' ? 'Actualiz.' : (selAlcPdf === 'SELECCIONADOS' ? 'Selección' : (selAlcPdf === 'SOLO_PADRES' ? 'Packs' : 'Lista')));
+            caps.push(`<span class="wa-composer-capsule pdf"><span>📄 PDF ${lblAlc}</span><button type="button" onclick="window.abrirModalListaPreciosBunkerDesdeCrmWa('${escaparHtml(selAlcPdf)}')" title="Configurar PDF">⚙</button><button type="button" onclick="window.desacoplarCapsulaCompositorWa('pdf')" title="Quitar PDF">×</button></span>`);
+        }
+        if (chkPdfCc) {
+            caps.push(`<span class="wa-composer-capsule pdf"><span>📄 Resumen CC PDF</span><button type="button" onclick="window.desacoplarCapsulaCompositorWa('pdfCc')" title="Quitar">×</button></span>`);
+        }
+        if (chkPdfEns) {
+            caps.push(`<span class="wa-composer-capsule pdf"><span>📎 Instructivo Ensobrado</span><button type="button" onclick="window.desacoplarCapsulaCompositorWa('pdfEns')" title="Quitar">×</button></span>`);
+        }
+
+        if (caps.length === 0) {
+            bar.style.display = 'none';
+            bar.innerHTML = '';
+            if (b2Wrap) b2Wrap.style.display = 'none';
+            return;
+        }
+        bar.style.display = 'flex';
+        bar.innerHTML = `<span style="font-size:0.66rem; font-weight:800; color:#15803d; margin-right:2px;">Acoplado:</span>${caps.join('')}`;
+    };
+
+    window.toggleEditorCapsulaB2Wa = function () {
+        const wrap = document.getElementById('wa-composer-b2-editor-wrap');
+        const txtB2 = document.getElementById('wa-asist-com-burbuja2');
+        const txtB3 = document.getElementById('wa-asist-com-burbuja3');
+        const chkB2 = Boolean(document.getElementById('wa-asist-com-chk-burbuja2')?.checked);
+        const chkB3 = Boolean(document.getElementById('wa-asist-com-chk-burbuja3')?.checked);
+        if (!wrap) return;
+        const abrir = wrap.style.display === 'none' || !wrap.style.display;
+        if (!abrir) {
+            wrap.style.display = 'none';
+            return;
+        }
+        const bloques = [];
+        if (chkB2 && txtB2) {
+            bloques.push(`<div style="margin-bottom:${chkB3 ? '5px' : '0'};"><div style="font-size:0.67rem; font-weight:800; color:#0369a1; margin-bottom:2px;">2️⃣ Globo 2 (editable):</div><textarea id="wa-composer-b2-inline-edit" rows="3" oninput="const t=document.getElementById('wa-asist-com-burbuja2'); if(t) t.value=this.value;" style="width:100%; box-sizing:border-box; padding:5px 8px; border-radius:6px; border:1px solid #7dd3fc; font-size:0.78rem; font-family:inherit; resize:vertical;">${escaparHtml(txtB2.value || '')}</textarea></div>`);
+        }
+        if (chkB3 && txtB3) {
+            bloques.push(`<div><div style="font-size:0.67rem; font-weight:800; color:#0f766e; margin-bottom:2px;">3️⃣ Globo 3 (editable):</div><textarea id="wa-composer-b3-inline-edit" rows="2" oninput="const t=document.getElementById('wa-asist-com-burbuja3'); if(t) t.value=this.value;" style="width:100%; box-sizing:border-box; padding:5px 8px; border-radius:6px; border:1px solid #5eead4; font-size:0.78rem; font-family:inherit; resize:vertical;">${escaparHtml(txtB3.value || '')}</textarea></div>`);
+        }
+        wrap.innerHTML = bloques.join('');
+        wrap.style.display = bloques.length > 0 ? 'block' : 'none';
+    };
+
+    window.desacoplarCapsulaCompositorWa = function (tipo) {
+        const st = estadoAsistenteComercialWa;
+        if (tipo === 'b2') {
+            const chk = document.getElementById('wa-asist-com-chk-burbuja2');
+            const area = document.getElementById('wa-asist-com-burbuja2');
+            if (chk) chk.checked = false;
+            if (area) area.value = '';
+        } else if (tipo === 'b3') {
+            const chk = document.getElementById('wa-asist-com-chk-burbuja3');
+            const area = document.getElementById('wa-asist-com-burbuja3');
+            if (chk) chk.checked = false;
+            if (area) area.value = '';
+        } else if (tipo === 'pdf') {
+            const chk = document.getElementById('wa-asist-com-chk-pdf');
+            if (chk) chk.checked = false;
+            if (st) st.sugerirAdjuntarPdfIa = false;
+        } else if (tipo === 'pdfCc') {
+            const chk = document.getElementById('wa-asist-com-chk-pdf-cc');
+            if (chk) chk.checked = false;
+            if (st) st.sugerirAdjuntarPdfCcIa = false;
+        } else if (tipo === 'pdfEns') {
+            const chk = document.getElementById('wa-asist-com-chk-pdf-ensobrado');
+            if (chk) chk.checked = false;
+            if (st) st.adjuntarPdfEnsobrado = false;
+        }
+        window.renderizarCapsulasCompositorUnificadoWa();
+    };
+
+    window.despacharCompositorUnificadoWa = async function (chatPk) {
+        const inp = document.getElementById('wa-hub-input-texto');
+        const st = (estadoAsistenteComercialWa && Number(estadoAsistenteComercialWa.chatId) === Number(chatPk))
+            ? estadoAsistenteComercialWa
+            : null;
+        const hayCapsulas = Boolean(
+            st && st._opcionAcopladaAlChat && (
+                (document.getElementById('wa-asist-com-chk-burbuja2')?.checked && String(document.getElementById('wa-asist-com-burbuja2')?.value || '').trim())
+                || (document.getElementById('wa-asist-com-chk-burbuja3')?.checked && String(document.getElementById('wa-asist-com-burbuja3')?.value || '').trim())
+                || document.getElementById('wa-asist-com-chk-pdf')?.checked
+                || document.getElementById('wa-asist-com-chk-pdf-cc')?.checked
+                || document.getElementById('wa-asist-com-chk-pdf-ensobrado')?.checked
+            )
+        );
+
+        if (hayCapsulas) {
+            const area1 = document.getElementById('wa-asist-com-textarea');
+            if (area1 && inp) area1.value = inp.value;
+            const btnEnv = document.getElementById('btn-wa-enviar-ahora');
+            if (btnEnv) { btnEnv.disabled = true; btnEnv.textContent = '⏳...'; }
+            if (inp) inp.disabled = true;
+            try {
+                await window.enviarAsistenteComercialAlClienteRealWa(false);
+            } finally {
+                if (btnEnv) { btnEnv.disabled = false; btnEnv.textContent = '🚀 Enviar'; }
+                if (inp) inp.disabled = false;
+            }
+            return;
+        }
+
+        await window.enviarMensajeDesdeConsolaWa(chatPk);
+    };
+
+    window.programarCompositorUnificadoWa = function (chatPk) {
+        const st = (estadoAsistenteComercialWa && Number(estadoAsistenteComercialWa.chatId) === Number(chatPk))
+            ? estadoAsistenteComercialWa
+            : null;
+        const inp = document.getElementById('wa-hub-input-texto');
+        const t1 = String(inp?.value || '').trim();
+        const t2 = (st && st._opcionAcopladaAlChat && document.getElementById('wa-asist-com-chk-burbuja2')?.checked)
+            ? String(document.getElementById('wa-asist-com-burbuja2')?.value || '').trim()
+            : '';
+        const t3 = (st && st._opcionAcopladaAlChat && document.getElementById('wa-asist-com-chk-burbuja3')?.checked)
+            ? String(document.getElementById('wa-asist-com-burbuja3')?.value || '').trim()
+            : '';
+        const textoUnido = [t1, t2, t3].filter(Boolean).join('\n\n');
+        window.programarMensajeDesdeConsolaWa(chatPk, textoUnido || null);
+    };
+
+    window.enviarOpcionTarjetaDirectoWa = async function (idx, event) {
+        if (event) event.stopPropagation();
+        const btn = event?.currentTarget || null;
+        if (btn) btn.disabled = true;
+        try {
+            window.seleccionarOpcionRespuestaIaWa(idx);
+            const chatPk = Number(estadoAsistenteComercialWa?.chatId || estadoConsola.chatActivoId || 0);
+            await window.despacharCompositorUnificadoWa(chatPk);
+        } finally {
+            if (btn && btn.isConnected) btn.disabled = false;
+        }
+    };
 
     window.toggleMenuAtajosConsolaWa = function (btn, event) {
         if (event) event.stopPropagation();
@@ -2480,6 +3169,8 @@
         if (!btn || !pop) return;
         const abrir = !pop.classList.contains('open');
         window.cerrarMenuCategoriaConsolaWa();
+        window.cerrarMenuHdrMoreConsolaWa();
+        window.cerrarMenuGestosConsolaWa();
         window.cerrarMenuAtajosConsolaWa();
         if (!abrir) return;
 
@@ -2515,6 +3206,14 @@
         if (rolWrap && !rolWrap.contains(ev.target)) {
             window.cerrarMenuRolConsolaWa();
         }
+        const moreWrap = document.getElementById('wa-hdr-more-wrap');
+        if (moreWrap && !moreWrap.contains(ev.target)) {
+            window.cerrarMenuHdrMoreConsolaWa();
+        }
+        const gestosWrap = document.getElementById('wa-gestos-wrap');
+        if (gestosWrap && !gestosWrap.contains(ev.target)) {
+            window.cerrarMenuGestosConsolaWa();
+        }
         const grpPop = document.getElementById('wa-grupo-contactos-popover');
         if (grpPop && grpPop.classList.contains('open') && !grpPop.contains(ev.target) && !ev.target.closest('.wa-multi-contacts-btn')) {
             window.cerrarPopoverContactosGrupoWa();
@@ -2526,6 +3225,8 @@
             window.cerrarMenuAtajosConsolaWa();
             window.cerrarMenuCategoriaConsolaWa();
             window.cerrarMenuRolConsolaWa();
+            window.cerrarMenuHdrMoreConsolaWa();
+            window.cerrarMenuGestosConsolaWa();
             window.cerrarPopoverContactosGrupoWa();
         }
     });
@@ -4501,7 +5202,7 @@
             // Polling inteligente de 6s: comparar firma ligera antes de tocar el DOM
             const msgsArr = Array.isArray(data.mensajes) ? data.mensajes : [];
             const lastMsg = msgsArr.length > 0 ? msgsArr[msgsArr.length - 1] : null;
-            const firmaAcks = msgsArr.slice(-8).map(m => `${m.id || m.msg_id || ''}:${m.ack || 0}:${String(m.cuerpo || '').length}`).join(',');
+            const firmaAcks = msgsArr.slice(-8).map(m => `${m.id || m.msg_id || ''}:${m.ack || 0}:${String(m.cuerpo || '').length}:${JSON.stringify(m.reacciones_json || {})}`).join(',');
             const firmaDetalleActual = [
                 data.chat?.id || '',
                 msgsArr.length,
@@ -4655,15 +5356,15 @@
                </div>`
             : '';
 
-        // Botón rápido 1-clic de Frente Captación de Nodos (disponible tanto en Clientes Búnker como en externos)
+        // Chip compacto de Modo Nodo (solo visible en barra superior si ya está activo; si no, vive en menú ⋯)
         const enNodosHdr = esChatEnSeguimientoNodosHubWa(chat) || Boolean(estadoConsola.detalleActivo?.contexto_nodos?.enSeguimientoNodos);
         const etapaNodoHdrKey = String(chat.nodo_captacion_json?.etapa || estadoConsola.detalleActivo?.contexto_nodos?.etapaInferida || 'INVITACION_INICIAL').toUpperCase();
         const etapaNodoHdrMeta = ETAPAS_CAPTACION_NODO_UI[etapaNodoHdrKey] || ETAPAS_CAPTACION_NODO_UI.INVITACION_INICIAL;
-        const botonModoNodoHtml = `
-            <button type="button" id="btn-wa-modo-nodo-hdr" onclick="window.abrirModalConfigModoNodoChatWa(${chat.id})" title="${enNodosHdr ? `Frente Captación Nodo activo (${escaparHtml(etapaNodoHdrMeta.corto)}) — clic para editar etapa/nota o cambiar frente` : 'Activar asistencia de Captación de Nodos en este chat'}" style="background: ${enNodosHdr ? '#ede9fe' : '#f8fafc'}; border: 1px solid ${enNodosHdr ? '#a78bfa' : '#cbd5e1'}; color: ${enNodosHdr ? '#5b21b6' : '#475569'}; padding: 4px 8px; border-radius: 6px; font-size: 0.71rem; font-weight: 800; cursor: pointer; white-space: nowrap;">
-                ${enNodosHdr ? `🌐 Nodo · ${escaparHtml(etapaNodoHdrMeta.corto)}` : '🌐 Modo Nodo'}
+        const botonModoNodoHtml = enNodosHdr ? `
+            <button type="button" id="btn-wa-modo-nodo-hdr" onclick="window.abrirModalConfigModoNodoChatWa(${chat.id})" title="Frente Captación Nodo activo (${escaparHtml(etapaNodoHdrMeta.corto)}) — clic para editar etapa/nota o cambiar frente" style="background: #ede9fe; border: 1px solid #a78bfa; color: #5b21b6; padding: 4px 8px; border-radius: 6px; font-size: 0.71rem; font-weight: 800; cursor: pointer; white-space: nowrap;">
+                🌐 ${escaparHtml(etapaNodoHdrMeta.corto)}
             </button>
-        `;
+        ` : '';
 
         // Fase 3.5: Selector rápido 1-clic de Rol Operativo (solo para chats comerciales)
         const esChatComercialRol = catActualKey === 'CLIENTE_BUNKER' || catActualKey === 'PROSPECTO';
@@ -4770,8 +5471,24 @@
                     `;
                 }
 
+                const reactObj = (m.reacciones_json && typeof m.reacciones_json === 'object') ? m.reacciones_json : {};
+                const reactPropia = String(reactObj.propia || '').trim();
+                const reactCliente = String(reactObj.cliente || '').trim();
+                const tieneReaccion = Boolean(reactPropia || reactCliente);
+                const hoverBarReaccionesHtml = (!m.from_me && msgIdSafe)
+                    ? `<div class="wa-reaction-hover-bar" role="toolbar" aria-label="Reaccionar al mensaje">
+                        ${GESTOS_REACCION_NATIVA_LAMDA.map(em => `<button type="button" class="wa-reaction-btn ${reactPropia === em ? 'active' : ''}" onclick="event.stopPropagation(); window.reaccionarBurbujaChatWa(${chat.id}, '${msgIdSafe}', '${em}')" title="Reaccionar con ${em}">${em}</button>`).join('')}
+                       </div>`
+                    : '';
+                const badgeReaccionHtml = tieneReaccion
+                    ? `<div class="wa-reaction-badge-pill ${reactPropia ? '' : 'readonly'}" ${reactPropia && msgIdSafe ? `onclick="event.stopPropagation(); window.reaccionarBurbujaChatWa(${chat.id}, '${msgIdSafe}', '${reactPropia}')" title="Clic para quitar tu reacción ${reactPropia}"` : 'title="Reacción del contacto"'}>
+                        ${reactCliente ? `<span>${escaparHtml(reactCliente)}</span>` : ''}${reactPropia ? `<span>${escaparHtml(reactPropia)}</span>` : ''}
+                       </div>`
+                    : '';
+
                 burbujasHtml += `
-                    <div class="wa-bubble ${m.from_me ? 'outgoing' : 'incoming'}">
+                    <div class="wa-bubble ${m.from_me ? 'outgoing' : 'incoming'} ${tieneReaccion ? 'has-reaction' : ''}" data-msg-id="${msgIdSafe}">
+                        ${hoverBarReaccionesHtml}
                         <div style="white-space: pre-wrap;">${escaparHtml(m.cuerpo)}</div>
                         ${botonAccionMediaHtml}
                         <div class="wa-bubble-meta">
@@ -4779,18 +5496,12 @@
                             <span>${hora}</span>
                             ${m.from_me ? renderizarIconoAck(m.ack) : ''}
                         </div>
+                        ${badgeReaccionHtml}
                     </div>
                 `;
             });
         }
 
-        const det = typeof detectarIntencionConversacionWa === 'function'
-            ? detectarIntencionConversacionWa(mensajes)
-            : { codigo: 'GENERAL', etiqueta: '💬 Conversación Comercial', pasoSugerido: 'PASO_1_PORTAL', ultimoRecibido: '' };
-        const esPrioritario = det.codigo === 'PIDE_LISTA_PRECIOS' || det.codigo === 'CONSULTA_PRECIO_PRODUCTO' || chat.esperando_respuesta;
-        const bgTools = det.codigo === 'PIDE_LISTA_PRECIOS'
-            ? 'linear-gradient(90deg, #ecfdf5 0%, #f0fdfa 100%)'
-            : (det.codigo === 'CONSULTA_PRECIO_PRODUCTO' ? 'linear-gradient(90deg, #eff6ff 0%, #f0f9ff 100%)' : '#f8fafc');
         const borradorGuardado = textoEnCurso || obtenerBorradorChatWa(chat.id);
         const tieneBorrador = borradorGuardado.trim().length > 0;
 
@@ -4857,6 +5568,22 @@
                                 </button>
                             </div>
                         </div>
+                        <div id="wa-hdr-more-wrap" class="wa-hdr-more-wrap">
+                            <button type="button" id="btn-wa-hdr-more" aria-haspopup="true" aria-expanded="false" onclick="window.toggleMenuHdrMoreConsolaWa(this, event)" style="background: #f8fafc; border: 1px solid #cbd5e1; color: #334155; padding: 4px 8px; border-radius: 6px; font-size: 0.78rem; font-weight: 900; cursor: pointer; line-height: 1.1;" title="Más acciones del chat">
+                                ⋯
+                            </button>
+                            <div id="wa-hdr-more-popover" class="wa-hdr-more-popover" role="menu">
+                                <button type="button" class="wa-atajos-item" onclick="window.cerrarMenuHdrMoreConsolaWa(); window.abrirModalConfigModoNodoChatWa(${chat.id});">
+                                    <span>🌐</span><span>${enNodosHdr ? 'Editar Modo Nodo' : 'Activar Modo Nodo'}</span>
+                                </button>
+                                <button type="button" class="wa-atajos-item" onclick="window.cerrarMenuHdrMoreConsolaWa(); window.cambiarPrivacidadRapidaWa(${chat.id}, '${titulo.replace(/'/g, "\\'")}');">
+                                    <span>🔒</span><span>Privacidad avanzada</span>
+                                </button>
+                                <button type="button" class="wa-atajos-item" onclick="window.cerrarMenuHdrMoreConsolaWa(); window.vincularChatConClienteBunkerModal(${chat.id});">
+                                    <span>🔗</span><span>${chat.bunker_cliente_id ? 'Cambiar ficha Búnker' : 'Vincular a Búnker'}</span>
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 </div>
                 ${selectorMultiContactosHtml}
@@ -4874,20 +5601,32 @@
                 ${burbujasHtml}
             </div>
 
-            <!-- Barra Única Conectada al Copiloto en Columna 3 (Cero botones duplicados) -->
-            <div id="wa-hub-tools-bar" class="wa-tools-bar" style="background: ${bgTools};">
-                <div class="wa-tools-left">
-                    <span style="background: ${esPrioritario ? '#059669' : '#475569'}; color: #fff; font-weight: 800; padding: 2px 8px; border-radius: 999px; font-size: 0.68rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;" title="${escaparHtml(det.ultimoRecibido || det.etiqueta)}">
-                        ${escaparHtml(det.etiqueta)}
-                    </span>
+            <!-- Compositor Único al Pie del Chat (Columna 2) -->
+            <div id="wa-unified-composer" class="wa-unified-composer">
+                <div id="wa-composer-capsules-bar" class="wa-composer-capsules-bar"></div>
+                <div id="wa-composer-b2-editor-wrap" class="wa-composer-b2-editor-wrap"></div>
+
+                <!-- Indicador de Borrador Reservado -->
+                <div id="wa-hub-borrador-banner" style="display: ${tieneBorrador ? 'flex' : 'none'}; justify-content: space-between; align-items: center; background: #ecfdf5; border-bottom: 1px solid #a7f3d0; padding: 3px 12px; font-size: 0.71rem; color: #065f46; font-weight: 700; flex-shrink: 0;">
+                    <span>💾 Borrador guardado</span>
+                    <button type="button" onclick="window.limpiarBorradorChatWa(${chat.id})" style="background: none; border: none; color: #dc2626; font-size: 0.71rem; font-weight: 800; cursor: pointer; text-decoration: underline;">Limpiar</button>
                 </div>
-                <div class="wa-tools-right">
-                    <button type="button" id="btn-wa-tool-asistente" class="wa-tool-btn" onclick="window.enfocarAsistenteHibridoCol3Wa()" style="background: linear-gradient(135deg, #059669, #0d9488); border: none; color: #ffffff;" title="Enfocar el Asistente Híbrido vivo en la Columna 3 (sin tapar el chat)">
-                        ✨ Asistente Híbrido
-                    </button>
+
+                <!-- Área de Escritura Única -->
+                <div class="wa-conv-input-area" style="border-top:none;">
+                    <div id="wa-gestos-wrap" class="wa-atajos-wrap">
+                        <button type="button" id="btn-wa-gestos-menu" class="wa-composer-mini-btn" aria-haspopup="true" aria-expanded="false" onclick="window.toggleMenuGestosConsolaWa(this, event)" title="Gestos y cierres cortos de 1 toque">
+                            🙋🏽‍♂️
+                        </button>
+                        <div id="wa-gestos-popover" class="wa-gestos-popover" role="menu">
+                            <div class="wa-gestos-row">
+                                ${GESTOS_ENVIO_RAPIDO_LAMDA.map(g => `<button type="button" class="wa-gesto-chip" onclick="window.enviarGestoRapidoChatWa(${chat.id}, '${g}')" title="Enviar ${g} ahora">${g}</button>`).join('')}
+                            </div>
+                        </div>
+                    </div>
                     <div id="wa-atajos-wrap" class="wa-atajos-wrap">
-                        <button type="button" id="btn-wa-atajos-menu" class="wa-tool-btn" aria-haspopup="true" aria-expanded="false" onclick="window.toggleMenuAtajosConsolaWa(this, event)" style="background: #ffffff; border: 1px solid #94a3b8; color: #0f172a;" title="Atajos rápidos de texto, políticas y seguimiento">
-                            ⚡ Atajos ▾
+                        <button type="button" id="btn-wa-atajos-menu" class="wa-composer-mini-btn" aria-haspopup="true" aria-expanded="false" onclick="window.toggleMenuAtajosConsolaWa(this, event)" title="Atajos rápidos de texto, políticas y seguimiento">
+                            ⚡
                         </button>
                         <div id="wa-atajos-popover" class="wa-atajos-popover" role="menu">
                             <button type="button" class="wa-atajos-item" data-atajo="CBU" onclick="window.cerrarMenuAtajosConsolaWa(); window.insertarAtajoTextoWa('CBU');">
@@ -4913,28 +5652,20 @@
                             </button>
                         </div>
                     </div>
-                </div>
-            </div>
-
-            <!-- Indicador de Borrador Reservado -->
-            <div id="wa-hub-borrador-banner" style="display: ${tieneBorrador ? 'flex' : 'none'}; justify-content: space-between; align-items: center; background: #ecfdf5; border-top: 1px solid #a7f3d0; padding: 3px 12px; font-size: 0.72rem; color: #065f46; font-weight: 700; flex-shrink: 0;">
-                <span>💾 Borrador reservado en este chat</span>
-                <button type="button" onclick="window.limpiarBorradorChatWa(${chat.id})" style="background: none; border: none; color: #dc2626; font-size: 0.72rem; font-weight: 800; cursor: pointer; text-decoration: underline;">🗑️ Limpiar</button>
-            </div>
-
-            <!-- Área de Escritura Compacta -->
-            <div class="wa-conv-input-area">
-                <textarea id="wa-hub-input-texto" rows="${tieneBorrador && borradorGuardado.length > 90 ? 3 : 2}" placeholder="Escribí un mensaje para enviar por WhatsApp (Enter envía, Shift+Enter salta línea)..." oninput="window.guardarBorradorChatWa(${chat.id}, this.value)" onkeydown="if(event.key==='Enter' && !event.shiftKey){ event.preventDefault(); window.enviarMensajeDesdeConsolaWa(${chat.id}); }" style="flex: 1; padding: 7px 10px; border-radius: 8px; border: 1px solid #cbd5e1; font-size: 0.87rem; font-family: inherit; resize: vertical; min-height: 40px; max-height: 110px; line-height: 1.3;">${escaparHtml(borradorGuardado)}</textarea>
-                <div class="wa-conv-input-actions">
-                    <button type="button" id="btn-wa-enviar-ahora" onclick="window.enviarMensajeDesdeConsolaWa(${chat.id})" style="background: #128c7e; color: white; border: none; padding: 8px 13px; border-radius: 8px; font-weight: 800; font-size: 0.83rem; cursor: pointer; white-space: nowrap;" title="Enviar mensaje ahora mismo por WhatsApp">
-                        🚀 Enviar
-                    </button>
-                    <button type="button" id="btn-wa-programar" onclick="window.programarMensajeDesdeConsolaWa(${chat.id})" style="background: #0284c7; color: white; border: none; padding: 8px 11px; border-radius: 8px; font-weight: 800; font-size: 0.78rem; cursor: pointer; white-space: nowrap;" title="Reservar este mensaje como borrador programado para otro día/horario">
-                        📅 Reservar
-                    </button>
+                    <textarea id="wa-hub-input-texto" rows="${tieneBorrador && borradorGuardado.length > 90 ? 3 : 2}" placeholder="Escribí o elegí una tarjeta a la derecha (Enter envía)..." oninput="window.guardarBorradorChatWa(${chat.id}, this.value); const a1=document.getElementById('wa-asist-com-textarea'); if(a1 && window.estadoAsistenteComercialWaRef?.chatId===${chat.id}) a1.value=this.value;" onkeydown="if(event.key==='Enter' && !event.shiftKey){ event.preventDefault(); window.despacharCompositorUnificadoWa(${chat.id}); }" style="flex: 1; padding: 7px 10px; border-radius: 8px; border: 1px solid #cbd5e1; font-size: 0.87rem; font-family: inherit; resize: vertical; min-height: 40px; max-height: 120px; line-height: 1.32;">${escaparHtml(borradorGuardado)}</textarea>
+                    <div class="wa-conv-input-actions">
+                        <button type="button" id="btn-wa-enviar-ahora" onclick="window.despacharCompositorUnificadoWa(${chat.id})" style="background: #128c7e; color: white; border: none; padding: 8px 13px; border-radius: 8px; font-weight: 800; font-size: 0.83rem; cursor: pointer; white-space: nowrap;" title="Enviar mensaje (y cápsulas acopladas) por WhatsApp">
+                            🚀 Enviar
+                        </button>
+                        <button type="button" id="btn-wa-programar" onclick="window.programarCompositorUnificadoWa(${chat.id})" style="background: #0284c7; color: white; border: none; padding: 8px 10px; border-radius: 8px; font-weight: 800; font-size: 0.8rem; cursor: pointer; white-space: nowrap;" title="Reservar mensaje para otro día/horario">
+                            📅
+                        </button>
+                    </div>
                 </div>
             </div>
         `;
+
+        window.renderizarCapsulasCompositorUnificadoWa?.();
 
         const scrollContainer = document.getElementById('wa-hub-messages-scroll');
         if (scrollContainer && scrollAlFinal) {
@@ -4991,232 +5722,277 @@
         } else {
             const saldoColor = cc.saldo_actual > 0.01 ? '#dc2626' : '#16a34a';
             const saldoFormateado = Number(cc.saldo_actual || 0).toLocaleString('es-AR', { style: 'currency', currency: 'ARS' });
+            const tieneDeudaActiva = Number(cc.saldo_actual || 0) > 100;
+            const hayPedidoEnCurso = pedidos.some(p => /prepar|ruta|camino|pendient|armado/i.test(String(p.estado_logistico || p.secuencia || p.estado || '')));
+            const hayBorradorFactura = facturas.some(f => f.estado === 'BORRADOR');
+            const segPendientesCount = seguimientos.filter(s => s.estado === 'PENDIENTE').length;
+            const accSet = (estadoConsola.acordeonesAbiertos instanceof Set) ? estadoConsola.acordeonesAbiertos : new Set();
+            const esAccAbierto = (k, defBool) => accSet.has(k) || Boolean(defBool);
+            const onTogAcc = (k) => `ontoggle="if(this.open){window._waAccOpenSet?.add('${k}');}else{window._waAccOpenSet?.delete('${k}');}"`;
+            window._waAccOpenSet = accSet;
+            const ultPedMeta = pedidos.length > 0
+                ? `#${pedidos[0].id} · ${escaparHtml(pedidos[0].estado_logistico || pedidos[0].secuencia || pedidos[0].estado || 'Activo')}`
+                : 'Sin recientes';
+            const saldoMeta = tieneDeudaActiva
+                ? `${saldoFormateado}${cc.composicion?.antiguedad_maxima_dias > 0 ? ` · ${cc.composicion.antiguedad_maxima_dias}d` : ''}`
+                : '$0 · Al día';
 
             html += `
-                <!-- 1. Cuenta Corriente + Capas de Deuda (Acción única: Extracto PDF + Políticas) -->
-                <div class="wa-xray-card" style="${cc.saldo_actual > 0.01 ? 'border-color: #fecaca; background: #fffbfa;' : ''}">
-                    <div class="wa-xray-title">
-                        <span>💰 Cuenta Corriente ${cli.codigo_bunker_cliente ? `<a href="${resolverUrlModuloLamda(3005, `/pages/cuenta-corriente.html?cliente=${encodeURIComponent(cli.codigo_bunker_cliente)}`)}" target="_blank" style="font-size:0.7rem; color:#0284c7; font-weight:700; text-decoration:none; margin-left:4px; text-transform:none;">Ver CC ↗</a>` : ''}</span>
-                        <span style="font-size: 0.96rem; font-weight: 900; color: ${saldoColor};">${saldoFormateado}</span>
-                    </div>
-                    ${(cc.composicion && Array.isArray(cc.composicion.capas) && cc.composicion.capas.length > 0) ? `
-                        <div style="margin-bottom: 6px; padding: 5px 7px; background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px;">
-                            <div style="font-size: 0.68rem; font-weight: 800; color: #991b1b; margin-bottom: 3px;">⏳ Capas de Saldo Pendiente:</div>
-                            <div style="display: flex; flex-direction: column; gap: 3px;">
-                                ${cc.composicion.capas.map(capa => {
-                                    const descCorta = String(capa.descripcion || capa.tipo_comprobante || 'Comprobante').replace(/\s*\(CAE:[^)]*\)/i, '').trim();
-                                    const mPend = Number(capa.monto_pendiente || 0).toLocaleString('es-AR', { style: 'currency', currency: 'ARS' });
-                                    const diasBadge = capa.antiguedad_dias > 0 ? `${capa.antiguedad_dias}d` : 'Hoy';
-                                    const badgeBg = capa.antiguedad_dias > 14 ? '#dc2626' : (capa.antiguedad_dias > 7 ? '#d97706' : '#16a34a');
-                                    return `
-                                        <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.71rem; background:#ffffff; padding:2px 6px; border-radius:4px; border:1px solid #fee2e2; gap:4px;">
-                                            <span style="color:#1e293b; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1;" title="${escaparHtml(capa.descripcion || '')}">${escaparHtml(descCorta)}</span>
-                                            <span style="display:inline-flex; align-items:center; gap:4px; flex-shrink:0;">
-                                                <strong style="color:#b91c1c;">${mPend}</strong>
-                                                <span style="background:${badgeBg}; color:#fff; font-size:0.63rem; font-weight:800; padding:0px 5px; border-radius:8px;">${diasBadge}</span>
-                                            </span>
-                                        </div>
-                                    `;
-                                }).join('')}
-                            </div>
+                <!-- 1. Cuenta Corriente (abierto solo si tiene saldo > $100) -->
+                <details class="wa-ficha-acc ${tieneDeudaActiva ? 'urgent' : ''}" data-acc-key="cc" ${esAccAbierto('cc', tieneDeudaActiva) ? 'open' : ''} ${onTogAcc('cc')}>
+                    <summary>
+                        <span>💰 Cuenta Corriente</span>
+                        <span class="wa-ficha-acc-meta" style="color:${saldoColor};">${saldoMeta} ▾</span>
+                    </summary>
+                    <div class="wa-ficha-acc-body">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                            <span style="font-size:0.71rem; color:#64748b;">Saldo consolidado</span>
+                            ${cli.codigo_bunker_cliente ? `<a href="${resolverUrlModuloLamda(3005, `/pages/cuenta-corriente.html?cliente=${encodeURIComponent(cli.codigo_bunker_cliente)}`)}" target="_blank" style="font-size:0.7rem; color:#0284c7; font-weight:700; text-decoration:none;">Ver CC ↗</a>` : ''}
                         </div>
-                    ` : ''}
-                    ${cc.ultimos_movimientos.length === 0 ? `
-                        <div style="font-size: 0.76rem; color: #64748b;">Sin movimientos recientes registrados.</div>
-                    ` : cc.ultimos_movimientos.slice(0, 4).map(m => {
-                        const f = m.fecha_movimiento ? new Date(m.fecha_movimiento).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : '';
-                        const montoTxt = Number(m.monto || 0).toLocaleString('es-AR', { style: 'currency', currency: 'ARS' });
-                        const descLimpia = String(m.descripcion || m.tipo_comprobante || m.origen_tipo || 'Movimiento').replace(/\s+/g, ' ').replace(/\s*\(CAE:[^)]*\)/i, '').trim();
-                        const esDebito = m.tipo_movimiento === 'DEBITO';
-                        return `
-                            <div style="display:flex; justify-content:space-between; font-size:0.73rem; padding:3px 0; border-bottom:1px dashed #e2e8f0; gap:6px;" title="${escaparHtml(String(m.descripcion || '').replace(/\s+/g, ' ').trim())}">
-                                <span style="color:#334155; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1;">${f} · ${escaparHtml(descLimpia)}</span>
-                                <strong style="color:${esDebito ? '#b91c1c' : '#15803d'}; flex-shrink:0;">${esDebito ? '+' : '-'}${montoTxt}</strong>
+                        ${(cc.composicion && Array.isArray(cc.composicion.capas) && cc.composicion.capas.length > 0) ? `
+                            <div style="margin-bottom: 6px; padding: 5px 7px; background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px;">
+                                <div style="font-size: 0.68rem; font-weight: 800; color: #991b1b; margin-bottom: 3px;">⏳ Capas de Saldo Pendiente:</div>
+                                <div style="display: flex; flex-direction: column; gap: 3px;">
+                                    ${cc.composicion.capas.map(capa => {
+                                        const descCorta = String(capa.descripcion || capa.tipo_comprobante || 'Comprobante').replace(/\s*\(CAE:[^)]*\)/i, '').trim();
+                                        const mPend = Number(capa.monto_pendiente || 0).toLocaleString('es-AR', { style: 'currency', currency: 'ARS' });
+                                        const diasBadge = capa.antiguedad_dias > 0 ? `${capa.antiguedad_dias}d` : 'Hoy';
+                                        const badgeBg = capa.antiguedad_dias > 14 ? '#dc2626' : (capa.antiguedad_dias > 7 ? '#d97706' : '#16a34a');
+                                        return `
+                                            <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.71rem; background:#ffffff; padding:2px 6px; border-radius:4px; border:1px solid #fee2e2; gap:4px;">
+                                                <span style="color:#1e293b; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1;" title="${escaparHtml(capa.descripcion || '')}">${escaparHtml(descCorta)}</span>
+                                                <span style="display:inline-flex; align-items:center; gap:4px; flex-shrink:0;">
+                                                    <strong style="color:#b91c1c;">${mPend}</strong>
+                                                    <span style="background:${badgeBg}; color:#fff; font-size:0.63rem; font-weight:800; padding:0px 5px; border-radius:8px;">${diasBadge}</span>
+                                                </span>
+                                            </div>
+                                        `;
+                                    }).join('')}
+                                </div>
                             </div>
-                        `;
-                    }).join('')}
-                    <div style="margin-top: 8px; padding-top: 7px; border-top: 1px solid #e2e8f0;">
-                        <button type="button" id="btn-wa-ficha-extracto-politicas" onclick="window.abrirAsistentePoliticasFinanciacionWa({ chatId: ${chat.id}, escenario: 'EXTRACTO_CON_POLITICAS', incluirPdf: true, incluirSaldo: true })" style="width: 100%; background: #f0fdfa; color: #0f766e; border: 1px solid #99f6e4; border-radius: 7px; padding: 6px 8px; font-size: 0.73rem; font-weight: 800; cursor: pointer; text-align: center;">
-                            📄 Enviar Extracto PDF + Políticas
-                        </button>
+                        ` : ''}
+                        ${cc.ultimos_movimientos.length === 0 ? `
+                            <div style="font-size: 0.76rem; color: #64748b;">Sin movimientos recientes registrados.</div>
+                        ` : cc.ultimos_movimientos.slice(0, 4).map(m => {
+                            const f = m.fecha_movimiento ? new Date(m.fecha_movimiento).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : '';
+                            const montoTxt = Number(m.monto || 0).toLocaleString('es-AR', { style: 'currency', currency: 'ARS' });
+                            const descLimpia = String(m.descripcion || m.tipo_comprobante || m.origen_tipo || 'Movimiento').replace(/\s+/g, ' ').replace(/\s*\(CAE:[^)]*\)/i, '').trim();
+                            const esDebito = m.tipo_movimiento === 'DEBITO';
+                            return `
+                                <div style="display:flex; justify-content:space-between; font-size:0.73rem; padding:3px 0; border-bottom:1px dashed #e2e8f0; gap:6px;" title="${escaparHtml(String(m.descripcion || '').replace(/\s+/g, ' ').trim())}">
+                                    <span style="color:#334155; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1;">${f} · ${escaparHtml(descLimpia)}</span>
+                                    <strong style="color:${esDebito ? '#b91c1c' : '#15803d'}; flex-shrink:0;">${esDebito ? '+' : '-'}${montoTxt}</strong>
+                                </div>
+                            `;
+                        }).join('')}
+                        <div style="margin-top: 8px; padding-top: 7px; border-top: 1px solid #e2e8f0;">
+                            <button type="button" id="btn-wa-ficha-extracto-politicas" onclick="window.abrirAsistentePoliticasFinanciacionWa({ chatId: ${chat.id}, escenario: 'EXTRACTO_CON_POLITICAS', incluirPdf: true, incluirSaldo: true })" style="width: 100%; background: #f0fdfa; color: #0f766e; border: 1px solid #99f6e4; border-radius: 7px; padding: 6px 8px; font-size: 0.73rem; font-weight: 800; cursor: pointer; text-align: center;">
+                                📄 Enviar Extracto PDF + Políticas
+                            </button>
+                        </div>
                     </div>
-                </div>
+                </details>
 
-                <!-- 2. Últimas Facturas / NC -->
-                <div class="wa-xray-card" style="border-color: #cbd5e1;">
-                    <div class="wa-xray-title">
-                        <span>🧾 Últimas Facturas (${facturas.length})</span>
-                        <a href="${resolverUrlModuloLamda(3004, '/pages/facturas.html')}" target="_blank" style="font-size:0.7rem; color:#0284c7; font-weight:700; text-decoration:none; text-transform:none;">🏛️ Bandeja ARCA ↗</a>
-                    </div>
-                    ${facturas.length === 0 ? `
-                        <div style="font-size: 0.76rem; color: #64748b;">Sin facturas emitidas recientes.</div>
-                    ` : facturas.map(f => {
-                        const esNC = [3, 8, 13].includes(Number(f.tipo_cbte));
-                        const esBorrador = f.estado === 'BORRADOR';
-                        const tipoLetra = Number(f.tipo_cbte) === 1 ? 'FA' : (Number(f.tipo_cbte) === 6 ? 'FB' : (Number(f.tipo_cbte) === 3 ? 'NC A' : (Number(f.tipo_cbte) === 8 ? 'NC B' : 'CB')));
-                        const nroComp = esBorrador
-                            ? `BORRADOR #${f.id}`
-                            : `${String(f.pto_vta || 32).padStart(4, '0')}-${String(f.cbte_nro || 0).padStart(8, '0')}`;
-                        const fechaRaw = f.fecha_emision || f.emitida_en;
-                        const fechaTxt = fechaRaw ? new Date(fechaRaw).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : '';
-                        const montoNum = Number(f.imp_total || 0) * (esNC ? -1 : 1);
-                        const totTxt = montoNum.toLocaleString('es-AR', { style: 'currency', currency: 'ARS' });
-                        const items = Array.isArray(f.items) ? f.items : [];
-                        const ncsAsociadas = Array.isArray(f.ncs_asociadas) ? f.ncs_asociadas : [];
-                        return `
-                            <div style="padding: 5px 0; border-bottom: 1px dashed #e2e8f0; font-size: 0.74rem; ${esBorrador ? 'background:#fffbeb; padding:6px; border-radius:6px; margin-bottom:4px; border:1px solid #fde68a;' : ''}">
-                                <div style="display:flex; justify-content:space-between; align-items:center; gap: 4px;">
+                <!-- 2. Pedidos y Logística (abierto solo si hay pedido activo en preparación/ruta) -->
+                <details class="wa-ficha-acc" data-acc-key="pedidos" ${esAccAbierto('pedidos', hayPedidoEnCurso) ? 'open' : ''} ${onTogAcc('pedidos')}>
+                    <summary>
+                        <span>📦 Pedidos y Logística</span>
+                        <span class="wa-ficha-acc-meta">${ultPedMeta} ▾</span>
+                    </summary>
+                    <div class="wa-ficha-acc-body">
+                        <div style="display:flex; justify-content:flex-end; margin-bottom:4px;">
+                            <a href="/presupuestos" target="_blank" style="font-size:0.7rem; color:#0284c7; text-decoration:none; font-weight:700;">Presupuestos ↗</a>
+                        </div>
+                        ${pedidos.length === 0 ? `
+                            <div style="font-size: 0.76rem; color: #64748b;">No se encontraron presupuestos recientes.</div>
+                        ` : pedidos.map(p => {
+                            const f = p.fecha ? new Date(p.fecha).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : '';
+                            const tot = Number(p.total || 0).toLocaleString('es-AR', { style: 'currency', currency: 'ARS' });
+                            const est = escaparHtml(p.estado_logistico || p.secuencia || p.estado || 'Activo');
+                            return `
+                                <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.74rem; padding:4px 0; border-bottom:1px dashed #e2e8f0; gap:6px;">
                                     <div style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-                                        <strong style="color:${esNC ? '#b91c1c' : '#0f172a'};">${tipoLetra} ${nroComp}</strong>
-                                        <span style="color:#64748b; font-size:0.68rem;">(${fechaTxt})</span>
+                                        <strong>#${p.id}</strong> (${f})
+                                        <span style="background:#e2e8f0; color:#334155; padding:1px 5px; border-radius:4px; font-size:0.66rem;">${est}</span>
                                     </div>
-                                    <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
-                                        <strong style="color:${esNC ? '#b91c1c' : '#0f172a'};">${totTxt}</strong>
-                                        ${!esNC && !esBorrador ? `
-                                            <button type="button" onclick="window.iniciarSecuenciaGestionComprobanteWa(${chat.id}, ${f.id})" title="Gestionar factura o depositar NC + Nueva Factura en Bandeja ARCA" style="background:#fff7ed; border:1px solid #fdba74; color:#c2410c; border-radius:4px; padding:1.5px 5px; font-size:0.66rem; font-weight:800; cursor:pointer;">
-                                                🛠️ Gestionar
-                                            </button>
-                                        ` : `
-                                            <a href="${resolverUrlModuloLamda(3004, '/pages/facturas.html')}" target="_blank" style="background:#e0f2fe; border:1px solid #7dd3fc; color:#0369a1; border-radius:4px; padding:1.5px 5px; font-size:0.65rem; font-weight:800; text-decoration:none;">
-                                                🏛️ ARCA
-                                            </a>
-                                        `}
-                                    </div>
+                                    <strong style="flex-shrink:0;">${tot}</strong>
                                 </div>
-                                ${ncsAsociadas.length > 0 ? `
-                                    <div style="margin-top:3px; display:flex; flex-wrap:wrap; gap:4px;">
-                                        ${ncsAsociadas.map(nc => `
-                                            <span style="font-size:0.65rem; font-weight:700; padding:1px 5px; border-radius:4px; background:${nc.estado === 'BORRADOR' ? '#fef3c7' : '#dcfce7'}; color:${nc.estado === 'BORRADOR' ? '#92400e' : '#166534'}; border:1px solid ${nc.estado === 'BORRADOR' ? '#fcd34d' : '#86efac'};">
-                                                ${nc.estado === 'BORRADOR' ? `📝 NC Borrador #${nc.id}` : `✅ NC #${nc.cbte_nro || nc.id}`} (-$${Number(nc.imp_total || 0).toLocaleString('es-AR', {minimumFractionDigits:2})})
-                                            </span>
-                                        `).join('')}
-                                    </div>
-                                ` : ''}
-                                ${items.length > 0 ? `
-                                    <div style="margin-top:3px; padding-left:6px; border-left:2px solid #e2e8f0; color:#475569; font-size:0.68rem;">
-                                        ${items.slice(0, 4).map(it => {
-                                            const pNeto = Number(it.p_unit || 0);
-                                            return `<div style="display:flex; justify-content:space-between; gap:4px;">
-                                                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1;">• ${escaparHtml(it.articulo_id || '')} (${Number(it.qty || 1)}u)</span>
-                                                <span style="color:#334155; font-weight:600; flex-shrink:0;">$${pNeto.toLocaleString('es-AR', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
-                                            </div>`;
-                                        }).join('')}
-                                    </div>
-                                ` : ''}
-                            </div>
-                        `;
-                    }).join('')}
-                </div>
-
-                <!-- 3. Últimos Pedidos -->
-                <div class="wa-xray-card">
-                    <div class="wa-xray-title">
-                        <span>📦 Últimos Pedidos (${pedidos.length})</span>
-                        <a href="/presupuestos" target="_blank" style="font-size:0.7rem; color:#0284c7; text-decoration:none; text-transform:none;">Presupuestos ↗</a>
+                            `;
+                        }).join('')}
                     </div>
-                    ${pedidos.length === 0 ? `
-                        <div style="font-size: 0.76rem; color: #64748b;">No se encontraron presupuestos recientes.</div>
-                    ` : pedidos.map(p => {
-                        const f = p.fecha ? new Date(p.fecha).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : '';
-                        const tot = Number(p.total || 0).toLocaleString('es-AR', { style: 'currency', currency: 'ARS' });
-                        const est = escaparHtml(p.estado_logistico || p.secuencia || p.estado || 'Activo');
-                        return `
-                            <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.74rem; padding:4px 0; border-bottom:1px dashed #e2e8f0; gap:6px;">
-                                <div style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-                                    <strong>#${p.id}</strong> (${f})
-                                    <span style="background:#e2e8f0; color:#334155; padding:1px 5px; border-radius:4px; font-size:0.66rem;">${est}</span>
-                                </div>
-                                <strong style="flex-shrink:0;">${tot}</strong>
-                            </div>
-                        `;
-                    }).join('')}
-                </div>
+                </details>
 
-                <!-- 4. Ficha Búnker + Lista Asignada + Artículos Habituales (Sin botones duplicados) -->
-                <div class="wa-xray-card">
-                    <div class="wa-xray-title">
-                        <span>🏢 Ficha Búnker #${escaparHtml(cli.codigo_bunker_cliente || cli.id)}</span>
-                        <button type="button" onclick="window.vincularChatConClienteBunkerModal(${chat.id})" style="background:none; border:none; color:#0284c7; font-size:0.7rem; cursor:pointer; text-decoration:underline; text-transform:none;">Cambiar</button>
-                    </div>
-                    <div style="font-weight: 800; font-size: 0.9rem; color: #0f172a;">${escaparHtml(cli.cliente_nombre)}</div>
-                    ${cli.razon_social ? `<div style="font-size: 0.75rem; color: #475569;">Razón Social: ${escaparHtml(cli.razon_social)}</div>` : ''}
-                    ${cli.cuit_cuil ? `<div style="font-size: 0.74rem; color: #64748b;">CUIT: ${escaparHtml(cli.cuit_cuil)} (${escaparHtml(cli.condicion_iva || '-')})</div>` : ''}
-                    ${cli.lista_asignada_id ? `<div style="font-size: 0.74rem; color: #0f766e; font-weight: 800; margin-top: 2px;">🏷️ Lista #${cli.lista_asignada_id} (${escaparHtml(cli.lista_asignada_nombre || '')})</div>` : ''}
-                    ${cli.lomas_localidad || cli.domicilio_fiscal ? `<div style="font-size: 0.74rem; color: #64748b;">📍 ${escaparHtml(cli.lomas_localidad || cli.domicilio_fiscal)}</div>` : ''}
-                    ${habituales.length > 0 ? `
-                        <div style="margin-top: 7px; padding-top: 7px; border-top: 1px dashed #e2e8f0;">
-                            <div style="font-size: 0.69rem; font-weight: 800; color: #475569; margin-bottom: 4px;">🛒 Artículos Habituales (${habituales.length}):</div>
-                            <div style="display: flex; flex-wrap: wrap; gap: 4px;">
-                                ${habituales.slice(0, 8).map(h => `
-                                    <span style="background: #ffffff; border: 1px solid #cbd5e1; color: #1e293b; border-radius: 6px; padding: 2px 6px; font-size: 0.68rem; font-weight: 700;" title="[${escaparHtml(h.articulo_id || '')}] ${escaparHtml(h.descripcion || '')}">
-                                        ${escaparHtml(h.descripcion || h.articulo_id || '')}${h.frecuencia_compra ? ` <strong style="color:#059669;">(${h.frecuencia_compra}x)</strong>` : ''}
-                                    </span>
-                                `).join('')}
-                            </div>
+                <!-- 3. Facturas ARCA (abierto solo si hay borrador o reclamo) -->
+                <details class="wa-ficha-acc" data-acc-key="facturas" ${esAccAbierto('facturas', hayBorradorFactura) ? 'open' : ''} ${onTogAcc('facturas')}>
+                    <summary>
+                        <span>🧾 Facturas ARCA</span>
+                        <span class="wa-ficha-acc-meta">${facturas.length} emitidas${hayBorradorFactura ? ' · 📝 Borr.' : ''} ▾</span>
+                    </summary>
+                    <div class="wa-ficha-acc-body">
+                        <div style="display:flex; justify-content:flex-end; margin-bottom:4px;">
+                            <a href="${resolverUrlModuloLamda(3004, '/pages/facturas.html')}" target="_blank" style="font-size:0.7rem; color:#0284c7; font-weight:700; text-decoration:none;">🏛️ Bandeja ARCA ↗</a>
                         </div>
-                    ` : ''}
-                </div>
-
-                <!-- 5. Seguimientos WA Reservados -->
-                <div class="wa-xray-card" style="border-color: #bbf7d0;">
-                    <div class="wa-xray-title">
-                        <span>📅 Seguimientos WA (${seguimientos.length})</span>
-                        <div style="display:flex; gap:4px;">
-                            <button type="button" onclick="window.programarMensajeDesdeConsolaWa(${chat.id})" style="background:#dcfce7; border:1px solid #86efac; color:#166534; border-radius:4px; padding:2px 6px; font-size:0.68rem; font-weight:800; cursor:pointer; text-transform:none;">➕ Reservar</button>
-                            <button type="button" onclick="window.abrirMonitorCompletoSeguimientosWa()" style="background:#f1f5f9; border:1px solid #cbd5e1; color:#334155; border-radius:4px; padding:2px 6px; font-size:0.68rem; font-weight:700; cursor:pointer; text-transform:none;">🗂️ Monitor</button>
-                        </div>
-                    </div>
-                    ${seguimientos.length === 0 ? `
-                        <div style="font-size: 0.75rem; color: #64748b;">Sin recordatorios reservados para este cliente.</div>
-                    ` : seguimientos.slice(0, 4).map(s => {
-                        let msgs = s.mensajes;
-                        if (typeof msgs === 'string') {
-                            try { msgs = JSON.parse(msgs); } catch (e) { msgs = [msgs]; }
-                        }
-                        if (!Array.isArray(msgs)) msgs = [msgs];
-                        const primerTexto = String(msgs[0] || '').trim();
-                        const esPend = s.estado === 'PENDIENTE';
-                        return `
-                            <div style="font-size:0.73rem; padding:5px 0; border-bottom:1px dashed #e2e8f0;">
-                                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:4px;">
-                                    <span>
-                                        <strong style="color:${esPend ? '#d97706' : '#16a34a'};">${esPend ? '🟡 PENDIENTE' : '🟢 ' + s.estado}</strong>
-                                        · <strong>${s.fecha_programada}</strong> (${s.hora_programada || '09:00'})
-                                    </span>
-                                    ${esPend ? `
-                                        <div style="display:flex; gap:3px;">
-                                            <button type="button" onclick="window.cargarSeguimientoAlChatWa(${chat.id}, ${s.id})" title="Volcar al chat" style="background:#e0f2fe; border:1px solid #7dd3fc; color:#0369a1; border-radius:4px; padding:1px 5px; font-size:0.65rem; font-weight:800; cursor:pointer;">📥 Chat</button>
-                                            <button type="button" onclick="window.enviarSeguimientoDesdeConsolaWa(${s.id}, ${chat.id})" title="Enviar ahora" style="background:#dcfce7; border:1px solid #86efac; color:#166534; border-radius:4px; padding:1px 5px; font-size:0.65rem; font-weight:800; cursor:pointer;">🚀</button>
-                                            <button type="button" onclick="window.editarSeguimientoEnModuloCompletoWa(${s.id})" title="Editar" style="background:#f8fafc; border:1px solid #cbd5e1; color:#334155; border-radius:4px; padding:1px 5px; font-size:0.65rem; cursor:pointer;">✏️</button>
+                        ${facturas.length === 0 ? `
+                            <div style="font-size: 0.76rem; color: #64748b;">Sin facturas emitidas recientes.</div>
+                        ` : facturas.map(f => {
+                            const esNC = [3, 8, 13].includes(Number(f.tipo_cbte));
+                            const esBorrador = f.estado === 'BORRADOR';
+                            const tipoLetra = Number(f.tipo_cbte) === 1 ? 'FA' : (Number(f.tipo_cbte) === 6 ? 'FB' : (Number(f.tipo_cbte) === 3 ? 'NC A' : (Number(f.tipo_cbte) === 8 ? 'NC B' : 'CB')));
+                            const nroComp = esBorrador
+                                ? `BORRADOR #${f.id}`
+                                : `${String(f.pto_vta || 32).padStart(4, '0')}-${String(f.cbte_nro || 0).padStart(8, '0')}`;
+                            const fechaRaw = f.fecha_emision || f.emitida_en;
+                            const fechaTxt = fechaRaw ? new Date(fechaRaw).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : '';
+                            const montoNum = Number(f.imp_total || 0) * (esNC ? -1 : 1);
+                            const totTxt = montoNum.toLocaleString('es-AR', { style: 'currency', currency: 'ARS' });
+                            const items = Array.isArray(f.items) ? f.items : [];
+                            const ncsAsociadas = Array.isArray(f.ncs_asociadas) ? f.ncs_asociadas : [];
+                            return `
+                                <div style="padding: 5px 0; border-bottom: 1px dashed #e2e8f0; font-size: 0.74rem; ${esBorrador ? 'background:#fffbeb; padding:6px; border-radius:6px; margin-bottom:4px; border:1px solid #fde68a;' : ''}">
+                                    <div style="display:flex; justify-content:space-between; align-items:center; gap: 4px;">
+                                        <div style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                                            <strong style="color:${esNC ? '#b91c1c' : '#0f172a'};">${tipoLetra} ${nroComp}</strong>
+                                            <span style="color:#64748b; font-size:0.68rem;">(${fechaTxt})</span>
+                                        </div>
+                                        <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
+                                            <strong style="color:${esNC ? '#b91c1c' : '#0f172a'};">${totTxt}</strong>
+                                            ${!esNC && !esBorrador ? `
+                                                <button type="button" onclick="window.iniciarSecuenciaGestionComprobanteWa(${chat.id}, ${f.id})" title="Gestionar factura o depositar NC + Nueva Factura en Bandeja ARCA" style="background:#fff7ed; border:1px solid #fdba74; color:#c2410c; border-radius:4px; padding:1.5px 5px; font-size:0.66rem; font-weight:800; cursor:pointer;">
+                                                    🛠️ Gestionar
+                                                </button>
+                                            ` : `
+                                                <a href="${resolverUrlModuloLamda(3004, '/pages/facturas.html')}" target="_blank" style="background:#e0f2fe; border:1px solid #7dd3fc; color:#0369a1; border-radius:4px; padding:1.5px 5px; font-size:0.65rem; font-weight:800; text-decoration:none;">
+                                                    🏛️ ARCA
+                                                </a>
+                                            `}
+                                        </div>
+                                    </div>
+                                    ${ncsAsociadas.length > 0 ? `
+                                        <div style="margin-top:3px; display:flex; flex-wrap:wrap; gap:4px;">
+                                            ${ncsAsociadas.map(nc => `
+                                                <span style="font-size:0.65rem; font-weight:700; padding:1px 5px; border-radius:4px; background:${nc.estado === 'BORRADOR' ? '#fef3c7' : '#dcfce7'}; color:${nc.estado === 'BORRADOR' ? '#92400e' : '#166534'}; border:1px solid ${nc.estado === 'BORRADOR' ? '#fcd34d' : '#86efac'};">
+                                                    ${nc.estado === 'BORRADOR' ? `📝 NC Borrador #${nc.id}` : `✅ NC #${nc.cbte_nro || nc.id}`} (-$${Number(nc.imp_total || 0).toLocaleString('es-AR', {minimumFractionDigits:2})})
+                                                </span>
+                                            `).join('')}
+                                        </div>
+                                    ` : ''}
+                                    ${items.length > 0 ? `
+                                        <div style="margin-top:3px; padding-left:6px; border-left:2px solid #e2e8f0; color:#475569; font-size:0.68rem;">
+                                            ${items.slice(0, 4).map(it => {
+                                                const pNeto = Number(it.p_unit || 0);
+                                                return `<div style="display:flex; justify-content:space-between; gap:4px;">
+                                                    <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1;">• ${escaparHtml(it.articulo_id || '')} (${Number(it.qty || 1)}u)</span>
+                                                    <span style="color:#334155; font-weight:600; flex-shrink:0;">$${pNeto.toLocaleString('es-AR', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
+                                                </div>`;
+                                            }).join('')}
                                         </div>
                                     ` : ''}
                                 </div>
-                                ${s.nota_interna ? `<div style="font-size:0.68rem; color:#0369a1; margin-top:2px;">📝 ${escaparHtml(s.nota_interna)}</div>` : ''}
-                                ${primerTexto ? `<div style="font-size:0.7rem; color:#475569; margin-top:2px; background:#f8fafc; padding:3px 6px; border-radius:4px; border-left:2px solid #94a3b8; max-height:42px; overflow:hidden; text-overflow:ellipsis;">“${escaparHtml(primerTexto.substring(0, 120))}${primerTexto.length > 120 ? '...' : ''}”</div>` : ''}
+                            `;
+                        }).join('')}
+                    </div>
+                </details>
+
+                <!-- 4. Ficha Búnker + Lista + Habituales (cerrado por defecto) -->
+                <details class="wa-ficha-acc" data-acc-key="bunker" ${esAccAbierto('bunker', false) ? 'open' : ''} ${onTogAcc('bunker')}>
+                    <summary>
+                        <span>🏢 Ficha Búnker y Habituales</span>
+                        <span class="wa-ficha-acc-meta">#${escaparHtml(cli.codigo_bunker_cliente || cli.id)} · L#${cli.lista_asignada_id || 1} · ${habituales.length} hab. ▾</span>
+                    </summary>
+                    <div class="wa-ficha-acc-body">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                            <div style="font-weight: 800; font-size: 0.88rem; color: #0f172a;">${escaparHtml(cli.cliente_nombre)}</div>
+                            <button type="button" onclick="window.vincularChatConClienteBunkerModal(${chat.id})" style="background:none; border:none; color:#0284c7; font-size:0.7rem; cursor:pointer; text-decoration:underline;">Cambiar</button>
+                        </div>
+                        ${cli.razon_social ? `<div style="font-size: 0.75rem; color: #475569;">Razón Social: ${escaparHtml(cli.razon_social)}</div>` : ''}
+                        ${cli.cuit_cuil ? `<div style="font-size: 0.74rem; color: #64748b;">CUIT: ${escaparHtml(cli.cuit_cuil)} (${escaparHtml(cli.condicion_iva || '-')})</div>` : ''}
+                        ${cli.lista_asignada_id ? `<div style="font-size: 0.74rem; color: #0f766e; font-weight: 800; margin-top: 2px;">🏷️ Lista #${cli.lista_asignada_id} (${escaparHtml(cli.lista_asignada_nombre || '')})</div>` : ''}
+                        ${cli.lomas_localidad || cli.domicilio_fiscal ? `<div style="font-size: 0.74rem; color: #64748b;">📍 ${escaparHtml(cli.lomas_localidad || cli.domicilio_fiscal)}</div>` : ''}
+                        ${habituales.length > 0 ? `
+                            <div style="margin-top: 7px; padding-top: 7px; border-top: 1px dashed #e2e8f0;">
+                                <div style="font-size: 0.69rem; font-weight: 800; color: #475569; margin-bottom: 4px;">🛒 Artículos Habituales (${habituales.length}):</div>
+                                <div style="display: flex; flex-wrap: wrap; gap: 4px;">
+                                    ${habituales.slice(0, 8).map(h => `
+                                        <span style="background: #ffffff; border: 1px solid #cbd5e1; color: #1e293b; border-radius: 6px; padding: 2px 6px; font-size: 0.68rem; font-weight: 700;" title="[${escaparHtml(h.articulo_id || '')}] ${escaparHtml(h.descripcion || '')}">
+                                            ${escaparHtml(h.descripcion || h.articulo_id || '')}${h.frecuencia_compra ? ` <strong style="color:#059669;">(${h.frecuencia_compra}x)</strong>` : ''}
+                                        </span>
+                                    `).join('')}
+                                </div>
                             </div>
-                        `;
-                    }).join('')}
-                </div>
+                        ` : ''}
+                    </div>
+                </details>
+
+                <!-- 5. Seguimientos y Nota Interna (abierto solo si tiene pendientes o nota) -->
+                <details class="wa-ficha-acc" data-acc-key="seguimientos" ${esAccAbierto('seguimientos', segPendientesCount > 0 || tieneEtiquetaONota) ? 'open' : ''} ${onTogAcc('seguimientos')}>
+                    <summary>
+                        <span>📅 Seguimientos y Nota Interna</span>
+                        <span class="wa-ficha-acc-meta">${segPendientesCount} prog.${tieneEtiquetaONota ? ' · 📌 Nota' : ''} ▾</span>
+                    </summary>
+                    <div class="wa-ficha-acc-body">
+                        <div style="display:flex; justify-content:flex-end; gap:4px; margin-bottom:6px;">
+                            <button type="button" onclick="window.programarMensajeDesdeConsolaWa(${chat.id})" style="background:#dcfce7; border:1px solid #86efac; color:#166534; border-radius:4px; padding:2px 6px; font-size:0.68rem; font-weight:800; cursor:pointer;">➕ Reservar</button>
+                            <button type="button" onclick="window.abrirMonitorCompletoSeguimientosWa()" style="background:#f1f5f9; border:1px solid #cbd5e1; color:#334155; border-radius:4px; padding:2px 6px; font-size:0.68rem; font-weight:700; cursor:pointer;">🗂️ Monitor</button>
+                        </div>
+                        ${seguimientos.length === 0 ? `
+                            <div style="font-size: 0.75rem; color: #64748b;">Sin recordatorios reservados para este cliente.</div>
+                        ` : seguimientos.slice(0, 4).map(s => {
+                            let msgs = s.mensajes;
+                            if (typeof msgs === 'string') {
+                                try { msgs = JSON.parse(msgs); } catch (e) { msgs = [msgs]; }
+                            }
+                            if (!Array.isArray(msgs)) msgs = [msgs];
+                            const primerTexto = String(msgs[0] || '').trim();
+                            const esPend = s.estado === 'PENDIENTE';
+                            return `
+                                <div style="font-size:0.73rem; padding:5px 0; border-bottom:1px dashed #e2e8f0;">
+                                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:4px;">
+                                        <span>
+                                            <strong style="color:${esPend ? '#d97706' : '#16a34a'};">${esPend ? '🟡 PENDIENTE' : '🟢 ' + s.estado}</strong>
+                                            · <strong>${s.fecha_programada}</strong> (${s.hora_programada || '09:00'})
+                                        </span>
+                                        ${esPend ? `
+                                            <div style="display:flex; gap:3px;">
+                                                <button type="button" onclick="window.cargarSeguimientoAlChatWa(${chat.id}, ${s.id})" title="Volcar al chat" style="background:#e0f2fe; border:1px solid #7dd3fc; color:#0369a1; border-radius:4px; padding:1px 5px; font-size:0.65rem; font-weight:800; cursor:pointer;">📥 Chat</button>
+                                                <button type="button" onclick="window.enviarSeguimientoDesdeConsolaWa(${s.id}, ${chat.id})" title="Enviar ahora" style="background:#dcfce7; border:1px solid #86efac; color:#166534; border-radius:4px; padding:1px 5px; font-size:0.65rem; font-weight:800; cursor:pointer;">🚀</button>
+                                                <button type="button" onclick="window.editarSeguimientoEnModuloCompletoWa(${s.id})" title="Editar" style="background:#f8fafc; border:1px solid #cbd5e1; color:#334155; border-radius:4px; padding:1px 5px; font-size:0.65rem; cursor:pointer;">✏️</button>
+                                            </div>
+                                        ` : ''}
+                                    </div>
+                                    ${s.nota_interna ? `<div style="font-size:0.68rem; color:#0369a1; margin-top:2px;">📝 ${escaparHtml(s.nota_interna)}</div>` : ''}
+                                    ${primerTexto ? `<div style="font-size:0.7rem; color:#475569; margin-top:2px; background:#f8fafc; padding:3px 6px; border-radius:4px; border-left:2px solid #94a3b8; max-height:42px; overflow:hidden; text-overflow:ellipsis;">“${escaparHtml(primerTexto.substring(0, 120))}${primerTexto.length > 120 ? '...' : ''}”</div>` : ''}
+                                </div>
+                            `;
+                        }).join('')}
+                        <div style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed #cbd5e1; display: flex; flex-direction: column; gap: 6px;">
+                            <select onchange="window.guardarEtiquetaNotaChatWa(${chat.id}, this.value, null)" style="width: 100%; padding: 5px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.78rem; font-weight: 700; background: #ffffff;">
+                                ${opcionesEtiqueta}
+                            </select>
+                            <textarea id="wa-xray-nota-rapida" rows="2" placeholder="📌 Nota interna de este cliente/chat (se guarda al salir del campo)..." onblur="window.guardarEtiquetaNotaChatWa(${chat.id}, null, this.value)" style="width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.78rem; box-sizing: border-box; resize: vertical;">${escaparHtml(chat.nota_rapida || '')}</textarea>
+                        </div>
+                    </div>
+                </details>
             `;
         }
 
-        // Acordeón discreto al pie: Etiqueta CRM + Nota interna (solo abierto si el chat ya tiene una)
-        html += `
-            <details id="wa-xray-notes-accordion" class="wa-xray-notes-accordion" ${tieneEtiquetaONota ? 'open' : ''}>
-                <summary>
-                    <span>🏷️ Etiqueta CRM y Nota interna</span>
-                    <span style="font-size: 0.68rem; color: ${tieneEtiquetaONota ? '#16a34a' : '#94a3b8'};">
-                        ${tieneEtiquetaONota ? '● Con datos ▾' : 'Opcional ▾'}
-                    </span>
-                </summary>
-                <div style="margin-top: 8px; display: flex; flex-direction: column; gap: 6px;">
-                    <select onchange="window.guardarEtiquetaNotaChatWa(${chat.id}, this.value, null)" style="width: 100%; padding: 5px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.78rem; font-weight: 700; background: #ffffff;">
-                        ${opcionesEtiqueta}
-                    </select>
-                    <textarea id="wa-xray-nota-rapida" rows="2" placeholder="📌 Nota interna de este cliente/chat (se guarda al salir del campo)..." onblur="window.guardarEtiquetaNotaChatWa(${chat.id}, null, this.value)" style="width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.78rem; box-sizing: border-box; resize: vertical;">${escaparHtml(chat.nota_rapida || '')}</textarea>
-                </div>
-            </details>
-        `;
+        if (!cli) {
+            html += `
+                <details id="wa-xray-notes-accordion" class="wa-ficha-acc" data-acc-key="notas_sin_cli" ${tieneEtiquetaONota ? 'open' : ''}>
+                    <summary>
+                        <span>🏷️ Etiqueta CRM y Nota interna</span>
+                        <span class="wa-ficha-acc-meta" style="color: ${tieneEtiquetaONota ? '#16a34a' : '#94a3b8'};">
+                            ${tieneEtiquetaONota ? '● Con datos ▾' : 'Opcional ▾'}
+                        </span>
+                    </summary>
+                    <div class="wa-ficha-acc-body" style="display: flex; flex-direction: column; gap: 6px;">
+                        <select onchange="window.guardarEtiquetaNotaChatWa(${chat.id}, this.value, null)" style="width: 100%; padding: 5px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.78rem; font-weight: 700; background: #ffffff;">
+                            ${opcionesEtiqueta}
+                        </select>
+                        <textarea id="wa-xray-nota-rapida" rows="2" placeholder="📌 Nota interna de este contacto (se guarda al salir del campo)..." onblur="window.guardarEtiquetaNotaChatWa(${chat.id}, null, this.value)" style="width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.78rem; box-sizing: border-box; resize: vertical;">${escaparHtml(chat.nota_rapida || '')}</textarea>
+                    </div>
+                </details>
+            `;
+        }
 
         paneFicha.innerHTML = html;
     }
@@ -5231,11 +6007,18 @@
         if (!texto) return;
 
         input.disabled = true;
+        const stBorr = (estadoAsistenteComercialWa && Number(estadoAsistenteComercialWa.chatId) === Number(chatPk))
+            ? estadoAsistenteComercialWa
+            : null;
         try {
+            const payloadEnv = { mensajeTexto: texto };
+            if (stBorr?._borradorOriginalB1) {
+                payloadEnv.borradorOriginalB1 = stBorr._borradorOriginalB1;
+            }
             const res = await fetch(`/api/crm/whatsapp/chats/${chatPk}/enviar`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ mensajeTexto: texto })
+                body: JSON.stringify(payloadEnv)
             });
             const data = await res.json();
             if (!res.ok || !data.success) {
@@ -9780,12 +10563,12 @@
         const tipoPortalCab = resolverTipoAccesoPortalHubWa(st);
         const delCab = st.delegacionArmador || st.estadoPortalB2B?.delegacion_armador || null;
 
-        // 1 línea de micro-resumen con datos duros
+        // 1 línea de micro-resumen con datos duros (saldo clicable abre acordeón CC en Ficha)
         const saldoTxt = ag3.tieneSaldo
-            ? `<span style="color:#dc2626; font-weight:800;">Saldo ${escaparHtml(ag3.saldoFmt || '')}</span>`
+            ? `<button type="button" onclick="window.abrirAcordeonFichaCCWa('cc')" style="background:none; border:none; padding:0; cursor:pointer; color:#dc2626; font-weight:800; font-size:inherit; text-decoration:underline dotted;" title="Ver Cuenta Corriente en Ficha">Saldo ${escaparHtml(ag3.saldoFmt || '')}</button>`
             : (ag3.tieneSaldoAFavor
-                ? `<span style="color:#047857; font-weight:800;">A favor ${escaparHtml(ag3.saldoAFavorFmt || '')}</span>`
-                : `<span style="color:#15803d; font-weight:700;">Al día</span>`);
+                ? `<button type="button" onclick="window.abrirAcordeonFichaCCWa('cc')" style="background:none; border:none; padding:0; cursor:pointer; color:#047857; font-weight:800; font-size:inherit;" title="Ver saldo a favor en Ficha">A favor ${escaparHtml(ag3.saldoAFavorFmt || '')}</button>`
+                : `<button type="button" onclick="window.abrirAcordeonFichaCCWa('cc')" style="background:none; border:none; padding:0; cursor:pointer; color:#15803d; font-weight:700; font-size:inherit;" title="Ver Cuenta Corriente en Ficha">CC $0</button>`);
         const compraTxt = ag2.diasDesdeUltimaCompra !== null && ag2.diasDesdeUltimaCompra !== undefined
             ? `Últ. compra ${ag2.diasDesdeUltimaCompra}d`
             : `${(st.articulosHabituales || []).length} hab.`;
@@ -10014,27 +10797,50 @@
             `
             : '';
 
+        const iconoCarrilRama = carril === 'ENTRANTE' ? '📥' : '📤';
+
         return `
             <div style="display: flex; flex-direction: column; gap: 6px;">
-                <!-- Switch de Carril (Entrante vs Saliente) -->
-                <div class="wa-copilot-carril-bar" role="tablist" aria-label="Carril del Asistente">
-                    <button type="button" id="btn-wa-carril-ENTRANTE" class="wa-copilot-carril-btn ${carril === 'ENTRANTE' ? 'active' : ''}" onclick="window.cambiarCarrilAsistenteCol3Wa('ENTRANTE')">
-                        📥 Responder entrante
-                    </button>
-                    <button type="button" id="btn-wa-carril-SALIENTE" class="wa-copilot-carril-btn ${carril === 'SALIENTE' ? 'active' : ''}" onclick="window.cambiarCarrilAsistenteCol3Wa('SALIENTE')">
-                        📤 Iniciar gestión
-                    </button>
-                </div>
-
-                <!-- Micro-resumen 1 línea de datos duros (Nodos o Mayorista) + Re-analizar -->
+                <!-- Bloque 1 Austero: Pulso de datos duros + Rama activa con Cambiar rama ▾ -->
                 <div class="wa-copilot-microbar">
                     <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; min-width:0; flex:1; line-height:1.3;">
                         ${microResumenContenidoHtml}
                     </div>
                     <div style="display:flex; gap:3px; flex-shrink:0;">
-                        ${(!apodoPrefUi && !notaTratoUi && st.chatId) ? `<button type="button" onclick="window.editarTratoContactoChatWa(${st.chatId})" title="Definir apodo o nota de trato para este contacto" style="background:#f5f3ff; border:1px solid #ddd6fe; color:#5b21b6; border-radius:5px; padding:2px 5px; font-size:0.66rem; font-weight:800; cursor:pointer;">✨</button>` : ''}
-                        <button type="button" onclick="window.rotarVarianteSaludoAsistenteWa()" title="Generar otra variante con el especialista activo" style="background:#ffffff; border:1px solid #cbd5e1; color:#1d4ed8; border-radius:5px; padding:2px 6px; font-size:0.68rem; font-weight:800; cursor:pointer;">🎲</button>
-                        <button type="button" onclick="window.forzarRelecturaProfundaClienteWa()" title="Re-analizar contexto del chat en vivo" style="background:#ffffff; border:1px solid #86efac; color:#065f46; border-radius:5px; padding:2px 6px; font-size:0.68rem; font-weight:800; cursor:pointer;">🔄</button>
+                        ${(!apodoPrefUi && !notaTratoUi && st.chatId) ? `<button type="button" onclick="window.editarTratoContactoChatWa(${st.chatId})" title="Definir apodo o nota de trato" style="background:#f5f3ff; border:1px solid #ddd6fe; color:#5b21b6; border-radius:5px; padding:2px 5px; font-size:0.66rem; font-weight:800; cursor:pointer;">✨</button>` : ''}
+                        <button type="button" onclick="window.rotarVarianteSaludoAsistenteWa()" title="Generar otra variante" style="background:#ffffff; border:1px solid #cbd5e1; color:#1d4ed8; border-radius:5px; padding:2px 6px; font-size:0.68rem; font-weight:800; cursor:pointer;">🎲</button>
+                        <button type="button" onclick="window.forzarRelecturaProfundaClienteWa()" title="Re-analizar contexto en vivo" style="background:#ffffff; border:1px solid #86efac; color:#065f46; border-radius:5px; padding:2px 6px; font-size:0.68rem; font-weight:800; cursor:pointer;">🔄</button>
+                    </div>
+                </div>
+
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+                    <span style="display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; font-size:0.72rem; font-weight:800; background:${esAgenteNodosUi ? '#f5f3ff' : '#ecfdf5'}; color:${esAgenteNodosUi ? '#5b21b6' : '#065f46'}; border:1px solid ${esAgenteNodosUi ? '#ddd6fe' : '#a7f3d0'};">
+                        <span>${iconoCarrilRama} ${escaparHtml(badgeEspActivo)}</span>
+                    </span>
+                    <button type="button" id="btn-wa-cambiar-rama" onclick="window.toggleBranchSwitcherCol3Wa()" style="background:#f8fafc; border:1px solid #cbd5e1; color:#334155; border-radius:6px; padding:3px 8px; font-size:0.69rem; font-weight:800; cursor:pointer; white-space:nowrap;">
+                        Cambiar rama ▾
+                    </button>
+                </div>
+
+                <!-- Drawer colapsado por defecto: Switch de Carril + Píldoras de Especialistas -->
+                <div id="wa-branch-switcher-drawer" class="wa-branch-switcher-drawer">
+                    <div class="wa-copilot-carril-bar" role="tablist" aria-label="Carril del Asistente">
+                        <button type="button" id="btn-wa-carril-ENTRANTE" class="wa-copilot-carril-btn ${carril === 'ENTRANTE' ? 'active' : ''}" onclick="window.cambiarCarrilAsistenteCol3Wa('ENTRANTE')">
+                            📥 Responder entrante
+                        </button>
+                        <button type="button" id="btn-wa-carril-SALIENTE" class="wa-copilot-carril-btn ${carril === 'SALIENTE' ? 'active' : ''}" onclick="window.cambiarCarrilAsistenteCol3Wa('SALIENTE')">
+                            📤 Iniciar gestión
+                        </button>
+                    </div>
+                    <div class="wa-copilot-pills">
+                        ${pildoras.map(p => {
+                            const esActiva = (p.id === agenteActivo) || (p.id === 'AUTO' && agenteActivo === 'AUTO');
+                            return `
+                                <button type="button" data-especialista="${p.id}" class="wa-copilot-pill ${esActiva ? 'active' : ''}" ${cargandoEsp ? 'disabled' : ''} onclick="window.ejecutarAgenteEspecializadoCol3Wa('${carril}', '${p.id}')" title="${escaparHtml(p.title)}">
+                                    ${p.label}
+                                </button>
+                            `;
+                        }).join('')}
                     </div>
                 </div>
 
@@ -10046,23 +10852,6 @@
                 ${esAgenteNodosUi ? '' : bloqueGestionFacturaHtml}
 
                 <div id="wa-copilot-inline-stepper-host" style="display:${cargandoEsp ? 'block' : 'none'};"></div>
-                ${!cargandoEsp && diagTxt ? `
-                    <div style="background:${esAgenteNodosUi ? '#f5f3ff' : '#f0f9ff'}; border:1px solid ${esAgenteNodosUi ? '#ddd6fe' : '#bae6fd'}; border-left:3px solid ${esAgenteNodosUi ? '#7c3aed' : '#0284c7'}; border-radius:7px; padding:5px 8px; font-size:0.71rem; color:#0f172a; line-height:1.3;" title="${escaparHtml(diagTxt)}">
-                        <strong style="color:${esAgenteNodosUi ? '#5b21b6' : '#0369a1'};">${esAgenteNodosUi ? '🌐' : '🧠'} ${escaparHtml(badgeEspActivo)}:</strong> ${escaparHtml(diagTxt.length > 140 ? diagTxt.slice(0, 137) + '…' : diagTxt)}
-                    </div>
-                ` : ''}
-
-                <!-- Píldoras de Especialistas del Carril Activo -->
-                <div class="wa-copilot-pills">
-                    ${pildoras.map(p => {
-                        const esActiva = (p.id === agenteActivo) || (p.id === 'AUTO' && agenteActivo === 'AUTO');
-                        return `
-                            <button type="button" data-especialista="${p.id}" class="wa-copilot-pill ${esActiva ? 'active' : ''}" ${cargandoEsp ? 'disabled' : ''} onclick="window.ejecutarAgenteEspecializadoCol3Wa('${carril}', '${p.id}')" title="${escaparHtml(p.title)}">
-                                ${p.label}
-                            </button>
-                        `;
-                    }).join('')}
-                </div>
             </div>
         `;
     }
@@ -10104,25 +10893,56 @@
         const st = stParam || estadoAsistenteComercialWa;
         const bar = document.getElementById('wa-asist-opciones-bar');
         if (!bar) return;
-        const opciones = Array.isArray(st?.opcionesRespuestaIa) ? st.opcionesRespuestaIa : [];
-        if (opciones.length < 2) {
+
+        let opciones = Array.isArray(st?.opcionesRespuestaIa) ? st.opcionesRespuestaIa : [];
+        if (opciones.length === 0 && st?.resultadoMesa?.proactivo?.burbuja1) {
+            opciones = [{
+                idx: 0,
+                etiquetaCorta: 'Sugerencia',
+                recomendada: true,
+                burbuja1: st.resultadoMesa.proactivo.burbuja1,
+                burbuja2: st.resultadoMesa.proactivo.burbuja2 || '',
+                burbuja3: st.resultadoMesa.proactivo.burbuja3 || '',
+                tipoBurbuja2: st.resultadoMesa.proactivo.tipoBurbuja2 || 'VACIA',
+                sugerirAdjuntarPdf: Boolean(st.resultadoMesa.proactivo.sugerirAdjuntarPdf),
+                sugerirAdjuntarPdfCc: Boolean(st.resultadoMesa.proactivo.sugerirAdjuntarPdfCc)
+            }];
+            st.opcionesRespuestaIa = opciones;
+        }
+
+        if (opciones.length === 0) {
             bar.style.display = 'none';
             bar.innerHTML = '';
             return;
         }
-        const actIdx = Number.isInteger(st?.opcionRespuestaActivaIdx) ? st.opcionRespuestaActivaIdx : 0;
+        const actIdx = (st?._opcionAcopladaAlChat && Number.isInteger(st?.opcionRespuestaActivaIdx))
+            ? st.opcionRespuestaActivaIdx
+            : -1;
         bar.style.display = 'flex';
+        bar.style.flexDirection = 'column';
+        bar.style.gap = '7px';
         bar.innerHTML = opciones.map((op, idx) => {
             const activa = idx === actIdx;
-            const bg = activa ? '#0f766e' : '#ffffff';
-            const fg = activa ? '#ffffff' : '#0f172a';
-            const bd = activa ? '#0f766e' : '#cbd5e1';
             const star = idx === 0 ? '⭐ ' : '';
-            const preview = escaparHtml(String(op.burbuja1 || '').slice(0, 140));
+            const extraBadges = [];
+            if (op.burbuja2) extraBadges.push(`<span style="background:#e0f2fe; color:#0369a1; border-radius:999px; padding:0.5px 6px; font-size:0.62rem; font-weight:800;">+2️⃣</span>`);
+            if (op.sugerirAdjuntarPdf) extraBadges.push(`<span style="background:#fef3c7; color:#92400e; border-radius:999px; padding:0.5px 6px; font-size:0.62rem; font-weight:800;">+PDF</span>`);
+            if (op.sugerirAdjuntarPdfCc) extraBadges.push(`<span style="background:#faf5ff; color:#6d28d9; border-radius:999px; padding:0.5px 6px; font-size:0.62rem; font-weight:800;">+CC PDF</span>`);
+            const previewB2 = op.burbuja2
+                ? `<div class="wa-option-card-b2" title="${escaparHtml(op.burbuja2)}">2️⃣ ${escaparHtml(String(op.burbuja2).replace(/\s+/g, ' ').slice(0, 88))}</div>`
+                : '';
             return `
-                <button type="button" data-opcion-ia="${idx}" onclick="window.seleccionarOpcionRespuestaIaWa(${idx})" title="${preview}" style="padding: 3px 8px; border-radius: 6px; font-size: 0.68rem; font-weight: 800; cursor: pointer; border: 1px solid ${bd}; background: ${bg}; color: ${fg}; white-space: nowrap; transition: all 0.12s;">
-                    ${star}${idx + 1}. ${escaparHtml(op.etiquetaCorta || `Opción ${idx + 1}`)}
-                </button>
+                <div class="wa-option-card ${activa ? 'selected' : ''}" data-opcion-ia="${idx}" onclick="window.seleccionarOpcionRespuestaIaWa(${idx})">
+                    <div class="wa-option-card-head">
+                        <span class="wa-option-card-title">${star}${idx + 1}. ${escaparHtml(op.etiquetaCorta || `Opción ${idx + 1}`)} ${extraBadges.join('')}</span>
+                        <div class="wa-option-card-actions">
+                            <button type="button" class="wa-option-act-btn" onclick="event.stopPropagation(); window.seleccionarOpcionRespuestaIaWa(${idx})" title="Volcar al Compositor Único del chat para ajustar">↙ Editar</button>
+                            <button type="button" class="wa-option-act-btn send" onclick="window.enviarOpcionTarjetaDirectoWa(${idx}, event)" title="Enviar esta opción ahora mismo">🚀</button>
+                        </div>
+                    </div>
+                    <div class="wa-option-card-body">${escaparHtml(op.burbuja1 || '')}</div>
+                    ${previewB2}
+                </div>
             `;
         }).join('');
     }
@@ -10134,6 +10954,7 @@
         if (!op) return;
 
         st.opcionRespuestaActivaIdx = Number(idx);
+        st._opcionAcopladaAlChat = true;
         st.tipoBurbuja2Activa = op.tipoBurbuja2 || 'VACIA';
         st.sugerirAdjuntarPdfIa = Boolean(op.sugerirAdjuntarPdf);
         st.sugerirAdjuntarPdfCcIa = Boolean(op.sugerirAdjuntarPdfCc);
@@ -10182,6 +11003,17 @@
         renderizarChipsSeleccionadosBurbuja2Wa();
         renderizarGridProductosAsistenteComercialWa();
         window.actualizarIndicadorLongitudAsistenteComercialWa();
+
+        // Volcar directamente al Compositor Único de Columna 2 con foco al final para retocar o presionar Enter
+        const inputChat = document.getElementById('wa-hub-input-texto');
+        if (inputChat && area1) {
+            inputChat.value = area1.value;
+            inputChat.rows = Math.min(6, Math.max(2, Math.ceil((inputChat.value || '').length / 64)));
+            if (st.chatId) window.guardarBorradorChatWa(st.chatId, inputChat.value);
+            inputChat.focus();
+            try { inputChat.setSelectionRange(inputChat.value.length, inputChat.value.length); } catch (_) {}
+        }
+        window.renderizarCapsulasCompositorUnificadoWa?.();
     };
 
     /**
@@ -10579,224 +11411,223 @@
         const headerCopilotoHtml = renderizarCabeceraCopilotoCol3Wa(st, resultadoMesa);
         const tipoAccesoCol3 = resolverTipoAccesoPortalHubWa(st);
         const esEmpCol3 = tipoAccesoCol3 === 'ENCARGADO_ARMADOR_PEDIDO' || tipoAccesoCol3 === 'ENCARGADO_ARMADOR_PENDIENTE';
+        const tieneCcCliente = Boolean(resultadoMesa?.ag3?.cuentaId || rayosX?.cuenta_corriente?.cuenta_id);
+        window.estadoAsistenteComercialWaRef = st;
+
+        // Acciones contextuales mínimas propias de la rama activa (Bloque 3)
+        let accionesContextualesHtml = '';
+        if (esModoNodosCol3) {
+            const listaDemosPub = (Array.isArray(st.nodosReferencia) && st.nodosReferencia.length > 0)
+                ? st.nodosReferencia
+                : [
+                    { slug: 'paraiso', nombre_marca: 'Paraíso', perfil_operativo: 'VECINOS' },
+                    { slug: 'agape', nombre_marca: 'Ágape', perfil_operativo: 'LOCALES' }
+                ];
+            accionesContextualesHtml = listaDemosPub.slice(0, 2).map(nd => {
+                const icon = String(nd.perfil_operativo || '').toUpperCase() === 'LOCALES' ? '🏪' : '🏠';
+                const slugSafe = escaparHtml(nd.slug || 'paraiso');
+                const perfSafe = escaparHtml(nd.perfil_operativo || 'VECINOS');
+                return `<button type="button" class="wa-ctx-action-btn" onclick="window.insertarDemoTiendaNodoEnBurbuja2Wa('${perfSafe}', '${slugSafe}')">${icon} +${escaparHtml(nd.nombre_marca || slugSafe)}</button>`;
+            }).join('') + (st.chatId ? `<button type="button" class="wa-ctx-action-btn" onclick="window.abrirModalConfigModoNodoChatWa(${st.chatId})">✏️ Etapa</button>` : '');
+        } else if (agenteCol3Act === 'COBRANZA_COMPROBANTES' || agenteCol3Act === 'CUENTA_CORRIENTE') {
+            accionesContextualesHtml = `
+                <button type="button" class="wa-ctx-action-btn" onclick="window.insertarDatosBancariosAsistenteWa()">🏦 +Banco</button>
+                ${st.clienteId ? `<button type="button" class="wa-ctx-action-btn" onclick="window.insertarLinkEnsobradoAsistenteWa()">💵 +Sobre</button>` : ''}
+                ${tieneCcCliente ? `<button type="button" class="wa-ctx-action-btn" onclick="const c=document.getElementById('wa-asist-com-chk-pdf-cc'); if(c){c.checked=!c.checked; window.estadoAsistenteComercialWaRef._opcionAcopladaAlChat=true; window.renderizarCapsulasCompositorUnificadoWa();}">📄 +CC PDF</button>` : ''}
+            `;
+        } else if (agenteCol3Act === 'LOGISTICA_ENTREGAS' || agenteCol3Act === 'POST_ENTREGA') {
+            accionesContextualesHtml = `
+                ${st.clienteId ? `<button type="button" class="wa-ctx-action-btn" onclick="window.insertarLinkPuntoEntregaAsistenteWa()">📍 +Punto Entrega</button>` : ''}
+                <button type="button" class="wa-ctx-action-btn" onclick="window.explicarOperatoria3GlobosAsistenteWa()">🪜 Operatoria</button>
+            `;
+        } else if (agenteCol3Act === 'PROSPECTO_WEB_CALIFICACION') {
+            accionesContextualesHtml = `
+                <button type="button" class="wa-ctx-action-btn" onclick="window.toggleGavetaProductosCol3Wa()">🛒 Cotizar producto</button>
+                ${(!st.clienteId && st.chatId) ? `<button type="button" class="wa-ctx-action-btn" onclick="window.vincularChatConClienteBunkerModal(${st.chatId})">🔗 Vincular Búnker</button>` : ''}
+            `;
+        } else if (!esExternoCol3) {
+            const btnPortalCtx = tipoAccesoCol3 === 'ENCARGADO_ARMADOR_PENDIENTE'
+                ? `<button type="button" class="wa-ctx-action-btn" onclick="window.abrirModalHabilitarArmadorDesdeCrmWa(${Number(st.chatId || 0)})">👷 Armador</button>`
+                : (tipoAccesoCol3 === 'ENCARGADO_ARMADOR_PEDIDO'
+                    ? `<button type="button" class="wa-ctx-action-btn" onclick="window.insertarSoloLinkPortalEnBurbuja2Wa()">🛒 +Armador</button>`
+                    : (tipoAccesoCol3 === 'TITULAR_INVITACION_INICIAL'
+                        ? `<button type="button" class="wa-ctx-action-btn" onclick="window.insertarSoloLinkPortalEnBurbuja2Wa()">🔑 +Invitación</button>`
+                        : `<button type="button" class="wa-ctx-action-btn" onclick="window.insertarSoloLinkPortalEnBurbuja2Wa()">🔗 +Portal</button>`));
+            accionesContextualesHtml = `
+                <button type="button" class="wa-ctx-action-btn" onclick="window.toggleGavetaProductosCol3Wa()">🛒 Productos</button>
+                <button type="button" class="wa-ctx-action-btn" onclick="const c=document.getElementById('wa-asist-com-chk-pdf'); if(c){c.checked=!c.checked; window.toggleAdjuntarPdfAsistenteWa(c.checked); window.estadoAsistenteComercialWaRef._opcionAcopladaAlChat=true; window.renderizarCapsulasCompositorUnificadoWa();}">📄 +PDF</button>
+                ${btnPortalCtx}
+            `;
+        }
 
         paneAsist.innerHTML = `
             ${bannerSinListaAsignadaHtml}
 
-            <!-- 1. Cabecera Copiloto (Switch Carril + Micro-resumen + Píldoras) -->
+            <!-- Bloque 1: Pulso del Contacto + Rama Activa (con Cambiar rama ▾) -->
             <div id="wa-asist-mesa-agentes-box" data-modo="columna3">
                 ${headerCopilotoHtml}
             </div>
 
-            <!-- 2. Editor de Borrador Vivo (Burbujas 1/2/3 + PDF Compacto) -->
-            <div class="wa-copilot-box">
-                <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px; flex-wrap: nowrap;">
-                    <span style="font-weight: 800; font-size: 0.74rem; color: #065f46; white-space: nowrap;">✍️ Borrador</span>
-                    <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
-                        <div style="display: inline-flex; gap: 2px; background: #e2e8f0; padding: 1.5px; border-radius: 6px; flex-shrink: 0;">
-                            <button type="button" id="btn-wa-apertura-SALUDO" onclick="window.cambiarModoAperturaAsistenteWa(false)" style="padding: 2px 6px; border-radius: 4px; border: none; font-size: 0.65rem; font-weight: 800; cursor: pointer; white-space: nowrap;">👋 Saludo</button>
-                            <button type="button" id="btn-wa-apertura-EN_CURSO" onclick="window.cambiarModoAperturaAsistenteWa(true)" style="padding: 2px 6px; border-radius: 4px; border: none; font-size: 0.65rem; font-weight: 800; cursor: pointer; white-space: nowrap;">⚡ Directo</button>
-                        </div>
-                        <span id="wa-asist-com-long-badge" style="font-size: 0.64rem; font-weight: 800; padding: 1.5px 6px; border-radius: 999px; background: #dcfce7; color: #166534; white-space: nowrap;">✅ Corto</span>
-                    </div>
-                </div>
+            <!-- Bloque 2: Tarjetas de Opciones Escaneables en 1 clic (0 textareas duplicados) -->
+            <div id="wa-asist-opciones-bar" style="display: none; flex-direction: column; gap: 7px;"></div>
 
-                <!-- Selector 1-clic de Opciones Tácticas Cortas (Capa A) -->
-                <div id="wa-asist-opciones-bar" style="display: none; flex-wrap: wrap; gap: 4px;"></div>
+            <!-- Bloque 3: Acciones Contextuales de la Rama Activa -->
+            ${accionesContextualesHtml ? `<div class="wa-ctx-actions-row">${accionesContextualesHtml}</div>` : ''}
 
-                <!-- Burbuja 1 (Editor amplio con auto-resize dinámico 120px..240px) -->
-                <div style="display:flex; align-items:center; justify-content:flex-end;">
-                    <span id="badge-wa-envio-b1" style="display:none; font-size:0.62rem; font-weight:800; padding:1px 6px; border-radius:999px;"></span>
-                </div>
-                <textarea id="wa-asist-com-textarea" class="wa-copilot-draft-textarea" rows="5" oninput="window.actualizarIndicadorLongitudAsistenteComercialWa()" placeholder="Redactá o ajustá el mensaje sugerido...">${escaparHtml(textoBurbuja1Inicial)}</textarea>
-
-                <!-- Burbuja 2 (Tienda Ejemplo Nodo o Precios / Link Portal según Rol Operativo) -->
-                <div style="display: flex; flex-direction: column; gap: 4px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px; flex-wrap: wrap;">
-                        <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 0.71rem; font-weight: 800; color: #0369a1; cursor: pointer;">
-                            <input type="checkbox" id="wa-asist-com-chk-burbuja2" ${mostrarB2Inicial ? 'checked' : ''} onchange="window.toggleSegundaBurbujaAsistenteWa(this.checked)">
-                            <span id="lbl-wa-asist-b2-titulo">${esModoNodosCol3 ? '2️⃣ Tienda Ejemplo Nodo (opcional)' : (esExternoCol3 ? '2️⃣ Nota / Adjunto opcional' : (String(st.razonamientoIa?.tipo_burbuja2_determinista || st.tipoBurbuja2Activa || '').toUpperCase() === 'SECUENCIA_OPERATIVA' ? '2️⃣ Reglas operativas (Secuencia vertical)' : (esEmpCol3 ? '2️⃣ Precios / Link Armador' : '2️⃣ Precios / Link Portal')))}</span>
-                        </label>
-                        <div style="display:inline-flex; align-items:center; gap:4px;">
-                            <span id="badge-wa-envio-b2" style="display:none; font-size:0.62rem; font-weight:800; padding:1px 6px; border-radius:999px;"></span>
-                            <div id="wa-asist-com-b2-portal-controls" style="display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;"></div>
-                        </div>
-                    </div>
-                    <div id="wa-asist-com-chips-b2" style="display: flex; flex-wrap: wrap; gap: 3px;"></div>
-                    <div id="wa-asist-com-burbuja2-wrap" style="display: ${mostrarB2Inicial ? 'block' : 'none'};">
-                        <textarea id="wa-asist-com-burbuja2" rows="2" oninput="window.actualizarIndicadorLongitudAsistenteComercialWa()" placeholder="${esModoNodosCol3 ? 'Link de tienda ejemplo (https://tienda.lamdaser.com/tienda/...) en burbuja separada...' : 'Link del portal o precios puntuales (burbuja separada)...'}" style="width: 100%; padding: 5px 8px; border-radius: 7px; border: 1px solid #7dd3fc; font-size: 0.78rem; font-family: inherit; box-sizing: border-box; resize: vertical; background: #ffffff; color: #0f172a;">${escaparHtml(textoBurbuja2Inicial)}</textarea>
-                    </div>
-                </div>
-
-                <!-- Burbuja 3 (Cierre / Saldo) -->
-                <div style="display: flex; flex-direction: column; gap: 3px;">
+            <!-- Gaveta 1 Bajo Demanda (cerrada por defecto): Buscador de Productos & Precios -->
+            <div id="wa-asist-prod-drawer" style="display: none;">
+                <div id="wa-asist-prod-section" class="wa-copilot-prod-box" style="display: ${ocultarComercialCol3 ? 'none' : 'flex'};">
                     <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px;">
-                        <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 0.71rem; font-weight: 800; color: #0f766e; cursor: pointer;">
-                            <input type="checkbox" id="wa-asist-com-chk-burbuja3" ${mostrarB3Inicial ? 'checked' : ''} onchange="window.toggleTerceraBurbujaAsistenteWa(this.checked)">
-                            <span id="lbl-wa-asist-b3-titulo">${(esModoNodosCol3 || esExternoCol3) ? '3️⃣ Cierre opcional' : '3️⃣ Cierre / Saldo'}</span>
-                        </label>
-                        <span id="badge-wa-envio-b3" style="display:none; font-size:0.62rem; font-weight:800; padding:1px 6px; border-radius:999px;"></span>
+                        <span style="font-weight: 800; font-size: 0.73rem; color: #0f172a;">🛒 Productos &amp; Precios (Lista #${escaparHtml(listaId)})</span>
+                        <div style="display:inline-flex; align-items:center; gap:5px;">
+                            <span id="wa-asist-com-count-filtrados" style="font-size: 0.65rem; font-weight: 800; color: #0369a1; background: #e0f2fe; padding: 1px 6px; border-radius: 999px;"></span>
+                            <button type="button" onclick="window.toggleGavetaProductosCol3Wa(false)" style="border:none; background:transparent; cursor:pointer; font-size:0.85rem; color:#64748b; font-weight:900;" title="Cerrar buscador">×</button>
+                        </div>
                     </div>
-                    <div id="wa-asist-com-burbuja3-wrap" style="display: ${mostrarB3Inicial ? 'block' : 'none'};">
-                        <textarea id="wa-asist-com-burbuja3" rows="${textoBurbuja3Inicial.split('\n').length > 1 ? Math.min(4, textoBurbuja3Inicial.split('\n').length + 1) : 1}" oninput="window.actualizarIndicadorLongitudAsistenteComercialWa()" placeholder="Cierre corto..." style="width: 100%; padding: 5px 8px; border-radius: 7px; border: 1px solid #5eead4; font-size: 0.78rem; font-family: inherit; box-sizing: border-box; resize: vertical; background: #ffffff; color: #0f172a;">${escaparHtml(textoBurbuja3Inicial)}</textarea>
+                    <div style="display: flex; gap: 3px; flex-wrap: wrap;">
+                        ${articulosMencionadosChat.length > 0 ? `<button type="button" id="tab-wa-prod-MENCIONADOS" onclick="window.cambiarTabProductosAsistenteComercialWa('MENCIONADOS')" style="padding: 2px 6px; border-radius: 5px; border: 1px solid #f59e0b; background: #fef3c7; color: #92400e; font-size: 0.66rem; font-weight: 800; cursor: pointer;">💬 Menc. (${articulosMencionadosChat.length})</button>` : ''}
+                        ${cambiosPreciosPendientes.length > 0 ? `<button type="button" id="tab-wa-prod-CAMBIOS_PENDIENTES" onclick="window.cambiarTabProductosAsistenteComercialWa('CAMBIOS_PENDIENTES')" style="padding: 2px 6px; border-radius: 5px; border: 1px solid #f59e0b; background: #fffbeb; color: #92400e; font-size: 0.66rem; font-weight: 800; cursor: pointer;">🔔 Camb. (${cambiosPreciosPendientes.length})</button>` : ''}
+                        <button type="button" id="tab-wa-prod-HABITUALES" onclick="window.cambiarTabProductosAsistenteComercialWa('HABITUALES')" style="padding: 2px 6px; border-radius: 5px; border: 1px solid #10b981; background: #ecfdf5; color: #065f46; font-size: 0.66rem; font-weight: 800; cursor: pointer;">🛒 Habituales (${articulosHabituales.length})</button>
+                        <button type="button" id="tab-wa-prod-SIMILARES" onclick="window.cambiarTabProductosAsistenteComercialWa('SIMILARES')" style="padding: 2px 6px; border-radius: 5px; border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; font-size: 0.66rem; font-weight: 800; cursor: pointer;">✨ Sim. (${articulosSimilares.length})</button>
+                        <button type="button" id="tab-wa-prod-TODOS" onclick="window.cambiarTabProductosAsistenteComercialWa('TODOS')" style="padding: 2px 6px; border-radius: 5px; border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; font-size: 0.66rem; font-weight: 800; cursor: pointer;">🔍 Catálogo (${todosArticulos.length})</button>
                     </div>
-                </div>
-
-                <!-- Selector Rápido de PDF + Personalizar PDF completo bajo demanda (oculto en modo Nodos / Externo) -->
-                <div id="wa-asist-pdf-section" style="display: ${ocultarComercialCol3 ? 'none' : 'flex'}; flex-direction: column; gap: 5px; padding-top: 6px; border-top: 1px dashed #cbd5e1;">
-                    <div style="display: flex; align-items: center; gap: 5px; background: #fffbeb; border: 1px solid #f59e0b; padding: 4px 6px; border-radius: 7px;">
-                        <label style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-weight: 800; font-size: 0.7rem; color: #b45309; white-space: nowrap;">
-                            <input type="checkbox" id="wa-asist-com-chk-pdf" ${(!ocultarComercialCol3 && chkPdfInicial) ? 'checked' : ''} onchange="window.toggleAdjuntarPdfAsistenteWa(this.checked)">
-                            <span id="lbl-wa-asist-com-chk-pdf">📄 PDF:</span>
-                        </label>
-                        <select id="wa-asist-com-sel-alcance-pdf" onchange="window.cambiarAlcancePdfDirectoAsistenteWa(this.value)" style="flex: 1; min-width: 0; padding: 2px 5px; border-radius: 5px; border: 1px solid #fcd34d; background: #ffffff; color: #78350f; font-size: 0.7rem; font-weight: 800; cursor: pointer;">
-                            <option value="LISTA_COMPLETA" ${alcanceActualPdf === 'LISTA_COMPLETA' ? 'selected' : ''}>Lista Completa (${totalConStock})</option>
-                            <option value="SOLO_PADRES" ${alcanceActualPdf === 'SOLO_PADRES' ? 'selected' : ''}>Solo Packs / Padre (${totalPadresConStock})</option>
-                            <option value="FRACCIONADOS_LOCAL" ${alcanceActualPdf === 'FRACCIONADOS_LOCAL' ? 'selected' : ''}>Fracc. Local (${totalFraccLocalConStock})</option>
-                            <option value="HABITUALES" ${alcanceActualPdf === 'HABITUALES' ? 'selected' : ''}>Habituales (${articulosHabituales.length})</option>
-                            <option value="ACTUALIZACIONES" ${alcanceActualPdf === 'ACTUALIZACIONES' ? 'selected' : ''}>Actualizaciones (${cambiosPreciosPendientes.length})</option>
-                            <option value="SELECCIONADOS" id="opt-wa-asist-pdf-sel" ${alcanceActualPdf === 'SELECCIONADOS' ? 'selected' : ''}>Seleccionados (${cantSelPuntual})</option>
-                            ${cantFiltradosPdfCustom > 0 ? `<option value="FILTRADO_MODAL" ${alcanceActualPdf === 'FILTRADO_MODAL' ? 'selected' : ''}>Filtrado Config (${cantFiltradosPdfCustom})</option>` : ''}
-                        </select>
-                    </div>
-                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 5px; flex-wrap: wrap;">
-                        <button type="button" id="btn-wa-personalizar-pdf-completo" onclick="window.abrirModalListaPreciosBunkerDesdeCrmWa(document.getElementById('wa-asist-com-sel-alcance-pdf')?.value || 'AUTO')" style="background: #ffffff; color: #92400e; border: 1px solid #d97706; padding: 3px 8px; border-radius: 6px; font-size: 0.68rem; font-weight: 800; cursor: pointer; white-space: nowrap;">
-                            ⚙️ Personalizar PDF completo ↗
+                    <div style="display: flex; gap: 4px; align-items: center;">
+                        <input type="text" id="wa-asist-com-search" placeholder="🔍 Filtrar (ej: nuez, menor que 2, padre, ldn 3)..." oninput="window.filtrarBuscadorAsistenteComercialWa(this.value)" style="flex: 1; min-width: 0; padding: 5px 8px; border-radius: 6px; border: 1px solid #94a3b8; font-size: 0.74rem; color: #0f172a; box-sizing: border-box;">
+                        <button type="button" onclick="window.limpiarSeleccionProductosAsistenteComercialWa()" title="Limpiar artículos seleccionados" style="background: #f1f5f9; border: 1px solid #cbd5e1; color: #475569; padding: 4px 7px; border-radius: 6px; font-size: 0.66rem; font-weight: 800; cursor: pointer; white-space: nowrap;">
+                            Sel (<span id="wa-asist-com-count-sel">0</span>) ✖
                         </button>
-                        ${(resultadoMesa?.ag3?.cuentaId || rayosX?.cuenta_corriente?.cuenta_id) ? `
-                            <label style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-weight: 800; font-size: 0.68rem; color: #6d28d9; background: #faf5ff; border: 1px solid #d8b4fe; padding: 2.5px 7px; border-radius: 6px; white-space: nowrap;">
-                                <input type="checkbox" id="wa-asist-com-chk-pdf-cc" ${(!ocultarComercialCol3 && chkPdfCcInicial) ? 'checked' : ''}>
-                                <span>📄 Resumen CC PDF</span>
+                    </div>
+                    <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
+                        <button type="button" id="btn-wa-asist-sumar-pdf" onclick="window.sumarFiltradosAlPdfAsistenteWa()" style="background: #fffbeb; border: 1px solid #f59e0b; color: #b45309; padding: 3px 7px; border-radius: 5px; font-size: 0.65rem; font-weight: 800; cursor: pointer;">📄 +Filtrados al PDF</button>
+                        <button type="button" id="btn-wa-asist-sumar-b2" onclick="window.seleccionarFiltradosEnBurbuja2Wa()" style="background: #ecfdf5; border: 1px solid #10b981; color: #065f46; padding: 3px 7px; border-radius: 5px; font-size: 0.65rem; font-weight: 800; cursor: pointer;">✅ +En Burbuja 2</button>
+                        <button type="button" id="btn-wa-limpiar-filtros" onclick="window.limpiarFiltrosBuscadorAsistenteWa()" style="display: none; padding: 3px 7px; border-radius: 5px; font-size: 0.65rem; font-weight: 800; cursor: pointer; border: 1px solid #ef4444; background: #fef2f2; color: #b91c1c;">🧹 Limpiar</button>
+                    </div>
+                    <details style="font-size: 0.67rem; color: #475569;">
+                        <summary style="cursor: pointer; font-weight: 800; user-select: none;">🎛️ Filtros avanzados (LDN / Padre / kg)</summary>
+                        <div style="display: flex; flex-direction: column; gap: 4px; margin-top: 5px; padding: 5px; background: #f8fafc; border-radius: 6px; border: 1px solid #e2e8f0;">
+                            <div style="display: flex; gap: 3px; flex-wrap: wrap;">
+                                <button type="button" id="btn-wa-ldn-TODAS" onclick="window.toggleFiltroLdnAsistenteWa(0)" style="padding: 2px 5px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #0f172a; background: #0f172a; color: #fff;">Todas</button>
+                                <button type="button" id="btn-wa-ldn-1" onclick="window.toggleFiltroLdnAsistenteWa(1)" style="padding: 2px 5px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #cbd5e1; background: #fff; color: #334155;">LDN 1</button>
+                                <button type="button" id="btn-wa-ldn-2" onclick="window.toggleFiltroLdnAsistenteWa(2)" style="padding: 2px 5px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #86efac; background: #fff; color: #15803d;">LDN 2</button>
+                                <button type="button" id="btn-wa-ldn-3" onclick="window.toggleFiltroLdnAsistenteWa(3)" style="padding: 2px 5px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #c4b5fd; background: #fff; color: #5b21b6;">LDN 3</button>
+                                <button type="button" id="btn-wa-ldn-4" onclick="window.toggleFiltroLdnAsistenteWa(4)" style="padding: 2px 5px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #fde68a; background: #fff; color: #92400e;">LDN 4</button>
+                                <button type="button" id="btn-wa-ldn-5" onclick="window.toggleFiltroLdnAsistenteWa(5)" style="padding: 2px 5px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #fecdd3; background: #fff; color: #9f1239;">LDN 5</button>
+                                <button type="button" id="btn-wa-ldn-6" onclick="window.toggleFiltroLdnAsistenteWa(6)" style="padding: 2px 5px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #bae6fd; background: #fff; color: #0369a1;">LDN 6</button>
+                            </div>
+                            <div style="display: flex; gap: 3px; flex-wrap: wrap; align-items: center;">
+                                <button type="button" id="btn-wa-padre-SOLO_PADRE" onclick="window.setFiltroTipoPadreAsistenteWa('SOLO_PADRE')" style="padding: 2px 6px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #c084fc; background: #fff; color: #6b21a8;">📦 Padre</button>
+                                <button type="button" id="btn-wa-padre-SOLO_INDIVIDUAL" onclick="window.setFiltroTipoPadreAsistenteWa('SOLO_INDIVIDUAL')" style="padding: 2px 6px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #cbd5e1; background: #fff; color: #334155;">🔹 Indiv.</button>
+                                <select id="wa-asist-filtro-frac-op" onchange="window.setFiltroFraccionAsistenteWa()" style="padding: 1.5px 3px; border-radius: 4px; border: 1px solid #cbd5e1; font-size: 0.64rem; background: #fff;">
+                                    <option value="">kg</option>
+                                    <option value="<">&lt;</option>
+                                    <option value="<=">&le;</option>
+                                    <option value=">=">&ge;</option>
+                                    <option value=">">&gt;</option>
+                                </select>
+                                <input type="number" id="wa-asist-filtro-frac-kg" step="0.1" min="0" placeholder="kg" oninput="window.setFiltroFraccionAsistenteWa()" style="width: 44px; padding: 1.5px 4px; border-radius: 4px; border: 1px solid #cbd5e1; font-size: 0.65rem;">
+                                <button type="button" id="btn-wa-frac-lt2" onclick="window.aplicarPresetFraccionAsistenteWa('<', 2)" style="padding: 1.5px 4px; border-radius: 4px; font-size: 0.62rem; font-weight: 800; cursor: pointer; border: 1px solid #cbd5e1; background: #fff;">&lt;2k</button>
+                                <button type="button" id="btn-wa-frac-gt2" onclick="window.aplicarPresetFraccionAsistenteWa('>', 2)" style="padding: 1.5px 4px; border-radius: 4px; font-size: 0.62rem; font-weight: 800; cursor: pointer; border: 1px solid #cbd5e1; background: #fff;">&gt;2k</button>
+                            </div>
+                        </div>
+                    </details>
+                    <div id="wa-asist-com-productos-grid" style="display: grid; grid-template-columns: 1fr; gap: 4px; max-height: 180px; overflow-y: auto; padding-right: 2px;"></div>
+                </div>
+            </div>
+
+            <!-- Gaveta 2 Bajo Demanda (cerrada por defecto): IA libre, PDF completo, links operativos y prueba interna -->
+            <details class="wa-more-tools-details">
+                <summary>
+                    <span>+ Ajustar con IA / Más herramientas</span>
+                    <span>▾</span>
+                </summary>
+                <div style="display:flex; flex-direction:column; gap:7px; margin-top:7px;">
+                    <div style="display: flex; gap: 4px; align-items: center;">
+                        <button type="button" id="btn-wa-asist-com-voz" onclick="window.toggleDictadoVozInstruccionAgenteWa()" style="background: #7c3aed; color: #ffffff; border: none; padding: 5px 8px; border-radius: 6px; font-size: 0.72rem; font-weight: 800; cursor: pointer; flex-shrink: 0;" title="Dictar instrucción por voz al Asistente">🎙️</button>
+                        <input type="text" id="wa-asist-com-ia-prompt" onkeydown="if(event.key==='Enter'){event.preventDefault();window.pedirRedaccionIaEnVivoAsistenteWa();}" placeholder="${esModoNodosCol3 ? 'Instrucción IA (ej: proponer jueves)...' : 'Instrucción IA (ej: sumá nuez x 5kg)...'}" style="flex: 1; min-width: 0; padding: 5px 7px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.74rem; background: #ffffff; box-sizing: border-box;">
+                        <button type="button" id="btn-wa-asist-com-ia-run" onclick="window.pedirRedaccionIaEnVivoAsistenteWa()" style="background: #0284c7; color: #ffffff; border: none; padding: 5px 9px; border-radius: 6px; font-size: 0.71rem; font-weight: 800; cursor: pointer; white-space: nowrap; flex-shrink: 0;">✨ Adaptar</button>
+                    </div>
+
+                    <div id="wa-asist-pdf-section" style="display: ${ocultarComercialCol3 ? 'none' : 'flex'}; flex-direction: column; gap: 5px;">
+                        <div style="display: flex; align-items: center; gap: 5px; background: #fffbeb; border: 1px solid #f59e0b; padding: 4px 6px; border-radius: 7px;">
+                            <label style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-weight: 800; font-size: 0.7rem; color: #b45309; white-space: nowrap;">
+                                <input type="checkbox" id="wa-asist-com-chk-pdf" ${(!ocultarComercialCol3 && chkPdfInicial) ? 'checked' : ''} onchange="window.toggleAdjuntarPdfAsistenteWa(this.checked); window.estadoAsistenteComercialWaRef._opcionAcopladaAlChat=true; window.renderizarCapsulasCompositorUnificadoWa();">
+                                <span id="lbl-wa-asist-com-chk-pdf">📄 PDF:</span>
                             </label>
-                        ` : ''}
-                    </div>
-                </div>
-
-                <!-- Botonera Rápida Determinista (Links Punto de Entrega, Ensobrado, Banco e Instructivo PDF) -->
-                <div id="wa-asist-quick-links-bar" style="display: ${ocultarComercialCol3 ? 'none' : 'flex'}; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px dashed #cbd5e1;">
-                    <div style="display: flex; gap: 4px; flex-wrap: wrap;">
-                        <button type="button" id="btn-wa-quick-punto-entrega" onclick="window.insertarLinkPuntoEntregaAsistenteWa()" style="${st.clienteId ? 'background:#eff6ff; color:#1d4ed8; border:1px solid #93c5fd; cursor:pointer;' : 'background:#f1f5f9; color:#94a3b8; border:1px solid #cbd5e1; cursor:not-allowed;'} padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; white-space: nowrap;" title="${st.clienteId ? 'Reutilizar o generar link directo de Punto de Entrega e insertarlo en Burbuja 2' : 'Vinculá primero el chat a una ficha de cliente Búnker para generar link de Punto de Entrega'}">
-                            📍 +Link Punto de Entrega
-                        </button>
-                        <button type="button" id="btn-wa-quick-ensobrado" onclick="window.insertarLinkEnsobradoAsistenteWa()" style="${st.clienteId ? 'background:#ecfdf5; color:#047857; border:1px solid #6ee7b7; cursor:pointer;' : 'background:#f1f5f9; color:#94a3b8; border:1px solid #cbd5e1; cursor:not-allowed;'} padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; white-space: nowrap;" title="${st.clienteId ? 'Reutilizar o generar link directo de Ensobrado e insertarlo en Burbuja 2' : 'Vinculá primero el chat a una ficha de cliente Búnker para generar link de Ensobrado'}">
-                            💵 +Link Ensobrado
-                        </button>
-                        <button type="button" id="btn-wa-quick-banco" onclick="window.insertarDatosBancariosAsistenteWa()" style="background:#f8fafc; color:#0f172a; border:1px solid #cbd5e1; padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; cursor: pointer; white-space: nowrap;" title="Insertar CBU / Alias Galicia, Depósito cajero 24hs y regla eCheq en Burbuja 2">
-                            🏦 +Datos Bancarios
-                        </button>
-                        <button type="button" id="btn-wa-quick-explicar-op" onclick="window.explicarOperatoria3GlobosAsistenteWa()" style="background:#faf5ff; color:#6d28d9; border:1px solid #c4b5fd; padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; cursor: pointer; white-space: nowrap;" title="Generar secuencia vertical en 3 globos cortos explicando depósito 19 y 40, entrega vs retiro y pago sin efectivo en mano">
-                            🪜 Explicar operatoria
-                        </button>
-                    </div>
-                    <div style="display: flex; align-items: center; gap: 5px;">
-                        <label style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-weight: 800; font-size: 0.67rem; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; padding: 2.5px 7px; border-radius: 6px;">
-                            <input type="checkbox" id="wa-asist-com-chk-pdf-ensobrado" ${st.adjuntarPdfEnsobrado ? 'checked' : ''} onchange="window.toggleAdjuntarPdfEnsobradoWa(this.checked)">
-                            <span>📎 Instructivo Ensobrado PDF</span>
-                        </label>
-                        <button type="button" onclick="window.open('/api/crm/whatsapp/instructivo-ensobrado-pdf', '_blank')" style="background:#ffffff; color:#0f766e; border:1px solid #99f6e4; padding: 2.5px 6px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; cursor: pointer;" title="Previsualizar Recomendaciones_Ensobrado_LAMDA.pdf">
-                            👁️
-                        </button>
-                    </div>
-                </div>
-
-                <!-- Instrucción por Voz / Texto a la IA -->
-                <div style="display: flex; gap: 4px; align-items: center; padding-top: 5px; border-top: 1px dashed #cbd5e1;">
-                    <button type="button" id="btn-wa-asist-com-voz" onclick="window.toggleDictadoVozInstruccionAgenteWa()" style="background: #7c3aed; color: #ffffff; border: none; padding: 5px 8px; border-radius: 6px; font-size: 0.72rem; font-weight: 800; cursor: pointer; flex-shrink: 0;" title="Dictar instrucción por voz al Asistente">
-                        🎙️
-                    </button>
-                    <input type="text" id="wa-asist-com-ia-prompt" onkeydown="if(event.key==='Enter'){event.preventDefault();window.pedirRedaccionIaEnVivoAsistenteWa();}" placeholder="${esModoNodosCol3 ? 'Instrucción IA (ej: proponer jueves a la tarde o sumar tienda de Moro)...' : 'Instrucción IA (ej: sumá nuez x 5kg)...'}" style="flex: 1; min-width: 0; padding: 5px 7px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.74rem; background: #ffffff; box-sizing: border-box;">
-                    <button type="button" id="btn-wa-asist-com-ia-run" onclick="window.pedirRedaccionIaEnVivoAsistenteWa()" style="background: #0284c7; color: #ffffff; border: none; padding: 5px 9px; border-radius: 6px; font-size: 0.71rem; font-weight: 800; cursor: pointer; white-space: nowrap; flex-shrink: 0;">
-                        ✨ Adaptar
-                    </button>
-                </div>
-            </div>
-
-            <!-- 3. Selector Rápido Inline de Artículos / Precios (oculto en modo Nodos / Externo) -->
-            <div id="wa-asist-prod-section" class="wa-copilot-prod-box" style="display: ${ocultarComercialCol3 ? 'none' : 'flex'};">
-                <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px;">
-                    <span style="font-weight: 800; font-size: 0.73rem; color: #0f172a;">🛒 Productos &amp; Precios (Lista #${escaparHtml(listaId)})</span>
-                    <span id="wa-asist-com-count-filtrados" style="font-size: 0.65rem; font-weight: 800; color: #0369a1; background: #e0f2fe; padding: 1px 6px; border-radius: 999px;"></span>
-                </div>
-                <div style="display: flex; gap: 3px; flex-wrap: wrap;">
-                    ${articulosMencionadosChat.length > 0 ? `<button type="button" id="tab-wa-prod-MENCIONADOS" onclick="window.cambiarTabProductosAsistenteComercialWa('MENCIONADOS')" style="padding: 2px 6px; border-radius: 5px; border: 1px solid #f59e0b; background: #fef3c7; color: #92400e; font-size: 0.66rem; font-weight: 800; cursor: pointer;">💬 Menc. (${articulosMencionadosChat.length})</button>` : ''}
-                    ${cambiosPreciosPendientes.length > 0 ? `<button type="button" id="tab-wa-prod-CAMBIOS_PENDIENTES" onclick="window.cambiarTabProductosAsistenteComercialWa('CAMBIOS_PENDIENTES')" style="padding: 2px 6px; border-radius: 5px; border: 1px solid #f59e0b; background: #fffbeb; color: #92400e; font-size: 0.66rem; font-weight: 800; cursor: pointer;">🔔 Camb. (${cambiosPreciosPendientes.length})</button>` : ''}
-                    <button type="button" id="tab-wa-prod-HABITUALES" onclick="window.cambiarTabProductosAsistenteComercialWa('HABITUALES')" style="padding: 2px 6px; border-radius: 5px; border: 1px solid #10b981; background: #ecfdf5; color: #065f46; font-size: 0.66rem; font-weight: 800; cursor: pointer;">🛒 Habituales (${articulosHabituales.length})</button>
-                    <button type="button" id="tab-wa-prod-SIMILARES" onclick="window.cambiarTabProductosAsistenteComercialWa('SIMILARES')" style="padding: 2px 6px; border-radius: 5px; border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; font-size: 0.66rem; font-weight: 800; cursor: pointer;">✨ Sim. (${articulosSimilares.length})</button>
-                    <button type="button" id="tab-wa-prod-TODOS" onclick="window.cambiarTabProductosAsistenteComercialWa('TODOS')" style="padding: 2px 6px; border-radius: 5px; border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; font-size: 0.66rem; font-weight: 800; cursor: pointer;">🔍 Catálogo (${todosArticulos.length})</button>
-                </div>
-                <div style="display: flex; gap: 4px; align-items: center;">
-                    <input type="text" id="wa-asist-com-search" placeholder="🔍 Filtrar (ej: nuez, menor que 2, padre, ldn 3)..." oninput="window.filtrarBuscadorAsistenteComercialWa(this.value)" style="flex: 1; min-width: 0; padding: 5px 8px; border-radius: 6px; border: 1px solid #94a3b8; font-size: 0.74rem; color: #0f172a; box-sizing: border-box;">
-                    <button type="button" onclick="window.limpiarSeleccionProductosAsistenteComercialWa()" title="Limpiar artículos seleccionados" style="background: #f1f5f9; border: 1px solid #cbd5e1; color: #475569; padding: 4px 7px; border-radius: 6px; font-size: 0.66rem; font-weight: 800; cursor: pointer; white-space: nowrap;">
-                        Sel (<span id="wa-asist-com-count-sel">0</span>) ✖
-                    </button>
-                </div>
-                <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
-                    <button type="button" id="btn-wa-asist-sumar-pdf" onclick="window.sumarFiltradosAlPdfAsistenteWa()" style="background: #fffbeb; border: 1px solid #f59e0b; color: #b45309; padding: 3px 7px; border-radius: 5px; font-size: 0.65rem; font-weight: 800; cursor: pointer;">📄 +Filtrados al PDF</button>
-                    <button type="button" id="btn-wa-asist-sumar-b2" onclick="window.seleccionarFiltradosEnBurbuja2Wa()" style="background: #ecfdf5; border: 1px solid #10b981; color: #065f46; padding: 3px 7px; border-radius: 5px; font-size: 0.65rem; font-weight: 800; cursor: pointer;">✅ +En Burbuja 2</button>
-                    <button type="button" id="btn-wa-limpiar-filtros" onclick="window.limpiarFiltrosBuscadorAsistenteWa()" style="display: none; padding: 3px 7px; border-radius: 5px; font-size: 0.65rem; font-weight: 800; cursor: pointer; border: 1px solid #ef4444; background: #fef2f2; color: #b91c1c;">🧹 Limpiar</button>
-                </div>
-                <details style="font-size: 0.67rem; color: #475569;">
-                    <summary style="cursor: pointer; font-weight: 800; user-select: none;">🎛️ Filtros avanzados (LDN / Padre / kg)</summary>
-                    <div style="display: flex; flex-direction: column; gap: 4px; margin-top: 5px; padding: 5px; background: #f8fafc; border-radius: 6px; border: 1px solid #e2e8f0;">
-                        <div style="display: flex; gap: 3px; flex-wrap: wrap;">
-                            <button type="button" id="btn-wa-ldn-TODAS" onclick="window.toggleFiltroLdnAsistenteWa(0)" style="padding: 2px 5px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #0f172a; background: #0f172a; color: #fff;">Todas</button>
-                            <button type="button" id="btn-wa-ldn-1" onclick="window.toggleFiltroLdnAsistenteWa(1)" style="padding: 2px 5px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #cbd5e1; background: #fff; color: #334155;">LDN 1</button>
-                            <button type="button" id="btn-wa-ldn-2" onclick="window.toggleFiltroLdnAsistenteWa(2)" style="padding: 2px 5px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #86efac; background: #fff; color: #15803d;">LDN 2</button>
-                            <button type="button" id="btn-wa-ldn-3" onclick="window.toggleFiltroLdnAsistenteWa(3)" style="padding: 2px 5px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #c4b5fd; background: #fff; color: #5b21b6;">LDN 3</button>
-                            <button type="button" id="btn-wa-ldn-4" onclick="window.toggleFiltroLdnAsistenteWa(4)" style="padding: 2px 5px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #fde68a; background: #fff; color: #92400e;">LDN 4</button>
-                            <button type="button" id="btn-wa-ldn-5" onclick="window.toggleFiltroLdnAsistenteWa(5)" style="padding: 2px 5px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #fecdd3; background: #fff; color: #9f1239;">LDN 5</button>
-                            <button type="button" id="btn-wa-ldn-6" onclick="window.toggleFiltroLdnAsistenteWa(6)" style="padding: 2px 5px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #bae6fd; background: #fff; color: #0369a1;">LDN 6</button>
-                        </div>
-                        <div style="display: flex; gap: 3px; flex-wrap: wrap; align-items: center;">
-                            <button type="button" id="btn-wa-padre-SOLO_PADRE" onclick="window.setFiltroTipoPadreAsistenteWa('SOLO_PADRE')" style="padding: 2px 6px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #c084fc; background: #fff; color: #6b21a8;">📦 Padre</button>
-                            <button type="button" id="btn-wa-padre-SOLO_INDIVIDUAL" onclick="window.setFiltroTipoPadreAsistenteWa('SOLO_INDIVIDUAL')" style="padding: 2px 6px; border-radius: 4px; font-size: 0.63rem; font-weight: 800; cursor: pointer; border: 1px solid #cbd5e1; background: #fff; color: #334155;">🔹 Indiv.</button>
-                            <select id="wa-asist-filtro-frac-op" onchange="window.setFiltroFraccionAsistenteWa()" style="padding: 1.5px 3px; border-radius: 4px; border: 1px solid #cbd5e1; font-size: 0.64rem; background: #fff;">
-                                <option value="">kg</option>
-                                <option value="<">&lt;</option>
-                                <option value="<=">&le;</option>
-                                <option value=">=">&ge;</option>
-                                <option value=">">&gt;</option>
+                            <select id="wa-asist-com-sel-alcance-pdf" onchange="window.cambiarAlcancePdfDirectoAsistenteWa(this.value); window.renderizarCapsulasCompositorUnificadoWa();" style="flex: 1; min-width: 0; padding: 2px 5px; border-radius: 5px; border: 1px solid #fcd34d; background: #ffffff; color: #78350f; font-size: 0.7rem; font-weight: 800; cursor: pointer;">
+                                <option value="LISTA_COMPLETA" ${alcanceActualPdf === 'LISTA_COMPLETA' ? 'selected' : ''}>Lista Completa (${totalConStock})</option>
+                                <option value="SOLO_PADRES" ${alcanceActualPdf === 'SOLO_PADRES' ? 'selected' : ''}>Solo Packs / Padre (${totalPadresConStock})</option>
+                                <option value="FRACCIONADOS_LOCAL" ${alcanceActualPdf === 'FRACCIONADOS_LOCAL' ? 'selected' : ''}>Fracc. Local (${totalFraccLocalConStock})</option>
+                                <option value="HABITUALES" ${alcanceActualPdf === 'HABITUALES' ? 'selected' : ''}>Habituales (${articulosHabituales.length})</option>
+                                <option value="ACTUALIZACIONES" ${alcanceActualPdf === 'ACTUALIZACIONES' ? 'selected' : ''}>Actualizaciones (${cambiosPreciosPendientes.length})</option>
+                                <option value="SELECCIONADOS" id="opt-wa-asist-pdf-sel" ${alcanceActualPdf === 'SELECCIONADOS' ? 'selected' : ''}>Seleccionados (${cantSelPuntual})</option>
+                                ${cantFiltradosPdfCustom > 0 ? `<option value="FILTRADO_MODAL" ${alcanceActualPdf === 'FILTRADO_MODAL' ? 'selected' : ''}>Filtrado Config (${cantFiltradosPdfCustom})</option>` : ''}
                             </select>
-                            <input type="number" id="wa-asist-filtro-frac-kg" step="0.1" min="0" placeholder="kg" oninput="window.setFiltroFraccionAsistenteWa()" style="width: 44px; padding: 1.5px 4px; border-radius: 4px; border: 1px solid #cbd5e1; font-size: 0.65rem;">
-                            <button type="button" id="btn-wa-frac-lt2" onclick="window.aplicarPresetFraccionAsistenteWa('<', 2)" style="padding: 1.5px 4px; border-radius: 4px; font-size: 0.62rem; font-weight: 800; cursor: pointer; border: 1px solid #cbd5e1; background: #fff;">&lt;2k</button>
-                            <button type="button" id="btn-wa-frac-gt2" onclick="window.aplicarPresetFraccionAsistenteWa('>', 2)" style="padding: 1.5px 4px; border-radius: 4px; font-size: 0.62rem; font-weight: 800; cursor: pointer; border: 1px solid #cbd5e1; background: #fff;">&gt;2k</button>
+                        </div>
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 5px; flex-wrap: wrap;">
+                            <button type="button" id="btn-wa-personalizar-pdf-completo" onclick="window.abrirModalListaPreciosBunkerDesdeCrmWa(document.getElementById('wa-asist-com-sel-alcance-pdf')?.value || 'AUTO')" style="background: #ffffff; color: #92400e; border: 1px solid #d97706; padding: 3px 8px; border-radius: 6px; font-size: 0.68rem; font-weight: 800; cursor: pointer; white-space: nowrap;">⚙️ Personalizar PDF ↗</button>
+                            ${tieneCcCliente ? `
+                                <label style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-weight: 800; font-size: 0.68rem; color: #6d28d9; background: #faf5ff; border: 1px solid #d8b4fe; padding: 2.5px 7px; border-radius: 6px; white-space: nowrap;">
+                                    <input type="checkbox" id="wa-asist-com-chk-pdf-cc" ${(!ocultarComercialCol3 && chkPdfCcInicial) ? 'checked' : ''} onchange="window.estadoAsistenteComercialWaRef._opcionAcopladaAlChat=true; window.renderizarCapsulasCompositorUnificadoWa();">
+                                    <span>📄 Resumen CC PDF</span>
+                                </label>
+                            ` : ''}
                         </div>
                     </div>
-                </details>
-                <div id="wa-asist-com-productos-grid" style="display: grid; grid-template-columns: 1fr; gap: 4px; max-height: 165px; overflow-y: auto; padding-right: 2px;"></div>
-            </div>
 
-            <!-- 4. Banner de estado -->
+                    <div id="wa-asist-quick-links-bar" style="display: ${ocultarComercialCol3 ? 'none' : 'flex'}; flex-direction: column; gap: 4px;">
+                        <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+                            <button type="button" id="btn-wa-quick-punto-entrega" onclick="window.insertarLinkPuntoEntregaAsistenteWa()" style="${st.clienteId ? 'background:#eff6ff; color:#1d4ed8; border:1px solid #93c5fd; cursor:pointer;' : 'background:#f1f5f9; color:#94a3b8; border:1px solid #cbd5e1; cursor:not-allowed;'} padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; white-space: nowrap;">📍 +Punto de Entrega</button>
+                            <button type="button" id="btn-wa-quick-ensobrado" onclick="window.insertarLinkEnsobradoAsistenteWa()" style="${st.clienteId ? 'background:#ecfdf5; color:#047857; border:1px solid #6ee7b7; cursor:pointer;' : 'background:#f1f5f9; color:#94a3b8; border:1px solid #cbd5e1; cursor:not-allowed;'} padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; white-space: nowrap;">💵 +Ensobrado</button>
+                            <button type="button" id="btn-wa-quick-banco" onclick="window.insertarDatosBancariosAsistenteWa()" style="background:#f8fafc; color:#0f172a; border:1px solid #cbd5e1; padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; cursor: pointer; white-space: nowrap;">🏦 +Banco</button>
+                            <button type="button" id="btn-wa-quick-explicar-op" onclick="window.explicarOperatoria3GlobosAsistenteWa()" style="background:#faf5ff; color:#6d28d9; border:1px solid #c4b5fd; padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; cursor: pointer; white-space: nowrap;">🪜 Operatoria 3 globos</button>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 5px;">
+                            <label style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-weight: 800; font-size: 0.67rem; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; padding: 2.5px 7px; border-radius: 6px;">
+                                <input type="checkbox" id="wa-asist-com-chk-pdf-ensobrado" ${st.adjuntarPdfEnsobrado ? 'checked' : ''} onchange="window.toggleAdjuntarPdfEnsobradoWa(this.checked); window.estadoAsistenteComercialWaRef._opcionAcopladaAlChat=true; window.renderizarCapsulasCompositorUnificadoWa();">
+                                <span>📎 Instructivo Ensobrado PDF</span>
+                            </label>
+                            <button type="button" onclick="window.open('/api/crm/whatsapp/instructivo-ensobrado-pdf', '_blank')" style="background:#ffffff; color:#0f766e; border:1px solid #99f6e4; padding: 2.5px 6px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; cursor: pointer;" title="Previsualizar Recomendaciones_Ensobrado_LAMDA.pdf">👁️</button>
+                        </div>
+                    </div>
+
+                    <details class="wa-copilot-test-details">
+                        <summary>🧪 Prueba interna (enviar a mi celular)</summary>
+                        <div style="display: flex; gap: 5px; align-items: center; margin-top: 5px; background: #fffbeb; border: 1px solid #fde68a; padding: 5px 7px; border-radius: 7px;">
+                            <input type="text" id="wa-asist-com-tel-prueba" value="5492216615746" title="Teléfono de prueba interno" style="flex: 1; min-width: 0; padding: 4px 6px; border-radius: 5px; border: 1px solid #f59e0b; font-size: 0.72rem; font-weight: 800; color: #78350f; background: #ffffff;">
+                            <button type="button" id="btn-wa-asist-com-test" onclick="window.ejecutarEnvioPruebaAsistenteComercialWa()" style="background: #d97706; color: #ffffff; border: none; padding: 5px 8px; border-radius: 5px; font-weight: 800; font-size: 0.71rem; cursor: pointer; white-space: nowrap;">🧪 Enviar Prueba</button>
+                        </div>
+                    </details>
+                </div>
+            </details>
+
+            <!-- Banner de estado del Copiloto -->
             <div id="wa-asist-com-status" style="display: none; padding: 7px 9px; border-radius: 8px; border: 1px solid #93c5fd; font-size: 0.73rem;"></div>
 
-            <!-- 5. Botonera de Salida + Prueba interna colapsable -->
-            <div class="wa-copilot-actions">
-                <div style="display: flex; gap: 5px; align-items: stretch;">
-                    <button type="button" id="btn-wa-asist-com-enviar-real" onclick="window.enviarAsistenteComercialAlClienteRealWa(false)" style="flex: 1; background: #128c7e; color: #ffffff; border: none; padding: 8px 10px; border-radius: 8px; font-weight: 800; font-size: 0.78rem; cursor: pointer; box-shadow: 0 2px 4px rgba(18,140,126,0.25);">
-                        🚀 Enviar por WhatsApp
-                    </button>
-                    <button type="button" id="btn-wa-asist-com-pasar-chat" onclick="window.volcarAsistenteComercialAlBorradorWa()" style="background: #f1f5f9; color: #0f172a; border: 1px solid #cbd5e1; padding: 8px 9px; border-radius: 8px; font-weight: 800; font-size: 0.73rem; cursor: pointer; white-space: nowrap;" title="Volcar el borrador armado al cuadro de escritura del chat sin enviar todavía">
-                        📥 Al chat
-                    </button>
-                    <button type="button" onclick="window.programarAsistenteComercialWa()" style="background: #e0f2fe; color: #0369a1; border: 1px solid #7dd3fc; padding: 8px 9px; border-radius: 8px; font-weight: 800; font-size: 0.74rem; cursor: pointer;" title="Reservar borrador para otro día/horario">
-                        📅
-                    </button>
-                </div>
-                <details class="wa-copilot-test-details">
-                    <summary>🧪 Prueba interna (enviar a mi celular)</summary>
-                    <div style="display: flex; gap: 5px; align-items: center; margin-top: 5px; background: #fffbeb; border: 1px solid #fde68a; padding: 5px 7px; border-radius: 7px;">
-                        <input type="text" id="wa-asist-com-tel-prueba" value="5492216615746" title="Teléfono de prueba interno" style="flex: 1; min-width: 0; padding: 4px 6px; border-radius: 5px; border: 1px solid #f59e0b; font-size: 0.72rem; font-weight: 800; color: #78350f; background: #ffffff;">
-                        <button type="button" id="btn-wa-asist-com-test" onclick="window.ejecutarEnvioPruebaAsistenteComercialWa()" style="background: #d97706; color: #ffffff; border: none; padding: 5px 8px; border-radius: 5px; font-weight: 800; font-size: 0.71rem; cursor: pointer; white-space: nowrap;">
-                            🧪 Enviar Prueba
-                        </button>
-                    </div>
-                </details>
+            <!-- Resguardo invisible de compatibilidad 100% para el Compositor Único y módulos PDF/Portal -->
+            <div id="wa-asist-backing-state" style="display: none;">
+                <span id="wa-asist-com-long-badge"></span>
+                <span id="badge-wa-envio-b1"></span>
+                <span id="badge-wa-envio-b2"></span>
+                <span id="badge-wa-envio-b3"></span>
+                <span id="lbl-wa-asist-b2-titulo"></span>
+                <span id="lbl-wa-asist-b3-titulo"></span>
+                <div id="wa-asist-com-b2-portal-controls"></div>
+                <div id="wa-asist-com-chips-b2"></div>
+                <textarea id="wa-asist-com-textarea">${escaparHtml(textoBurbuja1Inicial)}</textarea>
+                <input type="checkbox" id="wa-asist-com-chk-burbuja2" ${mostrarB2Inicial ? 'checked' : ''} onchange="window.toggleSegundaBurbujaAsistenteWa(this.checked)">
+                <div id="wa-asist-com-burbuja2-wrap"><textarea id="wa-asist-com-burbuja2">${escaparHtml(textoBurbuja2Inicial)}</textarea></div>
+                <input type="checkbox" id="wa-asist-com-chk-burbuja3" ${mostrarB3Inicial ? 'checked' : ''} onchange="window.toggleTerceraBurbujaAsistenteWa(this.checked)">
+                <div id="wa-asist-com-burbuja3-wrap"><textarea id="wa-asist-com-burbuja3">${escaparHtml(textoBurbuja3Inicial)}</textarea></div>
             </div>
         `;
 
         estadoConsola._asistenteChatRenderizadoId = Number(st.chatId || 0);
         window.cambiarTabColumna3Wa('ASISTENTE');
 
+        // Al abrir un chat por primera vez, el Compositor Único en Columna 2 arranca limpio (no acoplado hasta que se elige una tarjeta o acción)
+        if (st._opcionAcopladaAlChat === undefined) {
+            st._opcionAcopladaAlChat = false;
+        }
         if (!borradorPrevio) {
             sincronizarCoherenciaEntreBurbujasWa();
         }
@@ -10806,7 +11637,7 @@
         renderizarGridProductosAsistenteComercialWa();
         renderizarChipsSeleccionadosBurbuja2Wa();
         window.actualizarIndicadorLongitudAsistenteComercialWa();
-        window.autoAjustarAlturaTextareaCopilotoWa();
+        window.renderizarCapsulasCompositorUnificadoWa?.();
     }
 
     function mostrarModalSwalAsistenteComercialWa(st) {
@@ -11469,6 +12300,7 @@
         actualizarEstilosPasosAsistenteComercialWa();
         renderizarChipsSeleccionadosBurbuja2Wa();
         window.actualizarIndicadorLongitudAsistenteComercialWa();
+        window.renderizarCapsulasCompositorUnificadoWa?.();
     }
 
     window.elegirAccionProactivaAsistenteWa = function (modoId) {
@@ -12672,17 +13504,21 @@
             area2.value = actual ? `${actual}\n\n${txtNuevo}` : txtNuevo;
             area2.rows = Math.min(10, Math.max(2, area2.value.split('\n').length + 1));
         }
+        st._opcionAcopladaAlChat = true;
         resetearProgresoEnvioAsistenteWa(st, ['b2']);
         if (typeof window.actualizarIndicadorLongitudAsistenteComercialWa === 'function') {
             window.actualizarIndicadorLongitudAsistenteComercialWa();
         }
+        window.renderizarCapsulasCompositorUnificadoWa?.();
     };
 
     window.toggleAdjuntarPdfEnsobradoWa = function (checked) {
         const st = estadoAsistenteComercialWa;
         if (!st) return;
         st.adjuntarPdfEnsobrado = Boolean(checked);
+        if (checked) st._opcionAcopladaAlChat = true;
         resetearProgresoEnvioAsistenteWa(st, ['pdfEnsobrado']);
+        window.renderizarCapsulasCompositorUnificadoWa?.();
     };
 
     window.insertarLinkPuntoEntregaAsistenteWa = async function () {
@@ -12876,11 +13712,19 @@
                 if (chkB3) chkB3.checked = Boolean(resIa.burbuja3);
                 if (wrapB3) wrapB3.style.display = resIa.burbuja3 ? 'block' : 'none';
 
+                st._opcionAcopladaAlChat = true;
                 st._ultimoPuenteAutoInsertado = '';
                 resetearProgresoEnvioAsistenteWa(st);
                 sincronizarCoherenciaEntreBurbujasWa();
                 actualizarEstilosPasosAsistenteComercialWa();
                 window.actualizarIndicadorLongitudAsistenteComercialWa();
+                const inputChatOp = document.getElementById('wa-hub-input-texto');
+                if (inputChatOp && area1 && area1.value) {
+                    inputChatOp.value = area1.value;
+                    inputChatOp.rows = Math.min(6, Math.max(2, Math.ceil((inputChatOp.value || '').length / 64)));
+                    if (st.chatId) window.guardarBorradorChatWa?.(st.chatId, inputChatOp.value);
+                }
+                window.renderizarCapsulasCompositorUnificadoWa?.();
 
                 if (statusEl) {
                     statusEl.style.display = 'block';
@@ -13564,6 +14408,7 @@
         if (st.idsSeleccionados.size > 0) {
             st.pasoActual = 'PASO_3_PRODUCTOS';
             st.modoAccionProactiva = 'COTIZAR';
+            st._opcionAcopladaAlChat = true;
         } else if (st.modoAccionProactiva === 'COTIZAR') {
             st.modoAccionProactiva = 'AUTO';
         }
@@ -14637,8 +15482,10 @@
                 area3.value = st.resultadoMesa?.proactivo?.cierreSugerido3raBurbuja || 'Cualquier cosa estamos atentos.';
             }
         }
+        st._opcionAcopladaAlChat = true;
         sincronizarCoherenciaEntreBurbujasWa();
         window.actualizarIndicadorLongitudAsistenteComercialWa();
+        window.renderizarCapsulasCompositorUnificadoWa?.();
     };
 
     window.aplicarConfigPdfYVolverAlAsistenteWa = function (adjuntarAlMensaje = true) {
@@ -15774,9 +16621,16 @@
                 if (inputChat) inputChat.value = resto;
             } else if (st.chatId) {
                 limpiarBorradorChatWa(st.chatId);
+                const inputChat = document.getElementById('wa-hub-input-texto');
+                if (inputChat) {
+                    inputChat.value = '';
+                    inputChat.rows = 1;
+                }
             }
 
+            st._opcionAcopladaAlChat = false;
             resetearProgresoEnvioAsistenteWa(st);
+            window.renderizarCapsulasCompositorUnificadoWa?.();
 
             if (typeof Swal !== 'undefined' && typeof Swal.isVisible === 'function' && Swal.isVisible()) {
                 Swal.close();

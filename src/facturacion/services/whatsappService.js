@@ -663,6 +663,33 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
             }
         });
 
+        // 👍🏼 Escucha bidireccional de reacciones nativas (propia desde el celular o del cliente)
+        client.on('message_reaction', async (reaction) => {
+            try {
+                const parentKey = reaction?.msgId || {};
+                const serializedParent = String(parentKey._serialized || '').trim();
+                const shortId = String(parentKey.id || serializedParent.split('_').pop() || '').trim();
+                const remoteChatId = String(parentKey.remote || '').trim();
+                if (!shortId || remoteChatId.endsWith('@g.us') || remoteChatId.includes('broadcast') || remoteChatId.endsWith('@newsletter')) {
+                    return;
+                }
+                const fromMe = Boolean(reaction?.id?.fromMe);
+                const emoji = String(reaction?.reaction || '').trim();
+                const resDb = await crmWhatsappDb.registrarReaccionMensajeWhatsapp({
+                    msgId: shortId,
+                    chatId: remoteChatId || null,
+                    emoji,
+                    fromMe,
+                    aplicarCierrePendiente: true
+                });
+                if (resDb?.pendiente_cerrado && client && remoteChatId) {
+                    client.sendSeen(remoteChatId).catch(() => {});
+                }
+            } catch (errReact) {
+                console.warn('⚠️ [WHATSAPP-SERVICE] Error procesando message_reaction para CRM:', errReact.message);
+            }
+        });
+
         client.on('authenticated', () => {
             if (guardiaReady.debeIgnorarAuthenticated(connectionStatus)) {
                 return;
@@ -2162,6 +2189,85 @@ async function shutdown() {
     }
 }
 
+/**
+ * Envía o quita una reacción nativa de WhatsApp sobre una burbuja puntual.
+ * Blindado en Modo Laboratorio: jamás toca Puppeteer/Chromium ni requiere QR.
+ */
+async function reaccionarMensajeWhatsapp({ chatId = '', telefono = '', msgId = '', msgFromMe = false, emoji = '' } = {}) {
+    const rawMsgId = String(msgId || '').trim();
+    const shortId = rawMsgId.split('_').pop().trim();
+    if (!shortId) {
+        return { success: false, error: 'Falta msgId para reaccionar.' };
+    }
+    const emojiClean = String(emoji || '').trim();
+    if (emojiClean.length > 16) {
+        return { success: false, error: 'Emoji de reacción inválido.' };
+    }
+
+    if (esModoLaboratorioWa()) {
+        console.log(`🔒 [WHATSAPP-LAB] Reacción simulada (${emojiClean || 'quitar'}) sobre msg ${shortId}`);
+        return { success: true, simulated_lab: true, msgId: shortId, emoji: emojiClean };
+    }
+
+    if (!client || connectionStatus !== 'CONECTADO') {
+        if (connectionStatus === 'CONECTANDO') {
+            const listo = await esperarConexionLista(15000);
+            if (!listo || !client) {
+                return { success: false, error: 'Motor WhatsApp conectándose. Reintentá en unos segundos.' };
+            }
+        } else {
+            return { success: false, error: 'Motor WhatsApp desconectado.' };
+        }
+    }
+
+    let chatJid = String(chatId || '').trim();
+    if (!chatJid.endsWith('@c.us') && !chatJid.endsWith('@lid')) {
+        const telDig = String(telefono || chatJid).replace(/\D/g, '');
+        if (!telDig) {
+            return { success: false, error: 'Falta chatId o teléfono válido para reaccionar.' };
+        }
+        const canon = (telDig.length === 10) ? `549${telDig}` : telDig;
+        chatJid = `${canon}@c.us`;
+    }
+
+    const candidateSerialized = rawMsgId.includes('_')
+        ? rawMsgId
+        : `${Boolean(msgFromMe)}_${chatJid}_${shortId}`;
+
+    try {
+        const evalRes = await client.pupPage.evaluate(async (cJid, sId, candSer, reactTxt) => {
+            const colls = window.require('WAWebCollections');
+            let msg = colls?.Msg?.get ? colls.Msg.get(candSer) : null;
+            if (!msg && colls?.Chat?.get) {
+                const ch = colls.Chat.get(cJid);
+                const arr = ch?.msgs?.getModelsArray ? ch.msgs.getModelsArray() : [];
+                const ult = arr.slice(-60);
+                msg = ult.find(m => m && m.id && m.id.id === sId) || null;
+            }
+            if (!msg && colls?.Msg?.getMessagesById) {
+                const fetched = await colls.Msg.getMessagesById([candSer]);
+                msg = fetched?.messages?.[0] || null;
+            }
+            if (!msg) return { found: false };
+            await window.require('WAWebSendReactionMsgAction').sendReactionToMsg(msg, reactTxt);
+            return { found: true };
+        }, chatJid, shortId, candidateSerialized, emojiClean);
+
+        if (!evalRes?.found) {
+            return { success: false, error: 'El mensaje ya no se encuentra cargado en la ventana activa de WhatsApp Web.' };
+        }
+        if (emojiClean !== '') {
+            client.sendSeen(chatJid).catch(() => {});
+        }
+        return { success: true, msgId: shortId, emoji: emojiClean };
+    } catch (err) {
+        if (esErrorContextoPuppeteerRoto(err)) {
+            reciclarMotorSinPerderSesion(`reaccionarMensajeWhatsapp: ${err.message}`).catch(() => {});
+        }
+        return { success: false, error: err.message || 'No se pudo enviar la reacción nativa.' };
+    }
+}
+
 module.exports = {
     inicializarWhatsApp,
     reiniciarMotorSuave,
@@ -2175,6 +2281,7 @@ module.exports = {
     enviarVideoArchivo,
     sincronizarChatsRecientes,
     transcribirAudiosDeChat,
+    reaccionarMensajeWhatsapp,
     shutdown,
     crearGuardiaCicloReady,
     crearColaEnviosFifo,

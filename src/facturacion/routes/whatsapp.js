@@ -28,6 +28,9 @@ router.post('/sincronizar-chats', whatsappController.sincronizarChats);
 // Ruta para transcribir audios (ptt / audio) de un chat hacia el CRM local
 router.post('/transcribir-audios', whatsappController.transcribirAudiosChat);
 
+// Ruta para enviar o quitar una reacción nativa sobre un mensaje de WhatsApp
+router.post('/reaccionar-mensaje', whatsappController.reaccionarMensaje);
+
 // Bloqueos automáticos / Opt-out maestro ("No enviar automáticos")
 router.get('/bloqueos', whatsappController.listarBloqueos);
 router.post('/bloqueos/invalidar-cache', whatsappController.invalidarCacheBloqueos);
