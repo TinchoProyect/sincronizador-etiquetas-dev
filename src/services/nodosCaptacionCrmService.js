@@ -233,7 +233,8 @@ function construirBloqueConocimientoModeloNodos(nodosReferencia = null) {
         '5. PÁGINA CON EJEMPLOS Y SIMULADOR: https://lamdaser.com/emprender (tiene vistas reales y un simulador interactivo de ganancia).',
         '6. PRÓXIMO PASO SIMPLE: Si le interesa probar cómo se ve y funciona por dentro antes de lanzar, podemos habilitarle una *Tienda en Modo Prueba* para que entre desde el celular y pruebe configurar precios y horarios (aunque todavía no tenga el nombre definitivo).',
         '7. ÚNICAS TIENDAS PÚBLICAS ACTIVAS HOY PARA MOSTRAR COMO REFERENCIA (SIEMPRE https://tienda.lamdaser.com/tienda/<slug>, JAMÁS logistica.lamdaser.com ni tiendas en prueba):',
-        ejemplosTxt
+        ejemplosTxt,
+        '8. REGLA DURA DE COSTOS Y CERO LISTAS DE PRECIOS SUELTAS: En el modelo de Tienda Online propia NO existen ni se envían listas de precios ni planillas de costos sueltas para comparar. Quien emprende no compra stock por adelantado ni administra listas de costos: los costos vivos ya vienen integrados en su panel digital y ahí solo elige su % de ganancia (y antes de lanzar puede proyectar su ganancia en https://lamdaser.com/emprender#simulador-ganancias y en la propuesta enviada). PROHIBIDO pedir disculpas ("mala mía", "tenés razón", "se me pasó") o prometer adjuntar listas/catálogos de costos base.'
     ].join('\n');
 }
 
@@ -338,6 +339,32 @@ function detectarSenalMayoristaEntranteReciente({ mensajesRecientes = [], compro
     }
 
     return { esMayorista: false, agenteSugerido: null, motivo: '' };
+}
+
+/**
+ * Detecta en la última ráfaga entrante del interlocutor si está pidiendo o reclamando
+ * una lista de precios / planilla de costos suelta dentro del carril Tienda Online / Nodos.
+ */
+function detectarPedidoListaPreciosEnNodosWa(mensajesRecientes = []) {
+    const arr = Array.isArray(mensajesRecientes) ? mensajesRecientes : [];
+    if (arr.length === 0) return false;
+
+    const rafagaEntrante = [];
+    for (let i = arr.length - 1; i >= 0; i--) {
+        const m = arr[i];
+        if (!m) continue;
+        if (m.from_me) break;
+        rafagaEntrante.unshift(m);
+        if (rafagaEntrante.length >= 4) break;
+    }
+    if (rafagaEntrante.length === 0) return false;
+
+    const txtRafaga = normalizarTextoNodos(
+        rafagaEntrante.map(m => `${m.cuerpo || ''} ${m.media_filename || ''}`).join(' ')
+    );
+    if (!txtRafaga) return false;
+
+    return /\b(no\s+me\s+(?:pasaste|mandaste|enviaste|adjuntaste|dejaste)\s+(?:la\s+)?lista|(?:falt[oó]|falta)\s+(?:la\s+)?lista|lista\s+de\s+precios|listado\s+de\s+precios|lista\s+mayorista|precios\s+que\s+manej(?:as|an|a)|planilla\s+de\s+(?:precios|costos)|lista\s+de\s+costos|catalogo\s+(?:con|de)\s+precios|(?:pasame|mandame|enviame|ver|tener)\s+(?:la\s+)?lista(?:\s+completa)?|(?:para\s+)?comparar\s+precios)\b/i.test(txtRafaga);
 }
 
 /**
@@ -459,6 +486,10 @@ function detectarContextoHiloNodosWa({
         enSeguimientoNodos && !cedeAMayoristaPorUltimoEntrante
     );
 
+    const pideListaPreciosEnNodos = Boolean(
+        esFrenteNodos && detectarPedidoListaPreciosEnNodosWa(ventana)
+    );
+
     let etapaInferida = String(nodoJson.etapa || '').trim().toUpperCase();
     if (!ETAPAS_CAPTACION_VALIDAS.has(etapaInferida)) {
         if (senalReunionAgendada) {
@@ -497,6 +528,7 @@ function detectarContextoHiloNodosWa({
         etapaMeta: ETAPAS_CAPTACION_NODO[etapaInferida] || ETAPAS_CAPTACION_NODO.INVITACION_INICIAL,
         perfilInferido: perfilInferido || (bunkerClienteId ? 'LOCALES' : 'VECINOS'),
         pideVerEjemplo,
+        pideListaPreciosEnNodos,
         senalPropuestaPdf,
         senalReunionPendiente,
         senalMayoristaEntrante,
@@ -519,5 +551,6 @@ module.exports = {
     construirBloqueConocimientoModeloNodos,
     esTextoSenalNodosParaCategoria,
     detectarSenalMayoristaEntranteReciente,
+    detectarPedidoListaPreciosEnNodosWa,
     detectarContextoHiloNodosWa
 };

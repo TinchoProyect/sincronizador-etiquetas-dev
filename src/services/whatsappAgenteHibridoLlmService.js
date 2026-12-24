@@ -25,6 +25,9 @@ const path = require('path');
 const { google } = require('googleapis');
 const iaMonitor = require('./iaCreditoMonitorService');
 const nodosCaptacionCrm = require('./nodosCaptacionCrmService');
+const whatsappIdentidadHelper = require('../shared/whatsappIdentidadHelper');
+
+const VERSION_REGLAS_ASISTENTE_WA = 2;
 
 let _vertexAuthClient = null;
 let _ultimoUsageGemini = null;
@@ -816,7 +819,7 @@ function resolverCarrilYAgenteEspecialista({
         subgrupoWeb
     });
 
-    if ((subgrupoWeb === 'EMPRENDER_NODO' && !tieneFichaBunker) || (detNodos && detNodos.esFrenteNodos)) {
+    if ((frenteNorm !== 'MAYORISTA' && subgrupoWeb === 'EMPRENDER_NODO' && !tieneFichaBunker && detNodos?.esFrenteNodos !== false) || (detNodos && detNodos.esFrenteNodos)) {
         return {
             carril,
             agente: carril === 'ENTRANTE' ? 'NODOS_RESPUESTA' : 'NODOS_SEGUIMIENTO'
@@ -914,8 +917,15 @@ function construirPromptEspecialistaWa({
     politicaVolumenDeterminista = null,
     contextoWebProspecto = null,
     perfilCadencia = null,
-    aperturasSalientesPrevias = []
+    aperturasSalientesPrevias = [],
+    pideListaPreciosEnNodos = false,
+    detNodos = null
 }) {
+    const pideListaNodosFlag = Boolean(pideListaPreciosEnNodos || detNodos?.pideListaPreciosEnNodos);
+    const bloqueNombreNoConfirmado = (!apodoConfirmadoMartin && !apodoSugerido && !esTelefonoCompartido && rolOperativo !== 'COMPARTIDO')
+        ? '- NOMBRE DEL INTERLOCUTOR NO CONFIRMADO: Saludá de forma natural SIN usar ningún nombre propio ni apodo (ej. "Buenas tardes, cómo estás?"). PROHIBIDO usar recortes del perfil como "Soy", palabras genéricas o nombres no confirmados.'
+        : '';
+
     const bloqueAntiMolde = (Array.isArray(aperturasSalientesPrevias) && aperturasSalientesPrevias.length > 0)
         ? [
             'MEMORIA ANTI-MOLDE (TUS ÚLTIMAS APERTURAS REALES EN ESTE MISMO CHAT — PROHIBIDO REPETIRLAS):',
@@ -949,6 +959,7 @@ function construirPromptEspecialistaWa({
                 : '- Si abrís conversación hoy, saludá acorde a la franja horaria de Argentina indicada.',
             '- Si existe "instruccion_operador_prioritaria", obedecela con prioridad absoluta.',
             '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", burbuja3_cierre="", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.',
+            bloqueNombreNoConfirmado,
             '',
             REGLA_NAVAJA_Y_PINGPONG_WA,
             bloqueAntiMolde,
@@ -986,6 +997,8 @@ function construirPromptEspecialistaWa({
             reglasProveedor.push(`- TRATO CONFIRMADO POR MARTÍN: Usá SIEMPRE "${apodoConfirmadoMartin}".`);
         } else if (esTelefonoCompartido || rolOperativo === 'COMPARTIDO') {
             reglasProveedor.push('- TELÉFONO COMPARTIDO: Usá saludo neutro/plural salvo que alguien se haya presentado por nombre.');
+        } else if (bloqueNombreNoConfirmado) {
+            reglasProveedor.push(bloqueNombreNoConfirmado);
         }
         return reglasProveedor.filter(Boolean).join('\n');
     }
@@ -1008,6 +1021,8 @@ function construirPromptEspecialistaWa({
         ];
         if (apodoConfirmadoMartin) {
             reglasPersonal.push(`- TRATO CONFIRMADO POR MARTÍN: Llamalo "${apodoConfirmadoMartin}".`);
+        } else if (bloqueNombreNoConfirmado) {
+            reglasPersonal.push(bloqueNombreNoConfirmado);
         }
         return reglasPersonal.filter(Boolean).join('\n');
     }
@@ -1019,7 +1034,7 @@ function construirPromptEspecialistaWa({
             '- Tono real de Martín: argentino rioplatense cercano, claro, humano, sobrio y breve (cero humo corporativo, cero tono de vendedor insistente). CERO signos de apertura "¿" ni "¡".',
             '- PROHIBIDO usar jerga interna hacia el prospecto: NO digas "Nodo", "Nodos", "Proyecto de Nodos", "tienda de Nodo" ni "Panel de Gestor". Hablá siempre de "tu propia tienda online con tu marca" y "nuestro respaldo operativo".',
             '- PROHIBIDO usar la palabra "interés" o "intereses": siempre decir "financiación" si alguna vez surgiera el tema.',
-            '- AISLAMIENTO COMERCIAL ESTRICTO: PROHIBIDO mencionar saldos de Cuenta Corriente, cobranzas, reposición de stock mayorista viejo ni links del Portal B2B mayorista.',
+            '- SEPARACIÓN TAJANTE DE CARRILES (CERO LISTAS SUELTAS Y CERO DISCULPAS): En Tienda Online propia JAMÁS se envían listas de precios ni planillas de costos base. PROHIBIDO pedir disculpas ("mala mía", "tenés razón", "se me pasó", "disculpá") y PROHIBIDO decir "ahí te adjunto la lista" o prometer adjuntos. Prohibido mencionar saldos de Cuenta Corriente o cobranzas. Solo podés mencionar https://portal.lamdaser.com cuando la persona pide lista de precios, únicamente para separar y derivar al carril de compra mayorista tradicional sin tienda.',
             '- DOMINIO OFICIAL DE TIENDAS ACTIVAS: Si mencionás una tienda de ejemplo, es SIEMPRE https://tienda.lamdaser.com/tienda/<slug> de la lista pública activa (JAMÁS logistica.lamdaser.com ni tiendas en modo prueba).',
             yaHablamosHoy
                 ? '- YA HABLAMOS HOY con esta persona: NO vuelvas a saludar con "Hola X, buen día". Continuá directo al pie.'
@@ -1032,6 +1047,8 @@ function construirPromptEspecialistaWa({
             reglasBaseNodos.push(`- TRATO CONFIRMADO POR MARTÍN: Martín llama a este interlocutor "${apodoConfirmadoMartin}". Usá SIEMPRE "${apodoConfirmadoMartin}" e ignorá otros nombres de agenda.${notaTrato ? ` Nota de trato: ${notaTrato}.` : ''}`);
         } else if (esTelefonoCompartido || rolOperativo === 'COMPARTIDO') {
             reglasBaseNodos.push('- TELÉFONO COMPARTIDO: Usá saludo neutro/plural salvo que alguien se haya presentado por nombre en los últimos mensajes.');
+        } else if (bloqueNombreNoConfirmado) {
+            reglasBaseNodos.push(bloqueNombreNoConfirmado);
         } else if (notaTrato) {
             reglasBaseNodos.push(`- NOTA DE TRATO DE MARTÍN: ${notaTrato}.`);
         }
@@ -1039,15 +1056,26 @@ function construirPromptEspecialistaWa({
         const bloqueConocimiento = nodosCaptacionCrm.construirBloqueConocimientoModeloNodos(nodosReferencia);
 
         const bloqueNodos = agente === 'NODOS_RESPUESTA'
-            ? [
-                'ESPECIALISTA ACTIVO: 📥 ENTRANTE · TIENDA PROPIA / EMPRENDEDORES (Respuesta).',
-                '- Contestá puntual lo que preguntó (sin recitar todo el modelo de golpe).',
-                '- Diferenciá simple lo que maneja la persona (su marca, márgenes y entregas/retiros) de lo que absorbe LAMDA ($0 alta/abono, $0 stock inicial, fraccionado con su marca y pedidos armados por cliente).',
-                '- En "opciones_respuesta" armá 2 opciones:',
-                '  * Opción 1 (recomendada=true · etiqueta_corta="Ping-pong corto"): Respuesta puntual de 1-2 líneas + pregunta corta u ofrecimiento de Tienda en Modo Prueba, con tipo_burbuja2_determinista="VACIA".',
-                '  * Opción 2 (recomendada=false · etiqueta_corta="Con tienda ejemplo"): Respuesta breve activando tipo_burbuja2_determinista="LINK_DEMO_NODO" ("VECINOS" o "LOCALES") sin pegar la URL en burbuja1_dialogo.',
-                '- Mantené burbuja3_cierre="".'
-            ]
+            ? (pideListaNodosFlag
+                ? [
+                    'ESPECIALISTA ACTIVO: 📥 ENTRANTE · TIENDA PROPIA / EMPRENDEDORES (Bifurcación por pedido de lista de precios).',
+                    '- LA PERSONA PIDIÓ O RECLAMÓ UNA LISTA DE PRECIOS DENTRO DE LA RAMA TIENDA ONLINE.',
+                    '- ACLARACIÓN LLANA EN 1 LÍNEA (SIN TECNICISMOS INTERNOS): En la modalidad de Tienda Online propia no manejamos ni enviamos listas de precios sueltas, porque ahí no comprás stock por adelantado ni administrás costos: los costos vivos ya vienen integrados y desde tu panel solo elegís tu % de ganancia (y para estimar ganancias tenés el simulador y la propuesta enviada).',
+                    '- CERO disculpas ("mala mía", "tenés razón", "se me pasó", "disculpá"). CERO promesas de adjuntar lista ni costos base.',
+                    '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", sugerir_adjuntar_pdf=false, burbuja3_cierre="".',
+                    '- En "opciones_respuesta" armá exactamente 2 opciones claras y cortas:',
+                    '  * Opción 1 (recomendada=true · etiqueta_corta="Aclarar y definir carril"): Aclaración llana en 1 línea + pregunta directa para definir ya mismo en qué carril quiere seguir: si quiere avanzar con su propia Tienda Online o si en realidad está buscando compra mayorista tradicional sin tienda.',
+                    '  * Opción 2 (recomendada=false · etiqueta_corta="Derivar a Mayorista B2B"): Aclaración llana en 1 línea + derivación limpia por si busca compra mayorista tradicional sin tienda online: darse de alta como cliente en https://portal.lamdaser.com para acceder a la lista mayorista completa, o decirnos qué rubro puntual busca (frutos secos, harinas, semillas, etc.).'
+                ]
+                : [
+                    'ESPECIALISTA ACTIVO: 📥 ENTRANTE · TIENDA PROPIA / EMPRENDEDORES (Respuesta).',
+                    '- Contestá puntual lo que preguntó (sin recitar todo el modelo de golpe).',
+                    '- Diferenciá simple lo que maneja la persona (su marca, márgenes y entregas/retiros) de lo que absorbe LAMDA ($0 alta/abono, $0 stock inicial, fraccionado con su marca y pedidos armados por cliente).',
+                    '- En "opciones_respuesta" armá 2 opciones:',
+                    '  * Opción 1 (recomendada=true · etiqueta_corta="Ping-pong corto"): Respuesta puntual de 1-2 líneas + pregunta corta u ofrecimiento de Tienda en Modo Prueba, con tipo_burbuja2_determinista="VACIA".',
+                    '  * Opción 2 (recomendada=false · etiqueta_corta="Con tienda ejemplo"): Respuesta breve activando tipo_burbuja2_determinista="LINK_DEMO_NODO" ("VECINOS" o "LOCALES") sin pegar la URL en burbuja1_dialogo.',
+                    '- Mantené burbuja3_cierre="".'
+                ])
             : [
                 'ESPECIALISTA ACTIVO: 📤 SALIENTE · TIENDA PROPIA / EMPRENDEDORES (Seguimiento).',
                 '- Leé "historial_reciente_whatsapp" y "contexto_nodos_determinista" (etapa_actual, nota_nodos, evidencias).',
@@ -1102,6 +1130,8 @@ function construirPromptEspecialistaWa({
         reglasBase.push(`- TRATO CONFIRMADO POR MARTÍN: Martín llama a este interlocutor "${apodoConfirmadoMartin}". Usá SIEMPRE "${apodoConfirmadoMartin}" al dirigirte a esta persona e ignorá cualquier otro nombre histórico de agenda.${notaTrato ? ` Nota de trato: ${notaTrato}.` : ''}`);
     } else if (esTelefonoCompartido || rolOperativo === 'COMPARTIDO') {
         reglasBase.push('- TELÉFONO EMPRESARIAL COMPARTIDO: Varias personas operan esta misma línea. NO asumas un nombre de persona fijo al saludar (usá saludo neutro/plural como "Hola, cómo andan?" o "Buen día, cómo vienen?"), SALVO que alguien se haya presentado explícitamente por su nombre en los últimos 2 mensajes.');
+    } else if (bloqueNombreNoConfirmado) {
+        reglasBase.push(bloqueNombreNoConfirmado);
     } else if (notaTrato) {
         reglasBase.push(`- NOTA DE TRATO DE MARTÍN: ${notaTrato}.`);
     }
@@ -1254,9 +1284,14 @@ async function razonarAsistenciaHibridaClienteWa({
 
     const rolNorm = rolOperativo ? String(rolOperativo).trim().toUpperCase() : null;
     const esCompartidoReal = Boolean(esTelefonoCompartido || rolNorm === 'COMPARTIDO');
-    const apodoConfirmadoClean = String(apodoConfirmadoMartin || '').trim();
+    const apodoConfirmadoClean = whatsappIdentidadHelper.validarApodoConfirmadoWa(apodoConfirmadoMartin || '', {
+        nombreComercio: Number(bunkerClienteId) > 0 ? clienteNombre : ''
+    });
+    const apodoSugeridoSanitizado = whatsappIdentidadHelper.extraerNombreSeguroDePerfilWa(apodoSugerido || '', {
+        nombreComercio: Number(bunkerClienteId) > 0 ? clienteNombre : ''
+    });
     const notaTratoClean = String(notaTrato || '').trim();
-    const apodoEfectivo = apodoConfirmadoClean || (esCompartidoReal ? '' : String(apodoSugerido || '').trim());
+    const apodoEfectivo = apodoConfirmadoClean || (esCompartidoReal ? '' : apodoSugeridoSanitizado);
     const tipoPortalNorm = String(tipoAccesoPortal || '').trim().toUpperCase()
         || ((rolNorm === 'COMPRAS_PEDIDOS' || rolNorm === 'RECEPCION_LOCAL')
             ? (linkPortalCliente ? 'ENCARGADO_ARMADOR_PEDIDO' : 'ENCARGADO_ARMADOR_PENDIENTE')
@@ -1330,13 +1365,15 @@ async function razonarAsistenciaHibridaClienteWa({
     const perfilNodosClean = String(nodoCaptacionJson?.perfil_sugerido || detNodos?.perfilInferido || '').trim();
 
     const cacheKey = [
+        `v${VERSION_REGLAS_ASISTENTE_WA}`,
         clienteNombre,
         contactoNombre,
         rolNorm || '',
         subgrupoWebCtx || '',
-        esAgenteNodos ? `NODOS:${etapaNodosClean}:${perfilNodosClean}:${notaNodosClean}` : (esAgenteProspectoWeb ? `PROSPECTO_WEB:${subgrupoWebCtx}` : (esAgenteExternoLibre ? agenteFinal : `${tipoPortalNorm}:${tieneFichaBunker ? 'B1' : 'B0'}:${echeqHabilitado ? 'E1' : 'E0'}`)),
+        esAgenteNodos ? `NODOS:${etapaNodosClean}:${perfilNodosClean}:${notaNodosClean}:${detNodos?.pideListaPreciosEnNodos ? 'LP1' : 'LP0'}` : (esAgenteProspectoWeb ? `PROSPECTO_WEB:${subgrupoWebCtx}` : (esAgenteExternoLibre ? agenteFinal : `${tipoPortalNorm}:${tieneFichaBunker ? 'B1' : 'B0'}:${echeqHabilitado ? 'E1' : 'E0'}`)),
         aprobadorClean,
         apodoConfirmadoClean,
+        apodoEfectivo,
         notaTratoClean,
         carrilFinal,
         agenteFinal,
@@ -1388,13 +1425,21 @@ async function razonarAsistenciaHibridaClienteWa({
         politicaVolumenDeterminista,
         contextoWebProspecto,
         perfilCadencia: (!esAgenteNodos && !esAgenteExternoLibre && !esAgenteProspectoWeb) ? perfilCadenciaEfectivo : null,
-        aperturasSalientesPrevias: aperturasPreviasEfectivas
+        aperturasSalientesPrevias: aperturasPreviasEfectivas,
+        pideListaPreciosEnNodos: Boolean(detNodos?.pideListaPreciosEnNodos),
+        detNodos
     });
 
+    const nombreEtiquetaHistorial = apodoEfectivo
+        || whatsappIdentidadHelper.extraerNombreSeguroDePerfilWa(contactoNombre || '', { nombreComercio: tieneFichaBunker ? clienteNombre : '' })
+        || whatsappIdentidadHelper.extraerNombreSeguroDePerfilWa(clienteNombre || '', { nombreComercio: tieneFichaBunker ? clienteNombre : '' })
+        || '';
+
     const historialFormateado = mensajesRecientes.slice(-12).map(m => {
+        const prefijoEntrante = (esAgenteNodos || esAgenteExternoLibre) ? 'INTERLOCUTOR' : 'CLIENTE';
         const quien = m.from_me
             ? 'NOSOTROS (Martín/LAMDA)'
-            : `${(esAgenteNodos || esAgenteExternoLibre) ? 'INTERLOCUTOR' : 'CLIENTE'} (${apodoEfectivo || contactoNombre || clienteNombre || 'Contacto'})`;
+            : (nombreEtiquetaHistorial ? `${prefijoEntrante} (${nombreEtiquetaHistorial})` : prefijoEntrante);
         const fecha = m.fecha_mensaje || m.creado_en || '';
         const cuerpoRaw = String(m.cuerpo || '').replace(/\s+/g, ' ').trim();
         const fnRaw = String(m.media_filename || '').trim();
@@ -1492,6 +1537,7 @@ async function razonarAsistenciaHibridaClienteWa({
                 motivo_deteccion: detNodos?.motivoDeteccion || '',
                 evidencias_hilo: Array.isArray(detNodos?.evidencias) ? detNodos.evidencias : [],
                 interlocutor_pidio_ver_ejemplo: Boolean(detNodos?.pideVerEjemplo),
+                interlocutor_pidio_lista_precios_suelta: Boolean(detNodos?.pideListaPreciosEnNodos),
                 ya_es_gestor_de_nodo: nodoExistenteContacto ? {
                     nombre_marca: nodoExistenteContacto.nombre_marca,
                     slug: nodoExistenteContacto.slug,
@@ -1727,8 +1773,25 @@ async function razonarAsistenciaHibridaClienteWa({
             optCods = [];
             optSugPdf = false;
             optSugPdfCc = false;
+
+            // Guardrail determinista anti-alucinación: jamás permitir disculpas falsas ni promesas de adjuntar listas en Tienda Online
+            const regexPromesaListaNodos = /\b(mala\s+m[ií]a|ah[ií]\s+te\s+adjunto\s+la\s+lista|te\s+adjunto\s+(?:la\s+)?lista|te\s+paso\s+adjunta\s+la\s+lista|se\s+me\s+pas[oó]\s+pasar(?:te)?\s+la\s+lista)\b/i;
+            if (regexPromesaListaNodos.test(optB1)) {
+                const { saludoObligatorio } = obtenerContextoHorarioArgentina();
+                const salCap = saludoObligatorio.charAt(0).toUpperCase() + saludoObligatorio.slice(1);
+                const prefSaludo = yaHablamosHoy
+                    ? (apodoEfectivo ? `${apodoEfectivo}, ` : '')
+                    : (apodoEfectivo ? `${salCap} ${apodoEfectivo}. ` : `${salCap}. `);
+                if (idxOpt === 0) {
+                    optB1 = `${prefSaludo}En Tienda Online propia no manejamos listas de precios sueltas, porque no comprás stock por adelantado ni administrás costos: los costos vivos ya vienen integrados y desde tu panel solo elegís tu % de ganancia. Querés seguir evaluando tu tienda online o buscás compra mayorista tradicional sin tienda?`;
+                } else {
+                    optB1 = `${prefSaludo}En Tienda Online propia no se envían listas de precios sueltas porque los costos vivos ya vienen integrados en tu panel para que elijas tu % de ganancia. Si buscás compra mayorista tradicional sin tienda, podés darte de alta en https://portal.lamdaser.com para ver la lista completa o decirme qué rubro buscás (frutos secos, harinas, semillas, etc.).`;
+                }
+                optTipoB2 = 'VACIA';
+            }
+
             const operadorPidioDemo = /\b(link|ejemplo|demo|tienda|paraiso|agape|muestra|ver\s+como\s+queda|web)\b/i.test(instClean);
-            const permiteDemoEnOpcion = optTipoB2 === 'LINK_DEMO_NODO' && (
+            const permiteDemoEnOpcion = !detNodos?.pideListaPreciosEnNodos && optTipoB2 === 'LINK_DEMO_NODO' && (
                 operadorPidioDemo
                 || idxOpt > 0
                 || (agenteFinal === 'NODOS_RESPUESTA' && Boolean(detNodos?.pideVerEjemplo))
@@ -1884,6 +1947,7 @@ async function razonarAsistenciaHibridaClienteWa({
 
     const resultadoBlindado = {
         usando_ia_real: true,
+        _version_reglas_asistente: VERSION_REGLAS_ASISTENTE_WA,
         modo_credencial: cred.modo,
         carril_utilizado: carrilFinal,
         agente_utilizado: agenteFinal,
@@ -1918,6 +1982,7 @@ async function razonarAsistenciaHibridaClienteWa({
             etapa_inferida: detNodos.etapaInferida,
             perfil_inferido: detNodos.perfilInferido,
             motivo_deteccion: detNodos.motivoDeteccion,
+            pide_lista_precios_en_nodos: Boolean(detNodos.pideListaPreciosEnNodos),
             cede_a_mayorista_por_ultimo_entrante: Boolean(detNodos.cedeAMayoristaPorUltimoEntrante)
         } : null
     };
@@ -1927,6 +1992,7 @@ async function razonarAsistenciaHibridaClienteWa({
 }
 
 module.exports = {
+    VERSION_REGLAS_ASISTENTE_WA,
     CARRILES_AGENTES_WA,
     AGENTES_NODOS_SET,
     AGENTES_EXTERNOS_LIBRES_SET,

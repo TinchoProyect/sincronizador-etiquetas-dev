@@ -13,6 +13,7 @@ const crmWhatsappDb = require('../../services/crmWhatsappDbService');
 const whatsappAudioTranscriber = require('../../services/whatsappAudioTranscriberService');
 const agenteHibridoLlm = require('../../services/whatsappAgenteHibridoLlmService');
 const nodosCaptacionCrm = require('../../services/nodosCaptacionCrmService');
+const whatsappIdentidadHelper = require('../../shared/whatsappIdentidadHelper');
 const { calcularComposicionSaldo } = require('../../logistica/services/composicionSaldoService');
 const salvavidasService = require('../../logistica/services/salvavidasService');
 const historialPreciosService = require('../../produccion/services/historialPreciosService');
@@ -1149,20 +1150,8 @@ function sugerirRolOperativoPorHistorial(mensajes = []) {
  * Fase 3.5: Lista negra estricta de palabras que JAMÁS deben aprenderse como apodo de persona
  */
 const STOPWORDS_APODO_WA = new Set([
-    'hola', 'buen', 'buena', 'buenas', 'buenos', 'dia', 'dias', 'tarde', 'tardes', 'noche', 'noches',
-    'como', 'todo', 'toda', 'todos', 'bien', 'que', 'che', 'dale', 'ok', 'okay', 'genial', 'perfecto',
-    'bueno', 'gracias', 'muchas', 'porfa', 'por', 'favor', 'escuchame', 'fijate', 'decime', 'mira',
-    'avisame', 'contame', 'pasame', 'mandame', 'espera', 'te', 'les', 'se', 'me', 'nos', 'aca', 'ahi',
-    'ahora', 'hoy', 'manana', 'ayer', 'siempre', 'nunca', 'solo', 'solamente', 'justo', 'recien',
-    'estimado', 'estimada', 'equipo', 'chicos', 'chicas', 'gente', 'amigo', 'amiga', 'maestro',
-    'campeon', 'crack', 'genio', 'hermano', 'hermana', 'capo', 'rey', 'pedido', 'orden', 'factura',
-    'saldo', 'lista', 'precio', 'precios', 'pago', 'transferencia', 'comprobante', 'reparto', 'envio',
-    'entrega', 'martin', 'lamda', 'si', 'no', 'ya', 'paso', 'mando', 'dejo', 'adjunto', 'cualquier',
-    'cosa', 'cosita', 'abrazo', 'saludos', 'saludo', 'disculpa', 'perdon', 'consulta', 'duda', 'tema',
-    'cliente', 'proveedor', 'dueno', 'duena', 'titular', 'compras', 'pagos', 'local', 'negocio',
-    'empresa', 'encargado', 'encargada', 'empleado', 'empleada', 'mostrador', 'deposito', 'sucursal',
-    'hace', 'estoy', 'estamos', 'quedo', 'quedamos', 'vamos', 'queres', 'queria', 'necesitas', 'tenes',
-    'podes', 'algun', 'alguna', 'algo', 'unos', 'unas', 'para', 'con', 'sin', 'sobre', 'desde', 'hasta'
+    ...whatsappIdentidadHelper.TOKENS_NO_NOMBRE_PERSONA_LISTA,
+    'soy', 'somos'
 ]);
 
 function normalizarTokenNombreWa(raw) {
@@ -2523,10 +2512,31 @@ router.get('/crm/whatsapp/chats/:id/detalle', async (req, res) => {
         const nodosReferencia = await nodosCaptacionCrm.obtenerReferenciasNodosActivos().catch(() => nodosCaptacionCrm.REFERENCIAS_NODOS_FALLBACK);
         const ultimoMsgIdDetalle = mensajesUnicos.length > 0 ? Number(mensajesUnicos[mensajesUnicos.length - 1].id || 0) : 0;
         const nodoJsonChat = (chat.nodo_captacion_json && typeof chat.nodo_captacion_json === 'object') ? chat.nodo_captacion_json : {};
+        // Identidad determinista resuelta del interlocutor (evita vocativos falsos como "Soy")
+        const identidadDetalle = whatsappIdentidadHelper.resolverIdentidadInterlocutorWa({
+            apodoPreferido: chat.apodo_preferido || '',
+            rolOperativo: chat.rol_operativo || null,
+            esTelefonoCompartido: String(chat.rol_operativo || '').toUpperCase() === 'COMPARTIDO',
+            mensajes: mensajesUnicos,
+            contactoFichaBunker: chat.bunker_cliente_id ? (chat.contacto_nombre || '') : '',
+            contactoNombre: chat.contacto_nombre || '',
+            pushnameWa: chat.pushname_wa || '',
+            nombreComercio: chat.bunker_cliente_id ? (chat.cliente_nombre || '') : '',
+            descartados: Array.isArray(chat.memoria_trato_json?.descartados) ? chat.memoria_trato_json.descartados : []
+        });
+        chat.identidad_resuelta = identidadDetalle;
+        if (chat.apodo_preferido && !whatsappIdentidadHelper.validarApodoConfirmadoWa(chat.apodo_preferido, {
+            descartados: Array.isArray(chat.memoria_trato_json?.descartados) ? chat.memoria_trato_json.descartados : [],
+            nombreComercio: chat.bunker_cliente_id ? (chat.cliente_nombre || '') : ''
+        })) {
+            chat.apodo_preferido = null;
+        }
+
         const razNodosGuardado = (
             contextoNodosDetalle.esFrenteNodos &&
             nodoJsonChat.razonamiento_nodos_json &&
             nodoJsonChat.razonamiento_nodos_json.usando_ia_real &&
+            Number(nodoJsonChat.razonamiento_nodos_json._version_reglas_asistente || 0) >= agenteHibridoLlm.VERSION_REGLAS_ASISTENTE_WA &&
             Number(nodoJsonChat.ultimo_msg_id_razonado_nodos || 0) === ultimoMsgIdDetalle &&
             ultimoMsgIdDetalle > 0
         ) ? nodoJsonChat.razonamiento_nodos_json : null;
@@ -3627,6 +3637,11 @@ router.patch('/crm/whatsapp/chats/:id/config', async (req, res) => {
             ? { ...actual.nodo_captacion_json }
             : {};
         let cambioConfigNodos = false;
+        let nuevaEtiquetaEfectiva = nuevaEtiqueta;
+
+        const veniaDeNodos = String(actual.categoria_contacto || '').toUpperCase() === 'PROSPECTO_NODO'
+            || String(actual.frente_activo || '').toUpperCase() === 'NODOS'
+            || Boolean(nodoCaptActual.activo);
 
         if (frente_activo !== undefined) {
             const frClean = String(frente_activo || 'AUTO').trim().toUpperCase();
@@ -3634,6 +3649,21 @@ router.patch('/crm/whatsapp/chats/:id/config', async (req, res) => {
                 nuevoFrenteActivo = frClean;
                 cambioConfigNodos = true;
             }
+        }
+        // Si el operador cambió categoría manualmente de PROSPECTO_NODO / Nodos a PROSPECTO sin forzar frente NODOS -> cortar Nodos limpiamente
+        if (
+            categoria_contacto !== undefined
+            && nuevaCategoria === 'PROSPECTO'
+            && veniaDeNodos
+            && String(frente_activo || '').trim().toUpperCase() !== 'NODOS'
+        ) {
+            nuevoFrenteActivo = 'MAYORISTA';
+            nodoCaptActual.activo = false;
+            nodoCaptActual.cortado_a_mayorista_en = new Date().toISOString();
+            if (etiqueta_crm === undefined && ['PROSPECTO_NODO', 'REUNION_NODO'].includes(String(nuevaEtiquetaEfectiva || '').toUpperCase())) {
+                nuevaEtiquetaEfectiva = null;
+            }
+            cambioConfigNodos = true;
         }
         if (nuevaCategoria === 'PROSPECTO_NODO') {
             if (!nodoCaptActual.activo) {
@@ -3659,8 +3689,21 @@ router.patch('/crm/whatsapp/chats/:id/config', async (req, res) => {
                     nuevaCategoria = 'PROSPECTO_NODO';
                     nuevaCategoriaManual = true;
                 }
-            } else if (frente_activo === undefined) {
-                nuevoFrenteActivo = nuevoBunkerId ? 'MAYORISTA' : 'AUTO';
+            } else {
+                if (frente_activo === undefined && veniaDeNodos) {
+                    nuevoFrenteActivo = 'MAYORISTA';
+                }
+                if (nuevoFrenteActivo === 'MAYORISTA') {
+                    nodoCaptActual.cortado_a_mayorista_en = new Date().toISOString();
+                    if (!nuevoBunkerId && (nuevaCategoria === 'PROSPECTO_NODO' || categoria_contacto === undefined)) {
+                        nuevaCategoria = 'PROSPECTO';
+                        nuevaCategoriaManual = true;
+                        nuevoModo = 'ACTIVO';
+                    }
+                    if (etiqueta_crm === undefined && ['PROSPECTO_NODO', 'REUNION_NODO'].includes(String(nuevaEtiquetaEfectiva || '').toUpperCase())) {
+                        nuevaEtiquetaEfectiva = null;
+                    }
+                }
             }
             cambioConfigNodos = true;
         } else if (nuevoFrenteActivo === 'NODOS') {
@@ -3668,8 +3711,18 @@ router.patch('/crm/whatsapp/chats/:id/config', async (req, res) => {
             nodoCaptActual.origen = 'manual';
             if (!nodoCaptActual.etapa) nodoCaptActual.etapa = 'INVITACION_INICIAL';
             if (nuevoModo === 'OCULTO') nuevoModo = 'ACTIVO';
-        } else if (nuevoFrenteActivo === 'MAYORISTA' && frente_activo !== undefined) {
+        } else if (nuevoFrenteActivo === 'MAYORISTA' && (frente_activo !== undefined || veniaDeNodos)) {
             nodoCaptActual.activo = false;
+            nodoCaptActual.cortado_a_mayorista_en = new Date().toISOString();
+            if (!nuevoBunkerId && (nuevaCategoria === 'PROSPECTO_NODO' || categoria_contacto === undefined)) {
+                nuevaCategoria = 'PROSPECTO';
+                nuevaCategoriaManual = true;
+                nuevoModo = 'ACTIVO';
+            }
+            if (etiqueta_crm === undefined && ['PROSPECTO_NODO', 'REUNION_NODO'].includes(String(nuevaEtiquetaEfectiva || '').toUpperCase())) {
+                nuevaEtiquetaEfectiva = null;
+            }
+            cambioConfigNodos = true;
         }
         if (nodo_etapa !== undefined) {
             const etClean = String(nodo_etapa || '').trim().toUpperCase();
@@ -3725,7 +3778,7 @@ router.patch('/crm/whatsapp/chats/:id/config', async (req, res) => {
             chatPk,
             nuevoModo,
             nuevoSilenciadoHasta,
-            nuevaEtiqueta,
+            nuevaEtiquetaEfectiva,
             nuevaNota,
             nuevoBunkerId,
             nuevoClienteNombre,
@@ -5478,7 +5531,7 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             )
         );
 
-        const [rCliFallback, ocRes, mDbRes, salientesPrevRes] = await Promise.all([
+        const [rCliFallback, ocRes, mDbRes, mHistIdentRes, salientesPrevRes] = await Promise.all([
             (!cliRowDb && effectiveCliId > 0)
                 ? pool.query(`
                     SELECT id, cliente_nombre, razon_social, codigo_bunker_cliente, lomas_soft_id,
@@ -5505,6 +5558,19 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
                         WHERE chat_id = $1
                         ORDER BY fecha_mensaje DESC, id DESC
                         LIMIT 16
+                    ) sub
+                    ORDER BY fecha_mensaje ASC, id ASC
+                `, [chatRowDb.chat_id]).catch(() => ({ rows: [] }))
+                : Promise.resolve({ rows: [] }),
+            chatRowDb?.chat_id
+                ? pool.query(`
+                    SELECT id, from_me, cuerpo, tipo_mensaje, media_filename, origen_envio, fecha_mensaje
+                    FROM (
+                        SELECT id, from_me, cuerpo, tipo_mensaje, media_filename, origen_envio, fecha_mensaje
+                        FROM public.crm_whatsapp_mensajes
+                        WHERE chat_id = $1
+                        ORDER BY fecha_mensaje DESC, id DESC
+                        LIMIT 40
                     ) sub
                     ORDER BY fecha_mensaje ASC, id ASC
                 `, [chatRowDb.chat_id]).catch(() => ({ rows: [] }))
@@ -5555,7 +5621,7 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             const telSuffix10 = telCanonCtx.slice(-10);
             const [wcRes, bpRes] = await Promise.all([
                 pool.query(`
-                    SELECT id, codigo_consulta, perfil, subgrupo_comercial, calificado_manual,
+                    SELECT id, codigo_consulta, nombre, perfil, subgrupo_comercial, calificado_manual,
                            pagina_origen, articulo_referencia, mensaje, notas_internas, created_at
                     FROM public.web_consultas_contacto
                     WHERE telefono_canonico = $1
@@ -5567,7 +5633,7 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
                     LIMIT 1
                 `, [telCanonCtx]).catch(() => ({ rows: [] })),
                 pool.query(`
-                    SELECT id, codigo_prospecto, origen_contacto, nombre_fantasia, rubro,
+                    SELECT id, codigo_prospecto, origen_contacto, nombre_fantasia, contacto_nombre, rubro,
                            localidad, cuit_cuil, estado, created_at
                     FROM public.bunker_prospectos
                     WHERE COALESCE(activo, TRUE) = TRUE
@@ -5691,11 +5757,64 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
 
         const esTelefonoCompartido = Boolean(body.esTelefonoCompartido || String(rolOperativo || '').toUpperCase() === 'COMPARTIDO');
 
+        // Escalera determinista de identidad del interlocutor (evita vocativos falsos como "Soy")
+        const memTratoDb = (chatRowDb?.memoria_trato_json && typeof chatRowDb.memoria_trato_json === 'object')
+            ? { ...chatRowDb.memoria_trato_json }
+            : {};
+        const descartadosTrato = Array.isArray(memTratoDb.descartados) ? memTratoDb.descartados : [];
+        const nombreComercioEval = cliRowDb?.cliente_nombre
+            || (effectiveCliId > 0 ? chatRowDb?.cliente_nombre : '')
+            || contextoWebProspecto?.prospecto_bunker?.nombre_fantasia
+            || '';
+        const msgsParaIdentidad = (mHistIdentRes.rows && mHistIdentRes.rows.length > 0) ? mHistIdentRes.rows : mensajesArr;
+        const identidadResuelta = whatsappIdentidadHelper.resolverIdentidadInterlocutorWa({
+            apodoPreferido: apodoConfirmadoMartin || chatRowDb?.apodo_preferido || '',
+            rolOperativo,
+            esTelefonoCompartido,
+            mensajes: msgsParaIdentidad,
+            contactoFichaBunker: effectiveCliId > 0 ? (chatRowDb?.contacto_nombre || '') : '',
+            contactoProspecto: contextoWebProspecto?.prospecto_bunker?.contacto_nombre || '',
+            nombreConsultaWeb: contextoWebProspecto?.consulta_web?.nombre || '',
+            contactoNombre: chatRowDb?.contacto_nombre || body.contactoNombre || '',
+            pushnameWa: chatRowDb?.pushname_wa || '',
+            nombreComercio: nombreComercioEval,
+            descartados: descartadosTrato
+        });
+
+        let apodoConfirmadoEfectivo = '';
+        if (['apodo_confirmado', 'autoidentificacion_chat', 'vocativo_saliente_nuestro'].includes(identidadResuelta.origen) && identidadResuelta.nombre) {
+            apodoConfirmadoEfectivo = identidadResuelta.nombre;
+        }
+
+        // Si aprendió un nombre confiable desde el historial y el chat aún no tenía trato válido/manual, persistir no bloqueante
+        if (
+            chatRowDb?.id
+            && identidadResuelta.confiableParaPersistir
+            && identidadResuelta.nombre
+            && memTratoDb.apodo_origen !== 'manual'
+            && !whatsappIdentidadHelper.validarApodoConfirmadoWa(chatRowDb.apodo_preferido || '', { descartados: descartadosTrato, nombreComercio: nombreComercioEval })
+        ) {
+            const nuevaMemPersist = {
+                ...memTratoDb,
+                apodo: identidadResuelta.nombre,
+                apodo_origen: identidadResuelta.origen,
+                detectado_en: new Date().toISOString(),
+                descartados: descartadosTrato
+            };
+            pool.query(`
+                UPDATE public.crm_whatsapp_chats
+                SET apodo_preferido = $2,
+                    memoria_trato_json = $3::jsonb,
+                    updated_at = NOW()
+                WHERE id = $1
+            `, [chatRowDb.id, identidadResuelta.nombre, JSON.stringify(nuevaMemPersist)]).catch(() => {});
+        }
+
         const resultado = await agenteHibridoLlm.razonarAsistenciaHibridaClienteWa({
             clienteNombre: body.clienteNombre || chatRowDb?.cliente_nombre || '',
             contactoNombre: body.contactoNombre || chatRowDb?.contacto_nombre || chatRowDb?.pushname_wa || '',
-            apodoSugerido: apodoConfirmadoMartin || (esTelefonoCompartido ? '' : (body.apodoSugerido || '')),
-            apodoConfirmadoMartin,
+            apodoSugerido: identidadResuelta.nombre || '',
+            apodoConfirmadoMartin: apodoConfirmadoEfectivo,
             notaTrato,
             rolOperativo,
             contactoCargo,
@@ -5780,6 +5899,7 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
         res.json({
             success: true,
             razonamiento: resultado,
+            identidad_interlocutor: identidadResuelta,
             nodos_referencia: nodosReferencia || undefined,
             contexto_nodos: detNodos,
             contexto_web_prospecto: contextoWebProspecto || undefined,

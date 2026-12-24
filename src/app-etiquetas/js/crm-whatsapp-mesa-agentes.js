@@ -27,6 +27,250 @@
         { slug: 'agape', nombre_marca: 'Ágape', perfil_operativo: 'LOCALES', perfil_label: 'Retiro y envíos locales', url_tienda: `${DOMINIO_TIENDA_NODOS_OFICIAL}/tienda/agape` }
     ];
 
+    /**
+     * Helper canónico de identidad del interlocutor en navegador ($0 IA),
+     * espejo exacto de src/shared/whatsappIdentidadHelper.js.
+     */
+    if (typeof window !== 'undefined' && !window.WhatsappIdentidadHelper) {
+        const TOKENS_NO_NOMBRE_PERSONA_LISTA = [
+            'soy', 'somos', 'era', 'es', 'fue', 'estoy', 'estamos', 'hola', 'buen', 'buena', 'buenos', 'buenas',
+            'dia', 'dias', 'tarde', 'tardes', 'noche', 'noches', 'che', 'dale', 'ok', 'okay', 'oka', 'okey',
+            'genial', 'perfecto', 'impecable', 'barbaro', 'joya', 'listo', 'bueno', 'gracias', 'muchas', 'mil',
+            'porfa', 'por', 'favor', 'mi', 'mis', 'tu', 'tus', 'su', 'sus', 'yo', 'el', 'la', 'los', 'las',
+            'un', 'una', 'unos', 'unas', 'de', 'del', 'al', 'con', 'sin', 'para', 'sobre', 'desde', 'hasta',
+            'como', 'todo', 'toda', 'todos', 'bien', 'aca', 'ahi', 'ahora', 'hoy', 'ayer', 'manana', 'siempre',
+            'nunca', 'solo', 'solamente', 'justo', 'recien', 'ya', 'si', 'no', 'te', 'me', 'se', 'le', 'les',
+            'nos', 'que', 'quien', 'cual', 'donde', 'cuando', 'porque', 'pero', 'mas', 'muy', 'algo', 'algun',
+            'alguna', 'disculpa', 'perdon', 'consulta', 'duda', 'tema', 'pregunta', 'respuesta', 'nombre',
+            'apellido', 'apodo', 'llamo', 'habla', 'hablo', 'escribo', 'escribe', 'contacto', 'saludos', 'saludo',
+            'abrazo', 'beso', 'estimado', 'estimada', 'querido', 'querida', 'escuchame', 'fijate', 'decime',
+            'mira', 'avisame', 'contame', 'pasame', 'mandame', 'espera', 'paso', 'mando', 'dejo', 'adjunto',
+            'cualquier', 'cosa', 'cosita', 'hace', 'quedo', 'quedamos', 'vamos', 'queres', 'queria', 'necesitas',
+            'tenes', 'podes',
+            'tienda', 'online', 'nodo', 'nodos', 'almacen', 'dietetica', 'distribuidora', 'mayorista', 'minorista',
+            'emprendedor', 'emprendedora', 'emprendimiento', 'revendedor', 'revendedora', 'comercio', 'comerciante',
+            'local', 'negocio', 'empresa', 'mercado', 'autoservicio', 'minimercado', 'verduleria', 'panaderia',
+            'panadero', 'panadera', 'pasteleria', 'pastelero', 'pastelera', 'reposteria', 'repostero', 'repostera',
+            'cocinero', 'cocinera', 'nutricionista', 'fiambreria', 'kiosco', 'cafeteria', 'heladeria', 'gastronomia',
+            'vinoteca', 'herboristeria', 'forrajeria', 'frutos', 'secos', 'natural', 'naturales', 'saludable',
+            'saludables', 'organico', 'organicos', 'integral', 'integrales', 'gluten', 'celiaco', 'celiaca',
+            'vegano', 'vegana', 'granola', 'granolas', 'semillas', 'harinas', 'mix', 'mixes', 'barritas',
+            'ventas', 'venta', 'compras', 'compra', 'pedidos', 'pedido', 'orden', 'factura', 'saldo', 'pagos',
+            'pago', 'transferencia', 'comprobante', 'cobranzas', 'admin', 'administracion', 'mostrador', 'deposito',
+            'sucursal', 'recepcion', 'logistica', 'reparto', 'envio', 'entrega', 'flete', 'transporte', 'encargado',
+            'encargada', 'empleado', 'empleada', 'dueno', 'duena', 'titular', 'socio', 'socia', 'cliente', 'clienta',
+            'proveedor', 'proveedora', 'productor', 'productora', 'operador', 'operadora', 'asesor', 'asesora',
+            'vendedor', 'vendedora', 'comprador', 'compradora', 'consumidor', 'final', 'particular', 'interesado',
+            'interesada', 'nuevo', 'nueva', 'vecino', 'vecina', 'amigo', 'amiga', 'hermano', 'hermana', 'mama',
+            'papa', 'hijo', 'hija', 'esposo', 'esposa', 'marido', 'mujer', 'familia', 'equipo', 'chicos', 'chicas',
+            'gente', 'grupo', 'estudio', 'casa', 'don', 'dona', 'san', 'santa', 'villa', 'barrio', 'ciudad', 'zona',
+            'centro', 'norte', 'sur', 'este', 'oeste', 'plata', 'platense', 'berisso', 'ensenada', 'caba', 'capital',
+            'interior', 'argentina', 'info', 'oficial', 'web', 'portal', 'catalogo', 'lista', 'precios', 'precio',
+            'stock', 'srl', 'sa', 'sas', 'sh', 'lamda', 'lamdaser', 'martin', 'whatsapp', 'usuario', 'perfil',
+            'maestro', 'campeon', 'crack', 'genio', 'capo', 'rey', 'reina', 'sr', 'sra', 'dr', 'dra', 'lic', 'ing'
+        ];
+        const TOKENS_NO_NOMBRE_PERSONA_WA = new Set(TOKENS_NO_NOMBRE_PERSONA_LISTA);
+        const PREFIJOS_COMERCIO_PERFIL_WA = /^(?:diet[eé]tica|almac[eé]n|tienda|distribuidora|mayorista|mercado|autoservicio|minimercado|fiambrer[ií]a|panader[ií]a|pasteler[ií]a|verduler[ií]a|kiosco|cafeter[ií]a|helader[ií]a|herborister[ií]a|vinoteca|emprendimiento|log[ií]stica|transporte|flete|fletes|expreso|frutos\s+secos|estudio|grupo|familia)\b/i;
+        const REGEX_RAZON_SOCIAL_O_COMERCIO = /\b(?:diet[eé]tica|almac[eé]n|tienda|distribuidora|mayorista|mercado|autoservicio|minimercado|fiambrer[ií]a|panader[ií]a|pasteler[ií]a|verduler[ií]a|kiosco|cafeter[ií]a|helader[ií]a|herborister[ií]a|vinoteca|emprendimiento|log[ií]stica|transporte|flete|fletes|expreso|frutos\s+secos|estudio|grupo|familia|s\.?\s*r\.?\s*l\.?|s\.?\s*a\.?s?\.?|s\.?\s*h\.?|naturale[sz]?|saludable[sz]?|forrajer[ií]a|granola)\b/i;
+        const TITULOS_CORTOS_WA = new Set(['dr', 'dra', 'lic', 'sr', 'sra', 'ing', 'prof', 'arq', 'cr', 'cra']);
+        const ORIGENES_AUTOMATICOS_SALIENTE_WA = new Set(['general', 'lamda_factura', 'lamda_imagen', 'lamda_video', 'lamda_laboratorio_real']);
+        const REGEX_TEXTO_AUTOMATICO_SALIENTE_WA = /(?:AVISO\s+DE\s+ENSOBRADO|Acceso\s+Portal\s+B2B\s+LAMDA|Invitaci[oó]n\s+inicial\s+al\s+Portal|entrega\s+confirmada|Pedido\s*#\d+\s+entregado|comprobante\s+de\s+pago\s+recibido|extracto\s+de\s+cuenta\s+corriente|LAMDA\s+en\s+camino\s+con\s+su\s+pedido)/i;
+        const REGEX_SUFIJO_OCUPACIONAL_GENTILICIO = /(?:ista|dor|dora|nte|ero|era|ense)$/i;
+
+        function normalizarTokenNombreWa(raw) {
+            return String(raw || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z]/g, '').trim();
+        }
+        function capitalizarNombreWa(raw) {
+            const limpio = String(raw || '').trim();
+            return limpio ? (limpio.charAt(0).toUpperCase() + limpio.slice(1).toLowerCase()) : '';
+        }
+        function esTokenNombrePersonaValidoWa(rawToken, opciones = {}) {
+            const opts = opciones || {};
+            const descartados = Array.isArray(opts.descartados) ? opts.descartados : [];
+            const nombreComercio = String(opts.nombreComercio || '').trim();
+            const permitirCorto2 = Boolean(opts.permitirCorto2);
+            const rawStr = String(rawToken || '').trim();
+            if (!rawStr || /\.{2,}|…/.test(rawStr) || /[0-9@]/.test(rawStr)) return false;
+            const sinPunt = rawStr.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '').trim();
+            if (!sinPunt || !/^[A-ZÁÉÍÓÚÜÑa-záéíóúüñ]+$/.test(sinPunt)) return false;
+            const norm = normalizarTokenNombreWa(sinPunt);
+            const minLen = permitirCorto2 ? 2 : 3;
+            if (!norm || norm.length < minLen || norm.length > 18) return false;
+            if (TOKENS_NO_NOMBRE_PERSONA_WA.has(norm)) return false;
+            if (descartados.length > 0 && new Set(descartados.map(normalizarTokenNombreWa).filter(Boolean)).has(norm)) return false;
+            if (nombreComercio && REGEX_RAZON_SOCIAL_O_COMERCIO.test(nombreComercio)) {
+                const comercioTokens = nombreComercio.split(/[\s,.\-\/|]+/).map(normalizarTokenNombreWa).filter(t => t.length >= 4);
+                if (comercioTokens.includes(norm)) return false;
+            }
+            return true;
+        }
+        function limpiarDecoracionPerfilWa(texto) {
+            return String(texto || '')
+                .replace(/\([^)]*\)/g, ' ')
+                .replace(/#\d+/g, ' ')
+                .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE00}-\u{FE0F}\u{200D}]/gu, ' ')
+                .replace(/^[~\s.*_•:;,|+\\/-]+/, '')
+                .replace(/^\d{1,5}[\s.\-_]+(?=\p{L})/u, '')
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
+        function extraerNombreDeSegmentoPerfilWa(segmento, opciones = {}) {
+            const seg = String(segmento || '').trim();
+            if (!seg || PREFIJOS_COMERCIO_PERFIL_WA.test(seg)) return '';
+            const mSoy = seg.match(/^(?:hola\b[\s,!.]*)?(?:yo\s+)?soy\b[\s,:!.-]*(.*)$/i);
+            if (mSoy) {
+                const resto = String(mSoy[1] || '').trim();
+                if (!resto || /^\.{2,}|^…/.test(resto)) return '';
+                const primerTokResto = resto.split(/\s+/)[0] || '';
+                if (!esTokenNombrePersonaValidoWa(primerTokResto, { ...opciones, permitirCorto2: false })) return '';
+                return capitalizarNombreWa(primerTokResto.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, ''));
+            }
+            const tokens = seg.split(/\s+/).filter(Boolean);
+            for (let i = 0; i < Math.min(tokens.length, 2); i++) {
+                const tk = tokens[i];
+                if (/\.{2,}|…/.test(tk)) return '';
+                const limpio = tk.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '');
+                if (TITULOS_CORTOS_WA.has(normalizarTokenNombreWa(limpio)) && i === 0 && tokens[1]) continue;
+                if (esTokenNombrePersonaValidoWa(tk, { ...opciones, permitirCorto2: false })) return capitalizarNombreWa(limpio);
+                return '';
+            }
+            return '';
+        }
+        function extraerNombreSeguroDePerfilWa(textoPerfil, opciones = {}) {
+            const limpio = limpiarDecoracionPerfilWa(textoPerfil);
+            if (!limpio) return '';
+            const segmentos = limpio.split(/\s+(?:[-|\/–—])\s+|\s*[|\/]\s*/).map(s => limpiarDecoracionPerfilWa(s)).filter(Boolean);
+            if (segmentos.length === 0) return '';
+            const primero = extraerNombreDeSegmentoPerfilWa(segmentos[0], opciones);
+            if (primero) return primero;
+            if (segmentos.length > 1 && PREFIJOS_COMERCIO_PERFIL_WA.test(segmentos[0])) {
+                const seg2 = segmentos[1];
+                if (seg2.split(/\s+/).filter(Boolean).length <= 2 && !PREFIJOS_COMERCIO_PERFIL_WA.test(seg2)) {
+                    const segundo = extraerNombreDeSegmentoPerfilWa(seg2, opciones);
+                    if (segundo) return segundo;
+                }
+            }
+            return '';
+        }
+        function limpiarTextoMsgIdent(raw) {
+            return String(raw || '').replace(/^📄\s*\[[^\]]+\]\s*/u, '').replace(/^📎\s*\[[^\]]+\]\s*/u, '').replace(/^🎤\s*Audio:\s*/i, '').replace(/^["'“”«»]+|["'“”«»]+$/g, '').replace(/\s+/g, ' ').trim();
+        }
+        function extraerNombreAutoidentificadoEnHiloWa(mensajes = [], opciones = {}) {
+            if (!Array.isArray(mensajes) || mensajes.length === 0) return null;
+            for (let i = mensajes.length - 1; i >= 0; i--) {
+                const m = mensajes[i];
+                if (!m || m.from_me === true) continue;
+                const txt = limpiarTextoMsgIdent(m.cuerpo || '');
+                if (!txt || txt.length < 4) continue;
+                const mA = txt.match(/(?:^|[,.!¡¿\s])([A-ZÁÉÍÓÚÜÑa-záéíóúüñ]{3,18})\s+es\s+mi\s+nombre\b/i);
+                if (mA && mA[1] && esTokenNombrePersonaValidoWa(mA[1], { ...opciones, permitirCorto2: false })) {
+                    return { nombre: capitalizarNombreWa(mA[1]), origen: 'autoidentificacion_chat' };
+                }
+                const mB = txt.match(/\b(?:mi\s+nombre\s+es|me\s+llamo)\s+([A-ZÁÉÍÓÚÜÑa-záéíóúüñ]{3,18})\b/i);
+                if (mB && mB[1] && esTokenNombrePersonaValidoWa(mB[1], { ...opciones, permitirCorto2: false })) {
+                    return { nombre: capitalizarNombreWa(mB[1]), origen: 'autoidentificacion_chat' };
+                }
+                const mC = txt.match(/\b(?:te\s+habla|les\s+habla|ac[aá]\s+(?:te\s+)?(?:habla|escribe))\s+([A-ZÁÉÍÓÚÜÑa-záéíóúüñ]{3,18})\b/i);
+                if (mC && mC[1] && esTokenNombrePersonaValidoWa(mC[1], { ...opciones, permitirCorto2: false })) {
+                    return { nombre: capitalizarNombreWa(mC[1]), origen: 'autoidentificacion_chat' };
+                }
+                const mD = txt.match(/(?:^|[,.!¡¿\n]\s*)(?:hola[,!.\s]+|buen(?:as|\s+d[ií]a|\s+d[ií]as)(?:\s+tardes|\s+noches)?[,!.\s]+)?(?:yo\s+)?soy\s+([A-ZÁÉÍÓÚÜÑa-záéíóúüñ]{3,18})(?=$|[\s,.!?;:])/i);
+                if (mD && mD[1]) {
+                    const cand = mD[1];
+                    const idxCand = typeof mD.index === 'number' ? mD.index + mD[0].lastIndexOf(cand) : -1;
+                    const despues = idxCand >= 0 ? txt.slice(idxCand + cand.length, idxCand + cand.length + 12) : '';
+                    const empiezaMayus = /^[A-ZÁÉÍÓÚÜÑ]/.test(cand);
+                    const bloqueadoOcupacional = REGEX_SUFIJO_OCUPACIONAL_GENTILICIO.test(normalizarTokenNombreWa(cand)) && (!empiezaMayus || /^\s+(?:de|del|en)\b/i.test(despues));
+                    if (!bloqueadoOcupacional && esTokenNombrePersonaValidoWa(cand, { ...opciones, permitirCorto2: false })) {
+                        return { nombre: capitalizarNombreWa(cand), origen: 'autoidentificacion_chat' };
+                    }
+                }
+            }
+            return null;
+        }
+        function extraerVocativoUsadoPorNosotrosEnHiloWa(mensajes = [], opciones = {}) {
+            if (!Array.isArray(mensajes) || mensajes.length === 0) return null;
+            for (let i = mensajes.length - 1; i >= 0; i--) {
+                const m = mensajes[i];
+                if (!m || m.from_me !== true) continue;
+                const orig = String(m.origen_envio || '').trim().toLowerCase();
+                if (ORIGENES_AUTOMATICOS_SALIENTE_WA.has(orig)) continue;
+                const raw = String(m.cuerpo || '').trim();
+                if (!raw || REGEX_TEXTO_AUTOMATICO_SALIENTE_WA.test(raw)) continue;
+                const primeraLinea = (limpiarTextoMsgIdent(raw).split(/\r?\n/)[0] || '').slice(0, 100).trim();
+                if (!primeraLinea) continue;
+                let cand = '';
+                const mSal = primeraLinea.match(/^(?:hola|buen\s+d[ií]a|buenos\s+d[ií]as|buenas(?:\s+tardes|\s+noches)?|che|dale|ok|bien|gracias|impecable|genial|perfecto|b[aá]rbaro|joya)[,!.\s]+([A-ZÁÉÍÓÚÜÑa-záéíóúüñ]{2,18})(?=[\s,!?.:]|$)/i);
+                if (mSal && mSal[1]) cand = mSal[1];
+                else {
+                    const mDir = primeraLinea.match(/^([A-ZÁÉÍÓÚÜÑa-záéíóúüñ]{2,18})[,!]\s+\S/);
+                    if (mDir && mDir[1]) cand = mDir[1];
+                    else {
+                        const mPr = primeraLinea.match(/^(?:hola|buen\s+d[ií]a|buenas(?:\s+tardes|\s+noches)?)[,!.\s]+c[oó]mo\s+(?:est[aá]s|and[aá]s|va|ven[ií]s)[,\s]+([A-ZÁÉÍÓÚÜÑa-záéíóúüñ]{3,18})(?=[?!.,\s]|$)/i);
+                        if (mPr && mPr[1]) cand = mPr[1];
+                    }
+                }
+                if (cand && esTokenNombrePersonaValidoWa(cand, { ...opciones, permitirCorto2: true })) {
+                    return { nombre: capitalizarNombreWa(cand), origen: 'vocativo_saliente_nuestro' };
+                }
+            }
+            return null;
+        }
+        function validarApodoConfirmadoWa(apodoRaw, opciones = {}) {
+            const s = String(apodoRaw || '').trim();
+            if (!s || /\.{2,}|…/.test(s)) return '';
+            const primerTok = s.split(/\s+/)[0] || '';
+            if (!esTokenNombrePersonaValidoWa(primerTok, { ...opciones, permitirCorto2: true })) return '';
+            return s.split(/\s+/).length === 1 ? capitalizarNombreWa(primerTok) : s.replace(/\s+/g, ' ').trim();
+        }
+        function resolverIdentidadInterlocutorWa({
+            apodoPreferido = '', rolOperativo = null, esTelefonoCompartido = false,
+            mensajes = [], contactoFichaBunker = '', contactoProspecto = '',
+            nombreConsultaWeb = '', contactoNombre = '', pushnameWa = '',
+            nombreComercio = '', descartados = []
+        } = {}) {
+            const opts = { descartados, nombreComercio };
+            const apodoVal = validarApodoConfirmadoWa(apodoPreferido, opts);
+            if (apodoVal) return { nombre: apodoVal, origen: 'apodo_confirmado', confiableParaPersistir: false };
+            const esComp = Boolean(esTelefonoCompartido || String(rolOperativo || '').trim().toUpperCase() === 'COMPARTIDO');
+            if (esComp) {
+                const autoComp = extraerNombreAutoidentificadoEnHiloWa(Array.isArray(mensajes) ? mensajes.slice(-4) : [], opts);
+                if (autoComp && autoComp.nombre) return { nombre: autoComp.nombre, origen: autoComp.origen, confiableParaPersistir: false };
+                return { nombre: '', origen: 'telefono_compartido_neutro', confiableParaPersistir: false };
+            }
+            const autoHilo = extraerNombreAutoidentificadoEnHiloWa(mensajes, opts);
+            if (autoHilo && autoHilo.nombre) return { nombre: autoHilo.nombre, origen: autoHilo.origen, confiableParaPersistir: true };
+            const vocN = extraerVocativoUsadoPorNosotrosEnHiloWa(mensajes, opts);
+            if (vocN && vocN.nombre) return { nombre: vocN.nombre, origen: vocN.origen, confiableParaPersistir: true };
+            const pushNorm = String(pushnameWa || '').trim().toLowerCase();
+            const fichaTrim = String(contactoFichaBunker || '').trim();
+            for (const cand of [fichaTrim && fichaTrim.toLowerCase() !== pushNorm ? fichaTrim : '', contactoProspecto, nombreConsultaWeb]) {
+                if (!cand) continue;
+                const nom = extraerNombreSeguroDePerfilWa(cand, opts);
+                if (nom) return { nombre: nom, origen: 'ficha_verificada', confiableParaPersistir: false };
+            }
+            for (const cand of [contactoNombre, pushnameWa]) {
+                if (!cand) continue;
+                const nom = extraerNombreSeguroDePerfilWa(cand, opts);
+                if (nom) return { nombre: nom, origen: 'perfil_sanitizado', confiableParaPersistir: false };
+            }
+            return { nombre: '', origen: 'neutro_sin_nombre', confiableParaPersistir: false };
+        }
+        window.WhatsappIdentidadHelper = {
+            TOKENS_NO_NOMBRE_PERSONA_LISTA,
+            TOKENS_NO_NOMBRE_PERSONA_WA,
+            PREFIJOS_COMERCIO_PERFIL_WA,
+            normalizarTokenNombreWa,
+            capitalizarNombreWa,
+            esTokenNombrePersonaValidoWa,
+            extraerNombreSeguroDePerfilWa,
+            extraerNombreAutoidentificadoEnHiloWa,
+            extraerVocativoUsadoPorNosotrosEnHiloWa,
+            validarApodoConfirmadoWa,
+            resolverIdentidadInterlocutorWa
+        };
+    }
+
     function esEspecialistaNodosMesaWa(codigo) {
         const c = String(codigo || '').trim().toUpperCase();
         return c === 'NODOS_RESPUESTA' || c === 'NODOS_SEGUIMIENTO';
@@ -237,26 +481,33 @@
     }
 
     function resolverInfoContactoDeterminista(st) {
-        const apodoPref = String(st?.apodoPreferido || '').trim();
         const esCompartido = String(st?.rolOperativo || '').toUpperCase() === 'COMPARTIDO';
-        const raw = String(st?.contactoNombreChat || st?.nombreCorto || st?.nombreCliente || '').trim();
-        const primeraPalabra = raw
-            .replace(/\(.*?\)/g, '')
-            .split(/[\s,-/]+/)
-            .map(s => s.trim())
-            .find(s => s.length >= 2 && !/^(contacto|cliente|lomas|admin|srl|sa)$/i.test(s)) || '';
-        const nomPila = primeraPalabra
-            ? (primeraPalabra.charAt(0).toUpperCase() + primeraPalabra.slice(1).toLowerCase())
-            : '';
-        const nomHist = String(st?.sintesisMemoria?.contacto_hilo?.nombre_pila_detectado || '').trim();
-        // Prioridad estricta Fase 3.5: apodo_preferido > (si es COMPARTIDO, neutro '') > historial > agenda
-        const apodo = apodoPref || (esCompartido ? '' : (nomHist || String(st?.nombreCorto || '').trim() || nomPila));
+        const helperId = typeof window !== 'undefined' ? window.WhatsappIdentidadHelper : null;
+        let ident = null;
+        if (helperId) {
+            ident = helperId.resolverIdentidadInterlocutorWa({
+                apodoPreferido: st?.apodoPreferido || '',
+                rolOperativo: st?.rolOperativo || null,
+                esTelefonoCompartido: esCompartido,
+                mensajes: st?.mensajesCompleta || st?.mensajesRecientes || [],
+                contactoFichaBunker: st?.clienteId ? (st?.contactoNombreChat || '') : '',
+                contactoNombre: st?.contactoNombreChat || '',
+                pushnameWa: st?.pushnameWa || '',
+                nombreComercio: st?.clienteId ? (st?.nombreCliente || '') : '',
+                descartados: Array.isArray(st?.memoriaTratoJson?.descartados) ? st.memoriaTratoJson.descartados : []
+            });
+        }
+        const apodoPrefValidado = helperId
+            ? helperId.validarApodoConfirmadoWa(st?.apodoPreferido || '', { nombreComercio: st?.clienteId ? (st?.nombreCliente || '') : '' })
+            : String(st?.apodoPreferido || '').trim();
+        const nomResuelto = ident ? String(ident.nombre || '').trim() : apodoPrefValidado;
         const momento = obtenerSaludoMomentoActual();
         return {
-            nombrePila: apodoPref || nomPila || apodo,
-            nombreFormalPila: apodoPref || nomPila || apodo,
-            apodoCorto: apodo,
-            apodoConfirmado: apodoPref,
+            nombrePila: apodoPrefValidado || nomResuelto,
+            nombreFormalPila: apodoPrefValidado || nomResuelto,
+            apodoCorto: nomResuelto,
+            apodoConfirmado: apodoPrefValidado,
+            origenIdentidad: ident?.origen || '',
             esCompartido,
             saludoMomento: momento.lower,
             saludoMomentoCap: momento.cap
@@ -818,6 +1069,18 @@
             }
             if (data.contexto_nodos) {
                 st.contextoNodos = data.contexto_nodos;
+            }
+            if (data.identidad_interlocutor && data.identidad_interlocutor.nombre) {
+                const origId = String(data.identidad_interlocutor.origen || '');
+                if (origId === 'autoidentificacion_chat' || origId === 'vocativo_saliente_nuestro') {
+                    st.apodoPreferido = data.identidad_interlocutor.nombre;
+                    st.memoriaTratoJson = {
+                        ...(st.memoriaTratoJson || {}),
+                        apodo: data.identidad_interlocutor.nombre,
+                        apodo_origen: origId
+                    };
+                }
+                st.nombreCorto = data.identidad_interlocutor.nombre;
             }
             st.carrilAsistente = raz.carril_utilizado || carrilObjetivo || st.carrilAsistente;
             st.agenteEspecialistaActivo = raz.agente_utilizado || agenteObjetivo;

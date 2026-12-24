@@ -7,6 +7,7 @@
 
 const pool = require('../usuarios/pool');
 const nodosCaptacionCrm = require('./nodosCaptacionCrmService');
+const whatsappIdentidadHelper = require('../shared/whatsappIdentidadHelper');
 
 let tablasVerificadas = false;
 let cacheClientesBunker = null;
@@ -1242,6 +1243,47 @@ async function registrarMensajeWhatsapp({
                 ack || 1,
                 fechaMsg
             ]);
+        }
+
+        // 2b. Si el mensaje es entrante y contiene autoidentificación explícita (ej. "Lorena es mi nombre"),
+        //     persistir en apodo_preferido si no existe trato manual fijado ni línea compartida.
+        if (!fromMe && textoResumenEfectivo) {
+            const chatActualAuto = chatRes.rows[0] || null;
+            const memActualAuto = (chatActualAuto?.memoria_trato_json && typeof chatActualAuto.memoria_trato_json === 'object')
+                ? { ...chatActualAuto.memoria_trato_json }
+                : {};
+            const apodoActualAuto = String(chatActualAuto?.apodo_preferido || '').trim();
+            const apodoActualValido = whatsappIdentidadHelper.validarApodoConfirmadoWa(apodoActualAuto, {
+                descartados: memActualAuto.descartados || [],
+                nombreComercio: esClienteFinal ? (clienteNombreFinal || '') : ''
+            });
+            const esCompartidoAuto = String(chatActualAuto?.rol_operativo || '').trim().toUpperCase() === 'COMPARTIDO';
+            const esManualAuto = memActualAuto.apodo_origen === 'manual';
+
+            if (!esCompartidoAuto && !esManualAuto && !apodoActualValido) {
+                const detAuto = whatsappIdentidadHelper.extraerNombreAutoidentificadoEnHiloWa(
+                    [{ from_me: false, cuerpo: textoResumenEfectivo }],
+                    {
+                        descartados: Array.isArray(memActualAuto.descartados) ? memActualAuto.descartados : [],
+                        nombreComercio: esClienteFinal ? (clienteNombreFinal || '') : ''
+                    }
+                );
+                if (detAuto && detAuto.nombre) {
+                    const nuevaMemoriaAuto = {
+                        ...memActualAuto,
+                        apodo: detAuto.nombre,
+                        apodo_origen: 'autoidentificacion_chat',
+                        detectado_en: new Date().toISOString()
+                    };
+                    await pool.query(`
+                        UPDATE public.crm_whatsapp_chats
+                        SET apodo_preferido = $2,
+                            memoria_trato_json = $3::jsonb,
+                            updated_at = NOW()
+                        WHERE chat_id = $1
+                    `, [chatId, detAuto.nombre, JSON.stringify(nuevaMemoriaAuto)]).catch(() => {});
+                }
+            }
         }
 
         // 3. Insertar o actualizar el mensaje en el historial (sin duplicar burbujas, reconciliando msg_id lamda-* -> 3EB0... real y preservando adjunto/transcripción)

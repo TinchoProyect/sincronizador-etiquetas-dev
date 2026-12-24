@@ -2747,9 +2747,9 @@
                     <div>
                         <label style="font-weight:800; display:block; margin-bottom:4px;">Modo de asistencia en este chat:</label>
                         <select id="swal-wa-nodo-frente" style="width:100%; padding:7px 9px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.83rem;">
-                            <option value="NODOS" ${(enNodos && frenteAct !== 'AUTO') || !enNodos ? 'selected' : ''}>🌐 Activo — Captación / Seguimiento de Nodo</option>
+                            <option value="NODOS" ${(enNodos && frenteAct !== 'AUTO') || !enNodos ? 'selected' : ''}>🌐 Activo — Captación / Seguimiento de Tienda Online</option>
                             <option value="AUTO" ${enNodos && frenteAct === 'AUTO' ? 'selected' : ''}>🧠 Automático — Detecta por contexto del hilo</option>
-                            ${chatActual.bunker_cliente_id ? `<option value="MAYORISTA" ${frenteAct === 'MAYORISTA' ? 'selected' : ''}>🏢 Solo Mayorista tradicional (pausar Nodos)</option>` : ''}
+                            <option value="MAYORISTA" ${frenteAct === 'MAYORISTA' ? 'selected' : ''}>🏢 Pasar a Mayorista tradicional (cortar Tienda Online)</option>
                         </select>
                     </div>
                     <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
@@ -2793,7 +2793,8 @@
             nodo_captacion_activo: v.frente !== 'MAYORISTA',
             nodo_etapa: v.etapa,
             nodo_perfil: v.perfil,
-            nodo_nota: v.nota
+            nodo_nota: v.nota,
+            ...(v.frente === 'MAYORISTA' && !chatActual.bunker_cliente_id ? { categoria_contacto: 'PROSPECTO' } : {})
         };
 
         try {
@@ -2825,6 +2826,53 @@
             }
         } catch (err) {
             console.error('Error guardando configuración de Modo Nodo:', err);
+        }
+    };
+
+    window.cortarTiendaOnlineAPasarMayoristaWa = async function (chatPk) {
+        const idChat = Number(chatPk || estadoConsola.chatActivoId || 0);
+        if (!idChat) return;
+        const chatActual = (estadoConsola.detalleActivo?.chat && Number(estadoConsola.detalleActivo.chat.id) === idChat)
+            ? estadoConsola.detalleActivo.chat
+            : ((estadoConsola.chats || []).find(c => Number(c.id) === idChat) || {});
+        const tieneBunker = Boolean(chatActual.bunker_cliente_id);
+        const payload = {
+            frente_activo: 'MAYORISTA',
+            nodo_captacion_activo: false,
+            ...(tieneBunker ? {} : { categoria_contacto: 'PROSPECTO' })
+        };
+        try {
+            const r = await fetch(`/api/crm/whatsapp/chats/${idChat}/config`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const j = await r.json().catch(() => ({}));
+            if (r.ok && j.success) {
+                estadoConsola._firmaListaChats = '';
+                estadoConsola._firmaDetalleChat = '';
+                estadoConsola._asistenteChatRenderizadoId = 0;
+                if (window._cacheSintesisMemoriaClientesWa && chatActual.bunker_cliente_id) {
+                    window._cacheSintesisMemoriaClientesWa.delete(Number(chatActual.bunker_cliente_id));
+                }
+                if (typeof Swal !== 'undefined') {
+                    Swal.fire({
+                        toast: true,
+                        position: 'top-end',
+                        icon: 'success',
+                        title: '🏢 Pasado a carril Mayorista tradicional',
+                        timer: 2200,
+                        showConfirmButton: false
+                    });
+                }
+                if (typeof window.actualizarAlertasPizarra === 'function') window.actualizarAlertasPizarra();
+                await cargarListaChatsConsola(false);
+                if (Number(estadoConsola.chatActivoId) === idChat) {
+                    await seleccionarChatConsola(idChat, false);
+                }
+            }
+        } catch (err) {
+            console.error('Error cortando Tienda Online a Mayorista:', err);
         }
     };
 
@@ -9401,6 +9449,9 @@
     }
 
     function obtenerNombrePilaCortoWa(nombreCompleto) {
+        if (typeof window !== 'undefined' && window.WhatsappIdentidadHelper && typeof window.WhatsappIdentidadHelper.extraerNombreSeguroDePerfilWa === 'function') {
+            return window.WhatsappIdentidadHelper.extraerNombreSeguroDePerfilWa(nombreCompleto || '');
+        }
         const limpio = String(nombreCompleto || '')
             .replace(/\([^)]*\)/g, '')
             .replace(/#[0-9]+/g, '')
@@ -9408,7 +9459,9 @@
         if (!limpio) return '';
         const partes = limpio.split(/[\s\-,]+/).filter(Boolean);
         const primera = partes[0] || '';
-        if (primera.length <= 2 && partes[1]) return partes[1];
+        const norm = primera.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        if (!primera || /^(soy|somos|hola|tienda|almacen|dietetica|distribuidora|info)$/.test(norm) || /\.{2,}|…/.test(primera)) return '';
+        if (primera.length <= 2 && partes[1]) return '';
         return primera.charAt(0).toUpperCase() + primera.slice(1).toLowerCase();
     }
 
@@ -10277,18 +10330,36 @@
             ? detArticulos.idsPreseleccionados
             : [];
 
-        const contactoNombreChat = String(chatObj?.contacto_nombre || chatObj?.pushname_wa || '').trim();
+        const contactoNombreChat = String(chatObj?.contacto_nombre || '').trim();
+        const pushnameWaChat = String(chatObj?.pushname_wa || '').trim();
         const contactoCargoChat = String(chatObj?.contacto_cargo || '').trim();
         const rolOperativoChat = chatObj?.rol_operativo || null;
         const esTelefonoCompartidoChat = String(rolOperativoChat || '').toUpperCase() === 'COMPARTIDO';
-        const apodoPreferidoChat = String(chatObj?.apodo_preferido || '').trim();
-        const memoriaTratoChat = (chatObj?.memoria_trato_json && typeof chatObj.memoria_trato_json === 'object') ? chatObj.memoria_trato_json : {};
+        let apodoPreferidoChat = String(chatObj?.apodo_preferido || '').trim();
+        let memoriaTratoChat = (chatObj?.memoria_trato_json && typeof chatObj.memoria_trato_json === 'object') ? chatObj.memoria_trato_json : {};
         const notaTratoChat = String(memoriaTratoChat.nota_trato || '').trim();
         const otrosContactosCliente = Array.isArray(estadoConsola.detalleActivo?.otros_contactos_cliente)
             ? estadoConsola.detalleActivo.otros_contactos_cliente
             : [];
-        // Prioridad estricta Fase 3.5: apodo_preferido > (si COMPARTIDO, neutro '') > agenda
-        const nombreCorto = apodoPreferidoChat || (esTelefonoCompartidoChat ? '' : obtenerNombrePilaCortoWa(contactoNombreChat || nombreCliente));
+        const helperIdInit = typeof window !== 'undefined' ? window.WhatsappIdentidadHelper : null;
+        const identidadInicial = helperIdInit
+            ? helperIdInit.resolverIdentidadInterlocutorWa({
+                apodoPreferido: apodoPreferidoChat || chatObj?.identidad_resuelta?.nombre || '',
+                rolOperativo: rolOperativoChat,
+                esTelefonoCompartido: esTelefonoCompartidoChat,
+                mensajes: mensajesChat,
+                contactoFichaBunker: clienteId ? contactoNombreChat : '',
+                contactoNombre: contactoNombreChat,
+                pushnameWa: pushnameWaChat,
+                nombreComercio: clienteId ? nombreCliente : '',
+                descartados: Array.isArray(memoriaTratoChat.descartados) ? memoriaTratoChat.descartados : []
+            })
+            : { nombre: obtenerNombrePilaCortoWa(apodoPreferidoChat || contactoNombreChat || pushnameWaChat), origen: '' };
+        // Prioridad estricta: trato confirmado > autoidentificación chat > vocativo nuestro > ficha > perfil sanitizado (jamás "Soy")
+        let nombreCorto = String(identidadInicial?.nombre || '').trim();
+        if (apodoPreferidoChat && helperIdInit && !helperIdInit.validarApodoConfirmadoWa(apodoPreferidoChat, { nombreComercio: clienteId ? nombreCliente : '' })) {
+            apodoPreferidoChat = '';
+        }
 
         // Verificar si venimos de un Salto 1-Clic desde el Guardrail de Cobranza (auto-disparar especialista objetivo directo)
         let saltoAgentePendiente = null;
@@ -10329,7 +10400,7 @@
 
         const razGuardadoCandidato = sintesisMemoria?.razonamiento_ia_guardado?.usando_ia_real
             ? sintesisMemoria.razonamiento_ia_guardado
-            : (esFrenteNodosInicial && razNodosGuardadoDetalle?.usando_ia_real ? razNodosGuardadoDetalle : null);
+            : (esFrenteNodosInicial && razNodosGuardadoDetalle?.usando_ia_real && Number(razNodosGuardadoDetalle._version_reglas_asistente || 0) >= 2 ? razNodosGuardadoDetalle : null);
 
         if (!saltoAgentePendiente && !forzarRelectura && !comprobantePrevioMismoChat && razGuardadoCandidato) {
             razonamientoIa = razGuardadoCandidato;
@@ -10442,6 +10513,22 @@
                     if (respIa.contexto_nodos) {
                         contextoNodos = respIa.contexto_nodos;
                     }
+                    if (respIa.identidad_interlocutor && respIa.identidad_interlocutor.nombre) {
+                        const origIdIa = String(respIa.identidad_interlocutor.origen || '');
+                        if (origIdIa === 'autoidentificacion_chat' || origIdIa === 'vocativo_saliente_nuestro') {
+                            apodoPreferidoChat = respIa.identidad_interlocutor.nombre;
+                            memoriaTratoChat = {
+                                ...memoriaTratoChat,
+                                apodo: respIa.identidad_interlocutor.nombre,
+                                apodo_origen: origIdIa
+                            };
+                            if (estadoConsola.detalleActivo?.chat && Number(estadoConsola.detalleActivo.chat.id) === Number(chatId)) {
+                                estadoConsola.detalleActivo.chat.apodo_preferido = apodoPreferidoChat;
+                                estadoConsola.detalleActivo.chat.memoria_trato_json = memoriaTratoChat;
+                            }
+                        }
+                        nombreCorto = respIa.identidad_interlocutor.nombre;
+                    }
                     if (!politicaInfoCliente && respIa.contexto_determinista?.politica_info) {
                         politicaInfoCliente = respIa.contexto_determinista.politica_info;
                     }
@@ -10536,6 +10623,7 @@
             codigoBunker,
             nombreCliente,
             contactoNombreChat,
+            pushnameWa: pushnameWaChat,
             contactoCargoChat,
             rolOperativo: rolOperativoChat,
             apodoPreferido: apodoPreferidoChat,
@@ -10894,7 +10982,8 @@
                     <span style="background:${etapaNodoUiMeta.bg}; color:${etapaNodoUiMeta.color}; border:1px solid ${etapaNodoUiMeta.border}; border-radius:999px; padding:0.5px 6px; font-size:0.65rem; font-weight:800;">${escaparHtml(etapaNodoUiMeta.corto)}</span>
                     <span style="color:#cbd5e1;">·</span>
                     <span style="color:#475569; font-weight:700;">${st.clienteId ? 'Cliente LAMDA' : 'Contacto externo'}</span>
-                    ${st.chatId ? `<button type="button" onclick="window.abrirModalConfigModoNodoChatWa(${st.chatId})" title="Editar etapa, perfil o nota de Nodos" style="background:#f5f3ff; border:1px solid #ddd6fe; color:#5b21b6; border-radius:5px; padding:0.5px 5px; font-size:0.64rem; font-weight:800; cursor:pointer;">✏️ Etapa</button>` : ''}
+                    ${st.chatId ? `<button type="button" onclick="window.abrirModalConfigModoNodoChatWa(${st.chatId})" title="Editar etapa, perfil o nota de Tienda Online" style="background:#f5f3ff; border:1px solid #ddd6fe; color:#5b21b6; border-radius:5px; padding:0.5px 5px; font-size:0.64rem; font-weight:800; cursor:pointer;">✏️ Etapa</button>` : ''}
+                    ${st.chatId ? `<button type="button" id="btn-wa-cortar-a-mayorista" onclick="window.cortarTiendaOnlineAPasarMayoristaWa(${st.chatId})" title="Cortar flujo de Tienda Online y pasar limpiamente al carril Mayorista tradicional" style="background:#fff7ed; border:1px solid #fdba74; color:#9a3412; border-radius:5px; padding:0.5px 6px; font-size:0.64rem; font-weight:800; cursor:pointer; white-space:nowrap;">🏢 Pasar a Mayorista</button>` : ''}
                 `
                 : (!st.clienteId
                     ? `<strong style="color:#b45309;">🆕 Prospecto Mayorista</strong> <span style="color:#cbd5e1;">·</span> <span style="color:#475569; font-weight:700;">Sin ficha Búnker aún</span>`
@@ -10914,6 +11003,14 @@
                 <div id="wa-copilot-convivencia-nodo-chip" style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:#f5f3ff; border:1px solid #ddd6fe; border-left:3px solid #7c3aed; border-radius:7px; padding:4px 8px; font-size:0.68rem; color:#4c1d95;">
                     <span>🌐 En seguimiento Nodo (<strong>${escaparHtml(etapaNodoUiMeta.corto)}</strong>) · atendiendo consulta mayorista</span>
                     <button type="button" onclick="window.ejecutarAgenteEspecializadoCol3Wa('${carril}', '${carril === 'ENTRANTE' ? 'NODOS_RESPUESTA' : 'NODOS_SEGUIMIENTO'}')" style="background:#6d28d9; color:#ffffff; border:none; border-radius:5px; padding:2px 7px; font-size:0.64rem; font-weight:800; cursor:pointer; white-space:nowrap;">🌐 Volver a Nodos</button>
+                </div>
+            `
+            : '';
+
+        const avisoPedidoListaNodosHtml = (esAgenteNodosUi && Boolean(st.contextoNodos?.pideListaPreciosEnNodos || st.razonamientoIa?.contexto_nodos_detectado?.pide_lista_precios_en_nodos))
+            ? `
+                <div id="wa-copilot-nodos-lista-banner" style="background:#fffbeb; border:1px solid #fcd34d; border-left:3px solid #d97706; border-radius:7px; padding:5px 8px; font-size:0.68rem; color:#92400e; line-height:1.3;">
+                    ⚡ <strong>Pidió lista de precios en rama Tienda Online:</strong> elegí tarjeta para aclarar y definir carril, o cortá a Mayorista en 1 clic.
                 </div>
             `
             : '';
@@ -10966,6 +11063,7 @@
                 </div>
 
                 ${chipConvivenciaNodosHtml}
+                ${avisoPedidoListaNodosHtml}
                 ${chipTratoHtml}
                 ${esAgenteNodosUi ? '' : bloqueGuardrailRolHtml}
                 ${alertaErrHtml}
