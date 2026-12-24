@@ -930,6 +930,7 @@ async function enriquecerContextoDeterministaRazonamientoWa({
     let outDiasSinCompra = (diasSinCompraBase !== null && diasSinCompraBase !== undefined)
         ? Number(diasSinCompraBase)
         : null;
+    let outPerfilCadencia = null;
     let outPoliticaInfo = null;
     let outPoliticaVolumen = PoliticaComercialTextoHelper.construirResumenDeterministaIA(null);
 
@@ -938,6 +939,7 @@ async function enriquecerContextoDeterministaRazonamientoWa({
             estadoCuentaDeterminista: outCuenta,
             contextoLogistico: outLogistica || { estado_normalizado: 'SIN_PEDIDO_ACTIVO', ultimo_pedido: null, ultimo_entregado: null },
             diasSinCompra: outDiasSinCompra,
+            perfilCadenciaDeterminista: null,
             politicaInfo: null,
             politicaVolumenDeterminista: outPoliticaVolumen
         };
@@ -1047,19 +1049,39 @@ async function enriquecerContextoDeterministaRazonamientoWa({
             };
 
             const tareaDiasSinCompra = async () => {
-                if (incluirDiasSinCompra && outDiasSinCompra === null && lomasIdNum !== null) {
+                if (incluirDiasSinCompra && lomasIdNum !== null) {
                     try {
                         const dcRes = await pool.query(`
-                            SELECT GREATEST(0, EXTRACT(DAY FROM (NOW() - MAX(COALESCE(fecha_actualizacion, fecha))))::int) AS dias
-                            FROM public.presupuestos
-                            WHERE NULLIF(regexp_replace(id_cliente::text, '^0+', ''), '')::integer = $1
-                              AND (estado IS NULL OR LOWER(TRIM(estado)) NOT IN ('anulado', 'anulada', 'cancelado', 'cancelada', 'baja', 'eliminado', 'eliminada'))
-                              AND (activo IS NULL OR activo = true)
+                            WITH fechas_ordenadas AS (
+                                SELECT DISTINCT COALESCE(fecha_actualizacion, fecha)::date AS fecha_compra
+                                FROM public.presupuestos
+                                WHERE NULLIF(regexp_replace(id_cliente::text, '^0+', ''), '')::integer = $1
+                                  AND (estado IS NULL OR LOWER(TRIM(estado)) NOT IN ('anulado', 'anulada', 'cancelado', 'cancelada', 'baja', 'eliminado', 'eliminada'))
+                                  AND (activo IS NULL OR activo = true)
+                                  AND COALESCE(fecha_actualizacion, fecha) IS NOT NULL
+                                ORDER BY fecha_compra DESC
+                            )
+                            SELECT
+                                (SELECT COUNT(*)::int FROM fechas_ordenadas) AS total_fechas_compra,
+                                ARRAY(SELECT fecha_compra::text FROM fechas_ordenadas LIMIT 10) AS ultimas_fechas
                         `, [lomasIdNum]);
-                        if (dcRes.rows[0]?.dias !== null && dcRes.rows[0]?.dias !== undefined) {
-                            outDiasSinCompra = Number(dcRes.rows[0].dias);
+                        const rowCad = dcRes.rows[0] || {};
+                        outPerfilCadencia = agenteHibridoLlm.construirPerfilCadenciaDeterminista({
+                            totalFechasCompra: Number(rowCad.total_fechas_compra || 0),
+                            ultimasFechasYmd: Array.isArray(rowCad.ultimas_fechas) ? rowCad.ultimas_fechas : [],
+                            diasSinCompra: outDiasSinCompra
+                        });
+                        if (outPerfilCadencia && outPerfilCadencia.dias_desde_ultima_compra !== null) {
+                            outDiasSinCompra = outPerfilCadencia.dias_desde_ultima_compra;
                         }
                     } catch (_) {}
+                }
+                if (!outPerfilCadencia) {
+                    outPerfilCadencia = agenteHibridoLlm.construirPerfilCadenciaDeterminista({
+                        totalFechasCompra: 0,
+                        ultimasFechasYmd: [],
+                        diasSinCompra: outDiasSinCompra
+                    });
                 }
             };
 
@@ -1083,6 +1105,7 @@ async function enriquecerContextoDeterministaRazonamientoWa({
         estadoCuentaDeterminista: outCuenta,
         contextoLogistico: outLogistica || { estado_normalizado: 'SIN_PEDIDO_ACTIVO', ultimo_pedido: null, ultimo_entregado: null },
         diasSinCompra: outDiasSinCompra,
+        perfilCadenciaDeterminista: outPerfilCadencia,
         politicaInfo: outPoliticaInfo,
         politicaVolumenDeterminista: outPoliticaVolumen
     };
@@ -5338,7 +5361,7 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             )
         );
 
-        const [rCliFallback, ocRes, mDbRes] = await Promise.all([
+        const [rCliFallback, ocRes, mDbRes, salientesPrevRes] = await Promise.all([
             (!cliRowDb && effectiveCliId > 0)
                 ? pool.query(`
                     SELECT id, cliente_nombre, razon_social, codigo_bunker_cliente, lomas_soft_id,
@@ -5368,8 +5391,23 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
                     ) sub
                     ORDER BY fecha_mensaje ASC, id ASC
                 `, [chatRowDb.chat_id]).catch(() => ({ rows: [] }))
+                : Promise.resolve({ rows: [] }),
+            chatRowDb?.chat_id
+                ? pool.query(`
+                    SELECT from_me, cuerpo, origen_envio, fecha_mensaje
+                    FROM public.crm_whatsapp_mensajes
+                    WHERE chat_id = $1
+                      AND from_me = true
+                      AND COALESCE(origen_envio, '') NOT IN ('general', 'lamda_factura', 'lamda_documento', 'lamda_imagen', 'lamda_video', 'lamda_laboratorio_real')
+                    ORDER BY fecha_mensaje DESC, id DESC
+                    LIMIT 30
+                `, [chatRowDb.chat_id]).catch(() => ({ rows: [] }))
                 : Promise.resolve({ rows: [] })
         ]);
+        const aperturasSalientesPrevias = agenteHibridoLlm.extraerAperturasSalientesPreviasWa(
+            salientesPrevRes.rows.length > 0 ? [...salientesPrevRes.rows].reverse() : mensajesArr,
+            4
+        );
 
         if (!cliRowDb && rCliFallback.rows.length > 0) cliRowDb = rCliFallback.rows[0];
         if (otrosContactosCliente.length === 0 && ocRes.rows.length > 0) otrosContactosCliente = ocRes.rows;
@@ -5554,6 +5592,8 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             politicaVolumenDeterminista: esExternoOFueraB2B ? null : enriquecido.politicaVolumenDeterminista,
             comprobanteLeido: body.comprobanteLeido || null,
             diasSinCompra: esExternoOFueraB2B ? null : enriquecido.diasSinCompra,
+            perfilCadenciaDeterminista: esExternoOFueraB2B ? null : (enriquecido.perfilCadenciaDeterminista || null),
+            aperturasSalientesPrevias,
             linkPortalCliente: linkPortalEfectivo,
             yaIngresoPortal: yaIngresoPortalEfectivo,
             tipoAccesoPortal,

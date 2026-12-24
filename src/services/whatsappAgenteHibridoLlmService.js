@@ -43,6 +43,7 @@ const CARRILES_AGENTES_WA = {
     ],
     SALIENTE: [
         'CUENTA_CORRIENTE',
+        'SEGUIMIENTO_HABITUAL',
         'REACTIVACION_PORTAL',
         'POST_ENTREGA',
         'SALUDO_PUNTUAL',
@@ -102,6 +103,189 @@ function obtenerContextoHorarioArgentina() {
     const franja = horaAr < 13 ? 'MAÑANA' : (horaAr < 20 ? 'TARDE' : 'NOCHE');
     const saludoObligatorio = horaAr < 13 ? 'buen día' : (horaAr < 20 ? 'buenas tardes' : 'buenas noches');
     return { horaAr, franja, saludoObligatorio, fechaHoraTxt };
+}
+
+const REGLA_NAVAJA_Y_PINGPONG_WA = [
+    'REGLA DE LA NAVAJA Y CONVERSACIÓN ESCALONADA (OBLIGATORIA EN TODAS LAS OPCIONES):',
+    '- ECONOMÍA TOTAL DE PALABRAS: Cualquier palabra o frase que, si la quitás, el mensaje se entiende igual, SOBRA y está prohibida.',
+    '- CERO PREÁMBULOS Y MULETILLAS: Prohibido escribir "me contacto para...", "te escribo cortito por si...", "quería comentarte que...", "espero que andes muy bien", "te paso a contar". Arrancá directo en el saludo + el punto.',
+    '- CERO CIERRES DE RELLENO: Prohibido agregar "cualquier cosa estamos atentos", "quedamos atentos por cualquier cosa", "quedamos a disposición", "cualquier duda escribime por acá". El mensaje termina seco en la pregunta concreta o en el dato.',
+    '- PING-PONG HUMANO (1 TURNO = 1 PASO): En WhatsApp real la gente escribe 4 o 5 palabras. No vuelques un folleto ni expliques todo de golpe. Priorizá en la Opción 1 (recomendada=true) una respuesta o pregunta corta (1 a 2 líneas) que invite al ida y vuelta.',
+    '- OPCIONES TÁCTICAS ("opciones_respuesta"): Devolvé SIEMPRE entre 2 y 3 opciones genuinamente distintas en ángulo o profundidad (ej. Opción 1 corta de ping-pong / saludo de 1 línea vs. Opción 2 con dato directo, habituales o link/PDF). Asigná etiquetas cortas claras ("etiqueta_corta", máx. 26 caracteres) para que Martín elija en 1 clic.'
+].join('\n');
+
+/**
+ * Poda determinista de cierres de compromiso/relleno y espacios redundantes.
+ * Nunca recorta si al hacerlo el mensaje quedaría vacío (< 8 caracteres).
+ */
+function podarRellenoConversacionalWa(texto) {
+    let s = String(texto || '').trim();
+    if (!s) return '';
+
+    const regexCierreRelleno = /(?:\r?\n|\s+)(?:Cualquier\s+(?:cos(?:a|ita)|duda|consulta)\s+(?:estamos\s+atent[oa]s?|quedamos\s+atent[oa]s?|escribime(?:\s+por\s+ac[aá])?|avisame(?:\s+por\s+ac[aá])?|estamos\s+a\s+disposici[oó]n)|(?:Estoy|Quedo|Quedamos|Estamos)\s+atent[oa]s?(?:\s+(?:por|ante)\s+cualquier\s+(?:cosa|duda|consulta))?|(?:Quedo|Quedamos|Estamos)\s+a\s+(?:tu|su|entera)?\s*disposici[oó]n(?:\s+(?:por|para)\s+cualquier\s+(?:cosa|duda|consulta))?|Avisame\s+cualquier\s+(?:cosa|duda|consulta)(?:\s+que\s+tengas)?)[.!]*$/i;
+
+    for (let i = 0; i < 2; i++) {
+        const m = s.match(regexCierreRelleno);
+        if (m && s.slice(0, m.index).trim().length >= 8) {
+            s = s.slice(0, m.index).trim();
+        } else {
+            break;
+        }
+    }
+    return s.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * Calcula de forma 100% determinista ($0 IA) la cadencia real de compra y etapa del vínculo
+ * a partir de las fechas distintas de pedidos reales del cliente.
+ */
+function construirPerfilCadenciaDeterminista({
+    totalFechasCompra = 0,
+    ultimasFechasYmd = [],
+    diasSinCompra = null,
+    hoyYmd = null
+} = {}) {
+    const fechasLimpias = Array.from(new Set(
+        (Array.isArray(ultimasFechasYmd) ? ultimasFechasYmd : [])
+            .map(f => String(f || '').trim().slice(0, 10))
+            .filter(f => /^\d{4}-\d{2}-\d{2}$/.test(f))
+    )).sort().reverse();
+
+    const total = Math.max(Number(totalFechasCompra || 0), fechasLimpias.length);
+    const refHoyStr = (hoyYmd && /^\d{4}-\d{2}-\d{2}$/.test(String(hoyYmd).trim()))
+        ? String(hoyYmd).trim()
+        : new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(new Date());
+    const msHoy = new Date(`${refHoyStr}T12:00:00Z`).getTime();
+
+    let diasUltima = (diasSinCompra !== null && diasSinCompra !== undefined && Number.isFinite(Number(diasSinCompra)))
+        ? Math.max(0, Math.round(Number(diasSinCompra)))
+        : null;
+    if (fechasLimpias.length > 0) {
+        const msUlt = new Date(`${fechasLimpias[0]}T12:00:00Z`).getTime();
+        if (Number.isFinite(msUlt)) {
+            diasUltima = Math.max(0, Math.round((msHoy - msUlt) / 86400000));
+        }
+    }
+
+    let intervaloMedianoDias = null;
+    if (fechasLimpias.length >= 2) {
+        const gaps = [];
+        for (let i = 0; i < fechasLimpias.length - 1; i++) {
+            const dA = new Date(`${fechasLimpias[i]}T12:00:00Z`).getTime();
+            const dB = new Date(`${fechasLimpias[i + 1]}T12:00:00Z`).getTime();
+            const gap = Math.round((dA - dB) / 86400000);
+            if (Number.isFinite(gap) && gap >= 1 && gap <= 180) {
+                gaps.push(gap);
+            }
+        }
+        if (gaps.length > 0) {
+            gaps.sort((a, b) => a - b);
+            const mid = Math.floor(gaps.length / 2);
+            intervaloMedianoDias = gaps.length % 2 === 1
+                ? gaps[mid]
+                : Math.round((gaps[mid - 1] + gaps[mid]) / 2);
+        }
+    }
+
+    let frecuenciaVinculo = 'SIN_COMPRAS_REGISTRADAS';
+    if (total === 0) {
+        frecuenciaVinculo = 'SIN_COMPRAS_REGISTRADAS';
+    } else if (total <= 2) {
+        frecuenciaVinculo = 'NUEVO_PRIMERAS_COMPRAS';
+    } else if (intervaloMedianoDias !== null && intervaloMedianoDias <= 10) {
+        frecuenciaVinculo = 'HABITUAL_SEMANAL';
+    } else if (intervaloMedianoDias !== null && intervaloMedianoDias <= 21) {
+        frecuenciaVinculo = 'HABITUAL_QUINCENAL';
+    } else if (intervaloMedianoDias !== null && intervaloMedianoDias <= 38) {
+        frecuenciaVinculo = 'HABITUAL_MENSUAL';
+    } else {
+        frecuenciaVinculo = 'OCASIONAL';
+    }
+
+    const esHabitual = ['HABITUAL_SEMANAL', 'HABITUAL_QUINCENAL', 'HABITUAL_MENSUAL'].includes(frecuenciaVinculo);
+    let momentoCiclo = 'SIN_HISTORIAL';
+    if (diasUltima !== null) {
+        const umbralReactivacion = intervaloMedianoDias
+            ? Math.max(31, Math.round(intervaloMedianoDias * 1.9))
+            : 31;
+        if (diasUltima >= umbralReactivacion) {
+            momentoCiclo = 'DORMIDO_REACTIVAR';
+        } else if (intervaloMedianoDias && diasUltima >= Math.max(5, Math.round(intervaloMedianoDias * 0.8))) {
+            momentoCiclo = 'EN_VENTANA_REPOSICION';
+        } else {
+            momentoCiclo = 'RECIENTE_EN_CICLO';
+        }
+    }
+
+    const etiquetasCortas = {
+        SIN_COMPRAS_REGISTRADAS: 'Sin compras aún',
+        NUEVO_PRIMERAS_COMPRAS: `Cuenta nueva (${total} ${total === 1 ? 'compra' : 'compras'})`,
+        HABITUAL_SEMANAL: `Semanal (~${intervaloMedianoDias || 7}d)`,
+        HABITUAL_QUINCENAL: `Quincenal (~${intervaloMedianoDias || 15}d)`,
+        HABITUAL_MENSUAL: `Mensual (~${intervaloMedianoDias || 28}d)`,
+        OCASIONAL: `Ocasional (${total} compras)`
+    };
+    const etiquetaBase = etiquetasCortas[frecuenciaVinculo] || frecuenciaVinculo;
+    const resumenCortoUi = diasUltima !== null && total > 0
+        ? `${etiquetaBase} · últ. ${diasUltima === 0 ? 'hoy' : `hace ${diasUltima}d`}`
+        : etiquetaBase;
+
+    return {
+        total_compras: total,
+        dias_desde_ultima_compra: diasUltima,
+        intervalo_mediano_dias: intervaloMedianoDias,
+        frecuencia_vinculo: frecuenciaVinculo,
+        es_habitual: esHabitual,
+        momento_ciclo: momentoCiclo,
+        resumen_corto_ui: resumenCortoUi
+    };
+}
+
+/**
+ * Extrae las últimas N aperturas conversacionales reales enviadas por Martín en este chat
+ * (ignorando avisos automáticos, adjuntos, listas de precios, links puros y cierres cortos de cortesía),
+ * para que el asistente nunca repita la misma frase calcada de molde semana tras semana.
+ */
+function extraerAperturasSalientesPreviasWa(mensajes = [], maxItems = 4) {
+    if (!Array.isArray(mensajes) || mensajes.length === 0) return [];
+    const ordenInverso = [...mensajes].reverse();
+    const vistosNorm = new Set();
+    const resultado = [];
+
+    for (const m of ordenInverso) {
+        if (!m || m.from_me !== true) continue;
+        const orig = String(m.origen_envio || '').trim().toLowerCase();
+        if (['general', 'lamda_factura', 'lamda_documento', 'lamda_imagen', 'lamda_video', 'lamda_laboratorio_real'].includes(orig)) {
+            continue;
+        }
+        let txt = String(m.cuerpo || '').trim();
+        if (!txt) continue;
+        if (/^(?:🎤|📷|📄|📎|🎥|🏷️|💬\s*\[)/u.test(txt)) continue;
+        if (/^https?:\/\/\S+$/i.test(txt)) continue;
+        if (/^(?:▪|•|\*Banco:|\*CBU:|🔑\s*Invitaci[oó]n|🛒\s*Link\s+para\s+armar|📍\s*Pod[eé]s\s+cargar|💵\s*Si\s+abon[aá]s|🏦\s*\*?Datos\s+bancarios)/i.test(txt)) continue;
+        if (/(?:LAMDA en camino con su pedido|Pedido #\d+ entregado|Retiro #RT-|Sobre #SOB-|su pedido #\d+ ha sido entregado|comprobante de pago recibido|extracto de cuenta corriente)/i.test(txt)) continue;
+
+        const primeraLinea = txt.split(/\r?\n/).map(l => l.trim()).find(Boolean) || '';
+        if (primeraLinea.length <= 18) continue;
+
+        const recorte = primeraLinea.length > 115
+            ? `${primeraLinea.slice(0, 112).trim()}...`
+            : primeraLinea;
+        const claveNorm = recorte
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9\s]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (claveNorm.length < 12 || vistosNorm.has(claveNorm)) continue;
+
+        vistosNorm.add(claveNorm);
+        resultado.push(recorte);
+        if (resultado.length >= maxItems) break;
+    }
+
+    return resultado;
 }
 
 /**
@@ -562,6 +746,8 @@ function resolverCarrilYAgenteEspecialista({
     estadoCuentaDeterminista = {},
     contextoLogistico = {},
     diasSinCompra = null,
+    perfilCadencia = null,
+    habitualesCliente = [],
     comprobanteLeido = null,
     rolOperativo = null,
     contextoNodos = null,
@@ -688,8 +874,21 @@ function resolverCarrilYAgenteEspecialista({
     if (contextoLogistico?.entregado_reciente_48h) {
         return { carril: 'SALIENTE', agente: 'POST_ENTREGA' };
     }
-    if (diasSinCompra !== null && Number(diasSinCompra) > 30) {
+    const diasEfectivos = (diasSinCompra !== null && diasSinCompra !== undefined)
+        ? Number(diasSinCompra)
+        : (perfilCadencia?.dias_desde_ultima_compra ?? null);
+    if (diasEfectivos !== null && diasEfectivos > 30) {
         return { carril: 'SALIENTE', agente: 'REACTIVACION_PORTAL' };
+    }
+    const esClienteConHistorialActivo = Boolean(
+        tieneFichaBunker && (
+            perfilCadencia?.es_habitual
+            || Number(perfilCadencia?.total_compras || 0) >= 2
+            || (Array.isArray(habitualesCliente) && habitualesCliente.length >= 2)
+        )
+    );
+    if (esClienteConHistorialActivo) {
+        return { carril: 'SALIENTE', agente: 'SEGUIMIENTO_HABITUAL' };
     }
     return { carril: 'SALIENTE', agente: 'SALUDO_PUNTUAL' };
 }
@@ -713,8 +912,22 @@ function construirPromptEspecialistaWa({
     nodosReferencia = null,
     esProspectoSinFicha = false,
     politicaVolumenDeterminista = null,
-    contextoWebProspecto = null
+    contextoWebProspecto = null,
+    perfilCadencia = null,
+    aperturasSalientesPrevias = []
 }) {
+    const bloqueAntiMolde = (Array.isArray(aperturasSalientesPrevias) && aperturasSalientesPrevias.length > 0)
+        ? [
+            'MEMORIA ANTI-MOLDE (TUS ÚLTIMAS APERTURAS REALES EN ESTE MISMO CHAT — PROHIBIDO REPETIRLAS):',
+            ...aperturasSalientesPrevias.map((ap, i) => `  ${i + 1}) "${ap}"`),
+            '- PROHIBIDO repetir la misma frase, giro inicial o pregunta calcada de esas aperturas anteriores. Variá el ritmo y el vocabulario con naturalidad.'
+        ].join('\n')
+        : '';
+
+    const bloqueCadenciaPrompt = (perfilCadencia && perfilCadencia.total_compras > 0)
+        ? `- VÍNCULO Y CADENCIA REAL DEL CLIENTE: ${perfilCadencia.frecuencia_vinculo} (${perfilCadencia.total_compras} compras registradas${perfilCadencia.intervalo_mediano_dias ? ` · frecuencia habitual cada ~${perfilCadencia.intervalo_mediano_dias} días` : ''}${perfilCadencia.dias_desde_ultima_compra !== null ? ` · última compra hace ${perfilCadencia.dias_desde_ultima_compra} días` : ''} · estado ciclo: ${perfilCadencia.momento_ciclo}).`
+        : '';
+
     if (agente === 'PROSPECTO_WEB_CALIFICACION') {
         const listaPublica = Array.isArray(nodosReferencia) && nodosReferencia.length > 0
             ? nodosReferencia
@@ -726,65 +939,77 @@ function construirPromptEspecialistaWa({
         const sgWeb = String(contextoWebProspecto?.consulta_web?.subgrupo_comercial || '').trim().toUpperCase();
 
         return [
-            'Sos el copiloto personal de Martín (LAMDA) en WhatsApp para responder y calificar consultas de personas NUEVAS (sin ficha Búnker todavía) que llegan desde la web o por primera vez.',
+            'Sos el copiloto personal de Martín (LAMDA) en WhatsApp para responder consultas de personas NUEVAS (sin ficha Búnker todavía).',
             'TONO Y REGLAS INNEGOCIABLES:',
-            '- Tono real y natural de Martín en WhatsApp: argentino rioplatense cercano, cálido, humano, claro y breve (2 a 4 líneas). Cero lenguaje robótico o corporativo. CERO signos de apertura "¿" ni "¡".',
+            '- Tono real de Martín: argentino rioplatense cercano, humano y muy breve (1 a 2 líneas por globo). CERO signos de apertura "¿" ni "¡".',
             '- JAMÁS prometas Cuenta Corriente, eCheq ni precios inventados. JAMÁS uses jerga interna como "Nodo", "Lista 5" o "Búnker".',
             '- JAMÁS menciones tiendas en modo prueba; usá únicamente las tiendas públicas activas listadas abajo.',
             yaHablamosHoy
                 ? '- YA HABLAMOS HOY: no repitas saludo inicial, seguí directo la charla.'
                 : '- Si abrís conversación hoy, saludá acorde a la franja horaria de Argentina indicada.',
             '- Si existe "instruccion_operador_prioritaria", obedecela con prioridad absoluta.',
-            '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.',
+            '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", burbuja3_cierre="", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.',
+            '',
+            REGLA_NAVAJA_Y_PINGPONG_WA,
+            bloqueAntiMolde,
             '',
             `SUBGRUPO ACTUAL EN BANDEJA WEB: ${sgWeb || 'SIN_DEFINIR'}`,
-            'GUÍA DE RESPUESTA SEGÚN EL CONTEXTO REAL:',
-            '- Si el último mensaje es genérico (ej. "vi su página web y me gustaría establecer contacto comercial") o todavía no está claro qué busca: presentate cortito como Martín de LAMDA y preguntale con buena onda qué está buscando (abastecimiento para comercio/mayorista, armar un emprendimiento con tienda online o compra para consumo personal) y de qué zona nos escribe.',
-            '- Si es MAYORISTA_B2B: si ya figura en "prospecto_bunker", reconocé su comercio/rubro y seguí el diálogo; si no, contale breve que hacemos abastecimiento mayorista en La Plata y región e invitalo a pedir su alta comercial con CUIT en https://portal.lamdaser.com (o preguntale rubro y zona si prefiere charlar antes).',
-            '- Si es CONSUMIDOR_FINAL: orientalo con calidez a comprar online directo en https://lamdaser.com/comprar y mencioná las tiendas públicas activas reales:',
+            'CÓMO ARMAR LAS OPCIONES EN "opciones_respuesta" (2 opciones claras):',
+            '- Opción 1 (recomendada=true · etiqueta_corta="Calificar en corto"): Ping-pong humano de 1 a 2 líneas. Si mencionó que pasó por el lugar y no había nadie, aclará en 1 frase simple que funcionamos como depósito a puertas cerradas sin mostrador con pedidos programados. Preguntá su nombre (si no lo sabemos) y si busca para consumo personal o por mayor para comercio/emprendimiento (bolsas de 2 kg, 5 kg o bulto), SIN tirar links todavía.',
+            '- Opción 2 (recomendada=false · etiqueta_corta="Directo con accesos"): Variante corta que ya deja el acceso directo según lo que se infiera:',
+            '  * Si aún no está claro si es minorista o mayorista: mencioná breve compra minorista en https://lamdaser.com/comprar vs. alta mayorista con CUIT en https://portal.lamdaser.com.',
+            '  * Si es MAYORISTA_B2B: alta comercial con CUIT en https://portal.lamdaser.com (o rubro y zona).',
+            '  * Si es CONSUMIDOR_FINAL: compra online en https://lamdaser.com/comprar y tiendas públicas activas:',
             tiendasTxt,
-            '- Si es PRODUCTOR_PROVEEDOR: hablale de igual a igual sobre sumar su mercadería como proveedor directo de LAMDA y/o armar rondas de Pool Mayorista (compras conjuntas programadas, https://lamdaser.com/productores), preguntando qué produce/acopia, origen y volúmenes.',
-            '- Si es EMPRENDER_NODO: explicá breve cómo funciona su propia tienda online con respaldo LAMDA (https://lamdaser.com/emprender) y ofrecé habilitar una Tienda en Modo Prueba.',
-            '- Si es CONSULTA_GENERAL o NO_CALIFICA: respuesta breve, educada y directa pidiendo precisión o cerrando con cortesía.'
-        ].join('\n');
+            '  * Si es PRODUCTOR_PROVEEDOR: proveedor directo / Pool Mayorista (https://lamdaser.com/productores), preguntando qué produce, origen y volumen.',
+            '  * Si es EMPRENDER_NODO: tienda online propia con respaldo LAMDA (https://lamdaser.com/emprender) y ofrecé Tienda en Modo Prueba.'
+        ].filter(Boolean).join('\n');
     }
     if (agente === 'PROVEEDOR_COMPRAS') {
         const reglasProveedor = [
             'Sos el copiloto de compras y abastecimiento de Martín en el WhatsApp de LAMDA hablando con un PROVEEDOR de materias primas, frutos secos, envases o servicios.',
             'REGLAS INNEGOCIABLES:',
-            '- Tono real de Martín: argentino rioplatense cercano, claro, ejecutivo y directo. CERO signos de apertura "¿" ni "¡".',
+            '- Tono real de Martín: argentino rioplatense cercano, ejecutivo, seco y directo (1 a 2 líneas). CERO signos de apertura "¿" ni "¡".',
             '- AISLAMIENTO ESTRICTO: Este interlocutor es un PROVEEDOR, NO un cliente comprador. PROHIBIDO ofrecerle precios de venta de LAMDA, Portal B2B de clientes, Cuenta Corriente de clientes, links de Punto de Entrega/Ensobrado ni hablar del Proyecto de Nodos.',
             yaHablamosHoy
                 ? '- YA HABLAMOS HOY con este proveedor: NO vuelvas a saludar con "Hola X, buen día". Continuá directo al punto.'
                 : '- Si abrís conversación hoy, usá el saludo acorde a la franja horaria de Argentina indicada.',
-            '- Enfocá el diálogo en lo que corresponda al hilo: disponibilidad, calidad/calibre/origen, precios de compra, órdenes de compra, entrega o retiro coordinado en depósito cerrado, remitos o facturas de proveedor.',
+            '- Enfocá el diálogo en disponibilidad, calidad/calibre/origen, precios de compra, órdenes de compra, entrega coordinada en depósito cerrado o remitos/facturas.',
             '- Si existe "instruccion_operador_prioritaria", obedecela con prioridad absoluta.',
-            '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.'
+            '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", burbuja3_cierre="", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.',
+            '- En "opciones_respuesta" entregá 2 opciones cortas (Opción 1 directa de 1 línea; Opción 2 pidiendo detalle puntual de precio/calibre/disponibilidad).',
+            '',
+            REGLA_NAVAJA_Y_PINGPONG_WA,
+            bloqueAntiMolde
         ];
         if (apodoConfirmadoMartin) {
             reglasProveedor.push(`- TRATO CONFIRMADO POR MARTÍN: Usá SIEMPRE "${apodoConfirmadoMartin}".`);
         } else if (esTelefonoCompartido || rolOperativo === 'COMPARTIDO') {
             reglasProveedor.push('- TELÉFONO COMPARTIDO: Usá saludo neutro/plural salvo que alguien se haya presentado por nombre.');
         }
-        return reglasProveedor.join('\n');
+        return reglasProveedor.filter(Boolean).join('\n');
     }
 
     if (agente === 'LIBRE_NO_COMERCIAL') {
         const reglasPersonal = [
             'Sos el asistente personal de redacción de Martín (dueño de LAMDA) en WhatsApp para un chat PERSONAL / NO COMERCIAL.',
             'REGLAS INNEGOCIABLES:',
-            '- Tono real de Martín: argentino rioplatense cercano, natural, cálido y breve. CERO signos de apertura "¿" ni "¡".',
+            '- Tono real de Martín: argentino rioplatense cercano, natural y breve (1 línea). CERO signos de apertura "¿" ni "¡".',
             '- AISLAMIENTO TOTAL: NO uses jerga comercial de LAMDA ni menciones precios, listas mayoristas, Portal B2B, Cuenta Corriente, Ensobrado, ni Proyecto de Nodos salvo que el propio chat o la instrucción del operador lo pida.',
             yaHablamosHoy
                 ? '- YA HABLAMOS HOY: NO repitas el saludo del día, respondé directo al tema.'
                 : '- Si abrís charla hoy, usá saludo natural acorde al horario de Argentina.',
             '- Si existe "instruccion_operador_prioritaria", obedecela con prioridad absoluta.',
-            '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", burbuja3_cierre="", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.'
+            '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", burbuja3_cierre="", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.',
+            '- En "opciones_respuesta" entregá 2 variantes humanas de 1 sola línea.',
+            '',
+            REGLA_NAVAJA_Y_PINGPONG_WA,
+            bloqueAntiMolde
         ];
         if (apodoConfirmadoMartin) {
             reglasPersonal.push(`- TRATO CONFIRMADO POR MARTÍN: Llamalo "${apodoConfirmadoMartin}".`);
         }
-        return reglasPersonal.join('\n');
+        return reglasPersonal.filter(Boolean).join('\n');
     }
 
     if (esAgenteEspecialistaNodos(agente)) {
@@ -816,22 +1041,22 @@ function construirPromptEspecialistaWa({
         const bloqueNodos = agente === 'NODOS_RESPUESTA'
             ? [
                 'ESPECIALISTA ACTIVO: 📥 ENTRANTE · TIENDA PROPIA / EMPRENDEDORES (Respuesta).',
-                '- Respondé con claridad, calidez y precisión a lo que planteó la persona apoyándote en el conocimiento real de https://lamdaser.com/emprender (sin recitarlo todo junto: contestá puntual lo que preguntó).',
-                '- Diferenciá de forma simple lo que gobierna ella/él (su marca, sus márgenes, retiro y/o reparto en sus propios horarios) de la carga que absorbe LAMDA ($0 alta y $0 abono mensual, $0 stock inicial, fraccionado y rotulado con su marca, entrega semanal armada por cliente, hoja de ruta digital y liquidaciones claras).',
-                '- Si pregunta cómo empezar o quiere verlo por dentro, ofrecé habilitarle una Tienda en Modo Prueba desde su celular (incluso si todavía no definió el nombre de su marca).',
-                '- Si propone día u horario para charlar, confirmá con buena onda y dejá el paso claro.',
-                '- BURBUJA 2 (LINK_DEMO_NODO): Activá tipo_burbuja2_determinista="LINK_DEMO_NODO" y elegí "perfil_nodo_demo_sugerido" ("VECINOS" o "LOCALES") ÚNICAMENTE si pidió ver un ejemplo/web/catálogo o si lo pidió el operador. En ese caso NO pegues la URL dentro de burbuja1_dialogo porque la Capa Determinista la estampa limpia en Burbuja 2. Si NO pidió ver ejemplo, dejá tipo_burbuja2_determinista="VACIA".',
-                '- Mantené burbuja3_cierre="" salvo que haga falta un cierre muy breve aparte.'
+                '- Contestá puntual lo que preguntó (sin recitar todo el modelo de golpe).',
+                '- Diferenciá simple lo que maneja la persona (su marca, márgenes y entregas/retiros) de lo que absorbe LAMDA ($0 alta/abono, $0 stock inicial, fraccionado con su marca y pedidos armados por cliente).',
+                '- En "opciones_respuesta" armá 2 opciones:',
+                '  * Opción 1 (recomendada=true · etiqueta_corta="Ping-pong corto"): Respuesta puntual de 1-2 líneas + pregunta corta u ofrecimiento de Tienda en Modo Prueba, con tipo_burbuja2_determinista="VACIA".',
+                '  * Opción 2 (recomendada=false · etiqueta_corta="Con tienda ejemplo"): Respuesta breve activando tipo_burbuja2_determinista="LINK_DEMO_NODO" ("VECINOS" o "LOCALES") sin pegar la URL en burbuja1_dialogo.',
+                '- Mantené burbuja3_cierre="".'
             ]
             : [
                 'ESPECIALISTA ACTIVO: 📤 SALIENTE · TIENDA PROPIA / EMPRENDEDORES (Seguimiento).',
-                '- Leé con atención "historial_reciente_whatsapp" y "contexto_nodos_determinista" (etapa_actual, nota_nodos, evidencias, adjuntos como PDFs enviados).',
-                '- Si ya se envió un PDF o quedaron en hablar en la semana, redactá un retome breve, amable y cero invasivo preguntando si pudo mirarlo y proponiendo coordinar unos minutos para mostrarle una Tienda en Modo Prueba.',
-                '- Si es un primer acercamiento, presentá en 2-3 líneas naturales la idea de tener su propia tienda online con su marca, $0 inversión en stock y respaldo operativo de LAMDA (https://lamdaser.com/emprender).',
-                '- BURBUJA 2: En saludos iniciales y coordinación de charlas dejá SIEMPRE tipo_burbuja2_determinista="VACIA" y burbuja3_cierre="" para que salga en 1 sola burbuja corta y humana. Solo usá tipo_burbuja2_determinista="LINK_DEMO_NODO" si "instruccion_operador_prioritaria" lo pide explícitamente.'
+                '- Leé "historial_reciente_whatsapp" y "contexto_nodos_determinista" (etapa_actual, nota_nodos, evidencias).',
+                '- En "opciones_respuesta" armá 2 opciones cortas:',
+                '  * Opción 1 (recomendada=true · etiqueta_corta="Toque 1 línea"): Retome humano de 1 línea sin links (tipo_burbuja2_determinista="VACIA", burbuja3_cierre="").',
+                '  * Opción 2 (recomendada=false · etiqueta_corta="Proponer muestra"): Proponer unos minutos concretos para habilitarle o mostrarle una Tienda en Modo Prueba (tipo_burbuja2_determinista="VACIA" salvo que el operador pida link).'
             ];
 
-        return [...reglasBaseNodos, '', bloqueConocimiento, '', ...bloqueNodos].join('\n');
+        return [...reglasBaseNodos, '', REGLA_NAVAJA_Y_PINGPONG_WA, bloqueAntiMolde, '', bloqueConocimiento, '', ...bloqueNodos].filter(Boolean).join('\n');
     }
     const tipoPortalNorm = String(tipoAccesoPortal || '').trim().toUpperCase();
     const esArmadorActivo = tipoPortalNorm === 'ENCARGADO_ARMADOR_PEDIDO';
@@ -863,11 +1088,15 @@ function construirPromptEspecialistaWa({
             ? '- YA HABLAMOS HOY con este cliente: NO vuelvas a saludar con "Hola X, buen día". Continuá directo al pie.'
             : '- Si abrís conversación hoy, usá el saludo acorde a la franja horaria de Argentina indicada.',
         reglaPortalBase,
+        bloqueCadenciaPrompt,
         '- Si existe "instruccion_operador_prioritaria", obedecela con prioridad absoluta.',
-        '- Cierre estilo Martín cuando corresponda Burbuja 3: "Cualquier cosa estamos atentos." o "Quedamos atentos por cualquier cosa." (evitá repetir siempre "escribime por acá").',
+        '- Mantené burbuja3_cierre="" (vacío) por defecto: NO agregues tercer globo de saludo o cortesía. Solo se usa burbuja3_cierre cuando tipo_burbuja2_determinista="SECUENCIA_OPERATIVA".',
+        '',
+        REGLA_NAVAJA_Y_PINGPONG_WA,
+        bloqueAntiMolde,
         '',
         VERDADES_OPERATIVAS_LAMDA
-    ];
+    ].filter(Boolean);
 
     if (apodoConfirmadoMartin) {
         reglasBase.push(`- TRATO CONFIRMADO POR MARTÍN: Martín llama a este interlocutor "${apodoConfirmadoMartin}". Usá SIEMPRE "${apodoConfirmadoMartin}" al dirigirte a esta persona e ignorá cualquier otro nombre histórico de agenda.${notaTrato ? ` Nota de trato: ${notaTrato}.` : ''}`);
@@ -891,73 +1120,84 @@ function construirPromptEspecialistaWa({
             '- En "codigos_articulos_pdf_sugeridos" poné variantes relacionadas útiles para enviar en PDF adjunto prolijo y activá "sugerir_adjuntar_pdf": true si suma valor o lo pidió el operador.',
             '- Si consulta por entrega, retiro, envío o medios de pago, aplicá estrictamente VERDADES_OPERATIVAS_LAMDA (depósito cerrado sin atención al público ni mostrador, CERO domicilios inventados, entrega coordinada por link o retiro puntual acordado solo tras confirmar orden; efectivo 100% ensobrado previo, transferencia Alias lamda.ser.martin / CBU, depósito cajero CTA 4007844-1 373-4, y eCheq SOLO si datos_bancarios_lamda.echeq_habilitado === true).',
             '- Nunca elijas códigos internos ("PROD AP/UP Externo", "Caja MICRO").',
+            '- En "opciones_respuesta" armá 2 opciones:',
+            '  * Opción 1 (recomendada=true · etiqueta_corta="Directo / Ping-pong"): Si falta aclarar presentación (fracción chica vs. bulto), preguntá eso en 1 línea con VACIA; si pidió artículos claros, frase mínima de 1 línea + PRECIOS_SELECCIONADOS.',
             esProspectoSinFicha
-                ? '- Si corresponde pasar precios seleccionados usá tipo_burbuja2_determinista="PRECIOS_SELECCIONADOS"; si no, dejá tipo_burbuja2_determinista="VACIA" (PROHIBIDO usar LINK_PORTAL o LINK_SEGUIMIENTO_ORDEN en un prospecto sin ficha).'
+                ? '  * Opción 2 (recomendada=false · etiqueta_corta="Precios + Lista PDF"): Cotizá los códigos en PRECIOS_SELECCIONADOS y activá sugerir_adjuntar_pdf=true (PROHIBIDO usar LINK_PORTAL o LINK_SEGUIMIENTO_ORDEN en un prospecto sin ficha).'
                 : (esArmadorActivo
-                    ? `- Si corresponde pasar precios seleccionados usá tipo_burbuja2_determinista="PRECIOS_SELECCIONADOS"; si pidió lista general o armar pedido usá "LINK_PORTAL" y aclarale que ahí puede armar el pedido para que después lo apruebe ${aprobTxt}.`
+                    ? `  * Opción 2 (recomendada=false · etiqueta_corta="Con link Armador"): Sumá tipo_burbuja2_determinista="LINK_PORTAL" aclarando en 1 línea que ahí arma el pedido y lo aprueba ${aprobTxt}.`
                     : (esArmadorPendiente
-                        ? '- Si corresponde pasar precios seleccionados usá tipo_burbuja2_determinista="PRECIOS_SELECCIONADOS"; si no, dejá tipo_burbuja2_determinista="VACIA" (NUNCA uses "LINK_PORTAL" porque aún no tiene link de Armador habilitado).'
-                        : '- Si corresponde pasar precios seleccionados usá tipo_burbuja2_determinista="PRECIOS_SELECCIONADOS"; si pidió lista general o portal usá "LINK_PORTAL".'))
+                        ? '  * Opción 2 (recomendada=false · etiqueta_corta="Con Lista PDF"): Activá sugerir_adjuntar_pdf=true y tipo_burbuja2_determinista="VACIA" (NUNCA LINK_PORTAL porque aún no tiene Armador habilitado).'
+                        : '  * Opción 2 (recomendada=false · etiqueta_corta="Con Portal / PDF"): Variante corta sumando tipo_burbuja2_determinista="LINK_PORTAL" o sugerir_adjuntar_pdf=true según pidió precios puntuales o lista general.'))
         ],
         COBRANZA_COMPROBANTES: [
             'ESPECIALISTA ACTIVO: 📥 ENTRANTE · COBRANZA_COMPROBANTES.',
-            '- Apoyate estrictamente en "cuenta_corriente_determinista" (composicionSaldoService) y en "comprobante_leido" si se analizó una imagen.',
-            '- Si el cliente envió comprobante o aviso de pago: agradecelo por su nombre, confirmá los datos leídos (banco/importe/fecha solo si figuran en comprobante_leido) sin inventar nada y aclarale que ya lo pasamos a administración para acreditar.',
-            '- Si el cliente ya transfirió por adelantado con saldo a favor y tiene pedido activo ("pedidos_activos_en_curso"), ofrecele seguir su orden en vivo y usá tipo_burbuja2_determinista="LINK_SEGUIMIENTO_ORDEN".',
-            '- Si pidió datos bancarios o medios de pago: indicá Transferencia (Banco Galicia · Alias lamda.ser.martin · CBU 0070373230004007844141) y Depósito por cajero 24 hs (Cuenta 4007844-1 373-4). Si datos_bancarios_lamda.echeq_habilitado === true podés mencionar eCheq; si es false, PROHIBIDO ofrecer eCheq. Si elige efectivo, recordá que va 100% Ensobrado previo (cero efectivo suelto en mano; entrega contra sobre cerrado listo) con link de Ensobrado.',
-            '- Si preguntó cuánto debe, respondé con claridad usando SOLO el saldo exacto de "cuenta_corriente_determinista" y sugerí "sugerir_adjuntar_pdf_cc": true.'
+            '- Apoyate estrictamente en "cuenta_corriente_determinista" y en "comprobante_leido" si se analizó una imagen.',
+            '- Si envió comprobante: agradecé en 1 línea confirmando solo banco/importe leídos (sin inventar) y que pasa a administración.',
+            '- Si pidió datos bancarios: Transferencia (Banco Galicia · Alias lamda.ser.martin · CBU 0070373230004007844141) y Depósito cajero 24 hs (Cuenta 4007844-1 373-4). eCheq SOLO si datos_bancarios_lamda.echeq_habilitado === true. Efectivo 100% Ensobrado previo.',
+            '- En "opciones_respuesta" armá 2 opciones (Opción 1 seca de 1 línea para acusar recibo o responder el dato puntual; Opción 2 sumando estado de saldo real / sugerir_adjuntar_pdf_cc=true o LINK_SEGUIMIENTO_ORDEN si tiene pedido activo).'
         ],
         LOGISTICA_ENTREGAS: [
             'ESPECIALISTA ACTIVO: 📥 ENTRANTE · LOGISTICA_ENTREGAS.',
-            '- Respondé con certeza usando ÚNICAMENTE "contexto_logistico_determinista" (presupuesto #, estado_normalizado: EN_PREPARACION / EN_CAMINO / ENTREGADO / SIN_PEDIDO_ACTIVO, ruta, chofer, fecha_salida, fecha_entrega_real y receptor).',
-            '- Aplicá VERDADES_OPERATIVAS_LAMDA: si pregunta dónde pasar a buscarlo, horario de atención, si están en 19 y 41 (o similar) o si puede pagar en efectivo al retirar/en el momento, ACTIVÁ tipo_burbuja2_determinista="SECUENCIA_OPERATIVA" para explicar en 3 globos cortos seguidos:',
-            '  * burbuja1_dialogo (2-3 líneas): aclaración amable de que en 19 y 40 (no 41) funciona solo depósito logístico cerrado (no es local al público ni mostrador con horario fijo), para que no viaje en vano.',
-            '  * burbuja2_pedagogica (2 viñetas escaneables): • *Entrega:* entrega directa en el punto que nos indiques (por link) o retiro en 19 y 40 solo por excepción coordinando día y horario puntual sobre orden cerrada. • *Pago:* NO recibimos efectivo suelto en mano bajo ninguna modalidad; únicamente Transferencia (Alias lamda.ser.martin) o Efectivo mediante Ensobrado anunciado previamente por link (mencioná depósito cajero 4007844-1 373-4 o eCheq SOLO si aplica/consulta y datos_bancarios_lamda.echeq_habilitado === true).',
-            '  * burbuja3_cierre (1-2 líneas): pregunta cerrada corta ("Te paso el link para enviártelo a tu dirección o coordinamos un horario puntual en 19 y 40? Y preferís transferencia o sobre?").',
-            '- Si pregunta solo por estado de envío (y NO hay confusión de mostrador/retiro): si es EN_CAMINO, informá que ya está en ruta (chofer/fecha solo si están cargados); si es ENTREGADO, confirmá fecha/receptor reales.',
+            '- Respondé usando ÚNICAMENTE "contexto_logistico_determinista" (presupuesto #, estado_normalizado: EN_PREPARACION / EN_CAMINO / ENTREGADO / SIN_PEDIDO_ACTIVO, ruta, chofer, fecha_salida, fecha_entrega_real y receptor).',
+            '- En "opciones_respuesta" armá 2 opciones:',
+            '  * Opción 1 (recomendada=true · etiqueta_corta="Dato directo"): 1 línea seca con el estado exacto del pedido (o aclaración breve de depósito cerrado 19 y 40 si preguntó por retiro).',
+            '  * Opción 2 (recomendada=false · etiqueta_corta="Secuencia/Seguimiento"): Si hubo duda de mostrador/retiro/pago en puerta, activá tipo_burbuja2_determinista="SECUENCIA_OPERATIVA" en 3 globos cortos; si no hubo duda de retiro y tiene Portal titular con pedido activo, ofrecé tipo_burbuja2_determinista="LINK_SEGUIMIENTO_ORDEN".',
             (esEmpleadoPortal || esProspectoSinFicha)
-                ? '- Si es EN_PREPARACION sin confusión de retiro/pago, informá que el pedido # está en armado y apenas salga le avisamos, dejando tipo_burbuja2_determinista="VACIA".'
-                : '- Si es EN_PREPARACION sin confusión de retiro/pago, informá que el pedido # está en armado y apenas salga le avisamos (ofreciendo "LINK_SEGUIMIENTO_ORDEN" si tiene Portal).'
+                ? '- Recordá: en empleados de Portal o prospectos sin ficha NUNCA uses "LINK_SEGUIMIENTO_ORDEN".'
+                : '- Si es titular con Portal activo podés usar "LINK_SEGUIMIENTO_ORDEN" en la Opción 2.'
         ],
         RECLAMO_DEVOLUCION: [
             'ESPECIALISTA ACTIVO: 📥 ENTRANTE · RECLAMO_DEVOLUCION.',
-            '- Respuesta sobria, empática, profesional y serena (tono del Taller LAMDA que asume responsabilidad).',
-            '- Acusá recibo concreto del inconveniente mencionado, pedí el dato faltante mínimo (lote/foto/cantidad si aún no la pasó) y transmití que lo revisamos de inmediato para resolverlo.',
+            '- Respuesta sobria, serena y directa (1 a 2 líneas, tono Taller LAMDA que asume responsabilidad).',
             '- JAMÁS inventes montos de descuento, notas de crédito ni promesas monetarias no confirmadas.',
-            '- Dejá tipo_burbuja2_determinista="VACIA", sugerir_adjuntar_pdf=false y habilitá "habilitar_gestion_factura": true.'
+            '- Dejá tipo_burbuja2_determinista="VACIA", sugerir_adjuntar_pdf=false y habilitá "habilitar_gestion_factura": true.',
+            '- En "opciones_respuesta" armá 2 opciones cortas (Opción 1: acuse directo pidiendo foto/cantidad faltante; Opción 2: acuse confirmando revisión inmediata con administración).'
         ],
         // 📤 CARRIL SALIENTE
         CUENTA_CORRIENTE: [
             'ESPECIALISTA ACTIVO: 📤 SALIENTE · CUENTA_CORRIENTE.',
             '- Adaptá el tono exactamente al "tramo_real" de "cuenta_corriente_determinista":',
             tieneVolDet
-                ? `  * EN_TERMINO (<=7d): toque muy cordial y breve, recordando cuenta al día y beneficio real de volumen (${politicaVolumenDeterminista.leyenda_oficial}).`
-                : '  * EN_TERMINO (<=7d): toque muy cordial y breve destacando que tiene cuenta al día y acceso a ofertas vigentes de su lista (SIN mencionar 5% ni $300.000).',
-            '  * GRACIA_NATURAL (8-14d): recordatorio amable mencionando que está cerrando el plazo habitual de cuenta corriente.',
-            '  * COMODIN (15-21d): mensaje cercano pero claro detallando las facturas abiertas y consultando cómo prefieren organizarse para achicar el saldo.',
-            '  * SALVAVIDAS_FINANCIADO (>21d): mensaje respetuoso, transparente y ordenado sobre el saldo pendiente y las condiciones de financiación (NUNCA digas "interés").',
-            '- Mencioná las facturas abiertas reales de "capas_saldo" sin inventar cifras, y activá "sugerir_adjuntar_pdf_cc": true si tiene saldo > $100.',
-            '- Si mencionás medios de pago: Transferencia (Alias lamda.ser.martin / CBU 0070373230004007844141), Depósito cajero 24 hs (Cuenta 4007844-1 373-4), eCheq (SOLO si datos_bancarios_lamda.echeq_habilitado === true), o Efectivo 100% Ensobrado previo.'
+                ? `  * EN_TERMINO (<=7d): toque muy cordial y breve recordando cuenta al día y beneficio real de volumen (${politicaVolumenDeterminista.leyenda_oficial}).`
+                : '  * EN_TERMINO (<=7d): toque muy cordial y breve destacando cuenta al día (SIN mencionar 5% ni $300.000).',
+            '  * GRACIA_NATURAL (8-14d): recordatorio amable de 1 línea cerrando el plazo habitual.',
+            '  * COMODIN (15-21d): mensaje claro mencionando facturas abiertas y preguntando cómo prefieren organizarse.',
+            '  * SALVAVIDAS_FINANCIADO (>21d): mensaje respetuoso y directo sobre saldo pendiente y condiciones de financiación (NUNCA digas "interés").',
+            '- En "opciones_respuesta" armá 2 opciones:',
+            '  * Opción 1 (recomendada=true · etiqueta_corta="Toque conversado"): 1 línea natural acorde al vínculo y al tramo real, con sugerir_adjuntar_pdf_cc=false.',
+            '  * Opción 2 (recomendada=false · etiqueta_corta="Saldo + Resumen PDF"): Detalle seco con cifra real / factura abierta de "capas_saldo" y sugerir_adjuntar_pdf_cc=true (si saldo > $100).'
+        ],
+        SEGUIMIENTO_HABITUAL: [
+            'ESPECIALISTA ACTIVO: 📤 SALIENTE · SEGUIMIENTO_HABITUAL (Cliente activo con frecuencia conocida).',
+            '- Este cliente NO está dormido: comprá regularmente según "perfil_cadencia_determinista". Prohibido hablarle como si estuviera inactivo hace meses y prohibido repetir tus aperturas previas de MEMORIA ANTI-MOLDE.',
+            '- En "opciones_respuesta" armá 3 opciones bien diferenciadas:',
+            '  * Opción 1 (recomendada=true · etiqueta_corta="Saludo 1 línea"): Apertura humana mínima de 1 sola línea (ej. cómo arrancaron la semana o cómo vienen en el local), CERO productos, CERO links (tipo_burbuja2_determinista="VACIA").',
+            '  * Opción 2 (recomendada=false · etiqueta_corta="Repaso habituales"): 1 línea natural preguntando cómo vienen con 1 o 2 de sus "articulos_habituales_cliente" para el reparto, con tipo_burbuja2_determinista="VACIA".',
+            esArmadorPendiente
+                ? '  * Opción 3 (recomendada=false · etiqueta_corta="Consultar pedido"): Pregunta directa de 1 línea por si quieren ir armando pedido por acá (tipo_burbuja2_determinista="VACIA", sin link).'
+                : `  * Opción 3 (recomendada=false · etiqueta_corta="${esArmadorActivo ? 'Con link Armador' : 'Con link Portal'}"): Toque breve dejando abajo ${esArmadorActivo ? `su link para armar pedido (aprueba ${aprobTxt})` : 'su acceso al Portal'} con tipo_burbuja2_determinista="LINK_PORTAL".`
         ],
         REACTIVACION_PORTAL: [
-            'ESPECIALISTA ACTIVO: 📤 SALIENTE · REACTIVACION_PORTAL.',
-            '- Anclate en los "articulos_habituales_cliente" reales (mencioná 1 o 2 productos que suele llevar con naturalidad) y en los "dias_sin_compra" sin sonar invasivo.',
+            'ESPECIALISTA ACTIVO: 📤 SALIENTE · REACTIVACION_PORTAL (Más de 30 días sin compra).',
+            '- Anclate con naturalidad en el vínculo real sin sonar a reclamo ni usar muletillas.',
+            '- En "opciones_respuesta" armá 2 o 3 opciones:',
+            '  * Opción 1 (recomendada=true · etiqueta_corta="Tanteo corto"): 1 sola línea humana preguntando cómo andan y cómo vienen de mercadería, SIN links ni lista (tipo_burbuja2_determinista="VACIA").',
             esArmadorActivo
-                ? `- Usá tipo_burbuja2_determinista="LINK_PORTAL" y comentale con naturalidad que abajo le dejás su link para ir armando el pedido y mandárselo a ${aprobTxt} para que lo apruebe (jamás hables de clave/invitación ni Cuenta Corriente).`
+                ? `  * Opción 2 (recomendada=false · etiqueta_corta="Habituales + Armador"): Mencioná 1 o 2 de sus "articulos_habituales_cliente" y activá tipo_burbuja2_determinista="LINK_PORTAL" (aprueba ${aprobTxt}).`
                 : (esArmadorPendiente
-                    ? '- Como todavía no tiene link de Armador habilitado, preguntale con calidez cómo vienen de stock con sus habituales y qué necesitan reponer, dejando tipo_burbuja2_determinista="VACIA" (sin prometer link abajo).'
-                    : '- Si "tipo_acceso_portal" es TITULAR_INVITACION_INICIAL ("ya_ingreso_portal_anteriormente" false), comentale que le dejás la invitación para activar por primera vez su acceso al Portal B2B y ver precios actualizados; si es TITULAR_ACTIVO (true), recordale que tiene los precios actualizados en el Portal B2B. En ambos casos usá tipo_burbuja2_determinista="LINK_PORTAL".')
+                    ? '  * Opción 2 (recomendada=false · etiqueta_corta="Habituales"): Mencioná 1 o 2 de sus "articulos_habituales_cliente" por si necesitan reponer (tipo_burbuja2_determinista="VACIA").'
+                    : '  * Opción 2 (recomendada=false · etiqueta_corta="Habituales + Portal"): Mencioná 1 o 2 de sus "articulos_habituales_cliente" y activá tipo_burbuja2_determinista="LINK_PORTAL" (invitación 1ra vez o link directo según "tipo_acceso_portal").')
         ],
         POST_ENTREGA: [
             'ESPECIALISTA ACTIVO: 📤 SALIENTE · POST_ENTREGA.',
-            '- Chequeo breve y genuino apoyado en la mercadería entregada real ("contexto_logistico_determinista.ultimo_entregado.items", ej: preguntar si llegó todo bien con los productos que recibieron).',
-            '- Si ya hubo conversación hoy ("ya_hablamos_hoy": true), NO repitas el saludo inicial.',
-            '- Mantenelo corto (1 burbuja principal y tipo_burbuja2_determinista="VACIA", salvo que el operador pida sumar portal/PDF).'
+            '- Chequeo genuino y seco de 1 línea apoyado en la mercadería entregada real ("contexto_logistico_determinista.ultimo_entregado.items").',
+            '- En "opciones_respuesta" armá 2 opciones cortas (Opción 1: chequeo puro de 1 línea con VACIA; Opción 2: chequeo mencionando 1 producto entregado puntual con VACIA).'
         ],
         SALUDO_PUNTUAL: [
             'ESPECIALISTA ACTIVO: 📤 SALIENTE · SALUDO_PUNTUAL.',
-            '- Redactá UNA SOLA burbuja bien corta y natural (1 a 2 líneas máx.) conectada al último tema real del historial (o a cómo vienen de stock esta semana si no hubo charla reciente).',
-            '- PROHIBIDO usar frases clonadas genéricas. Dejá tipo_burbuja2_determinista="VACIA", burbuja3_cierre="" y sugerir_adjuntar_pdf=false.'
+            '- Redactá UNA SOLA línea natural conectada al último contexto real del historial (o saludo humano simple si no hay tema abierto).',
+            '- En "opciones_respuesta" entregá 2 variantes distintas de 1 sola línea con tipo_burbuja2_determinista="VACIA", burbuja3_cierre="" y sugerir_adjuntar_pdf=false.'
         ]
     };
 
@@ -984,6 +1224,8 @@ async function razonarAsistenciaHibridaClienteWa({
     estadoCuentaDeterminista = {},
     contextoLogistico = {},
     diasSinCompra = null,
+    perfilCadenciaDeterminista = null,
+    aperturasSalientesPrevias = [],
     linkPortalCliente = '',
     yaIngresoPortal = false,
     tipoAccesoPortal = '',
@@ -1042,6 +1284,15 @@ async function razonarAsistenciaHibridaClienteWa({
         subgrupoWeb: subgrupoWebCtx
     });
 
+    const perfilCadenciaEfectivo = perfilCadenciaDeterminista || construirPerfilCadenciaDeterminista({
+        totalFechasCompra: Array.isArray(habitualesCliente) && habitualesCliente.length >= 2 ? 3 : 0,
+        ultimasFechasYmd: [],
+        diasSinCompra
+    });
+    const aperturasPreviasEfectivas = (Array.isArray(aperturasSalientesPrevias) && aperturasSalientesPrevias.length > 0)
+        ? aperturasSalientesPrevias.slice(0, 4)
+        : extraerAperturasSalientesPreviasWa(mensajesRecientes, 4);
+
     const { carril: carrilFinal, agente: agenteFinal } = resolverCarrilYAgenteEspecialista({
         carrilSolicitado: carril,
         agenteObjetivo,
@@ -1049,6 +1300,8 @@ async function razonarAsistenciaHibridaClienteWa({
         estadoCuentaDeterminista,
         contextoLogistico,
         diasSinCompra,
+        perfilCadencia: perfilCadenciaEfectivo,
+        habitualesCliente,
         comprobanteLeido,
         rolOperativo: rolNorm,
         contextoNodos: detNodos,
@@ -1133,7 +1386,9 @@ async function razonarAsistenciaHibridaClienteWa({
         nodosReferencia: refsNodos,
         esProspectoSinFicha: !tieneFichaBunker && !esAgenteNodos && !esAgenteExternoLibre && !esAgenteProspectoWeb,
         politicaVolumenDeterminista,
-        contextoWebProspecto
+        contextoWebProspecto,
+        perfilCadencia: (!esAgenteNodos && !esAgenteExternoLibre && !esAgenteProspectoWeb) ? perfilCadenciaEfectivo : null,
+        aperturasSalientesPrevias: aperturasPreviasEfectivas
     });
 
     const historialFormateado = mensajesRecientes.slice(-12).map(m => {
@@ -1159,7 +1414,7 @@ async function razonarAsistenciaHibridaClienteWa({
     const necesitaCatalogo = !esAgenteNodos
         && !esAgenteExternoLibre
         && (!esAgenteProspectoWeb || instMencionaProducto)
-        && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'REACTIVACION_PORTAL' || instMencionaProducto);
+        && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'REACTIVACION_PORTAL' || agenteFinal === 'SEGUIMIENTO_HABITUAL' || instMencionaProducto);
 
     let catalogoComercialLimpio = [];
     if (necesitaCatalogo) {
@@ -1202,7 +1457,7 @@ async function razonarAsistenciaHibridaClienteWa({
             .map(c => `${c.codigo} | ${c.nombre} | ${c.kilos_unidad || 1}kg | stock:${Number(c.stock_disponible || 0) > 0 ? c.stock_disponible : 0}`);
     }
 
-    const necesitaHabituales = !esAgenteNodos && !esAgenteExternoLibre && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'REACTIVACION_PORTAL');
+    const necesitaHabituales = !esAgenteNodos && !esAgenteExternoLibre && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'REACTIVACION_PORTAL' || agenteFinal === 'SEGUIMIENTO_HABITUAL');
     const habitualesLimpios = necesitaHabituales
         ? (Array.isArray(habitualesCliente) ? habitualesCliente : [])
             .slice(0, 10)
@@ -1311,11 +1566,13 @@ async function razonarAsistenciaHibridaClienteWa({
                         ? otrosContactosCliente.slice(0, 6).map(c => ({ nombre: c.contacto_nombre || c.nombre || '', rol: c.rol_operativo || c.contacto_cargo || '' }))
                         : undefined,
                     dias_sin_compra: diasSinCompra,
+                    perfil_cadencia_determinista: perfilCadenciaEfectivo,
                     tipo_acceso_portal: tieneFichaBunker ? tipoPortalNorm : 'SIN_FICHA_BUNKER',
                     aprobador_pedido_nombre: aprobadorClean || null,
                     link_portal_disponible: tieneFichaBunker && tipoPortalNorm !== 'ENCARGADO_ARMADOR_PENDIENTE' && Boolean(linkPortalCliente),
                     ya_ingreso_portal_anteriormente: tieneFichaBunker && tipoPortalNorm === 'TITULAR_ACTIVO'
                 },
+                aperturas_salientes_previas_prohibido_repetir: aperturasPreviasEfectivas.length > 0 ? aperturasPreviasEfectivas : undefined,
                 cuenta_corriente_determinista: incluirCuentaCorrientePayload ? estadoCuentaDeterminista : undefined,
                 contexto_logistico_determinista: incluirLogisticaPayload ? (contextoLogistico || {}) : undefined,
                 politica_volumen_determinista: politicaVolumenDeterminista || { tiene_politica_volumen: false, leyenda_oficial: null },
@@ -1371,7 +1628,44 @@ async function razonarAsistenciaHibridaClienteWa({
             },
             burbuja3_cierre: {
                 type: 'STRING',
-                description: 'Cierre breve estilo Martín o pregunta de opciones cerradas (vacío si es SALUDO_PUNTUAL, NODOS_SEGUIMIENTO o mensaje único corto)'
+                description: 'Vacío "" por defecto (sin cierres de cortesía). Solo se completa cuando tipo_burbuja2_determinista es SECUENCIA_OPERATIVA.'
+            },
+            opciones_respuesta: {
+                type: 'ARRAY',
+                description: '2 a 3 opciones tácticas cortas y diferenciadas para que Martín elija en 1 clic (Opción 1 = recomendada)',
+                items: {
+                    type: 'OBJECT',
+                    properties: {
+                        id: { type: 'STRING', description: 'OPCION_1, OPCION_2 u OPCION_3' },
+                        etiqueta_corta: { type: 'STRING', description: 'Nombre corto de la táctica (máx 26 caracteres, ej: "Calificar corto", "Saludo 1 línea", "Con Portal")' },
+                        recomendada: { type: 'BOOLEAN', description: 'true en la opción principal recomendada' },
+                        burbuja1_dialogo: { type: 'STRING', description: 'Texto corto y limpio de Burbuja 1 (sin muletillas ni cierres de relleno)' },
+                        tipo_burbuja2_determinista: { type: 'STRING', description: 'VACIA, PRECIOS_SELECCIONADOS, LINK_PORTAL, LINK_SEGUIMIENTO_ORDEN, LINK_DEMO_NODO o SECUENCIA_OPERATIVA' },
+                        burbuja2_pedagogica: { type: 'STRING', description: 'Solo si SECUENCIA_OPERATIVA, vacío en el resto' },
+                        perfil_nodo_demo_sugerido: { type: 'STRING', description: 'Solo si LINK_DEMO_NODO: VECINOS o LOCALES, vacío en el resto' },
+                        burbuja3_cierre: { type: 'STRING', description: 'Vacío "" salvo en SECUENCIA_OPERATIVA' },
+                        codigos_articulos_seleccionados: {
+                            type: 'ARRAY',
+                            items: { type: 'STRING' },
+                            description: 'Códigos exactos para PRECIOS_SELECCIONADOS o vacío'
+                        },
+                        sugerir_adjuntar_pdf: { type: 'BOOLEAN' },
+                        sugerir_adjuntar_pdf_cc: { type: 'BOOLEAN' }
+                    },
+                    required: [
+                        'id',
+                        'etiqueta_corta',
+                        'recomendada',
+                        'burbuja1_dialogo',
+                        'tipo_burbuja2_determinista',
+                        'burbuja2_pedagogica',
+                        'perfil_nodo_demo_sugerido',
+                        'burbuja3_cierre',
+                        'codigos_articulos_seleccionados',
+                        'sugerir_adjuntar_pdf',
+                        'sugerir_adjuntar_pdf_cc'
+                    ]
+                }
             }
         },
         required: [
@@ -1389,7 +1683,8 @@ async function razonarAsistenciaHibridaClienteWa({
             'tipo_burbuja2_determinista',
             'burbuja2_pedagogica',
             'perfil_nodo_demo_sugerido',
-            'burbuja3_cierre'
+            'burbuja3_cierre',
+            'opciones_respuesta'
         ]
     };
 
@@ -1397,136 +1692,189 @@ async function razonarAsistenciaHibridaClienteWa({
         systemInstruction,
         parts: [{ text: JSON.stringify(payloadContexto) }],
         responseSchema,
-        temperature: 0.3,
+        temperature: carrilFinal === 'SALIENTE' ? 0.45 : 0.35,
         timeoutMs: 36000,
         primaryTimeoutMs: 20000,
         fallbackTimeoutMs: 15000,
         preferirModeloRapido: true,
-        maxOutputTokens: 900,
+        maxOutputTokens: 1350,
         moduloLedger: 'COMERCIAL_CRM',
         detalleLedger: `${carrilFinal} · ${agenteFinal}`
     });
 
     const parsed = JSON.parse(rawJsonText);
 
-    // Clavijas deterministas por especialista (garantizan cumplimiento estricto de negocio)
-    let tipoB2Final = String(parsed.tipo_burbuja2_determinista || 'VACIA').trim().toUpperCase();
-    let b1Final = aplicarClavijasTextoDeterministaWa(parsed.burbuja1_dialogo || '')
+    // Sanitizador determinista común para cada opción táctica y para el borrador principal
+    const limpiarDominioTienda = (s) => String(s || '')
         .replace(/https?:\/\/logistica\.lamdaser\.com\/tienda\//gi, 'https://tienda.lamdaser.com/tienda/')
         .replace(/\blogistica\.lamdaser\.com\/tienda\//gi, 'tienda.lamdaser.com/tienda/');
-    let b3Final = aplicarClavijasTextoDeterministaWa(parsed.burbuja3_cierre || '')
-        .replace(/https?:\/\/logistica\.lamdaser\.com\/tienda\//gi, 'https://tienda.lamdaser.com/tienda/')
-        .replace(/\blogistica\.lamdaser\.com\/tienda\//gi, 'tienda.lamdaser.com/tienda/');
-    let sugerirPdfFinal = Boolean(parsed.sugerir_adjuntar_pdf);
-    let sugerirPdfCcFinal = Boolean(parsed.sugerir_adjuntar_pdf_cc);
-    let habilitarGestionFacturaFinal = agenteFinal === 'RECLAMO_DEVOLUCION'
-        || (Boolean(parsed.habilitar_gestion_factura) && /\b(nota\s+de\s+cr[eé]dito|nc\b|refactur|anular\s+factura|reclamo)\b/i.test(instClean));
-    let codsSel = Array.isArray(parsed.codigos_articulos_seleccionados)
-        ? parsed.codigos_articulos_seleccionados.map(c => String(c || '').trim()).filter(Boolean)
+
+    const blindarOpcionIndividual = (optRaw, idxOpt = 0) => {
+        let optB1 = podarRellenoConversacionalWa(
+            limpiarDominioTienda(aplicarClavijasTextoDeterministaWa(optRaw?.burbuja1_dialogo || ''))
+        );
+        let optTipoB2 = String(optRaw?.tipo_burbuja2_determinista || 'VACIA').trim().toUpperCase();
+        let optB2Ped = '';
+        let optPerfilDemo = '';
+        let optB2DemoTxt = '';
+        let optCods = Array.isArray(optRaw?.codigos_articulos_seleccionados)
+            ? optRaw.codigos_articulos_seleccionados.map(c => String(c || '').trim()).filter(Boolean)
+            : [];
+        let optSugPdf = Boolean(optRaw?.sugerir_adjuntar_pdf);
+        let optSugPdfCc = Boolean(optRaw?.sugerir_adjuntar_pdf_cc);
+
+        if (esAgenteNodos) {
+            optCods = [];
+            optSugPdf = false;
+            optSugPdfCc = false;
+            const operadorPidioDemo = /\b(link|ejemplo|demo|tienda|paraiso|agape|muestra|ver\s+como\s+queda|web)\b/i.test(instClean);
+            const permiteDemoEnOpcion = optTipoB2 === 'LINK_DEMO_NODO' && (
+                operadorPidioDemo
+                || idxOpt > 0
+                || (agenteFinal === 'NODOS_RESPUESTA' && Boolean(detNodos?.pideVerEjemplo))
+            );
+            if (permiteDemoEnOpcion) {
+                const pRaw = String(optRaw?.perfil_nodo_demo_sugerido || perfilNodosClean || 'VECINOS').trim().toUpperCase();
+                optPerfilDemo = nodosCaptacionCrm.PERFILES_NODO_VALIDOS.has(pRaw) ? pRaw : (perfilNodosClean || 'VECINOS');
+                let slugForzado = '';
+                const instNorm = String(instClean || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                const matchRef = (refsNodos || []).find((n) => {
+                    const sNorm = String(n.slug || '').toLowerCase();
+                    const nomNorm = String(n.nombre_marca || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                    return (sNorm && instNorm.includes(sNorm)) || (nomNorm && instNorm.includes(nomNorm));
+                });
+                if (matchRef) {
+                    slugForzado = matchRef.slug;
+                    optPerfilDemo = matchRef.perfil_operativo || optPerfilDemo;
+                }
+                optTipoB2 = 'LINK_DEMO_NODO';
+                optB2DemoTxt = aplicarClavijasTextoDeterministaWa(
+                    nodosCaptacionCrm.formatearBurbuja2DemoNodo({
+                        perfil: optPerfilDemo,
+                        slug: slugForzado,
+                        nodosReferencia: refsNodos
+                    })
+                );
+            } else {
+                optTipoB2 = 'VACIA';
+            }
+        } else if (esAgenteExternoLibre || esAgenteProspectoWeb || agenteFinal === 'SALUDO_PUNTUAL') {
+            optTipoB2 = 'VACIA';
+            optCods = [];
+            optSugPdf = false;
+            optSugPdfCc = false;
+        } else {
+            if (optTipoB2 === 'LINK_DEMO_NODO') optTipoB2 = 'VACIA';
+            if (!tieneFichaBunker && (optTipoB2 === 'LINK_PORTAL' || optTipoB2 === 'LINK_SEGUIMIENTO_ORDEN')) {
+                optTipoB2 = 'VACIA';
+            }
+            if (tipoPortalNorm === 'ENCARGADO_ARMADOR_PENDIENTE' && (optTipoB2 === 'LINK_PORTAL' || optTipoB2 === 'LINK_SEGUIMIENTO_ORDEN')) {
+                optTipoB2 = 'VACIA';
+            } else if (tipoPortalNorm === 'ENCARGADO_ARMADOR_PEDIDO' && optTipoB2 === 'LINK_SEGUIMIENTO_ORDEN') {
+                optTipoB2 = 'VACIA';
+            }
+            if (optTipoB2 === 'SECUENCIA_OPERATIVA') {
+                optB2Ped = aplicarClavijasTextoDeterministaWa(optRaw?.burbuja2_pedagogica || '')
+                    .replace(/https?:\/\/\S+/gi, '[link a enviar]')
+                    .trim();
+                if (!optB2Ped) optTipoB2 = 'VACIA';
+            }
+            if (agenteFinal === 'RECLAMO_DEVOLUCION' && !instClean) {
+                optTipoB2 = 'VACIA';
+                optSugPdf = false;
+                optCods = [];
+            }
+            if (Number(estadoCuentaDeterminista?.saldo_total || 0) <= 100) {
+                optSugPdfCc = false;
+            }
+        }
+
+        // Regla Capa A: Burbuja 3 vacía por defecto (solo habilitada en SECUENCIA_OPERATIVA de 3 globos)
+        const optB3 = optTipoB2 === 'SECUENCIA_OPERATIVA'
+            ? podarRellenoConversacionalWa(limpiarDominioTienda(aplicarClavijasTextoDeterministaWa(optRaw?.burbuja3_cierre || parsed.burbuja3_cierre || '')))
+            : '';
+
+        const etiqRaw = aplicarClavijasTextoDeterministaWa(optRaw?.etiqueta_corta || '').slice(0, 30).trim();
+        return {
+            id: `OPCION_${idxOpt + 1}`,
+            etiqueta_corta: etiqRaw || (idxOpt === 0 ? 'Opción corta' : `Opción ${idxOpt + 1}`),
+            recomendada: idxOpt === 0,
+            burbuja1_dialogo: optB1,
+            tipo_burbuja2_determinista: optTipoB2,
+            burbuja2_pedagogica: optB2Ped,
+            perfil_nodo_demo_sugerido: optPerfilDemo,
+            burbuja2_demo_nodo_texto: optB2DemoTxt,
+            burbuja3_cierre: optB3,
+            codigos_articulos_seleccionados: optCods,
+            sugerir_adjuntar_pdf: optSugPdf,
+            sugerir_adjuntar_pdf_cc: optSugPdfCc
+        };
+    };
+
+    const rawOpciones = Array.isArray(parsed.opciones_respuesta) && parsed.opciones_respuesta.length > 0
+        ? parsed.opciones_respuesta.slice(0, 3)
         : [];
-    let codsPdf = Array.isArray(parsed.codigos_articulos_pdf_sugeridos)
+    // Ordenar poniendo primero la marcada como recomendada por el especialista
+    rawOpciones.sort((a, b) => (Boolean(b?.recomendada) ? 1 : 0) - (Boolean(a?.recomendada) ? 1 : 0));
+
+    const candidatasBase = rawOpciones.length > 0
+        ? rawOpciones
+        : [{
+            etiqueta_corta: 'Sugerencia principal',
+            recomendada: true,
+            burbuja1_dialogo: parsed.burbuja1_dialogo,
+            tipo_burbuja2_determinista: parsed.tipo_burbuja2_determinista,
+            burbuja2_pedagogica: parsed.burbuja2_pedagogica,
+            perfil_nodo_demo_sugerido: parsed.perfil_nodo_demo_sugerido,
+            burbuja3_cierre: parsed.burbuja3_cierre,
+            codigos_articulos_seleccionados: parsed.codigos_articulos_seleccionados,
+            sugerir_adjuntar_pdf: parsed.sugerir_adjuntar_pdf,
+            sugerir_adjuntar_pdf_cc: parsed.sugerir_adjuntar_pdf_cc
+        }];
+
+    const opcionesBlindadas = [];
+    const firmasOpciones = new Set();
+    for (let i = 0; i < candidatasBase.length; i++) {
+        const bl = blindarOpcionIndividual(candidatasBase[i], opcionesBlindadas.length);
+        if (!bl.burbuja1_dialogo) continue;
+        const firma = `${bl.burbuja1_dialogo.toLowerCase()}|${bl.tipo_burbuja2_determinista}|${bl.sugerir_adjuntar_pdf ? 1 : 0}|${bl.sugerir_adjuntar_pdf_cc ? 1 : 0}`;
+        if (firmasOpciones.has(firma)) continue;
+        firmasOpciones.add(firma);
+        opcionesBlindadas.push(bl);
+    }
+
+    if (opcionesBlindadas.length === 0) {
+        opcionesBlindadas.push(blindarOpcionIndividual({
+            etiqueta_corta: 'Sugerencia principal',
+            recomendada: true,
+            burbuja1_dialogo: parsed.burbuja1_dialogo || '',
+            tipo_burbuja2_determinista: parsed.tipo_burbuja2_determinista || 'VACIA',
+            burbuja2_pedagogica: parsed.burbuja2_pedagogica || '',
+            perfil_nodo_demo_sugerido: parsed.perfil_nodo_demo_sugerido || '',
+            burbuja3_cierre: parsed.burbuja3_cierre || '',
+            codigos_articulos_seleccionados: parsed.codigos_articulos_seleccionados || [],
+            sugerir_adjuntar_pdf: parsed.sugerir_adjuntar_pdf,
+            sugerir_adjuntar_pdf_cc: parsed.sugerir_adjuntar_pdf_cc
+        }, 0));
+    }
+
+    const principal = opcionesBlindadas[0];
+    const b1Final = principal.burbuja1_dialogo;
+    const tipoB2Final = principal.tipo_burbuja2_determinista;
+    const burbuja2PedagogicaFinal = principal.burbuja2_pedagogica;
+    const perfilNodoDemoFinal = principal.perfil_nodo_demo_sugerido;
+    const burbuja2DemoNodoTexto = principal.burbuja2_demo_nodo_texto;
+    const b3Final = principal.burbuja3_cierre;
+    const codsSel = principal.codigos_articulos_seleccionados;
+    const sugerirPdfFinal = principal.sugerir_adjuntar_pdf;
+    const sugerirPdfCcFinal = principal.sugerir_adjuntar_pdf_cc;
+    const habilitarGestionFacturaFinal = (!esAgenteNodos && !esAgenteExternoLibre && !esAgenteProspectoWeb) && (
+        agenteFinal === 'RECLAMO_DEVOLUCION'
+        || (Boolean(parsed.habilitar_gestion_factura) && /\b(nota\s+de\s+cr[eé]dito|nc\b|refactur|anular\s+factura|reclamo)\b/i.test(instClean))
+    );
+    const codsPdf = (!esAgenteNodos && !esAgenteExternoLibre && !esAgenteProspectoWeb && Array.isArray(parsed.codigos_articulos_pdf_sugeridos))
         ? parsed.codigos_articulos_pdf_sugeridos.map(c => String(c || '').trim()).filter(Boolean)
         : [];
-    let perfilNodoDemoFinal = '';
-    let burbuja2DemoNodoTexto = '';
-    let burbuja2PedagogicaFinal = '';
-
-    if (esAgenteNodos) {
-        // Aislamiento duro de Nodos: cero mezcla de precios mayoristas, PDFs de lista/CC ni Portal B2B
-        codsSel = [];
-        codsPdf = [];
-        sugerirPdfFinal = false;
-        sugerirPdfCcFinal = false;
-        habilitarGestionFacturaFinal = false;
-
-        const operadorPidióDemo = /\b(link|ejemplo|demo|tienda|paraiso|manso|moro|muestra|ver\s+como\s+queda|web)\b/i.test(instClean);
-        const correspondeLinkDemo = tipoB2Final === 'LINK_DEMO_NODO' && (
-            operadorPidióDemo
-            || (agenteFinal === 'NODOS_RESPUESTA' && Boolean(detNodos?.pideVerEjemplo))
-        );
-
-        if (correspondeLinkDemo) {
-            const perfilRaw = String(parsed.perfil_nodo_demo_sugerido || perfilNodosClean || 'VECINOS').trim().toUpperCase();
-            perfilNodoDemoFinal = nodosCaptacionCrm.PERFILES_NODO_VALIDOS.has(perfilRaw) ? perfilRaw : (perfilNodosClean || 'VECINOS');
-            // Solo forzar un slug si existe realmente entre las tiendas públicas activas (cero tiendas en modo_prueba)
-            let slugForzado = '';
-            const instNorm = String(instClean || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-            const matchRef = (refsNodos || []).find((n) => {
-                const sNorm = String(n.slug || '').toLowerCase();
-                const nomNorm = String(n.nombre_marca || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-                return (sNorm && instNorm.includes(sNorm)) || (nomNorm && instNorm.includes(nomNorm));
-            });
-            if (matchRef) {
-                slugForzado = matchRef.slug;
-                perfilNodoDemoFinal = matchRef.perfil_operativo || perfilNodoDemoFinal;
-            }
-            tipoB2Final = 'LINK_DEMO_NODO';
-            burbuja2DemoNodoTexto = aplicarClavijasTextoDeterministaWa(
-                nodosCaptacionCrm.formatearBurbuja2DemoNodo({
-                    perfil: perfilNodoDemoFinal,
-                    slug: slugForzado,
-                    nodosReferencia: refsNodos
-                })
-            );
-        } else {
-            tipoB2Final = 'VACIA';
-            perfilNodoDemoFinal = '';
-            burbuja2DemoNodoTexto = '';
-        }
-
-        if (agenteFinal === 'NODOS_SEGUIMIENTO' && !instClean) {
-            b3Final = '';
-        }
-    } else if (agenteFinal === 'SALUDO_PUNTUAL' && !instClean) {
-        tipoB2Final = 'VACIA';
-        b3Final = '';
-        sugerirPdfFinal = false;
-        sugerirPdfCcFinal = false;
-        codsSel = [];
-        codsPdf = [];
-    } else if (agenteFinal === 'RECLAMO_DEVOLUCION') {
-        habilitarGestionFacturaFinal = true;
-        if (!instClean) {
-            tipoB2Final = 'VACIA';
-            sugerirPdfFinal = false;
-            codsSel = [];
-        }
-    } else if (agenteFinal === 'CUENTA_CORRIENTE' && Number(estadoCuentaDeterminista?.saldo_total || 0) > 100) {
-        sugerirPdfCcFinal = true;
-    }
-
-    // Blindaje determinista de link Portal por Rol (cero fugas de link titular hacia empleados, Nodos, prospectos o externos)
-    if (esAgenteExternoLibre || esAgenteProspectoWeb) {
-        tipoB2Final = 'VACIA';
-        codsSel = [];
-        codsPdf = [];
-        sugerirPdfFinal = false;
-        sugerirPdfCcFinal = false;
-        habilitarGestionFacturaFinal = false;
-        if (agenteFinal === 'LIBRE_NO_COMERCIAL' && !instClean) {
-            b3Final = '';
-        }
-    } else if (!esAgenteNodos) {
-        if (tipoB2Final === 'LINK_DEMO_NODO') {
-            tipoB2Final = 'VACIA';
-        }
-        if (!tieneFichaBunker && (tipoB2Final === 'LINK_PORTAL' || tipoB2Final === 'LINK_SEGUIMIENTO_ORDEN')) {
-            tipoB2Final = 'VACIA';
-        }
-        if (tipoPortalNorm === 'ENCARGADO_ARMADOR_PENDIENTE' && (tipoB2Final === 'LINK_PORTAL' || tipoB2Final === 'LINK_SEGUIMIENTO_ORDEN')) {
-            tipoB2Final = 'VACIA';
-        } else if (tipoPortalNorm === 'ENCARGADO_ARMADOR_PEDIDO' && tipoB2Final === 'LINK_SEGUIMIENTO_ORDEN') {
-            tipoB2Final = 'VACIA';
-        }
-        if (tipoB2Final === 'SECUENCIA_OPERATIVA') {
-            burbuja2PedagogicaFinal = aplicarClavijasTextoDeterministaWa(parsed.burbuja2_pedagogica || '')
-                .replace(/https?:\/\/\S+/gi, '[link a enviar]')
-                .trim();
-            if (!burbuja2PedagogicaFinal) {
-                tipoB2Final = 'VACIA';
-            }
-        }
-    }
 
     const frenteUtilizadoFinal = esAgenteNodos
         ? 'NODOS'
@@ -1562,6 +1910,8 @@ async function razonarAsistenciaHibridaClienteWa({
         perfil_nodo_demo_sugerido: perfilNodoDemoFinal,
         burbuja2_demo_nodo_texto: burbuja2DemoNodoTexto,
         burbuja3_cierre: b3Final,
+        opciones_respuesta: opcionesBlindadas,
+        perfil_cadencia_determinista: (!esAgenteNodos && !esAgenteExternoLibre && !esAgenteProspectoWeb) ? perfilCadenciaEfectivo : null,
         contexto_nodos_detectado: detNodos ? {
             es_frente_nodos: Boolean(detNodos.esFrenteNodos),
             en_seguimiento_nodos: Boolean(detNodos.enSeguimientoNodos),
@@ -1584,9 +1934,13 @@ module.exports = {
     esAgenteExternoNoB2B,
     DATOS_BANCARIOS_LAMDA,
     VERDADES_OPERATIVAS_LAMDA,
+    REGLA_NAVAJA_Y_PINGPONG_WA,
     obtenerModoCredencialGemini,
     aplicarThinkingBudgetCeroSiFlash,
     aplicarClavijasTextoDeterministaWa,
+    podarRellenoConversacionalWa,
+    construirPerfilCadenciaDeterminista,
+    extraerAperturasSalientesPreviasWa,
     transcribirAudioOggConGemini,
     leerComprobanteImagenConGemini,
     resolverCarrilYAgenteEspecialista,

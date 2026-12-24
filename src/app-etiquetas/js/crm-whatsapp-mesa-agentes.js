@@ -383,12 +383,12 @@
 
         if (!tieneSaldo) {
             const txt = leyendaBeneficioCorto
-                ? `Como tenés la cuenta corriente al día ($0), recordá que tenés habilitado el ${leyendaBeneficioCorto} y acceso a ofertas.`
-                : `Como tenés la cuenta corriente al día ($0), recordá que tenés habilitado el acceso a ofertas y tus condiciones mayoristas vigentes.`;
+                ? `Tenés la cuenta al día ($0), así que sigue activo el ${leyendaBeneficioCorto} y acceso a ofertas.`
+                : `Tenés la cuenta al día ($0) y tus condiciones mayoristas vigentes.`;
             return {
                 mencionCortaInline: limpiarSignosAperturaWa(txt),
-                mencionCortaBurbuja: limpiarSignosAperturaWa(`${txt} Cualquier cosa estamos atentos.`),
-                detalleSaldoYPoliticasBurbuja: limpiarSignosAperturaWa(`${txt} Cualquier consulta estamos atentos.`)
+                mencionCortaBurbuja: limpiarSignosAperturaWa(txt),
+                detalleSaldoYPoliticasBurbuja: limpiarSignosAperturaWa(txt)
             };
         }
 
@@ -423,7 +423,7 @@
 
         return {
             mencionCortaInline: limpiarSignosAperturaWa(lineaCorta),
-            mencionCortaBurbuja: limpiarSignosAperturaWa(`${lineaCorta} Cualquier cosa estamos atentos.`),
+            mencionCortaBurbuja: limpiarSignosAperturaWa(lineaCorta),
             detalleSaldoYPoliticasBurbuja: limpiarSignosAperturaWa(detallePoliticas)
         };
     }
@@ -485,10 +485,39 @@
         return urlBase;
     }
 
+    function resolverBurbuja2DeOpcionWa(st, opt, infoDuraLinkPortal, infoDuraLinkSeguimientoOrden) {
+        const tipo = String(opt?.tipo_burbuja2_determinista || 'VACIA').trim().toUpperCase();
+        if (tipo === 'LINK_DEMO_NODO') {
+            return limpiarSignosAperturaWa(
+                opt.burbuja2_demo_nodo_texto
+                || construirBloqueDemoNodoDeterministaWa(opt.perfil_nodo_demo_sugerido || st?.contextoNodos?.perfilInferido || 'VECINOS', '', st?.nodosReferencia)
+            );
+        }
+        if (tipo === 'SECUENCIA_OPERATIVA') {
+            return limpiarSignosAperturaWa(opt.burbuja2_pedagogica || '');
+        }
+        if (tipo === 'PRECIOS_SELECCIONADOS') {
+            const codsSet = new Set((opt.codigos_articulos_seleccionados || []).map(c => String(c || '').toUpperCase()));
+            const artsSel = (st?.catalogoArticulos || []).filter(a =>
+                codsSet.has(String(a.codigo_unico || '').toUpperCase()) || codsSet.has(String(a.id || '').toUpperCase())
+            );
+            return artsSel.length > 0
+                ? formatearResumenWhatsAppJerarquiaB2B(artsSel.slice(0, 8), st?.listaId || 1)
+                : '';
+        }
+        if (tipo === 'LINK_SEGUIMIENTO_ORDEN') {
+            return infoDuraLinkSeguimientoOrden || '';
+        }
+        if (tipo === 'LINK_PORTAL') {
+            return infoDuraLinkPortal || '';
+        }
+        return '';
+    }
+
     /**
-     * Motor liviano de telemetría y ensamblado determinista (Fase 3):
+     * Motor liviano de telemetría y ensamblado determinista (Fase 3 + Capa A Opciones Cortas):
      * No duplica redacción heurística por regex; consume directamente `st.razonamientoIa`
-     * emitido por los 8 Especialistas de Backend y resuelve la Burbuja 2 determinista (Precios / Link Portal).
+     * emitido por los Especialistas de Backend y resuelve la Burbuja 2 determinista para cada opción.
      */
     window.ejecutarMesaAgentesComercialesWa = function (st) {
         const msgs = Array.isArray(st?.mensajesCompleta) && st.mensajesCompleta.length > 0
@@ -532,44 +561,67 @@
         let sugerirAdjuntarPdf = Boolean(st?.sugerirAdjuntarPdfIa);
         let sugerirAdjuntarPdfCc = Boolean(st?.sugerirAdjuntarPdfCcIa);
         let habilitarGestionFactura = Boolean(st?.habilitarGestionFacturaIa);
+        let opcionesResueltas = [];
 
         if (raz) {
             carrilUtilizado = raz.carril_utilizado || carrilUtilizado;
             agenteUtilizado = raz.agente_utilizado || agenteUtilizado;
             modoResuelto = agenteUtilizado;
             diagnosticoEjecutivoAgente = raz.explicacion_razonamiento || raz.titulo_intencion || '';
-            burbuja1 = limpiarSignosAperturaWa(raz.burbuja1_dialogo || '');
-            burbuja3 = limpiarSignosAperturaWa(raz.burbuja3_cierre || '');
-            sugerirAdjuntarPdf = Boolean(raz.sugerir_adjuntar_pdf);
-            sugerirAdjuntarPdfCc = Boolean(raz.sugerir_adjuntar_pdf_cc);
             habilitarGestionFactura = Boolean(raz.habilitar_gestion_factura);
-
-            if (raz.tipo_burbuja2_determinista === 'LINK_DEMO_NODO') {
-                burbuja2 = limpiarSignosAperturaWa(
-                    raz.burbuja2_demo_nodo_texto
-                    || construirBloqueDemoNodoDeterministaWa(raz.perfil_nodo_demo_sugerido || st?.contextoNodos?.perfilInferido || 'VECINOS', '', st?.nodosReferencia)
-                );
-            } else if (raz.tipo_burbuja2_determinista === 'SECUENCIA_OPERATIVA') {
-                burbuja2 = limpiarSignosAperturaWa(raz.burbuja2_pedagogica || '');
-            } else if (raz.tipo_burbuja2_determinista === 'PRECIOS_SELECCIONADOS') {
-                const codsSet = new Set((raz.codigos_articulos_seleccionados || []).map(c => String(c || '').toUpperCase()));
-                const artsSel = (st?.catalogoArticulos || []).filter(a =>
-                    codsSet.has(String(a.codigo_unico || '').toUpperCase()) || codsSet.has(String(a.id || '').toUpperCase())
-                );
-                burbuja2 = artsSel.length > 0
-                    ? formatearResumenWhatsAppJerarquiaB2B(artsSel.slice(0, 8), st?.listaId || 1)
-                    : '';
-            } else if (raz.tipo_burbuja2_determinista === 'LINK_SEGUIMIENTO_ORDEN') {
-                burbuja2 = infoDuraLinkSeguimientoOrden;
-            } else if (raz.tipo_burbuja2_determinista === 'LINK_PORTAL') {
-                burbuja2 = infoDuraLinkPortal;
+            if (raz.perfil_cadencia_determinista) {
+                st.perfilCadenciaDeterminista = raz.perfil_cadencia_determinista;
             }
+
+            const rawOps = Array.isArray(raz.opciones_respuesta) && raz.opciones_respuesta.length > 0
+                ? raz.opciones_respuesta
+                : [{
+                    id: 'OPCION_1',
+                    etiqueta_corta: 'Sugerencia',
+                    recomendada: true,
+                    burbuja1_dialogo: raz.burbuja1_dialogo || '',
+                    tipo_burbuja2_determinista: raz.tipo_burbuja2_determinista || 'VACIA',
+                    burbuja2_pedagogica: raz.burbuja2_pedagogica || '',
+                    perfil_nodo_demo_sugerido: raz.perfil_nodo_demo_sugerido || '',
+                    burbuja2_demo_nodo_texto: raz.burbuja2_demo_nodo_texto || '',
+                    burbuja3_cierre: raz.burbuja3_cierre || '',
+                    codigos_articulos_seleccionados: raz.codigos_articulos_seleccionados || [],
+                    sugerir_adjuntar_pdf: Boolean(raz.sugerir_adjuntar_pdf),
+                    sugerir_adjuntar_pdf_cc: Boolean(raz.sugerir_adjuntar_pdf_cc)
+                }];
+
+            opcionesResueltas = rawOps.map((op, idx) => ({
+                idx,
+                id: op.id || `OPCION_${idx + 1}`,
+                etiquetaCorta: limpiarSignosAperturaWa(op.etiqueta_corta || `Opción ${idx + 1}`),
+                recomendada: idx === 0 || Boolean(op.recomendada),
+                burbuja1: limpiarCierreRedundanteBurbuja1Wa(limpiarSignosAperturaWa(op.burbuja1_dialogo || '')),
+                burbuja2: resolverBurbuja2DeOpcionWa(st, op, infoDuraLinkPortal, infoDuraLinkSeguimientoOrden),
+                burbuja3: String(op.tipo_burbuja2_determinista || '').toUpperCase() === 'SECUENCIA_OPERATIVA'
+                    ? limpiarSignosAperturaWa(op.burbuja3_cierre || '')
+                    : '',
+                tipoBurbuja2: op.tipo_burbuja2_determinista || 'VACIA',
+                codigosSeleccionados: Array.isArray(op.codigos_articulos_seleccionados) ? op.codigos_articulos_seleccionados : [],
+                sugerirAdjuntarPdf: Boolean(op.sugerir_adjuntar_pdf),
+                sugerirAdjuntarPdfCc: Boolean(op.sugerir_adjuntar_pdf_cc)
+            }));
+            st.opcionesRespuestaIa = opcionesResueltas;
+            const idxSel = (Number.isInteger(st.opcionRespuestaActivaIdx) && st.opcionRespuestaActivaIdx >= 0 && st.opcionRespuestaActivaIdx < opcionesResueltas.length)
+                ? st.opcionRespuestaActivaIdx
+                : 0;
+            st.opcionRespuestaActivaIdx = idxSel;
+            const opAct = opcionesResueltas[idxSel] || opcionesResueltas[0];
+            burbuja1 = opAct?.burbuja1 || '';
+            burbuja2 = opAct?.burbuja2 || '';
+            burbuja3 = opAct?.burbuja3 || '';
+            sugerirAdjuntarPdf = Boolean(opAct?.sugerirAdjuntarPdf);
+            sugerirAdjuntarPdfCc = Boolean(opAct?.sugerirAdjuntarPdfCc);
         } else {
             // Fallback mínimo limpio únicamente cuando Gemini no está disponible o aún no respondió
             const apodo = infoContacto.apodoCorto;
             const saludo = st?.charlaEnCurso
                 ? (apodo ? `${apodo}, ` : '')
-                : (apodo ? `Hola ${apodo}, ${infoContacto.saludoMomento}! ` : `Hola, ${infoContacto.saludoMomento}! `);
+                : (apodo ? `${infoContacto.saludoMomentoCap} ${apodo}! ` : `${infoContacto.saludoMomentoCap}! `);
             const esFallbackNodos = Boolean(
                 esEspecialistaNodosMesaWa(modoResuelto)
                 || st?.frenteActivo === 'NODOS'
@@ -577,8 +629,8 @@
                 || st?.contextoNodos?.esFrenteNodos
             );
             burbuja1 = esFallbackNodos
-                ? limpiarSignosAperturaWa(`${saludo}Cómo venís esta semana? Cuando tengas un hueco coordinamos para charlar tranquilo sobre el proyecto de Nodos.`)
-                : limpiarSignosAperturaWa(`${saludo}Cómo venís esta semana? Cualquier cosa avisame.`);
+                ? limpiarSignosAperturaWa(`${saludo}Cómo venís esta semana? Si tenés un rato coordinamos para ver tu tienda de prueba.`)
+                : limpiarSignosAperturaWa(`${saludo}Cómo vienen esta semana?`);
             diagnosticoEjecutivoAgente = st?.errorCriticoIa
                 ? 'Modo contingencia: Gemini no respondió. Elegí un especialista o reintentá.'
                 : 'Listo para ejecutar el especialista seleccionado.';
@@ -606,7 +658,8 @@
             burbuja1,
             burbuja2,
             burbuja3,
-            tipoBurbuja2: raz?.tipo_burbuja2_determinista || 'VACIA',
+            opcionesRespuesta: opcionesResueltas,
+            tipoBurbuja2: (opcionesResueltas[st?.opcionRespuestaActivaIdx || 0]?.tipoBurbuja2) || raz?.tipo_burbuja2_determinista || 'VACIA',
             mensajePrincipal: burbuja1,
             modoResuelto,
             carrilUtilizado,
@@ -670,7 +723,7 @@
             const enviarCatalogo = !esObjNodos
                 && !esObjExterno
                 && (!esObjProspectoWeb || instPideProducto)
-                && (agenteObjetivo === 'AUTO' || agenteObjetivo === 'VENTAS_COTIZADOR' || agenteObjetivo === 'REACTIVACION_PORTAL' || instPideProducto);
+                && (agenteObjetivo === 'AUTO' || agenteObjetivo === 'VENTAS_COTIZADOR' || agenteObjetivo === 'REACTIVACION_PORTAL' || agenteObjetivo === 'SEGUIMIENTO_HABITUAL' || instPideProducto);
 
             const catalogoCompactoIa = enviarCatalogo
                 ? (st?.catalogoArticulos || []).slice(0, 220).map(a => ({
@@ -755,6 +808,10 @@
 
             const raz = data.razonamiento;
             st.razonamientoIa = raz;
+            st.opcionRespuestaActivaIdx = 0;
+            if (raz.perfil_cadencia_determinista) {
+                st.perfilCadenciaDeterminista = raz.perfil_cadencia_determinista;
+            }
             st.errorCriticoIa = '';
             if (Array.isArray(data.nodos_referencia) && data.nodos_referencia.length > 0) {
                 st.nodosReferencia = data.nodos_referencia;
@@ -810,10 +867,38 @@
                 });
             }
 
+            const infoPortalRes = resultadoMesa?.proactivo?.infoDuraLinkPortal || construirBloquePortalDeterminista(st);
+            const infoOrdenRes = resultadoMesa?.proactivo?.infoDuraLinkSeguimientoOrden || construirBloquePortalDeterminista(st);
+            const rawOpsRet = Array.isArray(raz.opciones_respuesta) && raz.opciones_respuesta.length > 0
+                ? raz.opciones_respuesta
+                : null;
+            if (rawOpsRet) {
+                st.opcionesRespuestaIa = rawOpsRet.map((op, idx) => ({
+                    idx,
+                    id: op.id || `OPCION_${idx + 1}`,
+                    etiquetaCorta: limpiarSignosAperturaWa(op.etiqueta_corta || `Opción ${idx + 1}`),
+                    recomendada: idx === 0 || Boolean(op.recomendada),
+                    burbuja1: limpiarCierreRedundanteBurbuja1Wa(limpiarSignosAperturaWa(op.burbuja1_dialogo || '')),
+                    burbuja2: resolverBurbuja2DeOpcionWa(st, op, infoPortalRes, infoOrdenRes),
+                    burbuja3: String(op.tipo_burbuja2_determinista || '').toUpperCase() === 'SECUENCIA_OPERATIVA'
+                        ? limpiarSignosAperturaWa(op.burbuja3_cierre || '')
+                        : '',
+                    tipoBurbuja2: op.tipo_burbuja2_determinista || 'VACIA',
+                    codigosSeleccionados: Array.isArray(op.codigos_articulos_seleccionados) ? op.codigos_articulos_seleccionados : [],
+                    sugerirAdjuntarPdf: Boolean(op.sugerir_adjuntar_pdf),
+                    sugerirAdjuntarPdfCc: Boolean(op.sugerir_adjuntar_pdf_cc)
+                }));
+            } else {
+                st.opcionesRespuestaIa = [];
+            }
+
             return {
-                burbuja1: limpiarSignosAperturaWa(raz.burbuja1_dialogo || ''),
+                burbuja1: limpiarCierreRedundanteBurbuja1Wa(limpiarSignosAperturaWa(raz.burbuja1_dialogo || '')),
                 burbuja2: b2,
-                burbuja3: limpiarSignosAperturaWa(raz.burbuja3_cierre || ''),
+                burbuja3: String(raz.tipo_burbuja2_determinista || '').toUpperCase() === 'SECUENCIA_OPERATIVA'
+                    ? limpiarSignosAperturaWa(raz.burbuja3_cierre || '')
+                    : '',
+                opcionesRespuesta: st.opcionesRespuestaIa,
                 tipoBurbuja2: raz.tipo_burbuja2_determinista || 'VACIA',
                 sugerirAdjuntarPdf: Boolean(raz.sugerir_adjuntar_pdf),
                 sugerirAdjuntarPdfCc: Boolean(raz.sugerir_adjuntar_pdf_cc),

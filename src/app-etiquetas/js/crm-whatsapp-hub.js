@@ -5282,18 +5282,18 @@
         if (tipo === 'SALUDO') {
             const variantes = nombrePila
                 ? [
-                    `Hola ${nombrePila}, ${saludoDia}, cómo va? Cómo venís esta semana, necesitás algo o consultar algún precio?`,
-                    `Hola ${nombrePila}! Cómo va la semana? Te escribo cortito por si necesitás reponer algo o saber algún precio.`,
-                    `${saludoDiaCap} ${nombrePila}! Cómo andás? Necesitás que te pase algún precio o ir viendo algo para esta semana?`,
-                    `Hola ${nombrePila}, cómo estás? Cómo vienen de mercadería para esta semana, necesitan algo?`,
-                    `Hola ${nombrePila}! Todo bien? Avisame si para esta semana necesitás consultar algún valor o reponer algo`
+                    `${saludoDiaCap} ${nombrePila}! Cómo arrancaron la semana?`,
+                    `Hola ${nombrePila}, cómo andás? Cómo vienen para esta semana?`,
+                    `${saludoDiaCap} ${nombrePila}! Cómo vienen de mercadería?`,
+                    `Hola ${nombrePila}! Todo bien? Necesitás ver algo para el reparto?`,
+                    `${saludoDiaCap} ${nombrePila}, cómo va todo por ahí?`
                 ]
                 : [
-                    `Hola, ${saludoDia}, cómo están? Cómo vienen esta semana, necesitan algo o consultar algún precio?`,
-                    `Hola! Cómo va la semana por ahí? Te escribo cortito por si necesitan reponer algo o saber algún precio.`,
-                    `${saludoDiaCap}! Cómo andan? Necesitan que les pase algún precio o ir viendo algo para esta semana?`,
-                    `Hola, ${saludoDia}, cómo están? Cómo vienen de mercadería para esta semana, necesitan algo?`,
-                    `Hola! Todo bien por ahí? Avísenme si para esta semana necesitan consultar algún valor o reponer mercadería`
+                    `${saludoDiaCap}! Cómo arrancaron la semana?`,
+                    `Hola, ${saludoDia}! Cómo vienen para esta semana?`,
+                    `${saludoDiaCap}, cómo andan? Cómo vienen de mercadería?`,
+                    `Hola! Todo bien por ahí? Necesitan ver algo para el reparto?`,
+                    `${saludoDiaCap}, cómo va todo?`
                 ];
             const texto = variantes[_rotadorSaludoRapidoIdx % variantes.length];
             _rotadorSaludoRapidoIdx++;
@@ -9949,7 +9949,8 @@
             : [
                 { id: 'NODOS_SEGUIMIENTO', label: '🌐 Tienda Propia', title: 'Seguimiento de Tienda Propia / Emprendedores (https://lamdaser.com/emprender)' },
                 { id: 'CUENTA_CORRIENTE', label: '💰 Cuenta Corriente', title: 'Gestión proactiva de saldo adaptada al tramo real (En término / Gracia / Comodín / Financiado)' },
-                { id: 'REACTIVACION_PORTAL', label: '🔄 Reactivación', title: 'Anclada en artículos habituales reales y Portal B2B (Invitación vs. Link)' },
+                { id: 'SEGUIMIENTO_HABITUAL', label: '🔁 Seguimiento', title: 'Toque semanal/quincenal a cliente activo con cadencia conocida y anti-repetición' },
+                { id: 'REACTIVACION_PORTAL', label: '🔄 Reactivación', title: 'Clientes > 30 días sin compra (tanteo corto o habituales + Portal B2B)' },
                 { id: 'POST_ENTREGA', label: '📦 Post-Entrega', title: 'Chequeo breve sobre la mercadería entregada real' },
                 { id: 'SALUDO_PUNTUAL', label: '👋 Saludo', title: '1 sola burbuja corta conectada al último contexto real' },
                 ...(catUpper === 'PROVEEDOR' || agenteActivo === 'PROVEEDOR_COMPRAS' ? [{ id: 'PROVEEDOR_COMPRAS', label: '🏭 Proveedor', title: 'Compras, insumos, recepción y facturación de proveedor' }] : []),
@@ -9966,6 +9967,7 @@
             LOGISTICA_ENTREGAS: 'Logística',
             RECLAMO_DEVOLUCION: 'Reclamo',
             CUENTA_CORRIENTE: 'Cuenta Corriente',
+            SEGUIMIENTO_HABITUAL: 'Seguimiento Habitual',
             REACTIVACION_PORTAL: 'Reactivación',
             POST_ENTREGA: 'Post-Entrega',
             SALUDO_PUNTUAL: 'Saludo',
@@ -9997,7 +9999,7 @@
                         <span style="color:#cbd5e1;">·</span>
                         ${saldoTxt}
                         <span style="color:#cbd5e1;">·</span>
-                        <span style="color:#475569; font-weight:700;">${escaparHtml(compraTxt)}</span>
+                        <span style="color:#475569; font-weight:700;">${escaparHtml(st.perfilCadenciaDeterminista?.resumen_corto_ui || compraTxt)}</span>
                         <span style="color:#cbd5e1;">·</span>
                         ${portalTxt}
                     `));
@@ -10098,6 +10100,90 @@
         renderizarBoxMesaAgentesSegunModoWa(st, st.resultadoMesa || window.ejecutarMesaAgentesComercialesWa(st));
     };
 
+    function renderizarBarraOpcionesRespuestaIaWa(stParam) {
+        const st = stParam || estadoAsistenteComercialWa;
+        const bar = document.getElementById('wa-asist-opciones-bar');
+        if (!bar) return;
+        const opciones = Array.isArray(st?.opcionesRespuestaIa) ? st.opcionesRespuestaIa : [];
+        if (opciones.length < 2) {
+            bar.style.display = 'none';
+            bar.innerHTML = '';
+            return;
+        }
+        const actIdx = Number.isInteger(st?.opcionRespuestaActivaIdx) ? st.opcionRespuestaActivaIdx : 0;
+        bar.style.display = 'flex';
+        bar.innerHTML = opciones.map((op, idx) => {
+            const activa = idx === actIdx;
+            const bg = activa ? '#0f766e' : '#ffffff';
+            const fg = activa ? '#ffffff' : '#0f172a';
+            const bd = activa ? '#0f766e' : '#cbd5e1';
+            const star = idx === 0 ? '⭐ ' : '';
+            const preview = escaparHtml(String(op.burbuja1 || '').slice(0, 140));
+            return `
+                <button type="button" data-opcion-ia="${idx}" onclick="window.seleccionarOpcionRespuestaIaWa(${idx})" title="${preview}" style="padding: 3px 8px; border-radius: 6px; font-size: 0.68rem; font-weight: 800; cursor: pointer; border: 1px solid ${bd}; background: ${bg}; color: ${fg}; white-space: nowrap; transition: all 0.12s;">
+                    ${star}${idx + 1}. ${escaparHtml(op.etiquetaCorta || `Opción ${idx + 1}`)}
+                </button>
+            `;
+        }).join('');
+    }
+
+    window.seleccionarOpcionRespuestaIaWa = function (idx) {
+        const st = estadoAsistenteComercialWa;
+        if (!st || !Array.isArray(st.opcionesRespuestaIa)) return;
+        const op = st.opcionesRespuestaIa[Number(idx)];
+        if (!op) return;
+
+        st.opcionRespuestaActivaIdx = Number(idx);
+        st.tipoBurbuja2Activa = op.tipoBurbuja2 || 'VACIA';
+        st.sugerirAdjuntarPdfIa = Boolean(op.sugerirAdjuntarPdf);
+        st.sugerirAdjuntarPdfCcIa = Boolean(op.sugerirAdjuntarPdfCc);
+        st._ultimoPuenteAutoInsertado = '';
+
+        if (Array.isArray(op.codigosSeleccionados) && st.idsSeleccionados) {
+            if (op.codigosSeleccionados.length > 0) {
+                const codsSet = new Set(op.codigosSeleccionados.map(c => String(c || '').toUpperCase()));
+                const artsSel = (st.catalogoArticulos || []).filter(a =>
+                    codsSet.has(String(a.codigo_unico || '').toUpperCase()) || codsSet.has(String(a.id || '').toUpperCase())
+                );
+                st.idsSeleccionados = new Set(artsSel.map(a => String(a.id)));
+            } else {
+                st.idsSeleccionados.clear();
+            }
+        }
+
+        const area1 = document.getElementById('wa-asist-com-textarea');
+        const area2 = document.getElementById('wa-asist-com-burbuja2');
+        const chkB2 = document.getElementById('wa-asist-com-chk-burbuja2');
+        const wrapB2 = document.getElementById('wa-asist-com-burbuja2-wrap');
+        const area3 = document.getElementById('wa-asist-com-burbuja3');
+        const chkB3 = document.getElementById('wa-asist-com-chk-burbuja3');
+        const wrapB3 = document.getElementById('wa-asist-com-burbuja3-wrap');
+        const chkPdf = document.getElementById('wa-asist-com-chk-pdf');
+        const chkPdfCc = document.getElementById('wa-asist-com-chk-pdf-cc');
+
+        if (area1) {
+            area1.value = op.burbuja1 || '';
+            st._borradorOriginalB1 = op.burbuja1 || '';
+        }
+        if (area2) area2.value = op.burbuja2 || '';
+        if (chkB2) chkB2.checked = Boolean(op.burbuja2);
+        if (wrapB2) wrapB2.style.display = op.burbuja2 ? 'block' : 'none';
+
+        if (area3) area3.value = op.burbuja3 || '';
+        if (chkB3) chkB3.checked = Boolean(op.burbuja3);
+        if (wrapB3) wrapB3.style.display = op.burbuja3 ? 'block' : 'none';
+
+        if (chkPdf) chkPdf.checked = Boolean(op.sugerirAdjuntarPdf);
+        if (chkPdfCc) chkPdfCc.checked = Boolean(op.sugerirAdjuntarPdfCc);
+
+        resetearProgresoEnvioAsistenteWa(st);
+        sincronizarCoherenciaEntreBurbujasWa();
+        renderizarBarraOpcionesRespuestaIaWa(st);
+        renderizarChipsSeleccionadosBurbuja2Wa();
+        renderizarGridProductosAsistenteComercialWa();
+        window.actualizarIndicadorLongitudAsistenteComercialWa();
+    };
+
     /**
      * Fase 3 + 3.5: Ejecuta un Especialista puntual de los 2 Carriles con Stepper Visual Vivo,
      * segundero, botón Cancelar (AbortController) y manejo no técnico de errores.
@@ -10119,6 +10205,7 @@
             LOGISTICA_ENTREGAS: 'Logística',
             RECLAMO_DEVOLUCION: 'Reclamo',
             CUENTA_CORRIENTE: 'Cuenta Corriente',
+            SEGUIMIENTO_HABITUAL: 'Seguimiento Habitual',
             REACTIVACION_PORTAL: 'Reactivación',
             POST_ENTREGA: 'Post-Entrega',
             SALUDO_PUNTUAL: 'Saludo',
@@ -10217,6 +10304,7 @@
 
             st._ultimoPuenteAutoInsertado = '';
             sincronizarCoherenciaEntreBurbujasWa();
+            renderizarBarraOpcionesRespuestaIaWa(st);
             renderizarChipsSeleccionadosBurbuja2Wa();
             window.actualizarIndicadorLongitudAsistenteComercialWa();
         } catch (err) {
@@ -10257,11 +10345,19 @@
                 const ag2 = st.resultadoMesa?.ag2 || {};
                 const rolOp = String(st.rolOperativo || '').toUpperCase();
                 const rolNoCobranza = rolOp === 'COMPRAS_PEDIDOS' || rolOp === 'RECEPCION_LOCAL';
+                const tieneHistorialActivo = Boolean(
+                    st.clienteId && (
+                        st.perfilCadenciaDeterminista?.es_habitual
+                        || (Array.isArray(st.articulosHabituales) && st.articulosHabituales.length >= 2)
+                    )
+                );
                 sugSaliente = (ag3.tieneSaldo && !rolNoCobranza)
                     ? 'CUENTA_CORRIENTE'
                     : (ag2.logisticaResumen?.entregado_reciente_48h
                         ? 'POST_ENTREGA'
-                        : ((ag2.diasDesdeUltimaCompra !== null && Number(ag2.diasDesdeUltimaCompra) > 30) ? 'REACTIVACION_PORTAL' : 'SALUDO_PUNTUAL'));
+                        : ((ag2.diasDesdeUltimaCompra !== null && Number(ag2.diasDesdeUltimaCompra) > 30)
+                            ? 'REACTIVACION_PORTAL'
+                            : (tieneHistorialActivo ? 'SEGUIMIENTO_HABITUAL' : 'SALUDO_PUNTUAL')));
             }
             if (cambioReal) {
                 window.ejecutarAgenteEspecializadoCol3Wa('SALIENTE', sugSaliente);
@@ -10505,6 +10601,9 @@
                     </div>
                 </div>
 
+                <!-- Selector 1-clic de Opciones Tácticas Cortas (Capa A) -->
+                <div id="wa-asist-opciones-bar" style="display: none; flex-wrap: wrap; gap: 4px;"></div>
+
                 <!-- Burbuja 1 (Editor amplio con auto-resize dinámico 120px..240px) -->
                 <div style="display:flex; align-items:center; justify-content:flex-end;">
                     <span id="badge-wa-envio-b1" style="display:none; font-size:0.62rem; font-weight:800; padding:1px 6px; border-radius:999px;"></span>
@@ -10703,6 +10802,7 @@
         }
         actualizarVisibilidadModoNodosCol3Wa(st);
         actualizarEstilosPasosAsistenteComercialWa();
+        renderizarBarraOpcionesRespuestaIaWa(st);
         renderizarGridProductosAsistenteComercialWa();
         renderizarChipsSeleccionadosBurbuja2Wa();
         window.actualizarIndicadorLongitudAsistenteComercialWa();
@@ -11132,6 +11232,7 @@
                     sincronizarCoherenciaEntreBurbujasWa();
                 }
                 actualizarEstilosPasosAsistenteComercialWa();
+                renderizarBarraOpcionesRespuestaIaWa(st);
                 renderizarGridProductosAsistenteComercialWa();
                 renderizarChipsSeleccionadosBurbuja2Wa();
                 window.actualizarIndicadorLongitudAsistenteComercialWa();
@@ -11508,20 +11609,25 @@
         const boxCtrl = document.getElementById('wa-asist-com-b2-portal-controls');
         if (!st || !boxCtrl) return;
 
-        // En modo Captación de Nodos: botones rápidos 1-clic a las tiendas ejemplo oficiales (https://tienda.lamdaser.com/tienda/<slug>)
+        // En modo Captación de Nodos: botones rápidos 1-clic SOLO a tiendas públicas activas (cero tiendas en modo_prueba)
         const agenteActB2 = String(st.agenteEspecialistaActivo || st.resultadoMesa?.proactivo?.agenteUtilizado || '').toUpperCase();
         if (esAgenteNodosHubWa(agenteActB2)) {
-            boxCtrl.innerHTML = `
-                <button type="button" data-demo-nodo="paraiso" onclick="window.insertarDemoTiendaNodoEnBurbuja2Wa('VECINOS', 'paraiso')" title="Insertar tienda ejemplo Paraíso (Barrio / Vecinos) — https://tienda.lamdaser.com/tienda/paraiso" style="padding: 1.5px 6px; border-radius: 5px; font-size: 0.64rem; font-weight: 800; cursor: pointer; border: 1px solid #86efac; background: #f0fdf4; color: #166534;">
-                    🏠 Paraíso
-                </button>
-                <button type="button" data-demo-nodo="manso" onclick="window.insertarDemoTiendaNodoEnBurbuja2Wa('REDES', 'manso')" title="Insertar tienda ejemplo MANSO (Redes / Contactos) — https://tienda.lamdaser.com/tienda/manso" style="padding: 1.5px 6px; border-radius: 5px; font-size: 0.64rem; font-weight: 800; cursor: pointer; border: 1px solid #c4b5fd; background: #f5f3ff; color: #5b21b6;">
-                    📱 MANSO
-                </button>
-                <button type="button" data-demo-nodo="moro" onclick="window.insertarDemoTiendaNodoEnBurbuja2Wa('LOCALES', 'moro')" title="Insertar tienda ejemplo MORO (Comercios / Locales) — https://tienda.lamdaser.com/tienda/moro" style="padding: 1.5px 6px; border-radius: 5px; font-size: 0.64rem; font-weight: 800; cursor: pointer; border: 1px solid #fde68a; background: #fffbeb; color: #92400e;">
-                    🏪 MORO
-                </button>
-            `;
+            const listaDemosPub = (Array.isArray(st.nodosReferencia) && st.nodosReferencia.length > 0)
+                ? st.nodosReferencia
+                : [
+                    { slug: 'paraiso', nombre_marca: 'Paraíso', perfil_operativo: 'VECINOS', url_tienda: 'https://tienda.lamdaser.com/tienda/paraiso' },
+                    { slug: 'agape', nombre_marca: 'Ágape', perfil_operativo: 'LOCALES', url_tienda: 'https://tienda.lamdaser.com/tienda/agape' }
+                ];
+            boxCtrl.innerHTML = listaDemosPub.slice(0, 3).map(nd => {
+                const slugSafe = escaparHtml(nd.slug || 'paraiso');
+                const perfilSafe = escaparHtml(nd.perfil_operativo || 'VECINOS');
+                const icon = perfilSafe === 'LOCALES' ? '🏪' : '🏠';
+                return `
+                    <button type="button" data-demo-nodo="${slugSafe}" onclick="window.insertarDemoTiendaNodoEnBurbuja2Wa('${perfilSafe}', '${slugSafe}')" title="Insertar tienda ejemplo ${escaparHtml(nd.nombre_marca || slugSafe)} — ${escaparHtml(nd.url_tienda || '')}" style="padding: 1.5px 6px; border-radius: 5px; font-size: 0.64rem; font-weight: 800; cursor: pointer; border: 1px solid #86efac; background: #f0fdf4; color: #166534;">
+                        ${icon} ${escaparHtml(nd.nombre_marca || slugSafe)}
+                    </button>
+                `;
+            }).join('');
             return;
         }
 
@@ -12024,53 +12130,51 @@
         if (pdfActivo && b2TienePortal) {
             if (!yaMencionaPdf && !yaMencionaPortal) {
                 nuevoPuente = b2EsArmador
-                    ? ` Te adjunto acá en PDF ${descPdf} y abajo te dejo también tu link para armar el pedido${aprobArmadorNombre ? ` así después lo aprueba ${aprobArmadorNombre}` : ''}.`
+                    ? ` Te adjunto ${descPdf} en PDF y abajo tu link para armar pedido.`
                     : (b2EsInvitacion
-                        ? ` Te adjunto acá en PDF ${descPdf} y abajo te dejo también la invitación al portal para activar tu cuenta.`
-                        : ` Te adjunto acá en PDF ${descPdf} y abajo te dejo también el link del portal de precios.`);
+                        ? ` Te adjunto ${descPdf} en PDF y abajo la invitación al portal.`
+                        : ` Te adjunto ${descPdf} en PDF y abajo el link del portal.`);
                 marcaPuenteGuardada = nuevoPuente;
             } else if (yaMencionaPortal && !yaMencionaPdf) {
                 if (/:$/.test(cuerpoBase)) {
-                    const sufijo = ` (y te adjunto también acá en PDF ${descPdf}):`;
+                    const sufijo = ` (y adjunto ${descPdf} en PDF):`;
                     cuerpoBase = cuerpoBase.slice(0, -1).trimEnd() + sufijo;
                     marcaPuenteGuardada = `__COLON_PDF__${sufijo}`;
                 } else {
-                    nuevoPuente = ` También te adjunto acá en PDF ${descPdf}.`;
+                    nuevoPuente = ` Te adjunto también ${descPdf} en PDF.`;
                     marcaPuenteGuardada = nuevoPuente;
                 }
             } else if (yaMencionaPdf && !yaMencionaPortal) {
                 nuevoPuente = b2EsArmador
-                    ? ` Abajo te dejo también tu link para armar el pedido${aprobArmadorNombre ? ` así después lo aprueba ${aprobArmadorNombre}` : ''}.`
+                    ? ` Abajo te dejo tu link para armar pedido.`
                     : (b2EsInvitacion
-                        ? ` Abajo te dejo también la invitación al portal para activar tu cuenta.`
-                        : ` Abajo te dejo también el link del portal de precios.`);
+                        ? ` Abajo te dejo la invitación al portal.`
+                        : ` Abajo te dejo el link del portal.`);
                 marcaPuenteGuardada = nuevoPuente;
             }
         } else if (pdfActivo && b2TienePrecios) {
             if (!yaMencionaPdf) {
                 if (/:$/.test(cuerpoBase)) {
-                    const sufijo = ` (y te adjunto también acá en PDF ${descPdf}):`;
+                    const sufijo = ` (y adjunto ${descPdf} en PDF):`;
                     cuerpoBase = cuerpoBase.slice(0, -1).trimEnd() + sufijo;
                     marcaPuenteGuardada = `__COLON_PDF__${sufijo}`;
                 } else {
-                    nuevoPuente = ` También te adjunto acá en PDF ${descPdf}.`;
+                    nuevoPuente = ` Te adjunto también ${descPdf} en PDF.`;
                     marcaPuenteGuardada = nuevoPuente;
                 }
             }
         } else if (pdfActivo && !b2Activa) {
             if (!yaMencionaPdf) {
-                nuevoPuente = cuerpoBase.length <= 48
-                    ? ` Te adjunto acá en PDF ${descPdf}.`
-                    : ` También te adjunto acá en PDF ${descPdf}.`;
+                nuevoPuente = ` Te adjunto ${descPdf} en PDF.`;
                 marcaPuenteGuardada = nuevoPuente;
             }
         } else if (!pdfActivo && b2TienePortal) {
             if (!yaMencionaPortal) {
                 nuevoPuente = b2EsArmador
-                    ? ` Te dejo acá abajo tu link para armar el pedido${aprobArmadorNombre ? ` así después lo aprueba ${aprobArmadorNombre}` : ''}.`
+                    ? ` Abajo te dejo tu link para armar pedido.`
                     : (b2EsInvitacion
-                        ? ` Te dejo acá abajo la invitación al portal para activar tu cuenta por primera vez y mirar los precios actualizados.`
-                        : ` Te dejo acá abajo el link del portal de precios.`);
+                        ? ` Abajo te dejo la invitación para activar el portal.`
+                        : ` Abajo te dejo el link del portal.`);
                 marcaPuenteGuardada = nuevoPuente;
             }
         }
@@ -12081,52 +12185,13 @@
 
         const texto1Armado = `${cuerpoBase}${nuevoPuente}`.trim();
 
-        // 4. Administrar el cierre entre Mensaje 1 y Mensaje 3
-        if (b2Activa || b3Activa) {
-            area1.value = texto1Armado;
-            if (b3Activa && area3) {
-                const norm1 = texto1Armado.toLowerCase();
-                let txt3 = String(area3.value || '').trim();
-                const esTextoSaldoEnB3 = /saldo\s+pendiente|cuenta\s+corriente|bonificaci[oó]n\s+por\s+volumen|cuenta\s+al\s+d[ií]a/i.test(txt3);
-                const cierreIaContextual = String(
-                    st?.razonamientoIa?.burbuja3_cierre
-                    || st?.resultadoMesa?.proactivo?.cierreSugerido3raBurbuja
-                    || ''
-                ).trim();
-                const cierresAlternativos = [
-                    'Cualquier cosa estamos atentos.',
-                    'Quedamos atentos por cualquier cosa.',
-                    'Estoy atento por cualquier cosa.',
-                    'Avisame cualquier duda que tengas.',
-                    'Quedamos a disposición por cualquier consulta.'
-                ];
-                if (!esTextoSaldoEnB3 && (!txt3 || (norm1.includes('atento') && txt3.toLowerCase().includes('atento')))) {
-                    if (cierreIaContextual && !(norm1.includes('atento') && cierreIaContextual.toLowerCase().includes('atento'))) {
-                        area3.value = cierreIaContextual;
-                    } else {
-                        const elegido = cierresAlternativos.find(c => {
-                            const cl = c.toLowerCase();
-                            if (norm1.includes('atento') && cl.includes('atento')) return false;
-                            if (norm1.includes('escribime') && cl.includes('escribime')) return false;
-                            if (norm1.includes('avisame') && cl.includes('avisame')) return false;
-                            return true;
-                        }) || cierresAlternativos[0];
-                        area3.value = elegido;
-                    }
-                }
-            }
-        } else {
-            const modoAct = st?.modoAccionProactiva || st?.resultadoMesa?.proactivo?.modoResuelto || '';
-            const esTanteoOPingPong = !pdfActivo && (modoAct === 'TANTEO_CORTO' || modoAct === 'PING_PONG_TEMA' || /\?$/.test(texto1Armado) || texto1Armado.length <= 55);
-            if (texto1Armado && !esTanteoOPingPong && !/(?:atent[oa]s?|disposici[oó]n|escribime|avisame)[.!]*$/i.test(texto1Armado)) {
-                const txt3Prev = String(area3?.value || '').trim();
-                const cierreGuardado = String(st?._ultimoCierreExtraidoB1 || '').trim();
-                const cierreRestaurar = (cierreGuardado && cierreGuardado.length < 85)
-                    ? cierreGuardado
-                    : ((txt3Prev && txt3Prev.length < 85 && !/saldo|cuenta\s+corriente/i.test(txt3Prev)) ? txt3Prev : 'Cualquier cosa estamos atentos.');
-                area1.value = `${texto1Armado}\n${cierreRestaurar}`;
-            } else {
-                area1.value = texto1Armado;
+        // 4. Regla de la Navaja (Capa A): NUNCA inyectar cierres de relleno automáticos ("Cualquier cosa estamos atentos.")
+        area1.value = texto1Armado;
+        if (b3Activa && area3) {
+            const txt3 = String(area3.value || '').trim();
+            const cierreIaContextual = String(st?.razonamientoIa?.burbuja3_cierre || '').trim();
+            if (!txt3 && cierreIaContextual) {
+                area3.value = cierreIaContextual;
             }
         }
 
@@ -12920,6 +12985,7 @@
                 actualizarVisibilidadModoNodosCol3Wa(st);
 
                 actualizarEstilosPasosAsistenteComercialWa();
+                renderizarBarraOpcionesRespuestaIaWa(st);
                 renderizarGridProductosAsistenteComercialWa();
                 renderizarChipsSeleccionadosBurbuja2Wa();
                 window.actualizarIndicadorLongitudAsistenteComercialWa();
