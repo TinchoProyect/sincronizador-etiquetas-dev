@@ -2230,34 +2230,110 @@ async function reaccionarMensajeWhatsapp({ chatId = '', telefono = '', msgId = '
         chatJid = `${canon}@c.us`;
     }
 
+    const rawDigits = String(telefono || chatId || '').split('@')[0].replace(/\D/g, '');
+    const phoneDigits = rawDigits.length === 10 ? `549${rawDigits}` : rawDigits;
+
     const candidateSerialized = rawMsgId.includes('_')
         ? rawMsgId
         : `${Boolean(msgFromMe)}_${chatJid}_${shortId}`;
 
     try {
-        const evalRes = await client.pupPage.evaluate(async (cJid, sId, candSer, reactTxt) => {
+        const evalRes = await client.pupPage.evaluate(async (cJid, pDigits, sId, candSer, fromMeFlag, reactTxt) => {
             const colls = window.require('WAWebCollections');
             let msg = colls?.Msg?.get ? colls.Msg.get(candSer) : null;
-            if (!msg && colls?.Chat?.get) {
-                const ch = colls.Chat.get(cJid);
-                const arr = ch?.msgs?.getModelsArray ? ch.msgs.getModelsArray() : [];
-                const ult = arr.slice(-60);
-                msg = ult.find(m => m && m.id && m.id.id === sId) || null;
+
+            // Reunir chats coincidentes (tanto @c.us como @lid vinculados al mismo teléfono)
+            const matchedChats = [];
+            const seenChatIds = new Set();
+            const addChat = (ch) => {
+                if (!ch || !ch.id || ch.isGroup) return;
+                const ser = ch.id._serialized || '';
+                if (!ser || seenChatIds.has(ser)) return;
+                seenChatIds.add(ser);
+                matchedChats.push(ch);
+            };
+
+            if (colls?.Chat?.get) {
+                const directChat = colls.Chat.get(cJid);
+                if (directChat) addChat(directChat);
             }
+
+            try {
+                const chatColMod = window.require('WAWebChatCollection');
+                const allChats = (chatColMod?.ChatCollection?.getModelsArray)
+                    ? (chatColMod.ChatCollection.getModelsArray() || [])
+                    : ((colls?.Chat?.getModelsArray) ? (colls.Chat.getModelsArray() || []) : []);
+                for (let i = 0; i < allChats.length; i++) {
+                    const c = allChats[i];
+                    if (!c || !c.id || c.isGroup) continue;
+                    const rawId = c.id._serialized || '';
+                    if (!rawId || rawId.endsWith('@g.us') || rawId.includes('broadcast') || rawId.endsWith('@newsletter')) continue;
+                    let phoneChatId = rawId;
+                    if (rawId.endsWith('@lid') && c.contact && c.contact.phoneNumber) {
+                        phoneChatId = c.contact.phoneNumber._serialized || (c.contact.phoneNumber.user ? `${c.contact.phoneNumber.user}@c.us` : rawId);
+                    }
+                    const digits = phoneChatId.split('@')[0].replace(/\D/g, '');
+                    if (rawId === cJid || (pDigits && digits && (digits === pDigits || digits.endsWith(pDigits.slice(-10))))) {
+                        addChat(c);
+                    }
+                }
+            } catch (_) {}
+
+            const findInChat = (ch) => {
+                const arr = ch?.msgs?.getModelsArray ? (ch.msgs.getModelsArray() || []) : [];
+                for (let j = arr.length - 1; j >= 0; j--) {
+                    const m = arr[j];
+                    if (!m || !m.id) continue;
+                    if (m.id.id === sId || m.id._serialized === candSer || String(m.id._serialized || '').endsWith(`_${sId}`)) {
+                        return m;
+                    }
+                }
+                return null;
+            };
+
+            if (!msg) {
+                for (let k = 0; k < matchedChats.length; k++) {
+                    msg = findInChat(matchedChats[k]);
+                    if (msg) break;
+                }
+            }
+
             if (!msg && colls?.Msg?.getMessagesById) {
-                const fetched = await colls.Msg.getMessagesById([candSer]);
-                msg = fetched?.messages?.[0] || null;
+                const candsSet = new Set([candSer]);
+                for (let k = 0; k < matchedChats.length; k++) {
+                    const serChat = matchedChats[k].id._serialized;
+                    if (serChat) candsSet.add(`${Boolean(fromMeFlag)}_${serChat}_${sId}`);
+                }
+                const cands = Array.from(candsSet).filter(Boolean);
+                if (cands.length > 0) {
+                    const fetched = await colls.Msg.getMessagesById(cands);
+                    msg = fetched?.messages?.[0] || null;
+                }
             }
+
+            if (!msg && matchedChats.length > 0) {
+                try {
+                    const loader = window.require('WAWebChatLoadMessages');
+                    if (loader && typeof loader.loadEarlierMsgs === 'function') {
+                        await loader.loadEarlierMsgs(matchedChats[0]);
+                    }
+                } catch (_) {}
+                msg = findInChat(matchedChats[0]);
+            }
+
             if (!msg) return { found: false };
             await window.require('WAWebSendReactionMsgAction').sendReactionToMsg(msg, reactTxt);
-            return { found: true };
-        }, chatJid, shortId, candidateSerialized, emojiClean);
+            return {
+                found: true,
+                resolvedChatJid: msg?.id?.remote?._serialized || matchedChats[0]?.id?._serialized || cJid
+            };
+        }, chatJid, phoneDigits, shortId, candidateSerialized, Boolean(msgFromMe), emojiClean);
 
         if (!evalRes?.found) {
             return { success: false, error: 'El mensaje ya no se encuentra cargado en la ventana activa de WhatsApp Web.' };
         }
         if (emojiClean !== '') {
-            client.sendSeen(chatJid).catch(() => {});
+            client.sendSeen(evalRes.resolvedChatJid || chatJid).catch(() => {});
         }
         return { success: true, msgId: shortId, emoji: emojiClean };
     } catch (err) {

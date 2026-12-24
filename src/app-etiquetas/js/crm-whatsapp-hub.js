@@ -849,6 +849,7 @@
                 flex: 1;
                 min-height: 240px;
                 overflow-y: auto;
+                overflow-x: hidden;
                 padding: 12px 16px;
                 display: flex;
                 flex-direction: column;
@@ -901,36 +902,97 @@
                 color: #0f172a;
                 border-top-right-radius: 2px;
             }
-            .wa-bubble {
+            .wa-msg-row {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                width: 100%;
                 position: relative;
             }
-            .wa-bubble.has-reaction {
+            .wa-msg-row.incoming {
+                justify-content: flex-start;
+            }
+            .wa-msg-row.outgoing {
+                justify-content: flex-end;
+            }
+            .wa-msg-row.has-reaction {
                 margin-bottom: 12px;
             }
-            .wa-reaction-hover-bar {
+            .wa-reaction-side-wrap {
+                position: relative;
+                display: inline-flex;
+                align-items: center;
+                flex-shrink: 0;
+            }
+            .wa-reaction-trigger-btn {
+                width: 26px;
+                height: 26px;
+                border-radius: 999px;
+                border: 1px solid #cbd5e1;
+                background: rgba(255, 255, 255, 0.92);
+                color: #475569;
+                font-size: 0.78rem;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                gap: 0;
+                cursor: pointer;
+                padding: 0;
+                line-height: 1;
+                opacity: 0;
+                transition: opacity 0.14s ease, background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+                box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+            }
+            .wa-reaction-trigger-plus {
+                font-size: 0.62rem;
+                font-weight: 900;
+                color: #0f766e;
+                margin-left: -1px;
+                margin-top: -5px;
+            }
+            .wa-msg-row.incoming.is-last-incoming .wa-reaction-trigger-btn {
+                opacity: 0.48;
+            }
+            .wa-msg-row.incoming:hover .wa-reaction-trigger-btn,
+            .wa-msg-row.incoming:focus-within .wa-reaction-trigger-btn,
+            .wa-reaction-side-wrap.open .wa-reaction-trigger-btn,
+            .wa-reaction-trigger-btn.has-own {
+                opacity: 1;
+            }
+            .wa-reaction-trigger-btn:hover {
+                background: #ffffff;
+                border-color: #94a3b8;
+                transform: scale(1.06);
+            }
+            .wa-reaction-picker-bar {
                 position: absolute;
-                top: -15px;
-                left: 8px;
+                left: 0;
+                top: 50%;
+                transform: translateY(-50%) scale(0.96);
                 display: inline-flex;
                 align-items: center;
                 gap: 2px;
                 background: #ffffff;
                 border: 1px solid #cbd5e1;
                 border-radius: 999px;
-                padding: 2px 5px;
-                box-shadow: 0 3px 10px rgba(15, 23, 42, 0.13);
+                padding: 3px 6px;
+                box-shadow: 0 4px 14px rgba(15, 23, 42, 0.15);
                 opacity: 0;
                 pointer-events: none;
-                transform: translateY(3px);
-                transition: opacity 0.14s ease, transform 0.14s ease;
-                z-index: 8;
+                transition: opacity 0.13s ease, transform 0.13s ease;
+                z-index: 18;
+                white-space: nowrap;
             }
-            .wa-bubble:hover .wa-reaction-hover-bar,
-            .wa-bubble:focus-within .wa-reaction-hover-bar,
-            .wa-bubble.reactions-open .wa-reaction-hover-bar {
+            .wa-reaction-picker-bar.align-right {
+                left: auto;
+                right: 0;
+            }
+            .wa-reaction-side-wrap:hover .wa-reaction-picker-bar,
+            .wa-reaction-side-wrap:focus-within .wa-reaction-picker-bar,
+            .wa-reaction-side-wrap.open .wa-reaction-picker-bar {
                 opacity: 1;
                 pointer-events: auto;
-                transform: translateY(0);
+                transform: translateY(-50%) scale(1);
             }
             .wa-reaction-btn {
                 border: none;
@@ -2007,7 +2069,7 @@
                     padding: 10px 8px !important;
                 }
                 .wa-bubble {
-                    max-width: 88% !important;
+                    max-width: 82% !important;
                     font-size: 0.85rem !important;
                     padding: 7px 10px !important;
                 }
@@ -2933,14 +2995,58 @@
         }
     };
 
-    window.enviarGestoRapidoChatWa = async function (chatPk, textoGesto) {
+    window.cerrarBarrasReaccionAbiertasWa = function (exceptWrap = null) {
+        document.querySelectorAll('.wa-reaction-side-wrap.open').forEach(w => {
+            if (exceptWrap && w === exceptWrap) return;
+            w.classList.remove('open');
+        });
+    };
+
+    window.ajustarPosicionBarraReaccionWa = function (wrapEl) {
+        const picker = wrapEl?.querySelector('.wa-reaction-picker-bar');
+        const cont = document.getElementById('wa-hub-messages-scroll');
+        if (!picker || !cont || !wrapEl) return;
+        const wrapRect = wrapEl.getBoundingClientRect();
+        const contRect = cont.getBoundingClientRect();
+        const pickerW = picker.offsetWidth || 168;
+        picker.classList.toggle('align-right', (wrapRect.left + pickerW + 8) > contRect.right);
+    };
+
+    window.toggleBarraReaccionMensajeWa = function (btnEl, event) {
+        if (event) event.stopPropagation();
+        const wrap = btnEl?.closest('.wa-reaction-side-wrap');
+        if (!wrap) return;
+        window.cerrarBarrasReaccionAbiertasWa(wrap);
+        window.ajustarPosicionBarraReaccionWa(wrap);
+        wrap.classList.toggle('open');
+    };
+
+    window.insertarGestoEnCompositorWa = function (chatPk, textoGesto) {
         window.cerrarMenuGestosConsolaWa();
         const inp = document.getElementById('wa-hub-input-texto');
         const txt = String(textoGesto || '').trim();
-        if (!chatPk || !txt) return;
-        if (inp) inp.value = txt;
-        await window.enviarMensajeDesdeConsolaWa(chatPk);
+        if (!inp || !txt) return;
+        const val = String(inp.value || '');
+        const start = Number.isInteger(inp.selectionStart) ? inp.selectionStart : val.length;
+        const end = Number.isInteger(inp.selectionEnd) ? inp.selectionEnd : val.length;
+        const before = val.slice(0, start);
+        const after = val.slice(end);
+        const lead = (before.length > 0 && !/\s$/.test(before)) ? ' ' : '';
+        const trail = (after.length > 0 && !/^[\s.,!?;:]/.test(after)) ? ' ' : '';
+        inp.value = before + lead + txt + trail + after;
+        const caret = (before + lead + txt).length;
+        inp.rows = Math.min(6, Math.max(2, Math.ceil((inp.value || '').length / 64)));
+        if (chatPk && typeof window.guardarBorradorChatWa === 'function') {
+            window.guardarBorradorChatWa(chatPk, inp.value);
+        }
+        const a1 = document.getElementById('wa-asist-com-textarea');
+        if (a1 && estadoAsistenteComercialWa && Number(estadoAsistenteComercialWa.chatId) === Number(chatPk)) {
+            a1.value = inp.value;
+        }
+        inp.focus();
+        try { inp.setSelectionRange(caret, caret); } catch (_) {}
     };
+    window.enviarGestoRapidoChatWa = window.insertarGestoEnCompositorWa;
 
     window.reaccionarBurbujaChatWa = async function (chatPk, msgId, emoji) {
         if (!chatPk || !msgId) return;
@@ -2964,7 +3070,7 @@
                 targetMsg.reacciones_json = data.reacciones_json || {};
             }
             estadoConsola._firmaDetalleChat = '';
-            document.querySelectorAll('.wa-bubble.reactions-open').forEach(b => b.classList.remove('reactions-open'));
+            window.cerrarBarrasReaccionAbiertasWa();
             await seleccionarChatConsola(chatPk, false);
             await cargarListaChatsConsola(true);
             if (typeof window.actualizarAlertasPizarra === 'function') window.actualizarAlertasPizarra();
@@ -3150,17 +3256,9 @@
         window.programarMensajeDesdeConsolaWa(chatPk, textoUnido || null);
     };
 
-    window.enviarOpcionTarjetaDirectoWa = async function (idx, event) {
+    window.enviarOpcionTarjetaDirectoWa = function (idx, event) {
         if (event) event.stopPropagation();
-        const btn = event?.currentTarget || null;
-        if (btn) btn.disabled = true;
-        try {
-            window.seleccionarOpcionRespuestaIaWa(idx);
-            const chatPk = Number(estadoAsistenteComercialWa?.chatId || estadoConsola.chatActivoId || 0);
-            await window.despacharCompositorUnificadoWa(chatPk);
-        } finally {
-            if (btn && btn.isConnected) btn.disabled = false;
-        }
+        window.seleccionarOpcionRespuestaIaWa(idx);
     };
 
     window.toggleMenuAtajosConsolaWa = function (btn, event) {
@@ -3218,6 +3316,9 @@
         if (grpPop && grpPop.classList.contains('open') && !grpPop.contains(ev.target) && !ev.target.closest('.wa-multi-contacts-btn')) {
             window.cerrarPopoverContactosGrupoWa();
         }
+        if (!ev.target.closest('.wa-reaction-side-wrap')) {
+            window.cerrarBarrasReaccionAbiertasWa();
+        }
     });
 
     document.addEventListener('keydown', function (ev) {
@@ -3228,6 +3329,7 @@
             window.cerrarMenuHdrMoreConsolaWa();
             window.cerrarMenuGestosConsolaWa();
             window.cerrarPopoverContactosGrupoWa();
+            window.cerrarBarrasReaccionAbiertasWa();
         }
     });
 
@@ -5418,6 +5520,16 @@
             }
         }
 
+        let ultimoEntranteIdx = -1;
+        if (Array.isArray(mensajes) && mensajes.length > 0) {
+            for (let k = mensajes.length - 1; k >= 0; k--) {
+                if (!mensajes[k].from_me && mensajes[k].msg_id) {
+                    ultimoEntranteIdx = k;
+                    break;
+                }
+            }
+        }
+
         let burbujasHtml = '';
         if (!mensajes || mensajes.length === 0) {
             burbujasHtml = `
@@ -5475,28 +5587,36 @@
                 const reactPropia = String(reactObj.propia || '').trim();
                 const reactCliente = String(reactObj.cliente || '').trim();
                 const tieneReaccion = Boolean(reactPropia || reactCliente);
-                const hoverBarReaccionesHtml = (!m.from_me && msgIdSafe)
-                    ? `<div class="wa-reaction-hover-bar" role="toolbar" aria-label="Reaccionar al mensaje">
-                        ${GESTOS_REACCION_NATIVA_LAMDA.map(em => `<button type="button" class="wa-reaction-btn ${reactPropia === em ? 'active' : ''}" onclick="event.stopPropagation(); window.reaccionarBurbujaChatWa(${chat.id}, '${msgIdSafe}', '${em}')" title="Reaccionar con ${em}">${em}</button>`).join('')}
-                       </div>`
-                    : '';
+                const esUltimoEntrante = idxMsg === ultimoEntranteIdx;
                 const badgeReaccionHtml = tieneReaccion
                     ? `<div class="wa-reaction-badge-pill ${reactPropia ? '' : 'readonly'}" ${reactPropia && msgIdSafe ? `onclick="event.stopPropagation(); window.reaccionarBurbujaChatWa(${chat.id}, '${msgIdSafe}', '${reactPropia}')" title="Clic para quitar tu reacción ${reactPropia}"` : 'title="Reacción del contacto"'}>
                         ${reactCliente ? `<span>${escaparHtml(reactCliente)}</span>` : ''}${reactPropia ? `<span>${escaparHtml(reactPropia)}</span>` : ''}
                        </div>`
                     : '';
+                const sideReactionHtml = (!m.from_me && msgIdSafe)
+                    ? `<div class="wa-reaction-side-wrap" onmouseenter="window.ajustarPosicionBarraReaccionWa(this)">
+                        <button type="button" class="wa-reaction-trigger-btn ${reactPropia ? 'has-own' : ''}" onclick="window.toggleBarraReaccionMensajeWa(this, event)" title="Reaccionar sobre este mensaje" aria-label="Reaccionar sobre este mensaje">
+                            <span>🙂</span><span class="wa-reaction-trigger-plus">+</span>
+                        </button>
+                        <div class="wa-reaction-picker-bar" role="toolbar" aria-label="Elegir reacción">
+                            ${GESTOS_REACCION_NATIVA_LAMDA.map(em => `<button type="button" class="wa-reaction-btn ${reactPropia === em ? 'active' : ''}" onclick="event.stopPropagation(); window.reaccionarBurbujaChatWa(${chat.id}, '${msgIdSafe}', '${em}')" title="Reaccionar con ${em}">${em}</button>`).join('')}
+                        </div>
+                       </div>`
+                    : '';
 
                 burbujasHtml += `
-                    <div class="wa-bubble ${m.from_me ? 'outgoing' : 'incoming'} ${tieneReaccion ? 'has-reaction' : ''}" data-msg-id="${msgIdSafe}">
-                        ${hoverBarReaccionesHtml}
-                        <div style="white-space: pre-wrap;">${escaparHtml(m.cuerpo)}</div>
-                        ${botonAccionMediaHtml}
-                        <div class="wa-bubble-meta">
-                            ${origenBadge}
-                            <span>${hora}</span>
-                            ${m.from_me ? renderizarIconoAck(m.ack) : ''}
+                    <div class="wa-msg-row ${m.from_me ? 'outgoing' : 'incoming'} ${esUltimoEntrante ? 'is-last-incoming' : ''} ${tieneReaccion ? 'has-reaction' : ''}" data-msg-id="${msgIdSafe}">
+                        <div class="wa-bubble ${m.from_me ? 'outgoing' : 'incoming'}">
+                            <div style="white-space: pre-wrap;">${escaparHtml(m.cuerpo)}</div>
+                            ${botonAccionMediaHtml}
+                            <div class="wa-bubble-meta">
+                                ${origenBadge}
+                                <span>${hora}</span>
+                                ${m.from_me ? renderizarIconoAck(m.ack) : ''}
+                            </div>
+                            ${badgeReaccionHtml}
                         </div>
-                        ${badgeReaccionHtml}
+                        ${sideReactionHtml}
                     </div>
                 `;
             });
@@ -5615,12 +5735,13 @@
                 <!-- Área de Escritura Única -->
                 <div class="wa-conv-input-area" style="border-top:none;">
                     <div id="wa-gestos-wrap" class="wa-atajos-wrap">
-                        <button type="button" id="btn-wa-gestos-menu" class="wa-composer-mini-btn" aria-haspopup="true" aria-expanded="false" onclick="window.toggleMenuGestosConsolaWa(this, event)" title="Gestos y cierres cortos de 1 toque">
-                            🙋🏽‍♂️
+                        <button type="button" id="btn-wa-gestos-menu" class="wa-composer-mini-btn" aria-haspopup="true" aria-expanded="false" onclick="window.toggleMenuGestosConsolaWa(this, event)" title="Insertar gesto o cierre corto en el cuadro de texto">
+                            🙂
                         </button>
                         <div id="wa-gestos-popover" class="wa-gestos-popover" role="menu">
+                            <div style="font-size:0.65rem; font-weight:800; color:#64748b; padding:1px 4px 3px;">Insertar en el mensaje:</div>
                             <div class="wa-gestos-row">
-                                ${GESTOS_ENVIO_RAPIDO_LAMDA.map(g => `<button type="button" class="wa-gesto-chip" onclick="window.enviarGestoRapidoChatWa(${chat.id}, '${g}')" title="Enviar ${g} ahora">${g}</button>`).join('')}
+                                ${GESTOS_ENVIO_RAPIDO_LAMDA.map(g => `<button type="button" class="wa-gesto-chip" onclick="window.insertarGestoEnCompositorWa(${chat.id}, '${g}')" title="Insertar ${g} en el cuadro de escritura">${g}</button>`).join('')}
                             </div>
                         </div>
                     </div>
@@ -10936,8 +11057,7 @@
                     <div class="wa-option-card-head">
                         <span class="wa-option-card-title">${star}${idx + 1}. ${escaparHtml(op.etiquetaCorta || `Opción ${idx + 1}`)} ${extraBadges.join('')}</span>
                         <div class="wa-option-card-actions">
-                            <button type="button" class="wa-option-act-btn" onclick="event.stopPropagation(); window.seleccionarOpcionRespuestaIaWa(${idx})" title="Volcar al Compositor Único del chat para ajustar">↙ Editar</button>
-                            <button type="button" class="wa-option-act-btn send" onclick="window.enviarOpcionTarjetaDirectoWa(${idx}, event)" title="Enviar esta opción ahora mismo">🚀</button>
+                            <span class="wa-option-act-btn" title="Cargar en el cuadro de escritura para revisar o enviar con Enter">↙ Al cuadro</span>
                         </div>
                     </div>
                     <div class="wa-option-card-body">${escaparHtml(op.burbuja1 || '')}</div>
