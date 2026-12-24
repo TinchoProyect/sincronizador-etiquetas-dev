@@ -2728,10 +2728,11 @@
     window.posponerOcupadoRapidoWa = async function (chatPk, nombreCliente) {
         if (typeof Swal === 'undefined') return;
         const h = new Date().getHours();
-        const saludo = h < 13 ? 'Hola, buen día!' : (h < 20 ? 'Hola, buenas tardes!' : 'Hola, buenas noches!');
-        const msgDefault = h >= 19
-            ? `${saludo} Ahora estoy cerrando la jornada, mañana temprano te escribo tranquilo.`
-            : `${saludo} Ahora estoy en pleno reparto/producción, ni bien me desocupe te escribo tranquilo.`;
+        const msgDefault = h < 13
+            ? 'Buen día! Ahora estoy ocupado, más tarde te escribo.'
+            : (h < 19
+                ? 'Buenas tardes! Ahora estoy ocupado, más tarde te escribo.'
+                : 'Buenas noches! Mañana temprano te escribo.');
         const presetDefault = h >= 18 ? 'MANANA_0830' : '2H';
 
         const { value: formVal } = await Swal.fire({
@@ -4811,9 +4812,11 @@
                         ${chat.postergado_motivo ? `
                             <span style="background:#fffbeb; border:1px solid #f59e0b; color:#b45309; padding:3px 8px; border-radius:6px; font-size:0.7rem; font-weight:800; white-space:nowrap;" title="Prometiste retomar esta conversación">⏳ Retomar</span>
                         ` : ''}
-                        <button type="button" onclick="window.posponerOcupadoRapidoWa(${chat.id}, '${titulo.replace(/'/g, "\\'")}')" style="background: #fffbeb; border: 1px solid #fcd34d; color: #b45309; padding: 4px 8px; border-radius: 6px; font-size: 0.71rem; font-weight: 800; cursor: pointer; white-space: nowrap;" title="Ahora estoy ocupado: avisar cortito y posponer para más tarde">
-                            ⏳ Ocupado
-                        </button>
+                        ${(['CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO'].includes(catActualKey) && String(chat.modo_privacidad || 'ACTIVO').toUpperCase() === 'ACTIVO') ? `
+                            <button type="button" onclick="window.posponerOcupadoRapidoWa(${chat.id}, '${titulo.replace(/'/g, "\\'")}')" style="background: #fffbeb; border: 1px solid #fcd34d; color: #b45309; padding: 4px 8px; border-radius: 6px; font-size: 0.71rem; font-weight: 800; cursor: pointer; white-space: nowrap;" title="Ahora estoy ocupado: avisar cortito y posponer para más tarde">
+                                ⏳ Ocupado
+                            </button>
+                        ` : ''}
                         ${chat.esperando_respuesta ? `
                             <button type="button" onclick="window.marcarChatAtendidoWa(${chat.id})" style="background: #dcfce7; border: 1px solid #86efac; color: #166534; padding: 4px 9px; border-radius: 6px; font-size: 0.72rem; font-weight: 800; cursor: pointer; white-space: nowrap;" title="Marcar conversación como atendida/leída">
                                 ✓ Visto

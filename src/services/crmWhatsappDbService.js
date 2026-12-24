@@ -44,6 +44,18 @@ const CATEGORIAS_CONTACTO_VALIDAS = new Set([
     'IGNORADO_BOT'
 ]);
 
+const CATEGORIAS_COMERCIALES_POSTERGABLES = new Set([
+    'CLIENTE_BUNKER',
+    'PROSPECTO',
+    'PROSPECTO_NODO'
+]);
+
+function esChatComercialActivoParaPostergar(categoriaContacto, modoPrivacidad = 'ACTIVO') {
+    const cat = String(categoriaContacto || '').trim().toUpperCase();
+    const priv = String(modoPrivacidad || 'ACTIVO').trim().toUpperCase();
+    return CATEGORIAS_COMERCIALES_POSTERGABLES.has(cat) && priv === 'ACTIVO';
+}
+
 /**
  * Determina si un evento/mensaje de WhatsApp es ruido técnico de protocolo (no conversacional)
  * que jamás debe guardarse como burbuja ni disparar alertas de "No leído".
@@ -132,26 +144,43 @@ function elegirMejorNombreContactoWa(...candidatos) {
     return primerNoVacio || null;
 }
 
+function esMensajeOfertaDeProveedorEntrante(cuerpoNorm = '') {
+    const c = String(cuerpoNorm || '').trim();
+    if (!c) return false;
+    return /\b(somos\s+(?:productores?|importadores?|distribuidores?|fabricantes?|proveedores?|acopiadores?)|te\s+(?:ofrezco|ofrecemos|comparto\s+(?:nuestra|mi)|paso\s+(?:nuestra|mi)\s+(?:lista|catalogo)|acercamos)|les\s+(?:ofrecemos|pasamos|compartimos|acercamos)\s+(?:nuestra\s+)?(?:lista|catalogo|propuesta)|vendemos\s+por\s+mayor|abastecemos\s+a)\b/i.test(c);
+}
+
 function esConsultaComercialEntranteTexto(cuerpo = '') {
     const raw = String(cuerpo || '').replace(/^🎤\s*Audio:\s*/i, '').replace(/^["'“”]+|["'“”]+$/g, '').trim();
     const c = normalizarTextoSimple(raw);
     if (!c || c.length < 4) return false;
     if (esMensajeConsultaWebLamda(raw)) return true;
+    if (esMensajeOfertaDeProveedorEntrante(c)) return false;
 
-    // Intención directa de precio, catálogo, lista o compra mayorista
-    if (/\b(tendrias?|tenes|tienen|me\s+pasas?|pasame|pasarias?|mandame|mandarias?|necesito|busco|quisiera|querria|consulta(?:r|ba)?|averiguar|saber)\b[^.!?]{0,55}\b(precios?|lista|catalogo|valores|cotizacion|mayorista|por\s+mayor|bultos?|fraccion(?:es|ados?)?)\b/i.test(c)) {
-        return true;
-    }
-    if (/\b(lista\s+de\s+precios|precios?\s+(?:de\s+los|de\s+las|de\s+frutos|por\s+mayor|mayoristas?)|cuanto\s+(?:esta|estan|sale|salen|cuesta|cuestan|vale|valen)|a\s+cuanto\s+(?:tenes|tienen|esta)|venta\s+por\s+mayor|compra(?:r)?\s+por\s+mayor|minimo\s+de\s+compra|compra\s+minima|hacen\s+envios|tienen\s+stock)\b/i.test(c)) {
+    // 1. Producto del rubro LAMDA + intención concreta de compra/precio/stock/mostrador
+    // Nota: "pasas" exige contexto sustantivo ("pasas de uva", "de pasas", "y pasas") para no confundirse con el verbo "me pasás / qué pasa".
+    const mencionaProductoLamda = /\b(frutos?(?:\s+secos?)?|frutas?\s+(?:secas?|disecadas?|abrillantadas?|escurridas?|glaseadas?)|almendras?|nueces|nuez|castanas?|caju|pistachos?|avellanas?|mani|pasas?\s+de\s+uva|(?:de|y|con|sin)\s+pasas|ciruelas?|datiles?|higos?|damascos?|arandanos?|granolas?|mix(?:es)?|semillas?|chia|sesamo|girasol|lino|amapola|quinoa|avena|harinas?\s+(?:de\s+\w+|integrales?|integral)|legumbres?|garbanzos?|lentejas?|porotos?|especias?|condimentos?|cacao|coco\s+rallado|azucar\s+mascabo|barritas?(?:\s+de\s+cereal)?)\b/i.test(c);
+    const mencionaIntencionCompra = /\b(precios?|valores|lista|catalogo|cotizacion|cuanto\s+(?:esta|estan|sale|salen|cuesta|cuestan|vale|valen)|a\s+cuanto|stock|tenes|tendrias?|tienen|trabajan|venden|vendes|comprar|encargar|pedir|por\s+mayor|mayorista|bolsas?\s+de|bultos?|kilos?|kg|local|mostrador)\b/i.test(c);
+    if (mencionaProductoLamda && mencionaIntencionCompra) {
         return true;
     }
 
-    // Producto típico LAMDA + señal comercial (precio, stock, compra, local/depósito)
-    const mencionaProducto = /\b(frutos?(?:\s+secos?)?|almendras?|nueces|nuez|castanas?|caju|pistachos?|avellanas?|mani|pasas?(?:\s+de\s+uva)?|ciruelas?|datiles?|higos?|arandanos?|granolas?|mix(?:es)?|semillas?|chia|sesamo|girasol|lino|avena|harinas?|legumbres?|garbanzos?|lentejas?|porotos?|especias?|condimentos?|cacao|coco\s+rallado|fruta\s+abrillantada|escurrida|glaseada|barritas?)\b/i.test(c);
-    const mencionaAccionComercial = /\b(precios?|valores|lista|catalogo|stock|tenes|tendrias?|tienen|venden|vendes|trabajan|comprar|por\s+mayor|mayorista|bolsas?\s+de|bultos?|local|mostrador)\b/i.test(c);
-    if (mencionaProducto && mencionaAccionComercial) {
+    // 2. Mención explícita de LAMDA + consulta comercial
+    if (/\b(lamda|lamdaser)\b/i.test(c) && /\b(precios?|lista|catalogo|cotizacion|mayorista|por\s+mayor|comprar|pedido|stock|bultos?|bolsas?)\b/i.test(c)) {
         return true;
     }
+
+    // 3. Rubro comprador explícito (dietética, almacén, comercio, gastronomía, emprendimiento) + pedido de lista/precios/abastecimiento
+    const mencionaComercioComprador = /\b(?:tengo|tenemos|abrimos|estoy\s+armando|para\s+(?:mi|nuestro|una?))\s+(?:una?\s+)?(?:dietetica|almacen(?:\s+natural)?|comercio|local|emprendimiento|panaderia|pasteleria|heladeria|cafeteria|gastronomia|fiambreria|autoservicio|verduleria)\b/i.test(c);
+    if (mencionaComercioComprador && /\b(precios?|lista|catalogo|valores|cotizacion|mayorista|por\s+mayor|comprar|abastec\w*|bultos?|bolsas?)\b/i.test(c)) {
+        return true;
+    }
+
+    // 4. Consulta inequívoca de compra mayorista / presentaciones típicas LAMDA (2kg, 5kg, bulto cerrado)
+    if (/\b(lista\s+de\s+precios\s+(?:mayoristas?|por\s+mayor)|catalogo\s+mayorista|comprar?\s+por\s+mayor|precios?\s+(?:mayoristas?|por\s+mayor)|compra\s+minima\s+(?:mayorista|por\s+mayor)|bolsas?\s+de\s+(?:2|5)\s*(?:kg|kilos?)|bultos?\s+cerrados?)\b/i.test(c)) {
+        return true;
+    }
+
     return false;
 }
 
@@ -272,6 +301,18 @@ async function obtenerDirectorioProveedores(forceRefresh = false) {
     }
 }
 
+async function esContactoProveedorRegistradoOPorNombre(telefono, pushname, contactoNombre) {
+    if (esContactoProveedorPorNombre(pushname, contactoNombre)) {
+        return true;
+    }
+    const proveedores = await obtenerDirectorioProveedores(false);
+    const infoTel = analizarTelefono(telefono);
+    return proveedores.some(p =>
+        (p.cola10 && infoTel.cola10 && p.cola10.length === 10 && p.cola10 === infoTel.cola10) ||
+        (p.cola8 && infoTel.cola8 && p.cola8.length >= 8 && p.cola8 === infoTel.cola8)
+    );
+}
+
 async function obtenerContextoAisladosPersonales(forceRefresh = false) {
     const ahora = Date.now();
     if (!forceRefresh && cacheAislados && (ahora - cacheAisladosTs) < 15000) {
@@ -363,13 +404,7 @@ async function determinarCategoriaContactoAutomatica({
     }
 
     // 4. Proveedores (cruce por teléfono en public.proveedores o nombre comercial de proveedor/transporte)
-    const proveedores = await obtenerDirectorioProveedores(false);
-    const infoTel = analizarTelefono(telefono);
-    const matchProvTel = proveedores.some(p =>
-        (p.cola10 && infoTel.cola10 && p.cola10.length === 10 && p.cola10 === infoTel.cola10) ||
-        (p.cola8 && infoTel.cola8 && p.cola8.length >= 8 && p.cola8 === infoTel.cola8)
-    );
-    if (matchProvTel || esContactoProveedorPorNombre(pushname, contactoNombre)) {
+    if (await esContactoProveedorRegistradoOPorNombre(telefono, pushname, contactoNombre)) {
         return 'PROVEEDOR';
     }
 
@@ -842,6 +877,7 @@ async function registrarMensajeWhatsapp({
         let contactoCargoFinal = infoTel.contacto_cargo || '';
         let esClienteFinal = infoTel.es_cliente_bunker === true;
         let categoriaEfectivaRetorno = esClienteFinal ? 'CLIENTE_BUNKER' : 'SIN_CLASIFICAR';
+        let modoPrivEfectivoRetorno = esClienteFinal ? 'ACTIVO' : 'OCULTO';
 
         // Determinar estado de "No Leído" real según WhatsApp Web si viene informado (unreadCount > 0 o -1 cuando se marca manual no leído)
         const tieneUnreadExplicito = (unreadCountWa !== null && unreadCountWa !== undefined);
@@ -884,32 +920,37 @@ async function registrarMensajeWhatsapp({
             const esMasReciente = fechaMsg.getTime() >= (ultimoAtActual - 5000);
 
             // Resolver categoría automática solo si el operador no fijó una categoría manual
+            // Regla estricta de estanqueidad:
+            // - PERSONAL/OCULTO nunca sale a PROSPECTO por marcar "No leído" en el celular ni por textos/audios salientes de "estoy ocupado".
+            // - PROVEEDOR y chats silenciados permanentemente (SILENCIADO_PIZARRA) jamás se reclasifican solos a PROSPECTO.
             let nuevaCategoria = chatActual.categoria_contacto || 'SIN_CLASIFICAR';
             let nuevoModoPriv = chatActual.modo_privacidad || 'ACTIVO';
             const esSenalNodosMsg = nodosCaptacionCrm.esTextoSenalNodosParaCategoria(textoResumenEfectivo, mediaFilename);
             const esConsultaWebMsg = esMensajeConsultaWebLamda(textoResumenEfectivo);
             const esConsultaComercialEntrante = !fromMe && esConsultaComercialEntranteTexto(textoResumenEfectivo);
             const esPdfComercialEnvio = Boolean(fromMe) && esContactoProspectoPorTexto('', '', textoResumenEfectivo, mediaFilename);
-            if (!chatActual.categoria_manual) {
+            if (!chatActual.categoria_manual && nuevoModoPriv !== 'SILENCIADO_PIZARRA' && nuevaCategoria !== 'PROVEEDOR') {
                 const aislados = await obtenerContextoAisladosPersonales(false);
                 const esAisladoPersonal = coincidePersonaAisladaPorNombre(aislados.gruposTokensPersona, pushnameGuardar, contactoNombreFinal);
-                if (!bunkerIdFinal && esSenalNodosMsg && ['SIN_CLASIFICAR', 'PERSONAL', 'PROSPECTO', 'PROVEEDOR'].includes(nuevaCategoria)) {
+                const esProveedorDetectado = !bunkerIdFinal && await esContactoProveedorRegistradoOPorNombre(infoTel.limpio, pushnameGuardar, contactoNombreFinal);
+
+                if (esProveedorDetectado && !esConsultaWebMsg && ['SIN_CLASIFICAR', 'PERSONAL'].includes(nuevaCategoria)) {
+                    nuevaCategoria = 'PROVEEDOR';
+                    nuevoModoPriv = 'SILENCIADO_PIZARRA';
+                } else if (!bunkerIdFinal && esSenalNodosMsg && !esAisladoPersonal && !esProveedorDetectado && ['SIN_CLASIFICAR', 'PERSONAL', 'PROSPECTO'].includes(nuevaCategoria)) {
                     nuevaCategoria = 'PROSPECTO_NODO';
                     nuevoModoPriv = 'ACTIVO';
-                } else if (!bunkerIdFinal && (esConsultaWebMsg || esConsultaComercialEntrante) && !esAisladoPersonal && ['SIN_CLASIFICAR', 'PERSONAL', 'PROVEEDOR'].includes(nuevaCategoria)) {
+                } else if (!bunkerIdFinal && (esConsultaWebMsg || esConsultaComercialEntrante) && !esAisladoPersonal && !esProveedorDetectado && ['SIN_CLASIFICAR', 'PERSONAL'].includes(nuevaCategoria)) {
                     nuevaCategoria = 'PROSPECTO';
                     nuevoModoPriv = 'ACTIVO';
-                } else if (!bunkerIdFinal && (esMarcadoNoLeidoManualWa || esPromesaSaliente) && !esAisladoPersonal && ['SIN_CLASIFICAR', 'PERSONAL'].includes(nuevaCategoria) && !esContactoBotOSpam(infoTel.limpio, pushnameGuardar, contactoNombreFinal)) {
-                    nuevaCategoria = 'PROSPECTO';
-                    nuevoModoPriv = 'ACTIVO';
-                } else if (nuevaCategoria === 'SIN_CLASIFICAR' || (bunkerIdFinal && nuevaCategoria !== 'CLIENTE_BUNKER' && nuevaCategoria !== 'PERSONAL') || (esPdfComercialEnvio && nuevaCategoria === 'PERSONAL' && !bunkerIdFinal)) {
+                } else if (nuevaCategoria === 'SIN_CLASIFICAR' || (bunkerIdFinal && nuevaCategoria !== 'CLIENTE_BUNKER' && nuevaCategoria !== 'PERSONAL') || (esPdfComercialEnvio && nuevaCategoria === 'PERSONAL' && !bunkerIdFinal && !esAisladoPersonal && !esProveedorDetectado)) {
                     nuevaCategoria = await determinarCategoriaContactoAutomatica({
                         telefono: infoTel.limpio,
                         pushname: pushnameGuardar,
                         contactoNombre: contactoNombreFinal || chatActual.contacto_nombre,
                         bunkerClienteId: bunkerIdFinal,
                         esClienteBunker: esClienteFinal,
-                        modoPrivacidad: nuevoModoPriv,
+                        modoPrivacidad: (esPdfComercialEnvio && nuevaCategoria === 'PERSONAL') ? 'ACTIVO' : nuevoModoPriv,
                         cuerpo: textoResumenEfectivo,
                         mediaFilename,
                         tienePdfComercial: esPdfComercialEnvio
@@ -917,12 +958,15 @@ async function registrarMensajeWhatsapp({
                 }
                 if (nuevaCategoria === 'IGNORADO_BOT') {
                     nuevoModoPriv = 'OCULTO';
-                } else if ((nuevaCategoria === 'PROSPECTO' && (esPdfComercialEnvio || esConsultaWebMsg || esConsultaComercialEntrante || esMarcadoNoLeidoManualWa || esPromesaSaliente) && nuevoModoPriv === 'OCULTO')
+                } else if (nuevaCategoria === 'PROVEEDOR' && nuevoModoPriv === 'ACTIVO') {
+                    nuevoModoPriv = 'SILENCIADO_PIZARRA';
+                } else if ((nuevaCategoria === 'PROSPECTO' && (esPdfComercialEnvio || esConsultaWebMsg || esConsultaComercialEntrante) && nuevoModoPriv === 'OCULTO')
                     || (nuevaCategoria === 'PROSPECTO_NODO' && nuevoModoPriv === 'OCULTO')) {
                     nuevoModoPriv = 'ACTIVO';
                 }
             }
             categoriaEfectivaRetorno = nuevaCategoria;
+            modoPrivEfectivoRetorno = nuevoModoPriv;
 
             // Actualizar metadatos de frente Nodos si entra/sale señal explícita de Nodos (sin pisar si fue bloqueado en MAYORISTA)
             let nuevoNodoJson = (chatActual.nodo_captacion_json && typeof chatActual.nodo_captacion_json === 'object')
@@ -961,19 +1005,23 @@ async function registrarMensajeWhatsapp({
                 let nuevoMarcadoPendManual = marcadoPendManual;
                 let nuevoPostergadoMotivo = chatActual.postergado_motivo || null;
                 let nuevoPostergadoAt = chatActual.postergado_at || null;
+                const esComercialPostergable = esChatComercialActivoParaPostergar(nuevaCategoria, nuevoModoPriv);
 
                 if (esMarcadoNoLeidoManualWa) {
-                    // Gesto explícito "Marcar como no leído" en el celular -> Pin persistente en Bandeja de Hoy
+                    // Gesto "Marcar como no leído" en el celular:
+                    // - Refleja punto no leído en Consola, pero SOLO agenda en Bandeja de Hoy si el chat ya es comercial activo.
                     nuevoEsperando = true;
                     nuevoNoLeidos = -1;
-                    nuevoMarcadoPendManual = true;
-                    nuevoAtendidoHasta = null;
-                    nuevoPostergadoMotivo = nuevoPostergadoMotivo || 'MARCADO_NO_LEIDO_WA';
-                    nuevoPostergadoAt = nuevoPostergadoAt || fechaMsg;
+                    if (esComercialPostergable) {
+                        nuevoMarcadoPendManual = true;
+                        nuevoAtendidoHasta = null;
+                        nuevoPostergadoMotivo = nuevoPostergadoMotivo || 'MARCADO_NO_LEIDO_WA';
+                        nuevoPostergadoAt = nuevoPostergadoAt || fechaMsg;
+                    }
                 } else if (fromMe) {
                     if (esMasReciente) {
-                        if (esPromesaSaliente) {
-                            // "Estoy en reparto / ocupado, más tarde te escribo" -> mantener pendiente visible para retomar
+                        if (esPromesaSaliente && esComercialPostergable) {
+                            // "Estoy en reparto / ocupado, más tarde te escribo" en chat comercial -> mantener pendiente visible para retomar
                             nuevoEsperando = true;
                             nuevoNoLeidos = Math.max(1, parseInt(chatActual.no_leidos || 0, 10) || 1);
                             nuevoMarcadoPendManual = true;
@@ -982,13 +1030,13 @@ async function registrarMensajeWhatsapp({
                                 ? 'BOTON_OCUPADO'
                                 : 'PROMESA_RETOMAR';
                             nuevoPostergadoAt = fechaMsg;
-                        } else if (marcadoPendManual && nuevoPostergadoMotivo && esCierreCortesiaBreve(textoResumenEfectivo, mediaFilename)) {
+                        } else if (esComercialPostergable && marcadoPendManual && nuevoPostergadoMotivo && esCierreCortesiaBreve(textoResumenEfectivo, mediaFilename)) {
                             // Cierre breve de cortesía ("A vos!", "Gracias!", "👍") tras haber postergado: NO apagar el pendiente
                             nuevoEsperando = true;
                             nuevoNoLeidos = parseInt(chatActual.no_leidos || 0, 10) || 1;
                             nuevoMarcadoPendManual = true;
                         } else {
-                            // Respuesta sustantiva real: apaga el pendiente y limpia postergación
+                            // Respuesta sustantiva real (o mensaje saliente en chat Personal/Proveedor): apaga el pendiente y limpia postergación
                             nuevoEsperando = false;
                             nuevoNoLeidos = 0;
                             nuevoMarcadoPendManual = false;
@@ -1115,7 +1163,7 @@ async function registrarMensajeWhatsapp({
             // Crear el chat por primera vez con categoría automática (Negocio / Nodos vs Personal / Proveedor / Bot)
             const esSenalNodosMsg = nodosCaptacionCrm.esTextoSenalNodosParaCategoria(textoResumenEfectivo, mediaFilename);
             const esPdfComercialEnvio = Boolean(fromMe) && esContactoProspectoPorTexto('', '', textoResumenEfectivo, mediaFilename);
-            let categoriaInicial = await determinarCategoriaContactoAutomatica({
+            const categoriaInicial = await determinarCategoriaContactoAutomatica({
                 telefono: infoTel.limpio,
                 pushname: pushnameRealLimpio || pushnameWa,
                 contactoNombre: contactoNombreFinal,
@@ -1126,14 +1174,13 @@ async function registrarMensajeWhatsapp({
                 mediaFilename,
                 tienePdfComercial: esPdfComercialEnvio
             });
-            if (!bunkerIdFinal && (esMarcadoNoLeidoManualWa || esPromesaSaliente) && ['PERSONAL', 'SIN_CLASIFICAR'].includes(categoriaInicial)) {
-                categoriaInicial = 'PROSPECTO';
-            }
             categoriaEfectivaRetorno = categoriaInicial;
             const modoPrivInicial = (categoriaInicial === 'IGNORADO_BOT' || categoriaInicial === 'PERSONAL')
                 ? 'OCULTO'
                 : (categoriaInicial === 'PROVEEDOR' ? 'SILENCIADO_PIZARRA' : 'ACTIVO');
-            const marcadoManualInicial = categoriaInicial !== 'IGNORADO_BOT' && (esMarcadoNoLeidoManualWa || esPromesaSaliente);
+            modoPrivEfectivoRetorno = modoPrivInicial;
+            const esComercialPostergableIni = esChatComercialActivoParaPostergar(categoriaInicial, modoPrivInicial);
+            const marcadoManualInicial = esComercialPostergableIni && (esMarcadoNoLeidoManualWa || esPromesaSaliente);
             const postergadoMotivoInicial = marcadoManualInicial
                 ? (esMarcadoNoLeidoManualWa
                     ? 'MARCADO_NO_LEIDO_WA'
@@ -1145,7 +1192,7 @@ async function registrarMensajeWhatsapp({
                 : (marcadoManualInicial ? true : (tieneUnreadExplicito ? esNoLeidoExplicito : (fromMe ? false : true)));
             const noLeidosInicial = categoriaInicial === 'IGNORADO_BOT'
                 ? 0
-                : (esMarcadoNoLeidoManualWa ? -1 : (esPromesaSaliente ? 1 : (tieneUnreadExplicito ? cantNoLeidosExplicito : (fromMe ? 0 : 1))));
+                : (esMarcadoNoLeidoManualWa ? -1 : (marcadoManualInicial && esPromesaSaliente ? 1 : (tieneUnreadExplicito ? cantNoLeidosExplicito : (fromMe ? 0 : 1))));
             const nodoJsonInicial = (categoriaInicial === 'PROSPECTO_NODO' || esSenalNodosMsg)
                 ? {
                     activo: true,
@@ -1261,6 +1308,7 @@ async function registrarMensajeWhatsapp({
             cliente_nombre: clienteNombreFinal,
             es_cliente_bunker: esClienteFinal,
             categoria_contacto: categoriaEfectivaRetorno,
+            modo_privacidad: modoPrivEfectivoRetorno,
             fromMe,
             es_mensaje_nuevo: esMensajeNuevo,
             ya_transcrito: textoResumenEfectivo.startsWith('🎤 Audio:') || (textoResumenEfectivo.startsWith('🎤') && textoResumenEfectivo !== '🎤 Mensaje de audio')
@@ -1343,6 +1391,8 @@ async function actualizarTranscripcionAudioMensaje({ msgId, chatId, cuerpoFormat
                 );
 
                 if (!huboRespuestaSustantivaPosterior) {
+                    // Estanqueidad estricta: solo postergar en Bandeja de Hoy si el chat ya es comercial activo
+                    // (jamás promover chats PERSONAL/OCULTO ni PROVEEDOR por un audio saliente).
                     await pool.query(`
                         UPDATE public.crm_whatsapp_chats
                         SET esperando_respuesta = true,
@@ -1351,33 +1401,43 @@ async function actualizarTranscripcionAudioMensaje({ msgId, chatId, cuerpoFormat
                             atendido_hasta_at = NULL,
                             postergado_motivo = 'PROMESA_RETOMAR',
                             postergado_at = COALESCE($2::timestamptz, NOW()),
-                            categoria_contacto = CASE
-                                WHEN bunker_cliente_id IS NULL AND categoria_manual = false AND categoria_contacto IN ('PERSONAL', 'SIN_CLASIFICAR')
-                                THEN 'PROSPECTO'
-                                ELSE categoria_contacto
-                            END,
-                            modo_privacidad = CASE
-                                WHEN bunker_cliente_id IS NULL AND categoria_manual = false AND categoria_contacto IN ('PERSONAL', 'SIN_CLASIFICAR', 'PROSPECTO') AND modo_privacidad = 'OCULTO'
-                                THEN 'ACTIVO'
-                                ELSE modo_privacidad
-                            END,
                             updated_at = NOW()
                         WHERE chat_id = $1
-                          AND categoria_contacto <> 'IGNORADO_BOT'
+                          AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO')
+                          AND modo_privacidad = 'ACTIVO'
                     `, [targetChatId, msgRow.fecha_mensaje || null]);
                 }
             } else if (msgRow && msgRow.from_me === false && esConsultaComercialEntranteTexto(cuerpoFormateado)) {
-                // Si era un audio ENTRANTE de un número nuevo pidiendo precios/mercadería, promover a PROSPECTO activo
-                await pool.query(`
-                    UPDATE public.crm_whatsapp_chats
-                    SET categoria_contacto = 'PROSPECTO',
-                        modo_privacidad = 'ACTIVO',
-                        updated_at = NOW()
-                    WHERE chat_id = $1
-                      AND bunker_cliente_id IS NULL
-                      AND categoria_manual = false
-                      AND categoria_contacto IN ('PERSONAL', 'SIN_CLASIFICAR')
-                `, [targetChatId]);
+                // Si se transcribió manualmente un audio ENTRANTE con consulta comercial inequívoca LAMDA,
+                // promover a PROSPECTO solo si no es contacto personal aislado, silenciado ni proveedor.
+                const chAudioRes = await pool.query(
+                    `SELECT id, bunker_cliente_id, categoria_contacto, categoria_manual, modo_privacidad, telefono_normalizado, pushname_wa, contacto_nombre
+                     FROM public.crm_whatsapp_chats
+                     WHERE chat_id = $1
+                     LIMIT 1`,
+                    [targetChatId]
+                );
+                const chAudio = chAudioRes.rows[0] || null;
+                if (
+                    chAudio
+                    && !chAudio.bunker_cliente_id
+                    && !chAudio.categoria_manual
+                    && ['PERSONAL', 'SIN_CLASIFICAR'].includes(String(chAudio.categoria_contacto || '').toUpperCase())
+                    && String(chAudio.modo_privacidad || '').toUpperCase() !== 'SILENCIADO_PIZARRA'
+                ) {
+                    const aislados = await obtenerContextoAisladosPersonales(false);
+                    const esAislado = coincidePersonaAisladaPorNombre(aislados.gruposTokensPersona, chAudio.pushname_wa, chAudio.contacto_nombre);
+                    const esProv = await esContactoProveedorRegistradoOPorNombre(chAudio.telefono_normalizado, chAudio.pushname_wa, chAudio.contacto_nombre);
+                    if (!esAislado && !esProv) {
+                        await pool.query(`
+                            UPDATE public.crm_whatsapp_chats
+                            SET categoria_contacto = 'PROSPECTO',
+                                modo_privacidad = 'ACTIVO',
+                                updated_at = NOW()
+                            WHERE id = $1
+                        `, [chAudio.id]);
+                    }
+                }
             }
         }
 
@@ -2036,19 +2096,25 @@ async function sincronizarEstadoNoLeidosDesdeWa(listaNoLeidosWa = []) {
                     UPDATE public.crm_whatsapp_chats
                     SET esperando_respuesta = CASE WHEN categoria_contacto = 'IGNORADO_BOT' THEN false ELSE true END,
                         no_leidos = CASE WHEN categoria_contacto = 'IGNORADO_BOT' THEN 0 ELSE $2 END,
-                        marcado_pendiente_manual = CASE WHEN $2 = -1 AND categoria_contacto <> 'IGNORADO_BOT' THEN true ELSE marcado_pendiente_manual END,
-                        atendido_hasta_at = CASE WHEN $2 = -1 THEN NULL ELSE atendido_hasta_at END,
-                        postergado_motivo = CASE WHEN $2 = -1 AND categoria_contacto <> 'IGNORADO_BOT' THEN COALESCE(postergado_motivo, 'MARCADO_NO_LEIDO_WA') ELSE postergado_motivo END,
-                        postergado_at = CASE WHEN $2 = -1 AND categoria_contacto <> 'IGNORADO_BOT' THEN COALESCE(postergado_at, NOW()) ELSE postergado_at END,
-                        categoria_contacto = CASE
-                            WHEN $2 = -1 AND bunker_cliente_id IS NULL AND categoria_manual = false AND categoria_contacto IN ('PERSONAL', 'SIN_CLASIFICAR')
-                            THEN 'PROSPECTO'
-                            ELSE categoria_contacto
+                        marcado_pendiente_manual = CASE
+                            WHEN $2 = -1 AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO'
+                            THEN true
+                            ELSE marcado_pendiente_manual
                         END,
-                        modo_privacidad = CASE
-                            WHEN $2 = -1 AND bunker_cliente_id IS NULL AND categoria_manual = false AND categoria_contacto IN ('PERSONAL', 'SIN_CLASIFICAR', 'PROSPECTO') AND modo_privacidad = 'OCULTO'
-                            THEN 'ACTIVO'
-                            ELSE modo_privacidad
+                        atendido_hasta_at = CASE
+                            WHEN $2 = -1 AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO'
+                            THEN NULL
+                            ELSE atendido_hasta_at
+                        END,
+                        postergado_motivo = CASE
+                            WHEN $2 = -1 AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO'
+                            THEN COALESCE(postergado_motivo, 'MARCADO_NO_LEIDO_WA')
+                            ELSE postergado_motivo
+                        END,
+                        postergado_at = CASE
+                            WHEN $2 = -1 AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO'
+                            THEN COALESCE(postergado_at, NOW())
+                            ELSE postergado_at
                         END,
                         updated_at = NOW()
                     WHERE chat_id = $1
@@ -2362,11 +2428,14 @@ async function clasificarFrenteNodosExistentesIdempotente() {
 module.exports = {
     TIPOS_MENSAJE_PROTOCOLO_IGNORADOS,
     CATEGORIAS_CONTACTO_VALIDAS,
+    CATEGORIAS_COMERCIALES_POSTERGABLES,
     ROLES_OPERATIVOS_VALIDOS,
+    esChatComercialActivoParaPostergar,
     esTipoMensajeProtocoloIgnorado,
     esTextoSoloTelefono,
     elegirMejorNombreContactoWa,
     esMensajeConsultaWebLamda,
+    esMensajeOfertaDeProveedorEntrante,
     esConsultaComercialEntranteTexto,
     esMensajePromesaRetomarLuego,
     esCierreCortesiaBreve,

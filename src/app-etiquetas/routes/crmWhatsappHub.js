@@ -2848,36 +2848,39 @@ router.post('/crm/whatsapp/chats/:id/enviar', async (req, res) => {
                 const updRes = await pool.query(`
                     UPDATE public.crm_whatsapp_chats
                     SET esperando_respuesta = CASE
-                            WHEN $3::boolean THEN true
-                            WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN true
+                            WHEN $3::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' THEN true
+                            WHEN $4::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN true
                             ELSE false
                         END,
                         no_leidos = CASE
-                            WHEN $3::boolean THEN GREATEST(COALESCE(no_leidos, 0), 1)
-                            WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN COALESCE(NULLIF(no_leidos, 0), 1)
+                            WHEN $3::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' THEN GREATEST(COALESCE(no_leidos, 0), 1)
+                            WHEN $4::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN COALESCE(NULLIF(no_leidos, 0), 1)
                             ELSE 0
                         END,
                         marcado_pendiente_manual = CASE
-                            WHEN $3::boolean THEN true
-                            WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN true
+                            WHEN $3::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' THEN true
+                            WHEN $4::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN true
                             ELSE false
                         END,
                         postergado_motivo = CASE
-                            WHEN $3::boolean THEN 'PROMESA_RETOMAR'
-                            WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN postergado_motivo
+                            WHEN $3::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' THEN 'PROMESA_RETOMAR'
+                            WHEN $4::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN postergado_motivo
                             ELSE NULL
                         END,
                         postergado_at = CASE
-                            WHEN $3::boolean THEN NOW()
-                            WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN postergado_at
+                            WHEN $3::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' THEN NOW()
+                            WHEN $4::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN postergado_at
                             ELSE NULL
                         END,
                         silenciado_hasta = CASE
-                            WHEN NOT $3::boolean AND NOT ($4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL) AND postergado_motivo IS NOT NULL THEN NULL
+                            WHEN NOT ($3::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO')
+                                 AND NOT ($4::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL)
+                                 AND postergado_motivo IS NOT NULL THEN NULL
                             ELSE silenciado_hasta
                         END,
                         atendido_hasta_at = CASE
-                            WHEN $3::boolean OR ($4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL) THEN NULL
+                            WHEN ($3::boolean OR ($4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL))
+                                 AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' THEN NULL
                             ELSE NOW()
                         END,
                         ultimo_mensaje_texto = $2,
@@ -2974,32 +2977,33 @@ router.post('/crm/whatsapp/enviar-directo', async (req, res) => {
             await pool.query(`
                 UPDATE public.crm_whatsapp_chats
                 SET esperando_respuesta = CASE
-                        WHEN $3::boolean THEN true
-                        WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN true
+                        WHEN $3::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' THEN true
+                        WHEN $4::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN true
                         ELSE false
                     END,
                     no_leidos = CASE
-                        WHEN $3::boolean THEN GREATEST(COALESCE(no_leidos, 0), 1)
-                        WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN COALESCE(NULLIF(no_leidos, 0), 1)
+                        WHEN $3::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' THEN GREATEST(COALESCE(no_leidos, 0), 1)
+                        WHEN $4::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN COALESCE(NULLIF(no_leidos, 0), 1)
                         ELSE 0
                     END,
                     marcado_pendiente_manual = CASE
-                        WHEN $3::boolean THEN true
-                        WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN true
+                        WHEN $3::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' THEN true
+                        WHEN $4::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN true
                         ELSE false
                     END,
                     postergado_motivo = CASE
-                        WHEN $3::boolean THEN 'PROMESA_RETOMAR'
-                        WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN postergado_motivo
+                        WHEN $3::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' THEN 'PROMESA_RETOMAR'
+                        WHEN $4::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN postergado_motivo
                         ELSE NULL
                     END,
                     postergado_at = CASE
-                        WHEN $3::boolean THEN NOW()
-                        WHEN $4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN postergado_at
+                        WHEN $3::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' THEN NOW()
+                        WHEN $4::boolean AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL THEN postergado_at
                         ELSE NULL
                     END,
                     atendido_hasta_at = CASE
-                        WHEN $3::boolean OR ($4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL) THEN NULL
+                        WHEN ($3::boolean OR ($4::boolean AND marcado_pendiente_manual = true AND postergado_motivo IS NOT NULL))
+                             AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND modo_privacidad = 'ACTIVO' THEN NULL
                         ELSE NOW()
                     END,
                     ultimo_mensaje_texto = $2,
@@ -3234,6 +3238,13 @@ router.post('/crm/whatsapp/chats/:id/posponer-ocupado', async (req, res) => {
         }
 
         const chatActual = chatRes.rows[0];
+        if (!crmWhatsappDb.esChatComercialActivoParaPostergar(chatActual.categoria_contacto, chatActual.modo_privacidad)) {
+            return res.status(409).json({
+                success: false,
+                error: 'Esta acción aplica solo a conversaciones comerciales activas (Clientes o Prospectos). Los chats Personales y de Proveedores permanecen aislados.'
+            });
+        }
+
         const textoAcuse = String(mensaje_acuse || '').trim();
         let acuseEnviado = false;
         let msgIdAcuse = null;
@@ -3267,10 +3278,6 @@ router.post('/crm/whatsapp/chats/:id/posponer-ocupado', async (req, res) => {
             ? (chatActual.nota_rapida ? `${notaTrim}\n${chatActual.nota_rapida}` : notaTrim)
             : chatActual.nota_rapida;
 
-        const promoverProspecto = !chatActual.bunker_cliente_id
-            && !chatActual.categoria_manual
-            && ['PERSONAL', 'SIN_CLASIFICAR'].includes(String(chatActual.categoria_contacto || '').toUpperCase());
-
         const upd = await pool.query(`
             UPDATE public.crm_whatsapp_chats
             SET esperando_respuesta = true,
@@ -3281,19 +3288,13 @@ router.post('/crm/whatsapp/chats/:id/posponer-ocupado', async (req, res) => {
                 atendido_hasta_at = NULL,
                 silenciado_hasta = $2,
                 nota_rapida = $3,
-                categoria_contacto = CASE WHEN $4::boolean THEN 'PROSPECTO' ELSE categoria_contacto END,
-                modo_privacidad = CASE
-                    WHEN $4::boolean OR (modo_privacidad = 'OCULTO' AND categoria_manual = false)
-                    THEN 'ACTIVO'
-                    ELSE modo_privacidad
-                END,
-                ultimo_mensaje_texto = CASE WHEN $5::boolean THEN $6 ELSE ultimo_mensaje_texto END,
-                ultimo_mensaje_from_me = CASE WHEN $5::boolean THEN true ELSE ultimo_mensaje_from_me END,
-                ultimo_mensaje_at = CASE WHEN $5::boolean THEN NOW() ELSE ultimo_mensaje_at END,
+                ultimo_mensaje_texto = CASE WHEN $4::boolean THEN $5 ELSE ultimo_mensaje_texto END,
+                ultimo_mensaje_from_me = CASE WHEN $4::boolean THEN true ELSE ultimo_mensaje_from_me END,
+                ultimo_mensaje_at = CASE WHEN $4::boolean THEN NOW() ELSE ultimo_mensaje_at END,
                 updated_at = NOW()
             WHERE id = $1
             RETURNING *
-        `, [chatPk, silenciadoHastaDate, notaFinal, promoverProspecto, acuseEnviado, textoAcuse]);
+        `, [chatPk, silenciadoHastaDate, notaFinal, acuseEnviado, textoAcuse]);
 
         crmWhatsappDb.invalidarCacheCategoriasCrm();
 

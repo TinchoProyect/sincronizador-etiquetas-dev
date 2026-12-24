@@ -622,15 +622,22 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
                 });
 
                 // 🎙️ Transcribir en segundo plano:
-                //   a) Audios ENTRANTES (!msg.fromMe) de Clientes Búnker y Prospectos comerciales.
-                //   b) Audios SALIENTES cortos (msg.fromMe, <= 35s) para detectar promesas de retomar ("estoy en reparto, más tarde te paso").
+                //   a) Audios ENTRANTES (!msg.fromMe) de chats comerciales activos (CLIENTE_BUNKER, PROSPECTO, PROSPECTO_NODO).
+                //   b) Audios SALIENTES cortos (msg.fromMe, <= 35s) SOLO en chats comerciales activos para detectar promesas de retomar
+                //      (jamás transcribe audios en chats PERSONAL/OCULTO, SILENCIADO_PIZARRA ni PROVEEDOR).
                 const directPathAudio = msg._data?.directPath || msg.directPath || null;
                 const mediaKeyAudio = msg._data?.mediaKey || msg.mediaKey || null;
                 const duracionAudioSeg = Number(msg.duration || msg._data?.duration || 0);
                 const esAudioMsg = (msg.type === 'ptt' || msg.type === 'audio') && cleanMsgId && directPathAudio && mediaKeyAudio;
                 if (esAudioMsg && resRegMsg) {
-                    const esEntranteComercial = !msg.fromMe && (resRegMsg.es_cliente_bunker || ['PROSPECTO', 'PROSPECTO_NODO'].includes(resRegMsg.categoria_contacto));
-                    const esSalienteCorto = Boolean(msg.fromMe) && (duracionAudioSeg === 0 || duracionAudioSeg <= 35);
+                    const esChatComercialActivoAudio = crmWhatsappDb.esChatComercialActivoParaPostergar(
+                        resRegMsg.categoria_contacto,
+                        resRegMsg.modo_privacidad
+                    );
+                    const esEntranteComercial = !msg.fromMe && esChatComercialActivoAudio;
+                    const esSalienteCorto = Boolean(msg.fromMe)
+                        && esChatComercialActivoAudio
+                        && (duracionAudioSeg === 0 || duracionAudioSeg <= 35);
                     if (esEntranteComercial || esSalienteCorto) {
                         enfilelarTranscripcionAudioWa({
                             msgId: cleanMsgId,
@@ -1909,13 +1916,17 @@ const sincronizarChatsRecientes = async ({ maxChats = 45, mensajesPorChat = 30, 
                         m.mediaKey &&
                         !resReg?.ya_transcrito
                     ) {
+                        const esChatComercialActivoSync = crmWhatsappDb.esChatComercialActivoParaPostergar(
+                            resReg.categoria_contacto,
+                            resReg.modo_privacidad
+                        );
                         const esEntranteComercial = !m.fromMe
-                            && (resReg.es_cliente_bunker || ['PROSPECTO', 'PROSPECTO_NODO'].includes(resReg.categoria_contacto))
+                            && esChatComercialActivoSync
                             && (!m.timestamp || m.timestamp >= umbralAudioRecienteSeg);
                         const esSalienteCortoReciente = Boolean(m.fromMe)
+                            && esChatComercialActivoSync
                             && (Number(m.duration || 0) <= 35)
-                            && (!m.timestamp || m.timestamp >= umbralAudioSalienteCortoSeg)
-                            && resReg.categoria_contacto !== 'IGNORADO_BOT';
+                            && (!m.timestamp || m.timestamp >= umbralAudioSalienteCortoSeg);
                         if (esEntranteComercial || esSalienteCortoReciente) {
                             enfilelarTranscripcionAudioWa({
                                 msgId: m.msgId,
