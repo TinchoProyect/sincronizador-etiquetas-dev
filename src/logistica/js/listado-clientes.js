@@ -2565,6 +2565,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div style="display: inline-flex; gap: 4px; justify-content: center; flex-wrap: wrap; max-width: 150px;">
                     <button class="btn-action btn-cc" data-codigo="${cliente.codigo_bunker_cliente}" title="Ver cuenta corriente">💳</button>
                     <button class="btn-action btn-invite" data-codigo="${cliente.codigo_bunker_cliente}" data-nombre="${cliente.cliente_nombre}" data-whatsapp="${wpAttr}" data-emails="${mailAttr}" title="Invitar al Portal B2B (WhatsApp/Email)">✉️</button>
+                    <button type="button" class="btn-action btn-invite-pool" data-id="${cliente.id}" data-nombre="${escHtmlNodo(cliente.cliente_nombre)}" title="Invitar al Pool Mayorista (Pase Nominal QR / WhatsApp :3004 / Email)" style="background:#f5f3ff; border-color:#c4b5fd; color:#6d28d9;">🤝</button>
                     <button class="btn-action btn-colaborador-b2b" data-codigo="${cliente.codigo_bunker_cliente}" data-nombre="${cliente.cliente_nombre}" data-whatsapp="${wpAttr}" data-ver-stock="${cliente.ver_stock === true}" title="Habilitar Operador de Pre-Pedido B2B (Selección de Artículos)">👷</button>
                     ${tieneB2B ? `<button class="btn-action btn-impersonate" data-codigo="${cliente.codigo_bunker_cliente}" data-nombre="${cliente.cliente_nombre}" title="Acceder como Cliente (Espejo B2B)">🔑</button>` : ''}
                     <button class="btn-action btn-assign" data-id="${cliente.id}" title="Asociar Listas de Precios Bunker">🏷️</button>
@@ -2726,6 +2727,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Registrar escuchas dinámicos de los botones EDITAR / ELIMINAR / CUENTA CORRIENTE / ASOCIAR LISTAS / SWITCH FINANCIACIÓN
     function registrarEventosGrilla() {
+        cuerpoTablaClientes.querySelectorAll('.btn-invite-pool').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!window.PoolInvitacionModal) return;
+                window.PoolInvitacionModal.abrir({
+                    bunkerClienteId: btn.getAttribute('data-id'),
+                    labelDefault: btn.getAttribute('data-nombre') || '',
+                    darkTheme: false
+                });
+            });
+        });
+
         // Evento Switch de 3 posiciones de Financiación (Apagado | Sombra | Activo)
         cuerpoTablaClientes.querySelectorAll('.financiacion-3way-btn').forEach(btn => {
             btn.addEventListener('click', async (e) => {

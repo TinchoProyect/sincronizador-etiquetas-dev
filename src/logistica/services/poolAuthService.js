@@ -74,6 +74,7 @@ async function crearTokenAcceso(db, {
     cotizacionId = null,
     ordenId = null,
     prospectoId = null,
+    bunkerClienteId = null,
     slug = '',
     baseUrlOverride = '',
     destinatarioLabel = '',
@@ -98,10 +99,10 @@ async function crearTokenAcceso(db, {
 
     const ins = await db.query(
         `INSERT INTO public.pool_tokens_acceso (
-            token_hash, token_prefix, rol, campana_id, productor_id, cotizacion_id, orden_id, prospecto_id,
+            token_hash, token_prefix, rol, campana_id, productor_id, cotizacion_id, orden_id, prospecto_id, bunker_cliente_id,
             destinatario_label, destinatario_contacto, permisos, activo, expires_at, created_by_usuario_id
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,TRUE,$12,$13)
-        RETURNING id, token_prefix, rol, campana_id, productor_id, cotizacion_id, orden_id, prospecto_id,
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,TRUE,$13,$14)
+        RETURNING id, token_prefix, rol, campana_id, productor_id, cotizacion_id, orden_id, prospecto_id, bunker_cliente_id,
                   destinatario_label, destinatario_contacto, activo, expires_at, created_at`,
         [
             tokenHash,
@@ -112,6 +113,7 @@ async function crearTokenAcceso(db, {
             cotizacionId ? Number(cotizacionId) : null,
             ordenId ? Number(ordenId) : null,
             prospectoId ? Number(prospectoId) : null,
+            bunkerClienteId ? Number(bunkerClienteId) : null,
             String(destinatarioLabel || '').slice(0, 140) || null,
             String(destinatarioContacto || '').slice(0, 140) || null,
             JSON.stringify(Array.isArray(permisos) ? permisos : []),

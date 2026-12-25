@@ -1366,9 +1366,26 @@ async function obtenerContactosOmnicanalCliente(db, bunkerClienteId) {
         [cid]
     );
 
+    const { parsearListaJsonContactos } = require('../../shared/whatsappPermisosService');
+
     const telefonosMap = new Map();
-    const addTel = (num, label) => {
-        const s = String(num || '').trim();
+    const addTel = (raw, label) => {
+        if (!raw) return;
+        const s = String(raw).trim();
+        if (!s) return;
+        if (s.startsWith('[')) {
+            const lista = parsearListaJsonContactos(s, 'whatsapp');
+            if (Array.isArray(lista) && lista.length > 0) {
+                for (const item of lista) {
+                    const num = String(item?.numero || item?.telefono || item?.valor || '').trim();
+                    if (num.replace(/\D/g, '').length >= 8 && !telefonosMap.has(num)) {
+                        const subLbl = [item?.nombre, item?.cargo].filter(Boolean).join(' · ') || label;
+                        telefonosMap.set(num, { valor: num, label: subLbl });
+                    }
+                }
+                return;
+            }
+        }
         if (s.replace(/\D/g, '').length >= 8 && !telefonosMap.has(s)) {
             telefonosMap.set(s, { valor: s, label });
         }
@@ -1379,10 +1396,26 @@ async function obtenerContactosOmnicanalCliente(db, bunkerClienteId) {
     domRes.rows.forEach(d => addTel(d.telefono_contacto, `Domicilio ${d.alias || ''}`.trim()));
 
     const emailsMap = new Map();
-    const addEm = (em, label) => {
-        const s = String(em || '').trim().toLowerCase();
-        if (s.includes('@') && !emailsMap.has(s)) {
-            emailsMap.set(s, { valor: s, label });
+    const addEm = (raw, label) => {
+        if (!raw) return;
+        const s = String(raw).trim();
+        if (!s) return;
+        if (s.startsWith('[')) {
+            const lista = parsearListaJsonContactos(s, 'email');
+            if (Array.isArray(lista) && lista.length > 0) {
+                for (const item of lista) {
+                    const em = String(item?.email || item?.valor || '').trim().toLowerCase();
+                    if (em.includes('@') && !emailsMap.has(em)) {
+                        const subLbl = [item?.nombre, item?.cargo].filter(Boolean).join(' · ') || label;
+                        emailsMap.set(em, { valor: em, label: subLbl });
+                    }
+                }
+                return;
+            }
+        }
+        const low = s.toLowerCase();
+        if (low.includes('@') && !emailsMap.has(low)) {
+            emailsMap.set(low, { valor: low, label });
         }
     };
     addEm(r.email_portal, 'Email Portal B2B');
@@ -1399,6 +1432,462 @@ async function obtenerContactosOmnicanalCliente(db, bunkerClienteId) {
         },
         telefonos: Array.from(telefonosMap.values()),
         emails: Array.from(emailsMap.values())
+    };
+}
+
+// ============================================================================
+// 6. ALTA DIFERIDA EN BÚNKER, RETRO-VINCULACIÓN Y FACTURACIÓN MODO B COMPRADOR
+// ============================================================================
+
+/**
+ * Retro-vincula todas las órdenes de Pool Mayorista huérfanas (bunker_cliente_id IS NULL)
+ * asociadas a un prospecto o a un CUIT limpio hacia su cliente formal en bunker_clientes.
+ */
+async function vincularOrdenesPoolDeProspectoACliente(db, {
+    prospectoId = null,
+    cuit = '',
+    bunkerClienteId,
+    usuarioId = null,
+    usuarioNombre = 'sistema'
+}) {
+    const cid = Number(bunkerClienteId);
+    if (!Number.isInteger(cid) || cid <= 0) return { ordenes_vinculadas: 0, ids: [] };
+
+    const pid = prospectoId ? Number(prospectoId) : null;
+    const cuitClean = String(cuit || '').replace(/\D/g, '');
+    if (!pid && cuitClean.length !== 11) return { ordenes_vinculadas: 0, ids: [] };
+
+    const conds = [];
+    const params = [cid];
+    if (pid && Number.isInteger(pid) && pid > 0) {
+        params.push(pid);
+        conds.push(`prospecto_id = $${params.length}`);
+    }
+    if (cuitClean.length === 11) {
+        params.push(cuitClean);
+        conds.push(`regexp_replace(COALESCE(comprador_cuit,''), '[^0-9]', '', 'g') = $${params.length}`);
+    }
+
+    const upd = await db.query(
+        `UPDATE public.pool_ordenes
+         SET bunker_cliente_id = $1,
+             tipo_comprador = 'CLIENTE_B2B',
+             updated_at = NOW()
+         WHERE bunker_cliente_id IS NULL
+           AND (${conds.join(' OR ')})
+         RETURNING id, campana_id, codigo_orden, entrega_direccion, entrega_localidad,
+                   entrega_latitud, entrega_longitud, contacto_whatsapp, comprador_razon_social`,
+        params
+    );
+
+    const ordenesVinculadas = upd.rows || [];
+
+    // Si el cliente aún no tiene domicilio activo en clientes_domicilios, crearlo desde la última orden vinculada
+    if (ordenesVinculadas.length > 0) {
+        const domCount = await db.query(
+            `SELECT COUNT(*)::int AS c FROM public.clientes_domicilios
+             WHERE bunker_cliente_id = $1 AND COALESCE(activo, TRUE) = TRUE`,
+            [cid]
+        );
+        if ((domCount.rows[0]?.c || 0) === 0) {
+            const refOrd = ordenesVinculadas.find(o => String(o.entrega_direccion || '').trim().length >= 4);
+            if (refOrd) {
+                const insDom = await db.query(
+                    `INSERT INTO public.clientes_domicilios (
+                        bunker_cliente_id, alias, direccion, localidad, provincia,
+                        latitud, longitud, telefono_contacto, es_predeterminado, activo
+                     ) VALUES ($1,'Principal (Pool)',$2,$3,'Buenos Aires',$4,$5,$6,TRUE,TRUE)
+                     RETURNING id`,
+                    [
+                        cid,
+                        String(refOrd.entrega_direccion).trim(),
+                        String(refOrd.entrega_localidad || 'La Plata').trim(),
+                        refOrd.entrega_latitud !== null && refOrd.entrega_latitud !== undefined ? Number(refOrd.entrega_latitud) : null,
+                        refOrd.entrega_longitud !== null && refOrd.entrega_longitud !== undefined ? Number(refOrd.entrega_longitud) : null,
+                        refOrd.contacto_whatsapp || null
+                    ]
+                ).catch(() => ({ rows: [] }));
+                if (insDom.rows[0]?.id) {
+                    await db.query(
+                        `UPDATE public.pool_ordenes
+                         SET domicilio_id = $2
+                         WHERE id = ANY($1::bigint[]) AND domicilio_id IS NULL`,
+                        [ordenesVinculadas.map(o => Number(o.id)), Number(insDom.rows[0].id)]
+                    ).catch(() => {});
+                }
+            }
+        }
+    }
+
+    // Actualizar vistas de radar del prospecto
+    if (pid && Number.isInteger(pid) && pid > 0) {
+        await db.query(
+            `UPDATE public.pool_vistas_campana
+             SET bunker_cliente_id = $1,
+                 tipo_visitante = 'CLIENTE_B2B'
+             WHERE bunker_cliente_id IS NULL AND prospecto_id = $2`,
+            [cid, pid]
+        ).catch(() => {});
+    }
+
+    // Habilitar automáticamente en lista blanca piloto
+    const PoolModo = require('./poolModoService');
+    await PoolModo.toggleClientePilotoPool(db, {
+        bunkerClienteId: cid,
+        habilitado: true,
+        origen: 'ALTA_DIFERIDA_POOL',
+        nota: `Alta/vinculación diferida (${ordenesVinculadas.length} orden/es Pool)`,
+        usuarioId,
+        usuarioNombre
+    }).catch(() => {});
+
+    for (const o of ordenesVinculadas) {
+        await registrarEventoOla1(db, {
+            campanaId: o.campana_id,
+            ordenId: o.id,
+            actorTipo: 'LAMDA_ADMIN',
+            actorId: usuarioId,
+            actorNombre: usuarioNombre,
+            tipoEvento: 'ORDEN_FORMALIZADA_BUNKER',
+            entidadAfectada: 'ORDEN',
+            payload: { bunker_cliente_id: cid, prospecto_id: pid, codigo_orden: o.codigo_orden }
+        }).catch(() => {});
+    }
+
+    return {
+        ordenes_vinculadas: ordenesVinculadas.length,
+        ids: ordenesVinculadas.map(o => Number(o.id))
+    };
+}
+
+/**
+ * Formaliza en 1 clic el comprador de una orden Pool en bunker_clientes:
+ * - Si el CUIT ya existe en bunker_clientes, vincula sin duplicar.
+ * - Si no existe, asegura bunker_prospectos y ejecuta aprobarYHabilitarPortalProspecto.
+ */
+async function formalizarCompradorOrdenEnBunker(db, ordenId, { listaPrecioId = 5, usuario = {} } = {}) {
+    const oid = Number(ordenId);
+    if (!Number.isInteger(oid) || oid <= 0) throw crearErrorHttp(400, 'ordenId inválido.');
+
+    const ordRes = await db.query(`SELECT * FROM public.pool_ordenes WHERE id = $1 LIMIT 1`, [oid]);
+    if (ordRes.rowCount === 0) throw crearErrorHttp(404, 'Orden Pool no encontrada.');
+    const ord = ordRes.rows[0];
+
+    if (ord.bunker_cliente_id) {
+        const cliRes = await db.query(
+            `SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social, cuit_cuil
+             FROM public.bunker_clientes WHERE id = $1 LIMIT 1`,
+            [Number(ord.bunker_cliente_id)]
+        );
+        return {
+            ya_formalizada: true,
+            accion: 'YA_VINCULADA',
+            bunker_cliente_id: Number(ord.bunker_cliente_id),
+            cliente: cliRes.rows[0] || null,
+            ordenes_vinculadas: 0
+        };
+    }
+
+    const cuitClean = String(ord.comprador_cuit || '').replace(/\D/g, '');
+    if (cuitClean.length !== 11) {
+        throw crearErrorHttp(400, 'La orden no tiene un CUIT válido de 11 dígitos para formalizar en Búnker.');
+    }
+
+    // 1. Verificar si el CUIT ya existe en bunker_clientes (vincular sin duplicar)
+    const cliExistRes = await db.query(
+        `SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social, cuit_cuil, condicion_iva
+         FROM public.bunker_clientes
+         WHERE UPPER(COALESCE(codigo_bunker_cliente, '')) NOT LIKE 'CB-NODO-%'
+           AND regexp_replace(COALESCE(cuit_cuil, ''), '[^0-9]', '', 'g') = $1
+         LIMIT 1`,
+        [cuitClean]
+    );
+    if (cliExistRes.rowCount > 0) {
+        const cliExist = cliExistRes.rows[0];
+        if (ord.prospecto_id) {
+            await db.query(
+                `UPDATE public.bunker_prospectos
+                 SET estado = 'CONVERTIDO',
+                     convertido_cliente_id = $1,
+                     convertido_at = CURRENT_TIMESTAMP,
+                     cuit_cuil = COALESCE(NULLIF(regexp_replace(COALESCE(cuit_cuil,''), '[^0-9]', '', 'g'), ''), $2),
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = $3`,
+                [cliExist.id, cuitClean, Number(ord.prospecto_id)]
+            );
+        }
+        const vinc = await vincularOrdenesPoolDeProspectoACliente(db, {
+            prospectoId: ord.prospecto_id || null,
+            cuit: cuitClean,
+            bunkerClienteId: cliExist.id,
+            usuarioId: usuario?.id || 1,
+            usuarioNombre: usuario?.usuario || 'Operador LAMDA'
+        });
+        return {
+            success: true,
+            ya_formalizada: false,
+            accion: 'VINCULADO_EXISTENTE',
+            cliente: cliExist,
+            ordenes_vinculadas: vinc.ordenes_vinculadas
+        };
+    }
+
+    // 2. Asegurar fila de prospecto estructurada con datos de la orden
+    let prospectoId = ord.prospecto_id ? Number(ord.prospecto_id) : null;
+    if (!prospectoId) {
+        const pByCuit = await db.query(
+            `SELECT id FROM public.bunker_prospectos
+             WHERE activo = TRUE
+               AND regexp_replace(COALESCE(cuit_cuil,''), '[^0-9]', '', 'g') = $1
+             ORDER BY id DESC LIMIT 1`,
+            [cuitClean]
+        );
+        if (pByCuit.rowCount > 0) prospectoId = Number(pByCuit.rows[0].id);
+    }
+
+    if (prospectoId) {
+        await db.query(
+            `UPDATE public.bunker_prospectos
+             SET cuit_cuil = $2,
+                 razon_social = COALESCE(NULLIF(TRIM(COALESCE(razon_social,'')), ''), $3),
+                 condicion_iva = COALESCE(NULLIF(TRIM(COALESCE(condicion_iva,'')), ''), $4),
+                 nombre_fantasia = COALESCE(NULLIF(TRIM(COALESCE(nombre_fantasia,'')), ''), $5),
+                 contacto_nombre = COALESCE(NULLIF(TRIM(COALESCE(contacto_nombre,'')), ''), $6),
+                 telefono_whatsapp = COALESCE(NULLIF(TRIM(COALESCE(telefono_whatsapp,'')), ''), $7),
+                 email = COALESCE(NULLIF(TRIM(COALESCE(email,'')), ''), $8),
+                 direccion = COALESCE(NULLIF(TRIM(COALESCE(direccion,'')), ''), $9),
+                 localidad = COALESCE(NULLIF(TRIM(COALESCE(localidad,'')), ''), $10),
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $1`,
+            [
+                prospectoId,
+                cuitClean,
+                ord.comprador_razon_social,
+                ord.comprador_condicion_iva || 'Responsable Inscripto',
+                ord.comprador_nombre_fantasia || ord.comprador_razon_social,
+                ord.contacto_nombre || ord.comprador_razon_social,
+                ord.contacto_whatsapp || null,
+                ord.contacto_email || null,
+                ord.entrega_direccion || null,
+                ord.entrega_localidad || 'La Plata'
+            ]
+        );
+        await db.query(
+            `UPDATE public.pool_ordenes SET prospecto_id = $2 WHERE id = $1 AND prospecto_id IS NULL`,
+            [oid, prospectoId]
+        );
+    } else {
+        const crypto = require('crypto');
+        const codPros = `PPOOL-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+        const insP = await db.query(
+            `INSERT INTO public.bunker_prospectos (
+                codigo_prospecto, origen_contacto, nombre_fantasia, rubro, direccion, localidad,
+                latitud, longitud, contacto_nombre, telefono_whatsapp, email,
+                cuit_cuil, razon_social, condicion_iva, estado, notas, en_pool_logistica, activo
+             ) VALUES ($1,'POOL_MAYORISTA',$2,'Dietética / Gastronomía',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'CONTACTO_POOL',$13,FALSE,TRUE)
+             RETURNING id`,
+            [
+                codPros,
+                ord.comprador_nombre_fantasia || ord.comprador_razon_social,
+                ord.entrega_direccion || null,
+                ord.entrega_localidad || 'La Plata',
+                ord.entrega_latitud !== null && ord.entrega_latitud !== undefined ? Number(ord.entrega_latitud) : null,
+                ord.entrega_longitud !== null && ord.entrega_longitud !== undefined ? Number(ord.entrega_longitud) : null,
+                ord.contacto_nombre || ord.comprador_razon_social,
+                ord.contacto_whatsapp || null,
+                ord.contacto_email || null,
+                cuitClean,
+                ord.comprador_razon_social,
+                ord.comprador_condicion_iva || 'Responsable Inscripto',
+                `Alta diferida desde orden ${ord.codigo_orden}`
+            ]
+        );
+        prospectoId = Number(insP.rows[0].id);
+        await db.query(`UPDATE public.pool_ordenes SET prospecto_id = $2 WHERE id = $1`, [oid, prospectoId]);
+    }
+
+    // 3. Crear cliente Búnker + public.clientes + lista de precios y retro-vincular órdenes Pool
+    const b2bSolicitudAltaService = require('./b2bSolicitudAltaService');
+    const aprobRes = await b2bSolicitudAltaService.aprobarYHabilitarPortalProspecto({
+        dbPool: db,
+        prospectoId,
+        listaPrecioId: parseInt(listaPrecioId || 5, 10) || 5,
+        usuarioAprobador: usuario?.usuario || 'admin'
+    });
+
+    // Verificar que la orden actual quedó vinculada (por si el hook tuvo alguna excepción silenciosa)
+    const vinc = await vincularOrdenesPoolDeProspectoACliente(db, {
+        prospectoId,
+        cuit: cuitClean,
+        bunkerClienteId: aprobRes.cliente.id,
+        usuarioId: usuario?.id || 1,
+        usuarioNombre: usuario?.usuario || 'Operador LAMDA'
+    });
+
+    return {
+        success: true,
+        ya_formalizada: false,
+        accion: 'CREADO_NUEVO',
+        ...aprobRes,
+        ordenes_vinculadas: Math.max(1, vinc.ordenes_vinculadas)
+    };
+}
+
+/**
+ * Emite borrador de factura local LAMDA al comprador (Modo B desdoblada),
+ * exigiendo previamente que el comprador esté formalizado en bunker_clientes.
+ */
+async function generarBorradorFacturaModoBComprador(db, ordenId, usuario = {}) {
+    const oid = Number(ordenId);
+    if (!Number.isInteger(oid) || oid <= 0) throw crearErrorHttp(400, 'ordenId inválido.');
+
+    const ordRes = await db.query(
+        `SELECT o.*, c.codigo AS campana_codigo, c.titulo_comercial, c.producto_nombre
+         FROM public.pool_ordenes o
+         INNER JOIN public.pool_campanas c ON c.id = o.campana_id
+         WHERE o.id = $1 LIMIT 1`,
+        [oid]
+    );
+    if (ordRes.rowCount === 0) throw crearErrorHttp(404, 'Orden no encontrada.');
+    const ord = ordRes.rows[0];
+
+    if (ord.modo_facturacion_aplicado !== 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA') {
+        throw crearErrorHttp(409, 'Esta orden no opera bajo Facturación Desdoblada (Modo B).');
+    }
+
+    // Candado obligatorio: alta formal en Búnker antes de emitir factura local LAMDA
+    if (!ord.bunker_cliente_id) {
+        throw crearErrorHttp(409, 'Debés formalizar al comprador en Búnker Clientes (1 clic) antes de emitir la facturación local LAMDA (Modo B).', {
+            code: 'ALTA_BUNKER_PENDIENTE'
+        });
+    }
+
+    const montoNeto = round2(Number(ord.monto_facturable_lamda_neto || 0));
+    if (montoNeto <= 0) {
+        throw crearErrorHttp(400, 'El monto facturable local LAMDA (Modo B) debe ser mayor a $0.');
+    }
+
+    // Idempotencia: si ya tiene borrador o factura vigente no anulada, devolverla sin duplicar
+    if (ord.factura_lamda_comprador_id) {
+        const fExist = await db.query(
+            `SELECT * FROM public.factura_facturas WHERE id = $1::bigint LIMIT 1`,
+            [Number(ord.factura_lamda_comprador_id)]
+        );
+        if (fExist.rowCount > 0 && !['ANULADA', 'RECHAZADA'].includes(String(fExist.rows[0].estado || '').toUpperCase())) {
+            return {
+                idempotente: true,
+                factura: fExist.rows[0],
+                orden_id: oid
+            };
+        }
+    }
+
+    const { PTO_VTA, ENTORNO, IS_MODO_LABORATORIO, TIPOS_COMPROBANTE, CONDICIONES_IVA } = require('../../facturacion/config/afip');
+    const { validarCUIT } = require('../../facturacion/utils/validaciones');
+    const facturaService = require('../../facturacion/services/facturaService');
+
+    const cliRes = await db.query(
+        `SELECT id, lomas_soft_id, codigo_bunker_cliente, razon_social, cliente_nombre, cuit_cuil, condicion_iva, domicilio_fiscal, email_portal
+         FROM public.bunker_clientes WHERE id = $1 LIMIT 1`,
+        [Number(ord.bunker_cliente_id)]
+    );
+    const cli = cliRes.rows[0];
+    const cuitClean = String(cli?.cuit_cuil || ord.comprador_cuit || '').replace(/\D+/g, '');
+    const valCuit = validarCUIT(cuitClean);
+    if (!valCuit.valido) {
+        throw crearErrorHttp(400, `CUIT del comprador inválido para ARCA: ${valCuit.error}`);
+    }
+
+    const txtIva = String(cli?.condicion_iva || ord.comprador_condicion_iva || '');
+    const condIvaId = /monotrib/i.test(txtIva) ? 6 : (/exent/i.test(txtIva) ? 4 : (/consumidor/i.test(txtIva) ? 5 : 1));
+    const tipoCbte = condIvaId === 1 ? 1 : 6;
+    const hoyStr = new Date().toISOString().slice(0, 10);
+    const vtoStr = new Date(Date.now() + 7 * 86400 * 1000).toISOString().slice(0, 10);
+
+    const borrador = await facturaService.crearBorrador({
+        tipo_cbte: tipoCbte,
+        pto_vta: PTO_VTA,
+        concepto: 2, // Servicios
+        fecha_emision: hoyStr,
+        fch_serv_desde: hoyStr,
+        fch_serv_hasta: hoyStr,
+        fch_vto_pago: vtoStr,
+        precio_modo: 'NETO',
+        requiere_afip: true,
+        stock_descontado: true,
+        mover_stock: false,
+        moneda: 'PES',
+        mon_cotiz: 1,
+        cliente: {
+            cliente_id: cli?.lomas_soft_id ? Number(cli.lomas_soft_id) : null,
+            doc_tipo: 80,
+            doc_nro: cuitClean,
+            condicion_iva_id: condIvaId
+        },
+        receptor_snapshot_json: {
+            origen: 'POOL_MAYORISTA_MODO_B_COMPRADOR',
+            campana_id: Number(ord.campana_id),
+            orden_id: oid,
+            codigo_orden: ord.codigo_orden,
+            codigo_bunker_cliente: cli?.codigo_bunker_cliente || null,
+            razon_social: cli?.razon_social || ord.comprador_razon_social,
+            doc_tipo: 80,
+            doc_nro: cuitClean,
+            cuit: cuitClean,
+            condicion_iva_id: condIvaId,
+            condicion_iva: CONDICIONES_IVA[condIvaId] || 'Responsable Inscripto',
+            domicilio: ord.entrega_direccion || cli?.domicilio_fiscal || null,
+            email: ord.contacto_email || cli?.email_portal || null
+        },
+        items: [{
+            descripcion: `Servicio de consolidación, QC y logística multi-tramo Pool [${ord.campana_codigo}] · Orden ${ord.codigo_orden} (${ord.cantidad_cajas} cj)`,
+            articulo_id: null,
+            qty: 1,
+            p_unit: montoNeto,
+            alic_iva_id: 1, // IVA 21%
+            costo_unitario: 0.01
+        }]
+    });
+
+    await db.query(
+        `UPDATE public.factura_facturas
+         SET fch_serv_desde = $2::date, fch_serv_hasta = $3::date, fch_vto_pago = $4::date, updated_at = NOW()
+         WHERE id = $1::bigint`,
+        [Number(borrador.id), hoyStr, hoyStr, vtoStr]
+    );
+
+    await db.query(
+        `UPDATE public.pool_ordenes
+         SET factura_lamda_comprador_id = $2::bigint, updated_at = NOW()
+         WHERE id = $1`,
+        [oid, Number(borrador.id)]
+    );
+
+    await registrarEventoOla1(db, {
+        campanaId: ord.campana_id,
+        ordenId: oid,
+        actorTipo: 'LAMDA_ADMIN',
+        actorId: usuario?.id || 1,
+        actorNombre: usuario?.usuario || 'Operador LAMDA',
+        tipoEvento: 'FACTURA_MODO_B_COMPRADOR_BORRADOR',
+        entidadAfectada: 'ORDEN',
+        payload: {
+            factura_id: Number(borrador.id),
+            tipo_cbte: tipoCbte,
+            tipo_cbte_nombre: TIPOS_COMPROBANTE[tipoCbte] || 'Factura',
+            pto_vta: PTO_VTA,
+            imp_neto: montoNeto,
+            entorno_afip: ENTORNO,
+            modo_laboratorio: IS_MODO_LABORATORIO
+        }
+    });
+
+    return {
+        idempotente: false,
+        entorno_laboratorio: IS_MODO_LABORATORIO,
+        entorno_afip: ENTORNO,
+        factura: borrador,
+        orden_id: oid
     };
 }
 
@@ -1420,5 +1909,8 @@ module.exports = {
     aprobarPlanillaPreauditadaProductor,
     darConformidadLoteProductor,
     autorizarDespachoGarantizadoLamda,
-    obtenerContactosOmnicanalCliente
+    obtenerContactosOmnicanalCliente,
+    vincularOrdenesPoolDeProspectoACliente,
+    formalizarCompradorOrdenEnBunker,
+    generarBorradorFacturaModoBComprador
 };

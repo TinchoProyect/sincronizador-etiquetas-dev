@@ -1145,31 +1145,81 @@ async function crearReservaOrden(db, {
             });
         }
 
-        // Si es prospecto sin prospectoId previo, registrarlo en bunker_prospectos sin ensuciar bunker_clientes
+        // Si es prospecto, reutilizar o registrar en bunker_prospectos con columnas fiscales estructuradas sin ensuciar bunker_clientes
         let finalProspectoId = prospectoId ? Number(prospectoId) : null;
-        if (tipoComprador === 'PROSPECTO' && !finalProspectoId) {
-            const codPros = `PPOOL-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-            const insPros = await client.query(
-                `INSERT INTO public.bunker_prospectos (
-                    codigo_prospecto, origen_contacto, nombre_fantasia, rubro, direccion, localidad,
-                    latitud, longitud, contacto_nombre, telefono_whatsapp, email, estado,
-                    notas, en_pool_logistica, activo
-                ) VALUES ($1,'POOL_MAYORISTA',$2,'Dietética / Gastronomía',$3,$4,$5,$6,$7,$8,$9,'CONTACTO_POOL',$10,FALSE,TRUE)
-                RETURNING id`,
-                [
-                    codPros,
-                    String(compradorNombreFantasia || compradorRazonSocial).trim(),
-                    String(entregaDireccion).trim(),
-                    String(entregaLocalidad || 'La Plata').trim(),
-                    entregaLatitud !== null && entregaLatitud !== undefined ? Number(entregaLatitud) : null,
-                    entregaLongitud !== null && entregaLongitud !== undefined ? Number(entregaLongitud) : null,
-                    String(contactoNombre).trim(),
-                    waCanon,
-                    contactoEmail ? String(contactoEmail).trim().toLowerCase() : null,
-                    `CUIT ${cuitClean} · Ingreso Pool ${camp.codigo}`
-                ]
-            );
-            finalProspectoId = insPros.rows[0].id;
+        if (tipoComprador === 'PROSPECTO') {
+            if (!finalProspectoId && cuitClean.length === 11) {
+                const prospExist = await client.query(
+                    `SELECT id FROM public.bunker_prospectos
+                     WHERE activo = TRUE
+                       AND regexp_replace(COALESCE(cuit_cuil,''), '[^0-9]', '', 'g') = $1
+                     ORDER BY (CASE WHEN estado = 'CONVERTIDO' THEN 1 ELSE 0 END), id DESC
+                     LIMIT 1`,
+                    [cuitClean]
+                );
+                if (prospExist.rowCount > 0) {
+                    finalProspectoId = Number(prospExist.rows[0].id);
+                }
+            }
+            if (finalProspectoId) {
+                await client.query(
+                    `UPDATE public.bunker_prospectos
+                     SET cuit_cuil = COALESCE(NULLIF(regexp_replace(COALESCE(cuit_cuil,''), '[^0-9]', '', 'g'), ''), $2),
+                         razon_social = COALESCE(NULLIF(TRIM(COALESCE(razon_social,'')), ''), $3),
+                         condicion_iva = COALESCE(NULLIF(TRIM(COALESCE(condicion_iva,'')), ''), $4),
+                         nombre_fantasia = COALESCE(NULLIF(TRIM(COALESCE(nombre_fantasia,'')), ''), $5),
+                         contacto_nombre = COALESCE(NULLIF(TRIM(COALESCE(contacto_nombre,'')), ''), $6),
+                         telefono_whatsapp = COALESCE(NULLIF(TRIM(COALESCE(telefono_whatsapp,'')), ''), $7),
+                         email = COALESCE(NULLIF(TRIM(COALESCE(email,'')), ''), $8),
+                         direccion = COALESCE(NULLIF(TRIM(COALESCE(direccion,'')), ''), $9),
+                         localidad = COALESCE(NULLIF(TRIM(COALESCE(localidad,'')), ''), $10),
+                         latitud = COALESCE(latitud, $11),
+                         longitud = COALESCE(longitud, $12),
+                         updated_at = CURRENT_TIMESTAMP
+                     WHERE id = $1`,
+                    [
+                        finalProspectoId,
+                        cuitClean || null,
+                        String(compradorRazonSocial).trim() || null,
+                        String(compradorCondicionIva || 'Monotributo').trim() || null,
+                        String(compradorNombreFantasia || compradorRazonSocial).trim() || null,
+                        String(contactoNombre).trim() || null,
+                        waCanon || null,
+                        contactoEmail ? String(contactoEmail).trim().toLowerCase() : null,
+                        String(entregaDireccion).trim() || null,
+                        String(entregaLocalidad || 'La Plata').trim() || null,
+                        entregaLatitud !== null && entregaLatitud !== undefined ? Number(entregaLatitud) : null,
+                        entregaLongitud !== null && entregaLongitud !== undefined ? Number(entregaLongitud) : null
+                    ]
+                );
+            } else {
+                const codPros = `PPOOL-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+                const insPros = await client.query(
+                    `INSERT INTO public.bunker_prospectos (
+                        codigo_prospecto, origen_contacto, nombre_fantasia, rubro, direccion, localidad,
+                        latitud, longitud, contacto_nombre, telefono_whatsapp, email,
+                        cuit_cuil, razon_social, condicion_iva,
+                        estado, notas, en_pool_logistica, activo
+                    ) VALUES ($1,'POOL_MAYORISTA',$2,'Dietética / Gastronomía',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'CONTACTO_POOL',$13,FALSE,TRUE)
+                    RETURNING id`,
+                    [
+                        codPros,
+                        String(compradorNombreFantasia || compradorRazonSocial).trim(),
+                        String(entregaDireccion).trim(),
+                        String(entregaLocalidad || 'La Plata').trim(),
+                        entregaLatitud !== null && entregaLatitud !== undefined ? Number(entregaLatitud) : null,
+                        entregaLongitud !== null && entregaLongitud !== undefined ? Number(entregaLongitud) : null,
+                        String(contactoNombre).trim(),
+                        waCanon,
+                        contactoEmail ? String(contactoEmail).trim().toLowerCase() : null,
+                        cuitClean || null,
+                        String(compradorRazonSocial).trim() || null,
+                        String(compradorCondicionIva || 'Monotributo').trim() || null,
+                        `CUIT ${cuitClean} · Ingreso Pool ${camp.codigo}`
+                    ]
+                );
+                finalProspectoId = insPros.rows[0].id;
+            }
         }
 
         // Resolver precio, beneficios (preventa primeras cajas / escala volumen) y desglose fiscal (Modo A / B)
@@ -2601,6 +2651,11 @@ async function confirmarEntregaLocalMvp(db, ordenId, { cajasAEntregar = null, re
         if (ordRes.rowCount === 0) throw crearErrorHttp(404, 'Orden no encontrada.');
         const ord = ordRes.rows[0];
 
+        if (!ord.bunker_cliente_id) {
+            throw crearErrorHttp(409, 'BLOQUEADO: El comprador aún figura como pendiente de alta en Búnker Clientes. Formalizalo en 1 clic antes de liberar el reparto final.', {
+                code: 'ALTA_BUNKER_PENDIENTE'
+            });
+        }
         if (!ord.liberado_para_despacho) {
             throw crearErrorHttp(409, 'BLOQUEADO: El productor aún no liberó el despacho de esta orden.');
         }

@@ -892,6 +892,19 @@ async function aprobarYHabilitarPortalProspecto({
         [nuevoCliente.id, targetListaId, notasFinal, idNum]
     );
 
+    // Retro-vincular órdenes huérfanas de Pool Mayorista si el prospecto tenía reservas previas
+    try {
+        const PoolOla1 = require('./poolOla1Service');
+        await PoolOla1.vincularOrdenesPoolDeProspectoACliente(dbPool, {
+            prospectoId: idNum,
+            cuit: cuitDigits,
+            bunkerClienteId: nuevoCliente.id,
+            usuarioNombre: usuarioAprobador
+        });
+    } catch (poolVincErr) {
+        console.warn('[B2B-ALTA] Aviso retro-vinculando órdenes Pool:', poolVincErr.message);
+    }
+
     // En Producción, sincronizar Supabase en background (NO en Laboratorio)
     if (!esEntornoLaboratorioRuntime()) {
         sincronizarListasClienteEnNube(nuevoCliente.codigo_bunker_cliente, dbPool).catch(() => {});

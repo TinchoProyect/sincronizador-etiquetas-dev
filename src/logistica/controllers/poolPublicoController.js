@@ -1142,8 +1142,25 @@ exports.obtenerCampanaProspectoPublico = async (req, res) => {
         if (row.visibilidad_campana === 'ENSAYO_PRIVADO') {
             return res.status(403).json({ success: false, error: 'Esta campaña está en ensayo privado.' });
         }
-        if (cfgModo.modo_operacion === 'PILOTO_CONTROLADO' && !invToken) {
-            return res.status(403).json({ success: false, code: 'POOL_MODO_PROXIMAMENTE', error: 'Acceso habilitado solo con invitación de piloto.' });
+
+        // Validar token de invitación ANTES del control de piloto (corrige bypass por ?inv= falso)
+        let tokInvObj = null;
+        let invitacionValida = null;
+        if (invToken) {
+            try {
+                const tok = await validarTokenAcceso(pool, invToken, 'PROSPECTO_INVITACION');
+                if (!tok.campana_id || Number(tok.campana_id) === Number(row.id)) {
+                    tokInvObj = tok;
+                }
+            } catch (_) {}
+        }
+
+        if ((cfgModo.modo_operacion === 'PILOTO_CONTROLADO' || row.visibilidad_campana === 'SOLO_PILOTO') && !tokInvObj) {
+            return res.status(403).json({
+                success: false,
+                code: 'POOL_MODO_PROXIMAMENTE',
+                error: 'Acceso habilitado únicamente con invitación válida de piloto.'
+            });
         }
 
         if (!row.snapshot_congelado_at && !['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA', 'PUBLICADA_PREVENTA', 'CUPO_CONFIRMADO_INTEGRANDO_SENAS', 'DESPACHO_GARANTIZADO_AUTORIZADO', 'EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'CERRADA_PREVENTA_EN_TRANSITO', 'PAUSADA_POR_LAMDA', 'CONFIRMADA_EN_COBRO'].includes(row.estado)) {
@@ -1163,25 +1180,145 @@ exports.obtenerCampanaProspectoPublico = async (req, res) => {
             PoolOla1.obtenerMediaVidrieraPorProductores(pool, [row.productor_id])
         ]);
 
-        let invitacionValida = null;
-        if (invToken) {
-            try {
-                const tok = await validarTokenAcceso(pool, invToken, 'PROSPECTO_INVITACION');
-                if (Number(tok.campana_id) === Number(row.id)) {
+        if (tokInvObj) {
+            let effectiveBunkerClienteId = tokInvObj.bunker_cliente_id ? Number(tokInvObj.bunker_cliente_id) : null;
+            let prospRow = null;
+            if (tokInvObj.prospecto_id) {
+                const pr = await pool.query(
+                    `SELECT id, nombre_fantasia, razon_social, cuit_cuil, condicion_iva,
+                            contacto_nombre, telefono_whatsapp, email, direccion, localidad,
+                            latitud, longitud, convertido_cliente_id
+                     FROM public.bunker_prospectos WHERE id = $1 LIMIT 1`,
+                    [Number(tokInvObj.prospecto_id)]
+                );
+                prospRow = pr.rows[0] || null;
+                if (!effectiveBunkerClienteId && prospRow?.convertido_cliente_id) {
+                    effectiveBunkerClienteId = Number(prospRow.convertido_cliente_id);
+                }
+            }
+
+            if (effectiveBunkerClienteId) {
+                const cliRes = await pool.query(
+                    `SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social,
+                            cuit_cuil, condicion_iva, domicilio_fiscal, provincia,
+                            whatsapp_facturas, email_facturas, email_portal
+                     FROM public.bunker_clientes WHERE id = $1 LIMIT 1`,
+                    [effectiveBunkerClienteId]
+                );
+                const cli = cliRes.rows[0] || null;
+                if (cli) {
+                    const [domRes, contOmni, ordActRes] = await Promise.all([
+                        pool.query(
+                            `SELECT id, alias, direccion, localidad, provincia, latitud, longitud, es_predeterminado, telefono_contacto
+                             FROM public.clientes_domicilios
+                             WHERE bunker_cliente_id = $1 AND COALESCE(activo, TRUE) = TRUE
+                             ORDER BY es_predeterminado DESC, id ASC`,
+                            [cli.id]
+                        ),
+                        PoolOla1.obtenerContactosOmnicanalCliente(pool, cli.id).catch(() => ({ telefonos: [], emails: [] })),
+                        pool.query(
+                            `SELECT id, codigo_orden, cantidad_cajas, estado
+                             FROM public.pool_ordenes
+                             WHERE campana_id = $1 AND bunker_cliente_id = $2
+                               AND estado NOT IN ('CANCELADA_POR_CLIENTE','CANCELADA_POOL_NO_COMPLETADO','CANCELADA_FALTA_DE_PAGO')
+                             ORDER BY id DESC LIMIT 1`,
+                            [row.id, cli.id]
+                        )
+                    ]);
+
+                    let ordenActivaInfo = null;
+                    if (ordActRes.rowCount > 0) {
+                        const oa = ordActRes.rows[0];
+                        const trTok = await crearTokenAcceso(pool, {
+                            rol: 'TRACKING_ORDEN',
+                            campanaId: row.id,
+                            ordenId: oa.id,
+                            bunkerClienteId: cli.id,
+                            destinatarioLabel: cli.cliente_nombre || cli.razon_social,
+                            permisos: ['VER_TRACKING', 'SUBIR_COMPROBANTE'],
+                            expiresDays: 90
+                        }).catch(() => null);
+                        ordenActivaInfo = {
+                            id: Number(oa.id),
+                            codigo_orden: oa.codigo_orden,
+                            cantidad_cajas: Number(oa.cantidad_cajas),
+                            estado: oa.estado,
+                            tracking_token: trTok?.token || null
+                        };
+                    }
+
+                    const domPred = domRes.rows[0] || null;
+                    const cuitDigits = PoolSvc.limpiarCuit(cli.cuit_cuil || '');
+                    const waDefault = (contOmni.telefonos?.[0]?.valor) || tokInvObj.destinatario_contacto || '';
+                    const emailDefault = (contOmni.emails?.[0]?.valor) || cli.email_portal || '';
+
                     invitacionValida = {
-                        destinatario_label: tok.destinatario_label,
-                        destinatario_contacto: tok.destinatario_contacto
+                        es_pase_nominal_cliente: true,
+                        bunker_cliente_id: Number(cli.id),
+                        codigo_bunker_cliente: cli.codigo_bunker_cliente,
+                        razon_social: cli.razon_social || cli.cliente_nombre || '',
+                        nombre_fantasia: cli.cliente_nombre || cli.razon_social || '',
+                        cuit: cuitDigits.length === 11 ? cuitDigits : '',
+                        condicion_iva: cli.condicion_iva || 'Responsable Inscripto',
+                        contacto_nombre: cli.cliente_nombre || cli.razon_social || '',
+                        contacto_whatsapp: waDefault,
+                        contacto_email: emailDefault,
+                        domicilios: domRes.rows.map(d => ({
+                            id: Number(d.id),
+                            alias: d.alias || '',
+                            direccion: d.direccion || '',
+                            localidad: d.localidad || 'La Plata',
+                            latitud: d.latitud !== null ? Number(d.latitud) : null,
+                            longitud: d.longitud !== null ? Number(d.longitud) : null
+                        })),
+                        entrega_direccion: domPred?.direccion || cli.domicilio_fiscal || '',
+                        entrega_localidad: domPred?.localidad || 'La Plata',
+                        entrega_latitud: domPred?.latitud !== null && domPred?.latitud !== undefined ? Number(domPred.latitud) : null,
+                        entrega_longitud: domPred?.longitud !== null && domPred?.longitud !== undefined ? Number(domPred.longitud) : null,
+                        destinatario_label: tokInvObj.destinatario_label || cli.cliente_nombre || cli.razon_social,
+                        destinatario_contacto: waDefault,
+                        orden_activa: ordenActivaInfo
                     };
+
                     await PoolSvc.registrarVistaCampana(pool, {
                         campanaId: row.id,
-                        visitorKey: `INV_${tok.id}`,
-                        tipoVisitante: 'PROSPECTO_INVITADO',
-                        prospectoId: tok.prospecto_id || null,
-                        tokenAccesoId: tok.id,
-                        labelVisitante: tok.destinatario_label || 'Prospecto invitado'
+                        visitorKey: `B2B_${cli.id}`,
+                        tipoVisitante: 'CLIENTE_B2B',
+                        bunkerClienteId: cli.id,
+                        tokenAccesoId: tokInvObj.id,
+                        labelVisitante: cli.razon_social || cli.cliente_nombre || 'Cliente B2B'
                     }).catch(() => {});
                 }
-            } catch (_) {}
+            }
+
+            if (!invitacionValida) {
+                const cuitProsp = PoolSvc.limpiarCuit(prospRow?.cuit_cuil || '');
+                invitacionValida = {
+                    es_pase_nominal_cliente: false,
+                    prospecto_id: prospRow ? Number(prospRow.id) : null,
+                    nombre_fantasia: prospRow?.nombre_fantasia || tokInvObj.destinatario_label || '',
+                    razon_social: prospRow?.razon_social || '',
+                    cuit: cuitProsp.length === 11 ? cuitProsp : '',
+                    condicion_iva: prospRow?.condicion_iva || 'Monotributo',
+                    contacto_nombre: prospRow?.contacto_nombre || '',
+                    contacto_whatsapp: prospRow?.telefono_whatsapp || tokInvObj.destinatario_contacto || '',
+                    contacto_email: prospRow?.email || '',
+                    entrega_direccion: prospRow?.direccion || '',
+                    entrega_localidad: prospRow?.localidad || 'La Plata',
+                    entrega_latitud: prospRow?.latitud !== null && prospRow?.latitud !== undefined ? Number(prospRow.latitud) : null,
+                    entrega_longitud: prospRow?.longitud !== null && prospRow?.longitud !== undefined ? Number(prospRow.longitud) : null,
+                    destinatario_label: tokInvObj.destinatario_label || prospRow?.nombre_fantasia || '',
+                    destinatario_contacto: tokInvObj.destinatario_contacto || prospRow?.telefono_whatsapp || ''
+                };
+                await PoolSvc.registrarVistaCampana(pool, {
+                    campanaId: row.id,
+                    visitorKey: `INV_${tokInvObj.id}`,
+                    tipoVisitante: 'PROSPECTO_INVITADO',
+                    prospectoId: tokInvObj.prospecto_id || null,
+                    tokenAccesoId: tokInvObj.id,
+                    labelVisitante: invitacionValida.destinatario_label || 'Prospecto invitado'
+                }).catch(() => {});
+            }
         } else {
             const anonKey = `ANON_${crypto.createHash('sha256').update(`${getReqIp(req)}|${req.headers['user-agent'] || ''}`).digest('hex').slice(0, 16)}`;
             await PoolSvc.registrarVistaCampana(pool, {
@@ -1388,17 +1525,29 @@ exports.reservarComoProspecto = async (req, res) => {
     try {
         const b = req.body || {};
         const slug = String(req.params.slug || '').trim();
-        const cRes = await pool.query(`SELECT id FROM public.pool_campanas WHERE slug = $1 LIMIT 1`, [slug]);
+        const cRes = await pool.query(`SELECT id, codigo, visibilidad_campana FROM public.pool_campanas WHERE slug = $1 LIMIT 1`, [slug]);
         if (cRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Campaña no encontrada.' });
-        const campId = cRes.rows[0].id;
+        const campRow = cRes.rows[0];
+        const campId = campRow.id;
 
+        const cfgModo = await PoolModo.obtenerConfiguracionModoPool(pool);
         let tokInv = null;
         if (b.inv_token) {
             tokInv = await validarTokenAcceso(pool, b.inv_token, 'PROSPECTO_INVITACION');
-            if (Number(tokInv.campana_id) !== Number(campId)) {
+            if (tokInv.campana_id && Number(tokInv.campana_id) !== Number(campId)) {
                 return res.status(403).json({ success: false, error: 'Invitación no corresponde a esta campaña.' });
             }
-        } else {
+        }
+
+        if ((cfgModo.modo_operacion === 'PILOTO_CONTROLADO' || campRow.visibilidad_campana === 'SOLO_PILOTO') && !tokInv) {
+            return res.status(403).json({
+                success: false,
+                code: 'POOL_MODO_PROXIMAMENTE',
+                error: 'Esta campaña piloto requiere una invitación válida.'
+            });
+        }
+
+        if (!tokInv) {
             await verificarOtpProspecto(pool, {
                 campanaId: campId,
                 whatsappRaw: b.contacto_whatsapp,
@@ -1406,28 +1555,144 @@ exports.reservarComoProspecto = async (req, res) => {
             });
         }
 
-        const resultado = await PoolSvc.crearReservaOrden(pool, {
-            campanaSlugOrId: campId,
-            tipoComprador: 'PROSPECTO',
-            prospectoId: tokInv?.prospecto_id || null,
-            compradorRazonSocial: b.comprador_razon_social,
-            compradorNombreFantasia: b.comprador_nombre_fantasia || b.comprador_razon_social,
-            compradorCuit: b.comprador_cuit,
-            compradorCondicionIva: b.comprador_condicion_iva || 'Monotributo',
-            contactoNombre: b.contacto_nombre,
-            contactoWhatsapp: b.contacto_whatsapp,
-            contactoEmail: b.contacto_email || '',
-            entregaDireccion: b.entrega_direccion,
-            entregaLocalidad: b.entrega_localidad || 'La Plata',
-            entregaLatitud: b.entrega_latitud ?? null,
-            entregaLongitud: b.entrega_longitud ?? null,
-            entregaHorarioNotas: b.entrega_horario_notas || '',
-            cantidadCajas: b.cantidad_cajas,
-            modalidadPago: b.modalidad_pago || 'PAGO_ANTICIPADO_TOTAL',
-            visitorKey: tokInv ? `INV_${tokInv.id}` : null,
-            actorIp: getReqIp(req),
-            actorUserAgent: req.headers['user-agent']
-        });
+        // Resolución determinista de identidad (cero huérfanos para clientes históricos)
+        let resolvedBunkerClienteId = tokInv?.bunker_cliente_id ? Number(tokInv.bunker_cliente_id) : null;
+        const resolvedProspectoId = tokInv?.prospecto_id ? Number(tokInv.prospecto_id) : null;
+        const cuitBodyClean = PoolSvc.limpiarCuit(b.comprador_cuit || '');
+
+        if (!resolvedBunkerClienteId && resolvedProspectoId) {
+            const pRes = await pool.query(
+                `SELECT convertido_cliente_id FROM public.bunker_prospectos WHERE id = $1 LIMIT 1`,
+                [resolvedProspectoId]
+            );
+            if (pRes.rows[0]?.convertido_cliente_id) {
+                resolvedBunkerClienteId = Number(pRes.rows[0].convertido_cliente_id);
+            }
+        }
+
+        // Reconciliación silenciosa por CUIT si el comercio ya existe en bunker_clientes
+        let origenPiloto = tokInv?.bunker_cliente_id ? 'PASE_NOMINAL_POOL' : 'AUTO_CUIT_POOL';
+        if (!resolvedBunkerClienteId && cuitBodyClean.length === 11) {
+            const cliCuitRes = await pool.query(
+                `SELECT id FROM public.bunker_clientes
+                 WHERE UPPER(COALESCE(codigo_bunker_cliente, '')) NOT LIKE 'CB-NODO-%'
+                   AND regexp_replace(COALESCE(cuit_cuil, ''), '[^0-9]', '', 'g') = $1
+                 LIMIT 1`,
+                [cuitBodyClean]
+            );
+            if (cliCuitRes.rowCount > 0) {
+                resolvedBunkerClienteId = Number(cliCuitRes.rows[0].id);
+                origenPiloto = 'AUTO_CUIT_POOL';
+                if (resolvedProspectoId) {
+                    await pool.query(
+                        `UPDATE public.bunker_prospectos
+                         SET estado = 'CONVERTIDO', convertido_cliente_id = $1, convertido_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                         WHERE id = $2 AND convertido_cliente_id IS NULL`,
+                        [resolvedBunkerClienteId, resolvedProspectoId]
+                    ).catch(() => {});
+                }
+            }
+        }
+
+        let resultado;
+        if (resolvedBunkerClienteId) {
+            const cliRes = await pool.query(
+                `SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social,
+                        cuit_cuil, condicion_iva, domicilio_fiscal, email_portal
+                 FROM public.bunker_clientes WHERE id = $1 LIMIT 1`,
+                [resolvedBunkerClienteId]
+            );
+            const cli = cliRes.rows[0];
+            if (!cli) {
+                return res.status(404).json({ success: false, error: 'Ficha de cliente Búnker vinculada no encontrada.' });
+            }
+
+            // Completar CUIT o razón social si la ficha histórica los tenía vacíos
+            const cuitCli = PoolSvc.limpiarCuit(cli.cuit_cuil || '');
+            const cuitFinal = cuitBodyClean.length === 11 ? cuitBodyClean : cuitCli;
+            if (cuitCli.length !== 11 && cuitBodyClean.length === 11) {
+                await pool.query(
+                    `UPDATE public.bunker_clientes
+                     SET cuit_cuil = $2,
+                         razon_social = COALESCE(NULLIF(TRIM(COALESCE(razon_social,'')), ''), $3)
+                     WHERE id = $1`,
+                    [cli.id, cuitBodyClean, String(b.comprador_razon_social || cli.cliente_nombre || '').trim() || null]
+                ).catch(() => {});
+            }
+
+            const [domRes, contOmni] = await Promise.all([
+                pool.query(
+                    `SELECT id, direccion, localidad, latitud, longitud
+                     FROM public.clientes_domicilios
+                     WHERE bunker_cliente_id = $1 AND COALESCE(activo, TRUE) = TRUE
+                     ORDER BY es_predeterminado DESC, id ASC`,
+                    [cli.id]
+                ),
+                PoolOla1.obtenerContactosOmnicanalCliente(pool, cli.id).catch(() => ({ telefonos: [], emails: [] }))
+            ]);
+            const domSel = (b.domicilio_id ? domRes.rows.find(d => Number(d.id) === Number(b.domicilio_id)) : null) || domRes.rows[0] || null;
+            const waFinal = String(b.contacto_whatsapp || contOmni.telefonos?.[0]?.valor || tokInv?.destinatario_contacto || '2210000000').trim();
+            const dirFinal = String(b.entrega_direccion || domSel?.direccion || cli.domicilio_fiscal || '').trim();
+            const locFinal = String(b.entrega_localidad || domSel?.localidad || 'La Plata').trim();
+
+            resultado = await PoolSvc.crearReservaOrden(pool, {
+                campanaSlugOrId: campId,
+                tipoComprador: 'CLIENTE_B2B',
+                bunkerClienteId: cli.id,
+                prospectoId: null,
+                domicilioId: domSel?.id || (b.domicilio_id ? Number(b.domicilio_id) : null),
+                compradorRazonSocial: b.comprador_razon_social || cli.razon_social || cli.cliente_nombre,
+                compradorNombreFantasia: b.comprador_nombre_fantasia || cli.cliente_nombre || cli.razon_social,
+                compradorCuit: cuitFinal,
+                compradorCondicionIva: b.comprador_condicion_iva || cli.condicion_iva || 'Responsable Inscripto',
+                contactoNombre: b.contacto_nombre || cli.cliente_nombre || cli.razon_social,
+                contactoWhatsapp: waFinal,
+                contactoEmail: b.contacto_email || contOmni.emails?.[0]?.valor || cli.email_portal || '',
+                entregaDireccion: dirFinal,
+                entregaLocalidad: locFinal,
+                entregaLatitud: b.entrega_latitud ?? domSel?.latitud ?? null,
+                entregaLongitud: b.entrega_longitud ?? domSel?.longitud ?? null,
+                entregaHorarioNotas: b.entrega_horario_notas || '',
+                cantidadCajas: b.cantidad_cajas,
+                modalidadPago: b.modalidad_pago || 'PAGO_ANTICIPADO_TOTAL',
+                visitorKey: `B2B_${cli.id}`,
+                actorIp: getReqIp(req),
+                actorUserAgent: req.headers['user-agent']
+            });
+
+            // Auto-habilitar en pool_clientes_piloto para acceso futuro desde Portal B2B
+            await PoolModo.toggleClientePilotoPool(pool, {
+                bunkerClienteId: cli.id,
+                habilitado: true,
+                origen: origenPiloto,
+                nota: `Auto-habilitado desde reserva ${campRow.codigo}`,
+                usuarioNombre: origenPiloto === 'PASE_NOMINAL_POOL' ? 'Pase Nominal Pool' : 'Auto-cruce CUIT Pool'
+            }).catch(() => {});
+        } else {
+            resultado = await PoolSvc.crearReservaOrden(pool, {
+                campanaSlugOrId: campId,
+                tipoComprador: 'PROSPECTO',
+                bunkerClienteId: null,
+                prospectoId: resolvedProspectoId,
+                compradorRazonSocial: b.comprador_razon_social,
+                compradorNombreFantasia: b.comprador_nombre_fantasia || b.comprador_razon_social,
+                compradorCuit: b.comprador_cuit,
+                compradorCondicionIva: b.comprador_condicion_iva || 'Monotributo',
+                contactoNombre: b.contacto_nombre,
+                contactoWhatsapp: b.contacto_whatsapp,
+                contactoEmail: b.contacto_email || '',
+                entregaDireccion: b.entrega_direccion,
+                entregaLocalidad: b.entrega_localidad || 'La Plata',
+                entregaLatitud: b.entrega_latitud ?? null,
+                entregaLongitud: b.entrega_longitud ?? null,
+                entregaHorarioNotas: b.entrega_horario_notas || '',
+                cantidadCajas: b.cantidad_cajas,
+                modalidadPago: b.modalidad_pago || 'PAGO_ANTICIPADO_TOTAL',
+                visitorKey: tokInv ? `INV_${tokInv.id}` : null,
+                actorIp: getReqIp(req),
+                actorUserAgent: req.headers['user-agent']
+            });
+        }
 
         // Enviar link de tracking personal por WhatsApp (:3004, simulado en Lab)
         try {

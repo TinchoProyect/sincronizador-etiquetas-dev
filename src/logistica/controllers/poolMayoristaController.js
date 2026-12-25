@@ -719,6 +719,61 @@ exports.editarFichaAsistida = async (req, res) => {
 // Tokens y Despacho Omnicanal (Cero wa.me / mailto:)
 // ---------------------------------------------------------------------------
 
+exports.listarCampanasInvitables = async (req, res) => {
+    try {
+        const incluirEnsayo = req.query.incluir_ensayo === '1' || req.query.incluir_ensayo === 'true';
+        const r = await pool.query(
+            `SELECT c.id, c.codigo, c.slug, c.titulo_comercial, c.producto_nombre,
+                    c.estado, c.visibilidad_campana, c.cupo_minimo_cajas, c.cupo_maximo_cajas,
+                    c.cajas_reservadas_activas, c.peso_neto_caja_kg, c.fecha_llegada_estimada,
+                    c.precio_anticipado_final_caja, c.precio_sena_final_caja, c.precio_plano_final_caja,
+                    p.nombre_marca AS productor_marca, p.localidad AS productor_localidad
+             FROM public.pool_campanas c
+             INNER JOIN public.pool_productores p ON p.id = c.productor_id
+             WHERE c.estado IN ('PUBLICADA','CUPO_ALCANZADO_ABIERTA','PUBLICADA_PREVENTA','CUPO_CONFIRMADO_INTEGRANDO_SENAS','EN_TRANSITO','EN_TRANSITO_ORIGEN','CERRADA_PREVENTA_EN_TRANSITO')
+               AND COALESCE(c.pausada_por_lamda, FALSE) = FALSE
+               AND ($1::boolean = TRUE OR COALESCE(c.visibilidad_campana, 'GENERAL') <> 'ENSAYO_PRIVADO')
+             ORDER BY c.fecha_llegada_estimada ASC NULLS LAST, c.id DESC`,
+            [incluirEnsayo]
+        );
+        const esLab = esModoLaboratorioPool();
+        const hosts = esLab ? detectarInterfacesRedLocales() : [];
+        const hostMovilPref = hosts.find(h => h.tipo === 'LAN') || hosts.find(h => h.tipo === 'TAILSCALE') || hosts[0];
+        return res.json({
+            success: true,
+            data: r.rows,
+            red: {
+                es_laboratorio: esLab,
+                host_recomendado_movil: hostMovilPref?.ip || 'localhost',
+                puerto_logistica: Number(process.env.LOGISTICA_PORT || process.env.PORT_LOGISTICA || 3005)
+            }
+        });
+    } catch (err) {
+        return handleError(res, err, 'POOL-INVITABLES');
+    }
+};
+
+exports.formalizarOrdenEnBunker = async (req, res) => {
+    try {
+        const data = await PoolOla1.formalizarCompradorOrdenEnBunker(pool, req.params.ordenId, {
+            listaPrecioId: req.body?.lista_precio_id || 5,
+            usuario: getActorUsuario(req)
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-FORMALIZAR-BUNKER');
+    }
+};
+
+exports.generarFacturaModoBOrden = async (req, res) => {
+    try {
+        const data = await PoolOla1.generarBorradorFacturaModoBComprador(pool, req.params.ordenId, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-FACTURA-MODO-B');
+    }
+};
+
 exports.generarTokenActor = async (req, res) => {
     try {
         const usuario = getActorUsuario(req);
@@ -727,16 +782,62 @@ exports.generarTokenActor = async (req, res) => {
         if (cRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Campaña no encontrada.' });
         const camp = cRes.rows[0];
         const b = req.body || {};
+
+        let bunkerClienteId = b.bunker_cliente_id ? Number(b.bunker_cliente_id) : null;
+        let prospectoId = b.prospecto_id ? Number(b.prospecto_id) : null;
+        let labelFinal = String(b.destinatario_label || '').trim();
+        let contactoFinal = String(b.destinatario_contacto || '').trim();
+        let clienteResumen = null;
+        let prospectoResumen = null;
+        let contactosOmni = { telefonos: [], emails: [] };
+
+        // Si el prospecto ya fue convertido a cliente Búnker, emitir Pase Nominal automáticamente
+        if (!bunkerClienteId && prospectoId) {
+            const pRes = await pool.query(
+                `SELECT id, nombre_fantasia, telefono_whatsapp, email, convertido_cliente_id
+                 FROM public.bunker_prospectos WHERE id = $1 LIMIT 1`,
+                [prospectoId]
+            );
+            const pr = pRes.rows[0] || null;
+            if (pr?.convertido_cliente_id) {
+                bunkerClienteId = Number(pr.convertido_cliente_id);
+                prospectoId = null;
+            } else if (pr) {
+                prospectoResumen = pr;
+                if (!labelFinal) labelFinal = pr.nombre_fantasia || '';
+                if (!contactoFinal) contactoFinal = pr.telefono_whatsapp || '';
+                if (pr.telefono_whatsapp) contactosOmni.telefonos.push({ valor: pr.telefono_whatsapp, label: 'WhatsApp Prospecto' });
+                if (pr.email) contactosOmni.emails.push({ valor: pr.email, label: 'Email Prospecto' });
+            }
+        }
+
+        if (bunkerClienteId) {
+            const cliRes = await pool.query(
+                `SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social, cuit_cuil
+                 FROM public.bunker_clientes WHERE id = $1 LIMIT 1`,
+                [bunkerClienteId]
+            );
+            if (cliRes.rowCount > 0) {
+                clienteResumen = cliRes.rows[0];
+                contactosOmni = await PoolOla1.obtenerContactosOmnicanalCliente(pool, bunkerClienteId).catch(() => ({ telefonos: [], emails: [] }));
+                if (!labelFinal) labelFinal = clienteResumen.cliente_nombre || clienteResumen.razon_social || '';
+                if (!contactoFinal) contactoFinal = contactosOmni.telefonos?.[0]?.valor || '';
+            } else {
+                bunkerClienteId = null;
+            }
+        }
+
         const tokenInfo = await crearTokenAcceso(pool, {
             rol: b.rol,
             campanaId: camp.id,
             cotizacionId: b.cotizacion_id || null,
             ordenId: b.orden_id || null,
-            prospectoId: b.prospecto_id || null,
+            prospectoId,
+            bunkerClienteId,
             slug: camp.slug,
             baseUrlOverride: b.base_url || '',
-            destinatarioLabel: b.destinatario_label || '',
-            destinatarioContacto: b.destinatario_contacto || '',
+            destinatarioLabel: labelFinal,
+            destinatarioContacto: contactoFinal,
             permisos: b.permisos || [],
             expiresDays: b.expires_days || 45,
             createdByUsuarioId: usuario.id
@@ -748,9 +849,24 @@ exports.generarTokenActor = async (req, res) => {
             actorNombre: usuario.usuario,
             tipoEvento: 'TOKEN_ACCESO_GENERADO',
             entidadAfectada: 'TOKEN',
-            payload: { rol: tokenInfo.rol, token_prefix: tokenInfo.token_prefix, destinatario: tokenInfo.destinatario_label }
+            payload: {
+                rol: tokenInfo.rol,
+                token_prefix: tokenInfo.token_prefix,
+                destinatario: tokenInfo.destinatario_label,
+                bunker_cliente_id: bunkerClienteId,
+                prospecto_id: prospectoId
+            }
         });
-        return res.status(201).json({ success: true, data: tokenInfo });
+        return res.status(201).json({
+            success: true,
+            data: {
+                ...tokenInfo,
+                es_pase_nominal_cliente: Boolean(bunkerClienteId),
+                cliente: clienteResumen,
+                prospecto: prospectoResumen,
+                contactos_omnicanal: contactosOmni
+            }
+        });
     } catch (err) {
         return handleError(res, err);
     }

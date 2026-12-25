@@ -29886,6 +29886,16 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "factura_lamda_comprador_id": {
+        "ordinal_position": 82,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "pool_productores": {
@@ -30811,6 +30821,16 @@
         "udt_name": "int8",
         "character_maximum_length": null,
         "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "bunker_cliente_id": {
+        "ordinal_position": 21,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
         "numeric_scale": 0,
         "is_nullable": "YES",
         "column_default": null

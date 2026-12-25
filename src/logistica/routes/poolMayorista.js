@@ -25,6 +25,7 @@ router.get('/lab-network-info', ctrl.obtenerLabNetworkInfo);
 router.get('/monitoreo/alertas', ctrl.listarAlertasMonitoreo);
 
 // Campañas y Snapshot
+router.get('/campanas-invitables', ctrl.listarCampanasInvitables);
 router.get('/campanas', ctrl.listarCampanas);
 router.post('/campanas', ctrl.crearCampana);
 router.get('/campanas/:id', ctrl.obtenerCampanaDetalle);
@@ -64,6 +65,8 @@ router.post('/consultas/:consultaId/moderar', ctrl.moderarConsulta);
 router.post('/consultas/:consultaId/responder', ctrl.responderConsultaAdmin);
 
 // Órdenes, liberación asistida, falta de pago, recepción, QC parcial, Zebra y liquidación
+router.post('/ordenes/:ordenId/formalizar-bunker', ctrl.formalizarOrdenEnBunker);
+router.post('/ordenes/:ordenId/generar-factura-modo-b', ctrl.generarFacturaModoBOrden);
 router.post('/ordenes/:ordenId/liberar-asistido', ctrl.liberarOrdenAsistido);
 router.post('/ordenes/:ordenId/cancelar-falta-pago', ctrl.cancelarOrdenFaltaPago);
 router.post('/campanas/:id/recepcion', ctrl.registrarRecepcion);

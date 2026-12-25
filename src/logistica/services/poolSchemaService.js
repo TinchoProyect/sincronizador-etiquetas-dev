@@ -22,14 +22,18 @@ async function asegurarEsquemaPoolMayorista(dbPool, opts = {}) {
         const yaTieneOla1 = Boolean(ola1Check?.rows?.[0]?.t);
 
         const migs = yaTieneOla1
-            ? ['45_pool_mayorista_ola1.sql']
+            ? [
+                '45_pool_mayorista_ola1.sql',
+                '46_pool_pase_calle_alta_diferida.sql'
+            ]
             : [
                 '36_pool_mayorista_b2b.sql',
                 '37_pool_mayorista_fase2.sql',
                 '38_pool_mayorista_v2_cartelera.sql',
                 '39_pool_modo_proximamente_interes.sql',
                 '40_pool_interes_comentario.sql',
-                '45_pool_mayorista_ola1.sql'
+                '45_pool_mayorista_ola1.sql',
+                '46_pool_pase_calle_alta_diferida.sql'
             ];
         for (const mig of migs) {
             const sqlPath = path.resolve(__dirname, '../../../migrations', mig);

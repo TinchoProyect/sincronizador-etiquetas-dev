@@ -41,7 +41,11 @@ export default function PoolProductorPublico({ path }) {
   const [saving, setSaving] = useState(false);
 
   const [selectedViajeId, setSelectedViajeId] = useState(null);
-  const [activeTab, setActiveTab] = useState('pagos');
+  const [activeTab, setActiveTab] = useState('viaje');
+  const [tabInicializada, setTabInicializada] = useState(false);
+  const [verAcuerdo, setVerAcuerdo] = useState(false);
+  const [verDetalleSemaforo, setVerDetalleSemaforo] = useState(false);
+  const [expandedHitoId, setExpandedHitoId] = useState(null);
 
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizStep, setWizStep] = useState(1);
@@ -113,10 +117,17 @@ export default function PoolProductorPublico({ path }) {
       });
       const viajes = d.viajes || [];
       if (viajes.length > 0) {
+        const focusId = d.focus_campana_id || viajes[0].id;
         setSelectedViajeId((prev) => {
           if (prev && viajes.some(v => Number(v.id) === Number(prev))) return prev;
-          return d.focus_campana_id || viajes[0].id;
+          return focusId;
         });
+        if (!tabInicializada) {
+          const vFocus = viajes.find(v => Number(v.id) === Number(focusId)) || viajes[0];
+          const pendP = Number(vFocus?.pagos_por_validar || 0);
+          setActiveTab(pendP > 0 ? 'pagos' : 'viaje');
+          setTabInicializada(true);
+        }
       }
     } catch (err) {
       setErrorMsg(err.message || 'No se pudo abrir el portal del productor.');
@@ -600,7 +611,7 @@ export default function PoolProductorPublico({ path }) {
   return (
     <div className="pmprod-page">
       <div className="pmprod-container">
-        {/* Encabezado austero independiente del Portal B2B de clientes */}
+        {/* Encabezado austero: Acuerdo y Vidriera bajo demanda */}
         <header className="pmprod-header">
           <div className="pmprod-brand-wrap">
             <div className="pmprod-icon-box">
@@ -609,21 +620,45 @@ export default function PoolProductorPublico({ path }) {
             <div>
               <div className="pmprod-brand-title">{prod.nombre_marca || prod.razon_social}</div>
               <div className="pmprod-meta-pills">
-                <span className="pmprod-pill">
-                  <ShieldCheck size={12} style={{ color: '#047857' }} />
-                  {nivelEs2 ? 'Nivel 2 · Cobro inmediato' : 'Nivel 1 · Contra guía de carga'}
-                </span>
-                <span>Comisión LAMDA: {Number(prod.comision_default_porcentaje || 8)}%</span>
+                <button
+                  type="button"
+                  onClick={() => setVerAcuerdo(v => !v)}
+                  className="pmprod-pill"
+                  style={{ border: '1px solid #cbd5e1', cursor: 'pointer', fontFamily: 'inherit' }}
+                >
+                  <ShieldCheck size={12} style={{ color: '#047857' }} /> ⓘ Acuerdo
+                </button>
               </div>
             </div>
           </div>
 
-          {prod.puede_publicar_autonomo !== false && (
-            <button type="button" onClick={() => abrirWizardNuevo(null)} className="pmprod-btn pmprod-btn-primary">
-              <Plus size={16} /> Publicar envío
+          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            <button
+              type="button"
+              onClick={() => setActiveTab(activeTab === 'vidriera' && viajeActivo ? 'viaje' : 'vidriera')}
+              className={`pmprod-btn ${activeTab === 'vidriera' ? 'pmprod-btn-dark' : ''}`}
+            >
+              🏛️ Mi Vidriera
             </button>
-          )}
+            {prod.puede_publicar_autonomo !== false && (
+              <button type="button" onClick={() => abrirWizardNuevo(null)} className="pmprod-btn pmprod-btn-primary">
+                <Plus size={16} /> Publicar envío
+              </button>
+            )}
+          </div>
         </header>
+
+        {verAcuerdo && (
+          <div className="pmprod-card" style={{ background: '#f8fafc', borderColor: '#cbd5e1', fontSize: '0.8rem', color: '#334155', gap: '0.35rem' }}>
+            <div style={{ fontWeight: 800, color: '#0f172a' }}>Acuerdo Marco · {prod.razon_social || prod.nombre_marca}</div>
+            <div>
+              Esquema de cobro: <strong>{nivelEs2 ? 'Nivel 2 · Cobro inmediato' : 'Nivel 1 · Contra guía de carga'}</strong> · Comisión LAMDA: <strong>{Number(prod.comision_default_porcentaje || 8)}%</strong>
+            </div>
+            <div style={{ color: '#64748b' }}>
+              Seña sugerida: {Number(prod.porcentaje_sena_default || 50)}% · CBU/Alias: {prod.alias_bancario || prod.cbu || 'Pendiente'}
+            </div>
+          </div>
+        )}
 
         {/* Selector de viajes del productor */}
         {viajes.length > 0 && (
@@ -681,68 +716,61 @@ export default function PoolProductorPublico({ path }) {
         )}
 
         {viajeActivo && (
-          <div
-            className="pmprod-card"
-            style={{
-              background: despachoAutorizado ? '#ecfdf5' : '#fffbeb',
-              borderColor: despachoAutorizado ? '#34d399' : '#fbbf24',
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              flexWrap: 'wrap',
-              gap: '0.6rem'
-            }}
-          >
-            <div>
-              <div style={{ fontSize: '0.86rem', fontWeight: 800, color: despachoAutorizado ? '#065f46' : '#92400e' }}>
+          <div className={`pmprod-semaforo-bar ${despachoAutorizado ? 'is-ok' : ''}`}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <strong>
                 {despachoAutorizado
-                  ? '🟢 LUZ VERDE · Despacho Garantizado Autorizado por LAMDA'
-                  : '🟡 Integrando cupo y señas · No despachar todavía'}
-              </div>
-              <div style={{ fontSize: '0.76rem', color: despachoAutorizado ? '#047857' : '#78350f', marginTop: '2px' }}>
-                {despachoAutorizado
-                  ? '100% de señas auditadas y cubiertas. Ya podés coordinar el retiro y cargar la guía/remito.'
-                  : `Cupo actual: ${viajeActivo.cajas_reservadas_activas || 0}/${viajeActivo.cupo_minimo_cajas || viajeActivo.cupo_maximo_cajas || '-'} cj. LAMDA te habilitará la Luz Verde apenas concilie el 100% de las señas.`}
-              </div>
+                  ? '🟢 LUZ VERDE · Despacho Garantizado Autorizado'
+                  : `🟡 NO DESPACHAR AÚN · Cupo ${viajeActivo.cajas_reservadas_activas || 0}/${viajeActivo.cupo_minimo_cajas || viajeActivo.cupo_maximo_cajas || '-'} cj`}
+              </strong>
+              <button
+                type="button"
+                onClick={() => setVerDetalleSemaforo(v => !v)}
+                style={{ background: 'none', border: 'none', color: 'inherit', textDecoration: 'underline', fontWeight: 700, fontSize: '0.75rem', cursor: 'pointer', padding: 0 }}
+              >
+                {verDetalleSemaforo ? '▴ Ocultar' : '▾ Ver detalle'}
+              </button>
             </div>
             {!viajeActivo.conformidad_lote_productor_at ? (
-              <button type="button" disabled={saving} onClick={confirmarConformidadLote} className="pmprod-btn pmprod-btn-primary">
-                <CheckCircle2 size={14} /> Dar conformidad al lote publicado
+              <button type="button" disabled={saving} onClick={confirmarConformidadLote} className="pmprod-btn pmprod-btn-primary" style={{ padding: '0.38rem 0.7rem', fontSize: '0.76rem' }}>
+                <CheckCircle2 size={13} /> Confirmar lote
               </button>
             ) : (
               <span className="pmprod-pill" style={{ background: '#d1fae5', color: '#065f46' }}>
-                ✓ Lote confirmado ({fmtFechaCorta(viajeActivo.conformidad_lote_productor_at)})
+                ✓ Lote OK ({fmtFechaCorta(viajeActivo.conformidad_lote_productor_at)})
               </span>
+            )}
+            {verDetalleSemaforo && (
+              <div style={{ width: '100%', fontSize: '0.76rem', borderTop: '1px solid rgba(15,23,42,0.08)', paddingTop: '0.4rem' }}>
+                {despachoAutorizado
+                  ? '100% de señas auditadas y cubiertas por LAMDA. Ya podés coordinar el retiro y cargar la guía/remito.'
+                  : 'LAMDA te habilitará la Luz Verde apenas se complete el cupo y se concilie el 100% de las señas.'}
+              </div>
             )}
           </div>
         )}
 
         {(viajeActivo || true) && (
           <>
-            <nav className="pmprod-tabs">
-              {viajeActivo && (
-                <>
-                  <button type="button" onClick={() => setActiveTab('pagos')} className={`pmprod-tab ${activeTab === 'pagos' ? 'is-active' : ''}`}>
-                    <Wallet size={15} /> Pagos y Facturas
-                    {pagosPendVal > 0 && (
-                      <span style={{ padding: '1px 6px', borderRadius: '999px', background: '#fbbf24', color: '#0f172a', fontSize: '0.68rem', fontWeight: 900 }}>{pagosPendVal}</span>
-                    )}
-                  </button>
-                  <button type="button" onClick={() => setActiveTab('consultas')} className={`pmprod-tab ${activeTab === 'consultas' ? 'is-active' : ''}`}>
-                    <MessageSquare size={15} /> Consultas
-                    {pendientesConsultas > 0 && (
-                      <span style={{ padding: '1px 6px', borderRadius: '999px', background: '#fbbf24', color: '#0f172a', fontSize: '0.68rem', fontWeight: 900 }}>{pendientesConsultas}</span>
-                    )}
-                  </button>
-                  <button type="button" onClick={() => setActiveTab('viaje')} className={`pmprod-tab ${activeTab === 'viaje' ? 'is-active' : ''}`}>
-                    <Truck size={15} /> Viaje
-                  </button>
-                </>
-              )}
-              <button type="button" onClick={() => setActiveTab('vidriera')} className={`pmprod-tab ${activeTab === 'vidriera' || !viajeActivo ? 'is-active' : ''}`}>
-                <Factory size={15} /> Mi Vidriera
-              </button>
-            </nav>
+            {viajeActivo && (
+              <nav className="pmprod-tabs">
+                <button type="button" onClick={() => setActiveTab('viaje')} className={`pmprod-tab ${activeTab === 'viaje' ? 'is-active' : ''}`}>
+                  <Truck size={14} style={{ flexShrink: 0 }} /> <span>1. Mi Lote<span className="pmprod-tab-ext"> (Pallet)</span></span>
+                </button>
+                <button type="button" onClick={() => setActiveTab('pagos')} className={`pmprod-tab ${activeTab === 'pagos' ? 'is-active' : ''}`}>
+                  <Wallet size={14} style={{ flexShrink: 0 }} /> <span>2. Cobros<span className="pmprod-tab-ext"> y Facturas</span></span>
+                  {pagosPendVal > 0 && (
+                    <span style={{ padding: '1px 5px', borderRadius: '999px', background: '#fbbf24', color: '#0f172a', fontSize: '0.65rem', fontWeight: 900, flexShrink: 0 }}>{pagosPendVal}</span>
+                  )}
+                </button>
+                <button type="button" onClick={() => setActiveTab('consultas')} className={`pmprod-tab ${activeTab === 'consultas' ? 'is-active' : ''}`}>
+                  <MessageSquare size={14} style={{ flexShrink: 0 }} /> <span>3. Consultas</span>
+                  {pendientesConsultas > 0 && (
+                    <span style={{ padding: '1px 5px', borderRadius: '999px', background: '#fbbf24', color: '#0f172a', fontSize: '0.65rem', fontWeight: 900, flexShrink: 0 }}>{pendientesConsultas}</span>
+                  )}
+                </button>
+              </nav>
+            )}
 
             {viajeActivo && activeTab === 'pagos' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
@@ -770,76 +798,102 @@ export default function PoolProductorPublico({ path }) {
                   </div>
                 )}
 
-                {hitosPorValidar.map((h) => (
-                  <div key={h.id} className="pmprod-card">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem', flexWrap: 'wrap' }}>
-                      <div>
-                        <div style={{ fontWeight: 800, fontSize: '0.92rem' }}>{h.comprador_nombre_fantasia || h.comprador_razon_social}</div>
-                        <div style={{ fontSize: '0.76rem', color: '#64748b' }}>
-                          {h.codigo_orden} · CUIT {h.comprador_cuit || '-'} · {h.comprador_condicion_iva || 'RI'} · {h.cantidad_cajas} caja(s) · Hito: <strong>{h.tipo_hito}</strong>
-                        </div>
-                        {Number(h.monto_facturable_productor_final || 0) > 0 && (
-                          <div style={{ fontSize: '0.74rem', color: '#0369a1', marginTop: '2px' }}>
-                            Monto facturable productor: <strong>{formatArs(h.monto_facturable_productor_final)}</strong>
+                {hitosPorValidar.map((h) => {
+                  const rz = String(h.comprador_razon_social || '').trim();
+                  const nf = String(h.comprador_nombre_fantasia || '').trim();
+                  const nombreFiscal = rz && nf && rz.toLowerCase() !== nf.toLowerCase() ? `${rz} (${nf})` : (rz || nf || 'Comprador B2B');
+                  const isOpen = expandedHitoId === h.id;
+                  return (
+                    <div key={h.id} className="pmprod-order-row">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedHitoId(prev => prev === h.id ? null : h.id)}
+                        className="pmprod-order-row-head"
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontWeight: 800, fontSize: '0.84rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {nombreFiscal}
                           </div>
-                        )}
-                      </div>
-                      <div style={{ textAlign: 'right' }}>
-                        <div style={{ fontWeight: 900, fontSize: '1rem' }}>{formatArs(h.monto_final)}</div>
-                        <span
-                          className="pmprod-pill"
-                          style={{
-                            background: h.estado === 'PREAUDITADO_LAMDA' ? '#ede9fe' : (h.estado === 'COMPROBANTE_SUBIDO' ? '#fef3c7' : '#f1f5f9'),
-                            color: h.estado === 'PREAUDITADO_LAMDA' ? '#5b21b6' : (h.estado === 'COMPROBANTE_SUBIDO' ? '#92400e' : '#475569')
-                          }}
-                        >
-                          {h.estado === 'PREAUDITADO_LAMDA' ? '✓ Pre-auditado LAMDA' : h.estado}
-                        </span>
-                      </div>
-                    </div>
+                          <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                            CUIT {h.comprador_cuit || '-'} · {h.cantidad_cajas} cj · {h.tipo_hito}
+                          </div>
+                        </div>
+                        <div style={{ textAlign: 'right', flexShrink: 0, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                          <div>
+                            <div style={{ fontWeight: 900, fontSize: '0.88rem' }}>{formatArs(h.monto_final)}</div>
+                            <span
+                              className="pmprod-pill"
+                              style={{
+                                fontSize: '0.64rem',
+                                padding: '1px 6px',
+                                background: h.estado === 'PREAUDITADO_LAMDA' ? '#ede9fe' : (h.estado === 'COMPROBANTE_SUBIDO' ? '#fef3c7' : '#f1f5f9'),
+                                color: h.estado === 'PREAUDITADO_LAMDA' ? '#5b21b6' : (h.estado === 'COMPROBANTE_SUBIDO' ? '#92400e' : '#475569')
+                              }}
+                            >
+                              {h.estado === 'PREAUDITADO_LAMDA' ? '✓ Pre-aud.' : h.estado}
+                            </span>
+                          </div>
+                          <span style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 700 }}>{isOpen ? '▴' : '▾'}</span>
+                        </div>
+                      </button>
 
-                    {h.comprobante_url && (
-                      <div style={{ fontSize: '0.78rem' }}>
-                        <a href={`${resolvePoolMediaUrl(h.comprobante_url)}?token=${encodeURIComponent(token)}`} target="_blank" rel="noreferrer" style={{ color: '#0369a1', fontWeight: 700 }}>
-                          Ver comprobante adjunto →
-                        </a>
-                        {h.comprobante_referencia && <span style={{ marginLeft: '8px', color: '#64748b' }}>Ref: {h.comprobante_referencia}</span>}
-                      </div>
-                    )}
-
-                    <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                      <input
-                        type="text"
-                        placeholder="N° factura emitida (opcional)"
-                        value={facturasPorOrden[String(h.orden_id)] ?? h.factura_productor_nro ?? ''}
-                        onChange={(e) => setFacturasPorOrden(prev => ({ ...prev, [String(h.orden_id)]: e.target.value }))}
-                        className="pmprod-input"
-                        style={{ maxWidth: '210px', padding: '0.4rem 0.6rem', fontSize: '0.78rem' }}
-                      />
-                      <button type="button" disabled={saving} onClick={() => validarHito(h, 'LIBERAR_PAGO')} className="pmprod-btn pmprod-btn-primary" style={{ flex: 1 }}>
-                        <CheckCircle2 size={14} /> Acreditar pago
-                      </button>
-                      <button type="button" disabled={saving} onClick={() => validarHito(h, 'LIBERAR_CTA_CTE')} className="pmprod-btn">
-                        Cta. Cte.
-                      </button>
-                      <button type="button" disabled={saving} onClick={() => validarHito(h, 'RECHAZAR')} className="pmprod-btn pmprod-btn-danger">
-                        Rechazar
-                      </button>
+                      {isOpen && (
+                        <div className="pmprod-order-row-body">
+                          <div style={{ fontSize: '0.75rem', color: '#475569' }}>
+                            Orden <strong>{h.codigo_orden}</strong> · {h.comprador_condicion_iva || 'RI'}
+                            {Number(h.monto_facturable_productor_final || 0) > 0 && (
+                              <> · Facturable productor: <strong style={{ color: '#0369a1' }}>{formatArs(h.monto_facturable_productor_final)}</strong></>
+                            )}
+                          </div>
+                          {h.comprobante_url && (
+                            <div style={{ fontSize: '0.76rem' }}>
+                              <a href={`${resolvePoolMediaUrl(h.comprobante_url)}?token=${encodeURIComponent(token)}`} target="_blank" rel="noreferrer" style={{ color: '#0369a1', fontWeight: 700 }}>
+                                Ver comprobante adjunto →
+                              </a>
+                              {h.comprobante_referencia && <span style={{ marginLeft: '8px', color: '#64748b' }}>Ref: {h.comprobante_referencia}</span>}
+                            </div>
+                          )}
+                          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                            <input
+                              type="text"
+                              placeholder="N° factura emitida (opcional)"
+                              value={facturasPorOrden[String(h.orden_id)] ?? h.factura_productor_nro ?? ''}
+                              onChange={(e) => setFacturasPorOrden(prev => ({ ...prev, [String(h.orden_id)]: e.target.value }))}
+                              className="pmprod-input"
+                              style={{ maxWidth: '210px', padding: '0.4rem 0.6rem', fontSize: '0.78rem' }}
+                            />
+                            <button type="button" disabled={saving} onClick={() => validarHito(h, 'LIBERAR_PAGO')} className="pmprod-btn pmprod-btn-primary" style={{ flex: 1 }}>
+                              <CheckCircle2 size={14} /> Acreditar
+                            </button>
+                            <button type="button" disabled={saving} onClick={() => validarHito(h, 'LIBERAR_CTA_CTE')} className="pmprod-btn">
+                              Cta. Cte.
+                            </button>
+                            <button type="button" disabled={saving} onClick={() => validarHito(h, 'RECHAZAR')} className="pmprod-btn pmprod-btn-danger">
+                              Observar
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
 
                 {hitosAcreditados.length > 0 && (
                   <div className="pmprod-card">
                     <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>
                       Pagos acreditados ({hitosAcreditados.length})
                     </div>
-                    {hitosAcreditados.map((h) => (
-                      <div key={h.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', paddingTop: '6px', borderTop: '1px solid #f1f5f9' }}>
-                        <span><strong>{h.comprador_nombre_fantasia || h.comprador_razon_social}</strong> · {h.tipo_hito} ({h.cantidad_cajas} cj){h.factura_productor_nro ? ` · FC ${h.factura_productor_nro}` : ''}</span>
-                        <span style={{ fontWeight: 800, color: '#047857' }}>{formatArs(h.monto_final)} ✓</span>
-                      </div>
-                    ))}
+                    {hitosAcreditados.map((h) => {
+                      const rz = String(h.comprador_razon_social || '').trim();
+                      const nf = String(h.comprador_nombre_fantasia || '').trim();
+                      const label = rz && nf && rz.toLowerCase() !== nf.toLowerCase() ? `${rz} (${nf})` : (rz || nf || 'Comprador B2B');
+                      return (
+                        <div key={h.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', paddingTop: '6px', borderTop: '1px solid #f1f5f9', gap: '0.5rem' }}>
+                          <span><strong>{label}</strong> · CUIT {h.comprador_cuit || '-'} · {h.tipo_hito} ({h.cantidad_cajas} cj){h.factura_productor_nro ? ` · FC ${h.factura_productor_nro}` : ''}</span>
+                          <span style={{ fontWeight: 800, color: '#047857', whiteSpace: 'nowrap' }}>{formatArs(h.monto_final)} ✓</span>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

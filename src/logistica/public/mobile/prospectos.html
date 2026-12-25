@@ -791,6 +791,20 @@
             </div>
         </div>
 
+        <!-- ACCESO RÁPIDO: PASE POOL MAYORISTA EN MOSTRADOR -->
+        <div class="hub-pillar-card" style="border-left: 5px solid #a855f7; cursor: pointer;" onclick="window.PoolInvitacionModal && PoolInvitacionModal.abrir({ darkTheme: true, labelDefault: 'Comercio en Mostrador' })">
+            <div class="hub-pillar-header">
+                <div class="hub-pillar-icon" style="color: #d8b4fe; border-color: rgba(168, 85, 247, 0.35);">🤝</div>
+                <div style="flex: 1;">
+                    <div style="display: flex; align-items: center; justify-content: space-between;">
+                        <h2 class="hub-pillar-title">Pase Pool en Mostrador (QR / Envío)</h2>
+                        <span style="font-size: 1.3rem; color: #d8b4fe; font-weight: 900;">›</span>
+                    </div>
+                    <p class="hub-pillar-desc">Mostrá el <b>QR al comerciante</b> o envialo por motor WhatsApp / Email para que reserve directo sin login previo.</p>
+                </div>
+            </div>
+        </div>
+
     </section>
 
     <!-- ========================================================== -->
@@ -1324,7 +1338,8 @@
 
     <!-- SCRIPTS -->
     <script src="js/mobile.js?v=68"></script>
-    <script src="js/controllers/ProspectosMobileController.js?v=68"></script>
+    <script src="/js/modules/poolInvitacionModal.js?v=1.0.0"></script>
+    <script src="js/controllers/ProspectosMobileController.js?v=20261225_pool_pase_v1"></script>
     <script>
         document.addEventListener('DOMContentLoaded', () => {
             if (!verificarSesion()) return;

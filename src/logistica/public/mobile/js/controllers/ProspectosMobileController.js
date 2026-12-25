@@ -1677,6 +1677,10 @@ const ProspectosMobileController = {
                             <span>🗓️</span> <span>Ruta/Día</span>
                         </button>
 
+                        <button type="button" class="btn-action-prospecto" onclick="window.PoolInvitacionModal && PoolInvitacionModal.abrir({ prospectoId: ${p.id}, labelDefault: '${String(p.nombre_fantasia || '').replace(/'/g, "\\'")}', waDefault: '${String(p.telefono_whatsapp || '').replace(/'/g, "\\'")}', emailDefault: '${String(p.email || '').replace(/'/g, "\\'")}', darkTheme: true })" style="border-color:rgba(167,139,250,0.45); color:#ddd6fe;">
+                            <span>🤝</span> <span>Pool</span>
+                        </button>
+
                         ${tieneWa ? `
                             <button type="button" class="btn-action-prospecto btn-action-wa" onclick="ProspectosMobileController.abrirModalDespachoWhatsApp(${p.id})">
                                 <span>💬</span> <span>WhatsApp</span>

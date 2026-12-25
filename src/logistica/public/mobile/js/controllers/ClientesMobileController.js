@@ -1577,6 +1577,9 @@ const ClientesMobileController = {
                     <button class="btn-card-action btn-action-cotizar" onclick="ClientesMobileController.cotizarPreciosCliente('${c.codigo_bunker_cliente || c.id}')" title="Cotizar y Enviar Precios">
                         🏷️ Cotizar
                     </button>
+                    <button class="btn-card-action" style="background:rgba(124,58,237,0.18); border-color:rgba(167,139,250,0.45); color:#ddd6fe;" onclick="ClientesMobileController.invitarPoolCliente('${c.id}', event)" title="Pase Directo Pool Mayorista (QR / WhatsApp :3004 / Email)">
+                        🤝 Pool
+                    </button>
                     <button class="btn-card-action" onclick="ClientesMobileController.abrirModalAccionesRapidas('${c.id}')" title="Más Acciones">
                         ⚙️ Más
                     </button>
@@ -1600,6 +1603,23 @@ const ClientesMobileController = {
 
     cotizarCliente(clienteId) {
         this.crearPedidoCliente(clienteId);
+    },
+
+    invitarPoolCliente(clienteId, event = null) {
+        if (event && typeof event.stopPropagation === 'function') {
+            event.stopPropagation();
+            event.preventDefault();
+        }
+        const c = this.clientes.find(x => String(x.id) === String(clienteId) || String(x.codigo_bunker_cliente) === String(clienteId));
+        if (!window.PoolInvitacionModal) {
+            Swal.fire('Pool Mayorista', 'Módulo de pase rápido no cargado.', 'warning');
+            return;
+        }
+        window.PoolInvitacionModal.abrir({
+            bunkerClienteId: c ? c.id : clienteId,
+            labelDefault: c ? (c.cliente_nombre || c.razon_social || '') : '',
+            darkTheme: true
+        });
     },
 
     abrirModalAccionesRapidas(clienteId) {
@@ -1646,6 +1666,9 @@ const ClientesMobileController = {
                     </button>
                     <button class="btn-modal-link" style="background:#2563eb; color:white; padding:0.65rem 1rem; border-radius:0.75rem; font-weight:700; border:none; cursor:pointer; display:flex; align-items:center; gap:0.5rem;" onclick="Swal.close(); ClientesMobileController.invitarPortalB2B('${c.id}')">
                         ✉️ Invitar al Portal B2B
+                    </button>
+                    <button class="btn-modal-link" style="background:linear-gradient(135deg, #6d28d9 0%, #4c1d95 100%); color:white; padding:0.65rem 1rem; border-radius:0.75rem; font-weight:800; border:none; cursor:pointer; display:flex; align-items:center; gap:0.5rem;" onclick="Swal.close(); ClientesMobileController.invitarPoolCliente('${c.id}')">
+                        🤝 Invitar al Pool Mayorista (QR / WhatsApp :3004)
                     </button>
                 </div>
             `,

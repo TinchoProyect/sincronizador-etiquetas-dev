@@ -175,6 +175,17 @@ class ProspectosController {
                 return res.status(400).json({ success: false, error: 'bunker_cliente_id es requerido para asociar la conversión.' });
             }
             const convertido = await ProspectosModel.convertirACliente(id, bunker_cliente_id);
+            try {
+                const PoolOla1 = require('../services/poolOla1Service');
+                await PoolOla1.vincularOrdenesPoolDeProspectoACliente(req.db || require('../config/database').pool, {
+                    prospectoId: Number(id),
+                    cuit: convertido?.cuit_cuil || '',
+                    bunkerClienteId: Number(bunker_cliente_id),
+                    usuarioNombre: req.lamdaUser?.nombre || req.user?.usuario || 'admin'
+                });
+            } catch (poolErr) {
+                console.warn('[PROSPECTOS-CONTROLLER] Aviso retro-vinculando órdenes Pool:', poolErr.message);
+            }
             res.json({
                 success: true,
                 message: 'Prospecto convertido a cliente formal exitosamente.',

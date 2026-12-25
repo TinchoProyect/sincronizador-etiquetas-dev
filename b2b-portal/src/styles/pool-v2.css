@@ -10,8 +10,9 @@
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 1.1rem;
+  gap: 0.95rem;
   width: 100%;
+  min-width: 0;
 }
 
 .pmv2-header {
@@ -83,13 +84,15 @@
 
 .pmv2-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(305px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 305px), 1fr));
   gap: 1rem;
+  width: 100%;
+  min-width: 0;
 }
 
 @media (max-width: 480px) {
   .pmv2-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -100,6 +103,8 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
   transition: border-color 0.2s;
 }
 
@@ -109,18 +114,19 @@
 
 .pmv2-card-cover {
   width: 100%;
-  height: 148px;
+  height: 132px;
   object-fit: cover;
   display: block;
   background: rgba(15, 23, 42, 0.8);
 }
 
 .pmv2-card-body {
-  padding: 1rem 1.05rem;
+  padding: 0.88rem 0.95rem;
   display: flex;
   flex-direction: column;
-  gap: 0.65rem;
+  gap: 0.55rem;
   flex: 1;
+  min-width: 0;
 }
 
 .pmv2-meta-row {
@@ -679,28 +685,42 @@
 
 .pmprod-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 0.4rem;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.35rem;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 14px;
-  padding: 0.35rem;
+  padding: 0.3rem;
 }
 
 .pmprod-tab {
-  padding: 0.58rem 0.5rem;
+  padding: 0.54rem 0.4rem;
   border-radius: 10px;
   border: none;
   background: transparent;
   color: #475569;
   font-family: inherit;
-  font-size: 0.82rem;
+  font-size: 0.78rem;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.4rem;
+  gap: 0.3rem;
   cursor: pointer;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+@media (max-width: 480px) {
+  .pmprod-tab {
+    font-size: 0.72rem;
+    padding: 0.5rem 0.25rem;
+    gap: 0.22rem;
+  }
+  .pmprod-tab-ext {
+    display: none;
+  }
 }
 
 .pmprod-tab.is-active {
@@ -1111,8 +1131,307 @@
 
 .pmv2-pallet-mini-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(12px, 1fr));
+  grid-template-columns: repeat(var(--mini-cols, 10), minmax(0, 1fr));
   gap: 3px;
+  width: 100%;
+  min-width: 0;
+}
+
+/* --- Directo al Hueso: Píldoras de Modalidad, Stepper Inline, Chip Entrega y Cápsulas --- */
+.pmv2-tiers-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.pmv2-info-toggle {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #cbd5e1;
+  border-radius: 999px;
+  padding: 0.18rem 0.55rem;
+  font-family: inherit;
+  font-size: 0.69rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.pmv2-info-toggle:hover,
+.pmv2-info-toggle.is-active {
+  border-color: #a78bfa;
+  color: #ede9fe;
+  background: rgba(124, 58, 237, 0.18);
+}
+
+.pmv2-tiers-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+
+.pmv2-tier-pill {
+  padding: 0.48rem 0.38rem;
+  border-radius: 10px;
+  border: 1.5px solid rgba(255, 255, 255, 0.12);
+  background: rgba(15, 23, 42, 0.72);
+  color: #cbd5e1;
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  text-align: center;
+  min-width: 0;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.pmv2-tier-pill.is-selected {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.18);
+  color: #f8fafc;
+}
+
+.pmv2-tier-pill.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pmv2-tier-pill-lbl {
+  font-size: 0.68rem;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.pmv2-tier-pill-val {
+  font-size: 0.8rem;
+  font-weight: 900;
+  color: #6ee7b7;
+  font-variant-numeric: tabular-nums;
+}
+
+.pmv2-tier-pill-sub {
+  font-size: 0.63rem;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.pmv2-tier-popover {
+  font-size: 0.74rem;
+  line-height: 1.4;
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.75);
+  border: 1px solid rgba(167, 139, 250, 0.28);
+  border-radius: 10px;
+  padding: 0.5rem 0.7rem;
+}
+
+.pmv2-pallet-stepper-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  padding: 2px;
+}
+
+.pmv2-pallet-step-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.1);
+  color: #f8fafc;
+  font-size: 0.95rem;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  touch-action: manipulation;
+}
+
+.pmv2-pallet-step-btn:hover:not(:disabled) {
+  background: #10b981;
+  color: #06281e;
+}
+
+.pmv2-pallet-step-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.pmv2-pallet-step-val {
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: #f8fafc;
+  padding: 0 0.35rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pmv2-pallet-mini-early-pill {
+  font-size: 0.66rem;
+  font-weight: 800;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.pmv2-pallet-foot-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.69rem;
+  color: #94a3b8;
+}
+
+.pmv2-pallet-goal-pill {
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(124, 58, 237, 0.16);
+  border: 1px solid rgba(167, 139, 250, 0.35);
+  color: #ddd6fe;
+  white-space: nowrap;
+}
+
+.pmv2-pallet-goal-pill.is-ok {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.42);
+  color: #6ee7b7;
+}
+
+.pmv2-delivery-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.52rem 0.72rem;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 0.76rem;
+  color: #cbd5e1;
+}
+
+.pmv2-delivery-chip-txt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pmv2-chip-link-btn {
+  background: none;
+  border: none;
+  color: #93c5fd;
+  font-family: inherit;
+  font-size: 0.73rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 0;
+}
+
+.pmv2-capsules-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.38rem;
+}
+
+.pmv2-capsule-btn {
+  padding: 0.36rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(15, 23, 42, 0.55);
+  color: #cbd5e1;
+  font-family: inherit;
+  font-size: 0.73rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.pmv2-capsule-btn:hover,
+.pmv2-capsule-btn.is-active {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.15);
+  color: #ecfdf5;
+}
+
+/* --- Portal Productor: Semáforo 1 línea y filas colapsables --- */
+.pmprod-semaforo-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.62rem 0.85rem;
+  border-radius: 12px;
+  border: 1px solid #fbbf24;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 0.82rem;
+}
+
+.pmprod-semaforo-bar.is-ok {
+  border-color: #34d399;
+  background: #ecfdf5;
+  color: #065f46;
+}
+
+.pmprod-order-row {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.pmprod-order-row-head {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 0.68rem 0.85rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  color: #0f172a;
+}
+
+.pmprod-order-row-head:hover {
+  background: #f8fafc;
+}
+
+.pmprod-order-row-body {
+  padding: 0.65rem 0.85rem 0.8rem;
+  border-top: 1px solid #f1f5f9;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
 }
 
 .pmv2-pallet-mini-cell {

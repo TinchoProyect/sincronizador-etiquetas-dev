@@ -9,9 +9,10 @@ import { resolvePoolMediaUrl } from '../utils/poolApi';
 export default function PoolConsultasAcordeon({
   consultas = [],
   onEnviarPregunta,
-  submitting = false
+  submitting = false,
+  defaultOpen = false
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(defaultOpen));
   const [pregunta, setPregunta] = useState('');
 
   const handleSubmit = async (e) => {

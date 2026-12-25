@@ -1341,7 +1341,9 @@ function renderMapaPalletEjecutivoTorre(c, ordenes) {
         const esPre = !esOk && (hitos.some(h => ['PREAUDITADO_LAMDA', 'COMPROBANTE_SUBIDO'].includes(h.estado)) || o.estado === 'COMPROBANTE_EN_REVISION');
         const cls = esOk ? 'ok' : (esPre ? 'pre' : 'cuit');
         const estLbl = esOk ? 'Seña/Pago OK' : (esPre ? 'Pre-auditada / Comprobante' : 'Reserva firme c/ CUIT');
-        const nom = o.comprador_nombre_fantasia || o.comprador_razon_social || 'Comprador';
+        const rz = String(o.comprador_razon_social || '').trim();
+        const nf = String(o.comprador_nombre_fantasia || '').trim();
+        const nom = rz && nf && rz.toLowerCase() !== nf.toLowerCase() ? `${rz} (${nf})` : (rz || nf || 'Comprador');
         for (let i = 0; i < qty; i++) {
             counts[cls]++;
             slots.push({
@@ -1450,19 +1452,32 @@ function renderTabOrdenes() {
                                 : (h.preauditado_lamda ? `<span style="color:#059669; font-weight:700;"> · Pre-aud. OK</span>` : '')}
                         </div>
                     `).join('');
+                    const rzOrd = String(o.comprador_razon_social || '').trim();
+                    const nfOrd = String(o.comprador_nombre_fantasia || '').trim();
+                    const nomOrdFiscal = rzOrd && nfOrd && rzOrd.toLowerCase() !== nfOrd.toLowerCase()
+                        ? `${esc(rzOrd)} <span style="font-weight:500;color:var(--muted);">(${esc(nfOrd)})</span>`
+                        : esc(rzOrd || nfOrd || 'Comprador');
+                    const pendienteAltaBunker = !o.bunker_cliente_id && !String(o.estado || '').startsWith('CANCELADA');
+                    const puedeEntregarFinal = candadoOk && aprobPend > 0 && Boolean(o.bunker_cliente_id);
+                    const esModoB = o.modo_facturacion_aplicado === 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA';
                     return `
                         <tr>
-                            <td><strong>${esc(o.codigo_orden)}</strong><div style="font-size:0.72rem;color:var(--muted);">${esc(o.tipo_comprador)}</div></td>
                             <td>
-                                <strong>${esc(o.comprador_nombre_fantasia || o.comprador_razon_social)}</strong>
+                                <strong>${esc(o.codigo_orden)}</strong>
+                                <div style="font-size:0.72rem;color:var(--muted);">${esc(o.tipo_comprador)}</div>
+                                ${pendienteAltaBunker ? `<div style="margin-top:3px;"><span class="pm-badge pm-badge-warn" style="font-size:0.65rem;">🆕 Pendiente Alta Búnker</span></div>` : ''}
+                            </td>
+                            <td>
+                                <strong>${nomOrdFiscal}</strong>
                                 <div style="font-size:0.74rem;color:var(--muted);">CUIT ${esc(o.comprador_cuit)} · ${esc(o.entrega_direccion)} (${esc(o.entrega_localidad)})</div>
                             </td>
                             <td>
                                 <strong>${o.cantidad_cajas} caja(s)</strong> (${Number(o.kilos_totales)} kg)
                                 <div style="font-size:0.78rem; font-weight:700;">${fmtArs(o.total_final)}</div>
                                 ${Number(o.ahorro_beneficios_total || 0) > 0 ? `<div style="font-size:0.69rem; color:#059669;">Ahorro benef.: -${fmtArs(o.ahorro_beneficios_total)}</div>` : ''}
-                                ${o.modo_facturacion_aplicado === 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA'
-                                    ? `<div style="font-size:0.68rem; color:#475569;">Modo B: Prod ${fmtArs(o.monto_facturable_productor_final)} · LAMDA ${fmtArs(o.monto_facturable_lamda_final)}</div>`
+                                ${esModoB
+                                    ? `<div style="font-size:0.68rem; color:#475569;">Modo B: Prod ${fmtArs(o.monto_facturable_productor_final)} · LAMDA ${fmtArs(o.monto_facturable_lamda_final)}</div>
+                                       ${o.factura_lamda_comprador_id ? `<div style="font-size:0.68rem; color:#059669; font-weight:700;">🧾 Borrador Modo B #${esc(o.factura_lamda_comprador_id)}</div>` : ''}`
                                     : `<div style="font-size:0.68rem; color:#475569;">Modo A: Prod ${fmtArs(o.monto_facturable_productor_final || o.total_final)}</div>`}
                             </td>
                             <td>
@@ -1481,12 +1496,16 @@ function renderTabOrdenes() {
                                 <div>Aprob: <strong>${o.cajas_aprobadas_qc}</strong> · Cuar: <strong>${o.cajas_cuarentena_qc}</strong> · Entreg: <strong>${o.cajas_entregadas}</strong></div>
                             </td>
                             <td style="display:flex; flex-direction:column; gap:5px;">
+                                ${pendienteAltaBunker ? `<button type="button" class="pm-btn pm-btn-sm pm-btn-piloto" onclick="formalizarOrdenBunkerPrompt(${o.id}, '${esc(o.codigo_orden)}', '${esc(o.comprador_razon_social || '')}', '${esc(o.comprador_cuit || '')}')">⚡ Formalizar en Búnker (1 clic)</button>` : ''}
+                                ${esModoB && !o.estado.startsWith('CANCELADA') && !o.factura_lamda_comprador_id
+                                    ? `<button type="button" class="pm-btn pm-btn-sm" ${o.bunker_cliente_id ? '' : 'disabled title="Formalizá primero al cliente en Búnker"'} onclick="generarFacturaModoBPrompt(${o.id}, '${esc(o.codigo_orden)}')">🧾 Factura LAMDA (Modo B)</button>`
+                                    : ''}
                                 ${o.bunker_cliente_id ? `<button type="button" class="pm-btn pm-btn-sm" onclick="abrirModalOmnicanalClienteOrden(${o.bunker_cliente_id}, '${esc(o.codigo_orden)}', '${esc(o.comprador_razon_social || '')}')">📩 Avisar Cliente</button>` : ''}
                                 ${(!candadoOk && !o.estado.startsWith('CANCELADA'))
                                     ? `<button type="button" class="pm-btn pm-btn-sm pm-btn-warn" onclick="abrirModalLiberarAsistido(${o.id}, '${esc(o.codigo_orden)}')">🔓 Liberación Asistida LAMDA</button>
                                        <button type="button" class="pm-btn pm-btn-sm pm-btn-danger" onclick="abrirModalCancelarFaltaPago(${o.id}, '${esc(o.codigo_orden)}', ${Number(o.cantidad_cajas || 0)})">❌ Caer por Falta de Pago</button>`
                                     : ''}
-                                <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" ${puedeEntregar ? '' : 'disabled'} onclick="confirmarEntregaMvpModal(${o.id}, ${aprobPend}, '${esc(o.codigo_orden)}')">
+                                <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" ${puedeEntregarFinal ? '' : 'disabled'} ${pendienteAltaBunker ? 'title="Requiere formalizar alta en Búnker (1 clic) antes del reparto"' : ''} onclick="confirmarEntregaMvpModal(${o.id}, ${aprobPend}, '${esc(o.codigo_orden)}')">
                                     🚚 Entregar (${aprobPend} disp.)
                                 </button>
                             </td>
@@ -2269,7 +2288,94 @@ async function generarYEnviarLinkActor(rol) {
     }
 }
 
+async function formalizarOrdenBunkerPrompt(ordenId, codigoOrden, razonSocial, cuit) {
+    const conf = await Swal.fire({
+        title: `⚡ Formalizar en Búnker · ${codigoOrden}`,
+        html: `
+            <div style="text-align:left; font-size:0.84rem; line-height:1.45;">
+                <p style="margin-top:0;">Comprador: <strong>${esc(razonSocial)}</strong> (CUIT ${esc(cuit)})</p>
+                <p style="color:#475569;">Si el CUIT ya existe en <code>bunker_clientes</code>, se vinculará sin duplicar. Si es un comercio nuevo, se creará su ficha formal (Lista 5 Dietética por defecto), domicilio y acceso piloto al Pool retro-vinculando esta orden.</p>
+            </div>
+        `,
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonText: '⚡ Formalizar ahora',
+        confirmButtonColor: '#6d28d9'
+    });
+    if (!conf.isConfirmed) return;
+    try {
+        const res = await apiPool(`/ordenes/${ordenId}/formalizar-bunker`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ lista_precio_id: 5 })
+        });
+        const d = res.data || {};
+        const cli = d.cliente || {};
+        const msg = d.accion === 'VINCULADO_EXISTENTE'
+            ? `Vinculado al cliente existente ${cli.codigo_bunker_cliente} (${cli.razon_social || cli.cliente_nombre}).`
+            : `Cliente ${cli.codigo_bunker_cliente || ''} creado y vinculado (${d.ordenes_vinculadas || 1} orden/es).`;
+        await seleccionarCampana(campanaActivaId);
+        Swal.fire('Alta / Vinculación completada', msg, 'success');
+    } catch (err) {
+        Swal.fire('No se pudo formalizar', err.message, 'error');
+    }
+}
+
+async function generarFacturaModoBPrompt(ordenId, codigoOrden) {
+    const conf = await Swal.fire({
+        title: `🧾 Emitir Borrador Modo B · ${codigoOrden}`,
+        text: 'Se creará un borrador en Facturación (:3004) por el componente local de servicio/logística LAMDA (IVA 21%).',
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonText: 'Generar Borrador',
+        confirmButtonColor: '#059669'
+    });
+    if (!conf.isConfirmed) return;
+    try {
+        const res = await apiPool(`/ordenes/${ordenId}/generar-factura-modo-b`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}'
+        });
+        const f = res.data?.factura;
+        Swal.fire('Borrador Modo B generado', `Factura ID #${f?.id || '-'} lista en Facturación.${res.data?.entorno_laboratorio ? ' [HOMO Lab]' : ''}`, 'success');
+        await seleccionarCampana(campanaActivaId);
+    } catch (err) {
+        Swal.fire('Bloqueado / Error', err.message, 'error');
+    }
+}
+
 async function abrirModalInvitarComprador(labelSugerido = '') {
+    if (window.PoolInvitacionModal && campanaActivaId) {
+        const clisRes = await apiPool('/clientes-bunker-resumen').catch(() => ({ data: [] }));
+        const clis = clisRes.data || [];
+        const opts = clis.slice(0, 60).map(cl => `<option value="${cl.id}">${esc(cl.codigo_bunker_cliente)} · ${esc(cl.cliente_nombre || cl.razon_social)}${cl.cuit_cuil ? ` (${esc(cl.cuit_cuil)})` : ''}</option>`).join('');
+        const { value: pick, isConfirmed } = await Swal.fire({
+            title: '🤝 Invitar al Pool Mayorista',
+            html: `
+                <div style="text-align:left; font-size:0.84rem;">
+                    <label style="font-weight:700; display:block; margin-bottom:4px;">Elegir cliente existente de Búnker (Pase Nominal sin login)</label>
+                    <select id="sw-inv-bunker-id" class="pm-select" style="margin-bottom:8px;">
+                        <option value="">-- Comercio nuevo / Prospecto en calle --</option>
+                        ${opts}
+                    </select>
+                    <div style="font-size:0.75rem; color:#64748b;">Si elegís un cliente existente, el QR/link precargará su Razón Social, CUIT y domicilio habitual.</div>
+                </div>
+            `,
+            showCancelButton: true,
+            confirmButtonText: 'Generar QR / Pase',
+            preConfirm: () => document.getElementById('sw-inv-bunker-id').value || ''
+        });
+        if (!isConfirmed) return;
+        const cid = pick ? Number(pick) : null;
+        const cliObj = cid ? clis.find(x => Number(x.id) === cid) : null;
+        return window.PoolInvitacionModal.abrir({
+            bunkerClienteId: cid,
+            campanaIdPreferida: campanaActivaId,
+            labelDefault: cliObj ? (cliObj.cliente_nombre || cliObj.razon_social) : (labelSugerido || 'Comercio invitado'),
+            darkTheme: false
+        });
+    }
     const c = detalleActual.campana;
     try {
         const res = await apiPool(`/campanas/${campanaActivaId}/tokens`, {

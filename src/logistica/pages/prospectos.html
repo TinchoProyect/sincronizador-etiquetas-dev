@@ -455,6 +455,9 @@
             </span>
         </div>
         <div style="display: flex; gap: 10px; align-items: center;">
+            <button type="button" class="btn-premium" style="background: #7c3aed; color: #fff;" onclick="window.PoolInvitacionModal && PoolInvitacionModal.abrir({ darkTheme: false, labelDefault: 'Comercio en Mostrador' })">
+                🤝 Pase Rápido Pool
+            </button>
             <button class="btn-premium btn-orange" onclick="abrirModalAltaDesktop()">
                 ➕ Nueva Visita / Mostrador
             </button>
@@ -968,6 +971,9 @@
                                     ${p.en_pool_logistica ? '📥 En Logística ✕' : '🚚 +Logística'}
                                 </button>
                             `}
+                            <button type="button" class="btn-table-action" onclick="window.PoolInvitacionModal && PoolInvitacionModal.abrir({ prospectoId: ${p.id}, labelDefault: '${escHtml(p.nombre_fantasia)}', waDefault: '${escHtml(p.telefono_whatsapp || '')}', emailDefault: '${escHtml(p.email || '')}', darkTheme: false })" title="Emitir Pase Directo al Pool Mayorista (QR / WhatsApp :3004 / Email)" style="background:#f5f3ff; color:#6d28d9; border-color:#c4b5fd; font-weight:700;">
+                                🤝 Pool
+                            </button>
                             ${waPhone ? `
                                 <button type="button" class="btn-table-action btn-table-wa" onclick="abrirWhatsAppDesktop(${p.id})" title="Enviar WhatsApp Web con Catálogo">
                                     💬 WA
@@ -2092,5 +2098,6 @@ Quedo a tu total disposición por cualquier pedido o consulta. ¡Muchas gracias!
             }
         }
     </script>
+    <script src="../js/modules/poolInvitacionModal.js?v=1.0.0"></script>
 </body>
 </html>

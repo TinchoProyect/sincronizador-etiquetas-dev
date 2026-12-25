@@ -10,9 +10,10 @@ export default function PoolMediaAcordeon({
   fotos = [],
   videos = [],
   audios = [],
-  certificados = []
+  certificados = [],
+  defaultOpen = false
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(defaultOpen));
   const total = fotos.length + videos.length + audios.length + certificados.length;
   if (total === 0) return null;
 

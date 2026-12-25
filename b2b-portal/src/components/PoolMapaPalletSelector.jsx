@@ -96,12 +96,18 @@ export default function PoolMapaPalletSelector({
         ? 'Seña/Pago acreditado'
         : (esPreauditada ? 'Pre-auditada / Comprobante' : 'Reserva firme c/ CUIT');
 
+      const rz = String(o.comprador_razon_social || '').trim();
+      const nf = String(o.comprador_nombre_fantasia || '').trim();
+      const compradorLabel = rz && nf && rz.toLowerCase() !== nf.toLowerCase()
+        ? `${rz} (${nf})`
+        : (rz || nf || 'Comprador B2B');
+
       for (let i = 0; i < qty; i++) {
         arr.push({
           idx: arr.length + 1,
           estado,
           estadoLabel,
-          comprador: o.comprador_nombre_fantasia || o.comprador_razon_social || 'Comprador B2B',
+          comprador: compradorLabel,
           cuit: o.comprador_cuit || '',
           codigo_orden: o.codigo_orden || '',
           cantidad_orden: qty
@@ -172,17 +178,27 @@ export default function PoolMapaPalletSelector({
       <div className="pmv2-pallet-mini">
         <div className="pmv2-pallet-mini-head">
           <span>
-            Mapa del lote: <strong>{reservadasTotal}/{totalSlots}</strong> cajas
+            <strong>{reservadasTotal}/{totalSlots}</strong> cajas
+            {cupoMin > 1 ? ` · Mín. ${cupoMin}` : ''}
           </span>
-          {cupoMin > 1 && (
-            <span className="pmv2-pallet-mini-goal">
-              {reservadasTotal >= cupoMin ? `✓ Salida mín. OK (${cupoMin} cj)` : `Mín. salida: ${cupoMin} cj`}
+          {preventaDto > 0 && freeEarlyCount > 0 ? (
+            <span className="pmv2-pallet-mini-early-pill">
+              🚀 -{preventaDto}% ({freeEarlyCount} disp.)
             </span>
+          ) : (
+            cupoMin > 1 && reservadasTotal >= cupoMin && (
+              <span className="pmv2-pallet-mini-goal">✓ Salida OK</span>
+            )
           )}
         </div>
 
         {totalSlots <= 30 ? (
-          <div className="pmv2-pallet-mini-strip" role="img" aria-label={`${reservadasTotal} de ${totalSlots} cajas reservadas`}>
+          <div
+            className="pmv2-pallet-mini-strip"
+            style={{ '--mini-cols': Math.min(totalSlots, 15) }}
+            role="img"
+            aria-label={`${reservadasTotal} de ${totalSlots} cajas reservadas`}
+          >
             {Array.from({ length: totalSlots }, (_, i) => {
               const idx = i + 1;
               const isTakenOther = idx <= ocupadasAjenas;
@@ -452,15 +468,38 @@ export default function PoolMapaPalletSelector({
   return (
     <div className="pmv2-pallet-wrap">
       <div className="pmv2-pallet-head">
-        <span className="pmv2-pallet-title">
-          Elegí tus cajas en el lote ({qtySel} sel. · {Math.round(qtySel * pesoCajaKg)} kg)
-        </span>
-        <span className="pmv2-pallet-sub">{totalSlots - ocupadasAjenas} libre(s) de {totalSlots}</span>
+        <div>
+          <span className="pmv2-pallet-title">Elegí tus cajas</span>
+          <span className="pmv2-pallet-sub" style={{ marginLeft: '0.45rem' }}>
+            {totalSlots - ocupadasAjenas} libres
+          </span>
+        </div>
+        <div className="pmv2-pallet-stepper-inline" aria-label="Cantidad de cajas">
+          <button
+            type="button"
+            className="pmv2-pallet-step-btn"
+            disabled={qtySel <= 1}
+            onClick={() => handleSelectSlot(qtySel - 1)}
+          >
+            -
+          </button>
+          <span className="pmv2-pallet-step-val">
+            {qtySel} cj · {Math.round(qtySel * pesoCajaKg)} kg
+          </span>
+          <button
+            type="button"
+            className="pmv2-pallet-step-btn"
+            disabled={qtySel >= maxSel}
+            onClick={() => handleSelectSlot(qtySel + 1)}
+          >
+            +
+          </button>
+        </div>
       </div>
 
       {(isMedium || isLarge) && quickChips.length > 0 && (
         <div className="pmv2-pallet-chips">
-          <span className="pmv2-pallet-chips-lbl">Selección rápida:</span>
+          <span className="pmv2-pallet-chips-lbl">Rápido:</span>
           {quickChips.map((n) => (
             <button
               key={n}
@@ -480,27 +519,22 @@ export default function PoolMapaPalletSelector({
         </div>
       )}
 
-      <div className="pmv2-pallet-legend">
-        <span><i className="pmv2-dot is-taken" /> Ocupada</span>
-        {preventaDto > 0 && preventaCupo > 0 && (
-          <span><i className="pmv2-dot is-early" /> Preventa (-{preventaDto}%)</span>
-        )}
-        <span><i className="pmv2-dot is-free" /> Libre</span>
-        <span><i className="pmv2-dot is-selected" /> Tu selección</span>
-      </div>
-
-      {showGoal && (
-        <div className={`pmv2-pallet-goal-banner ${yaEstabaAlcanzado || alcanzoAhora ? 'is-ok' : ''}`}>
-          <Target size={14} style={{ flexShrink: 0 }} />
-          <span>
-            {yaEstabaAlcanzado
-              ? `Salida mínima ya alcanzada (${totalConSel}/${cupoMin} cajas en el lote).`
-              : alcanzoAhora
-                ? `¡Con tus ${qtySel} caja(s) se alcanza el cupo mínimo (${totalConSel}/${cupoMin}) y se activa la salida!`
-                : `Con tu reserva el lote queda en ${totalConSel}/${cupoMin} cajas para activar la salida (no transferís seña antes del cupo).`}
-          </span>
+      <div className="pmv2-pallet-foot-row">
+        <div className="pmv2-pallet-legend" style={{ paddingTop: 0, gap: '0.48rem' }}>
+          <span><i className="pmv2-dot is-taken" /> Ocup.</span>
+          {preventaDto > 0 && preventaCupo > 0 && (
+            <span><i className="pmv2-dot is-early" /> -{preventaDto}%</span>
+          )}
+          <span><i className="pmv2-dot is-free" /> Libre</span>
+          <span><i className="pmv2-dot is-selected" /> Tu sel.</span>
         </div>
-      )}
+        {showGoal && (
+          <span className={`pmv2-pallet-goal-pill ${yaEstabaAlcanzado || alcanzoAhora ? 'is-ok' : ''}`}>
+            <Target size={10} style={{ verticalAlign: 'middle', marginRight: 2 }} />
+            {yaEstabaAlcanzado || alcanzoAhora ? `OK ${totalConSel}/${cupoMin}` : `${totalConSel}/${cupoMin} p/salida`}
+          </span>
+        )}
+      </div>
     </div>
   );
 }

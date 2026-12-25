@@ -10,7 +10,14 @@ const { esModoLaboratorioPool } = require('./poolAuthService');
 const MODOS_VALIDOS = new Set(['PROXIMAMENTE', 'PILOTO_CONTROLADO', 'ACTIVO']);
 const VOTOS_VALIDOS = new Set(['INTERESADO', 'NO_INTERESADO']);
 const FILTROS_VALIDOS = new Set(['TODOS', 'INTERESADO', 'CON_COMENTARIO', 'NO_INTERESADO', 'SIN_VOTAR', 'PILOTO']);
-const ORIGENES_PILOTO_VALIDOS = new Set(['MANUAL', 'TERMOMETRO_INTERES', 'SEED_LAB']);
+const ORIGENES_PILOTO_VALIDOS = new Set([
+    'MANUAL',
+    'TERMOMETRO_INTERES',
+    'SEED_LAB',
+    'PASE_NOMINAL_POOL',
+    'AUTO_CUIT_POOL',
+    'ALTA_DIFERIDA_POOL'
+]);
 
 let esquemaAsegurado = false;
 let promesaEsquema = null;
@@ -50,7 +57,7 @@ async function asegurarTablasModoInteres(db) {
                 codigo_bunker_cliente TEXT NOT NULL,
                 razon_social TEXT,
                 habilitado BOOLEAN NOT NULL DEFAULT TRUE,
-                origen TEXT NOT NULL DEFAULT 'MANUAL' CHECK (origen IN ('MANUAL', 'TERMOMETRO_INTERES', 'SEED_LAB')),
+                origen TEXT NOT NULL DEFAULT 'MANUAL' CHECK (origen IN ('MANUAL', 'TERMOMETRO_INTERES', 'SEED_LAB', 'PASE_NOMINAL_POOL', 'AUTO_CUIT_POOL', 'ALTA_DIFERIDA_POOL')),
                 nota TEXT,
                 habilitado_por_usuario_id INTEGER,
                 habilitado_por_nombre TEXT,
