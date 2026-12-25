@@ -28,6 +28,7 @@ import {
   getToneBadgeStyle
 } from '../utils/poolUiHelper';
 import PoolEscalonesPrecioSelector from '../components/PoolEscalonesPrecioSelector';
+import PoolMapaPalletSelector from '../components/PoolMapaPalletSelector';
 import PoolMediaAcordeon from '../components/PoolMediaAcordeon';
 import PoolConsultasAcordeon from '../components/PoolConsultasAcordeon';
 import PoolTrackingStepper from '../components/PoolTrackingStepper';
@@ -689,6 +690,12 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
                     </div>
                   )}
 
+                  <PoolMapaPalletSelector
+                    variant="mini-strip"
+                    campana={c}
+                    misCajasReservadasPrevias={ordActiva ? Number(ordActiva.cantidad_cajas || 0) : 0}
+                  />
+
                   <div className="pmv2-anchor-price">
                     <span className="pmv2-anchor-label">
                       {c.escalones?.some(e => e.key === 'PAGO_ANTICIPADO_TOTAL' && e.habilitado) ? 'Desde (Anticipado)' : 'Desde'}
@@ -853,7 +860,15 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
               )}
 
               <div>
-                <label style={{ fontSize: '0.76rem', color: '#94a3b8', display: 'block', marginBottom: '4px' }}>
+                <PoolMapaPalletSelector
+                  variant="interactive"
+                  campana={modalCampana}
+                  cantidadSeleccionada={Number(cantidadCajas)}
+                  onChangeCantidad={(n) => setCantidadCajas(Math.min(maxCajasModal, Math.max(1, n)))}
+                  misCajasReservadasPrevias={ordenEditando ? Number(ordenEditando.cantidad_cajas || 0) : 0}
+                  maxSeleccionable={maxCajasModal}
+                />
+                <label style={{ fontSize: '0.76rem', color: '#94a3b8', display: 'block', margin: '0.65rem 0 4px' }}>
                   Cantidad de cajas ({modalCampana.peso_neto_caja_kg} kg c/u · máx. {maxCajasModal})
                 </label>
                 <div className="pmv2-qty-row">

@@ -1322,6 +1322,83 @@ async function cancelarCampanaSinCupo() {
 // TAB 2: ORDENES, LIBERACION ASISTIDA Y ENTREGA MVP
 // ---------------------------------------------------------------------------
 
+function renderMapaPalletEjecutivoTorre(c, ordenes) {
+    const cupoMin = Math.max(1, Number(c.cupo_minimo_cajas || 1));
+    const resv = Math.max(0, Number(c.cajas_reservadas_activas || 0));
+    const absorcion = Math.max(0, Number(c.cajas_garantizadas_absorcion_lamda || 0));
+    const totalSlots = Math.max(cupoMin, Number(c.cupo_maximo_cajas || cupoMin || 10), resv + absorcion);
+    const activas = (ordenes || []).filter(o => !String(o.estado || '').startsWith('CANCELADA')).slice().sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
+
+    const slots = [];
+    const counts = { ok: 0, pre: 0, cuit: 0, lamda: 0, libre: 0 };
+    for (const o of activas) {
+        const qty = Math.max(1, Number(o.cantidad_cajas || 1));
+        const hitos = o.hitos_pago || [];
+        const hInit = hitos.find(h => h.tipo_hito === 'SENA' || h.tipo_hito === 'ANTICIPADO_100');
+        const esOk = Boolean(o.liberado_para_despacho)
+            || (hInit && ['ACREDITADO', 'CTA_CTE_AUTORIZADA'].includes(hInit.estado))
+            || ['PAGO_LIBERADO', 'PAGO_TOTAL_ACREDITADO', 'SENA_ACREDITADA_PENDIENTE_SALDO', 'ENTREGADA'].includes(o.estado);
+        const esPre = !esOk && (hitos.some(h => ['PREAUDITADO_LAMDA', 'COMPROBANTE_SUBIDO'].includes(h.estado)) || o.estado === 'COMPROBANTE_EN_REVISION');
+        const cls = esOk ? 'ok' : (esPre ? 'pre' : 'cuit');
+        const estLbl = esOk ? 'Seña/Pago OK' : (esPre ? 'Pre-auditada / Comprobante' : 'Reserva firme c/ CUIT');
+        const nom = o.comprador_nombre_fantasia || o.comprador_razon_social || 'Comprador';
+        for (let i = 0; i < qty; i++) {
+            counts[cls]++;
+            slots.push({
+                idx: slots.length + 1,
+                cls,
+                tag: esOk ? 'OK' : (esPre ? 'PRE' : 'CUIT'),
+                tip: `Caja #${slots.length + 1} · ${o.codigo_orden} · ${nom} (CUIT ${o.comprador_cuit || '-'}) · ${estLbl}`
+            });
+        }
+    }
+    for (let i = 0; i < absorcion; i++) {
+        counts.lamda++;
+        slots.push({
+            idx: slots.length + 1,
+            cls: 'lamda',
+            tag: 'LAM',
+            tip: `Caja #${slots.length + 1} · Absorción garantizada LAMDA (0% comisión)`
+        });
+    }
+    while (slots.length < totalSlots) {
+        counts.libre++;
+        slots.push({
+            idx: slots.length + 1,
+            cls: 'libre',
+            tag: 'Libre',
+            tip: `Caja #${slots.length + 1} · Disponible`
+        });
+    }
+
+    const isMosaic = totalSlots > 40;
+    const showGoal = cupoMin > 1 && cupoMin < totalSlots;
+    return `
+        <div class="pm-pallet-box">
+            <div class="pm-pallet-head">
+                <div><strong>Mapa 2D del Pallet (${resv}/${totalSlots} cajas)</strong>${cupoMin > 1 ? ` · <span style="color:#6d28d9;font-weight:700;">Meta mín.: #${cupoMin}</span>` : ''}</div>
+                <div class="pm-pallet-legend">
+                    <span style="color:#047857;">🟢 OK (${counts.ok})</span>
+                    <span style="color:#6d28d9;">🟣 Pre-aud. (${counts.pre})</span>
+                    <span style="color:#b45309;">🟡 CUIT (${counts.cuit})</span>
+                    ${counts.lamda > 0 ? `<span style="color:#1d4ed8;">🛡️ LAMDA (${counts.lamda})</span>` : ''}
+                    <span style="color:#64748b;">⚪ Libre (${counts.libre})</span>
+                </div>
+            </div>
+            <div class="${isMosaic ? 'pm-pallet-mosaic' : 'pm-pallet-grid'}">
+                ${slots.map(s => {
+                    const isGoal = showGoal && s.idx === cupoMin;
+                    return `<div class="pm-pallet-cell is-${s.cls}${isGoal ? ' is-min-goal' : ''}" title="${esc(s.tip)}">
+                        <span>#${s.idx}</span>
+                        ${!isMosaic ? `<span style="font-size:0.58rem;opacity:0.85;">${s.tag}</span>` : ''}
+                        ${isGoal && !isMosaic ? `<span class="pm-pallet-goal-tag">Mín</span>` : ''}
+                    </div>`;
+                }).join('')}
+            </div>
+        </div>
+    `;
+}
+
 function renderTabOrdenes() {
     const c = detalleActual?.campana || {};
     const ordenes = detalleActual.ordenes || [];
@@ -1340,12 +1417,13 @@ function renderTabOrdenes() {
             </div>
         </div>
     `;
+    const mapaPalletHtml = renderMapaPalletEjecutivoTorre(c, ordenes);
     if (ordenes.length === 0) {
-        wrap.innerHTML = `${barraGarantias}<p style="color:var(--muted);">Todavía no hay reservas registradas en esta campaña.</p>`;
+        wrap.innerHTML = `${barraGarantias}${mapaPalletHtml}<p style="color:var(--muted);">Todavía no hay reservas registradas en esta campaña.</p>`;
         return;
     }
 
-    wrap.innerHTML = `${barraGarantias}
+    wrap.innerHTML = `${barraGarantias}${mapaPalletHtml}
         <table class="pm-table">
             <thead>
                 <tr>

@@ -4,6 +4,7 @@ import Swal from 'sweetalert2';
 import { fetchPoolPublic, formatArs, formatTiempoRestante, resolvePoolMediaUrl } from '../utils/poolApi';
 import { resolverEstadoVisualCampana, calcularEstimadoBeneficiosPublico, getToneBadgeStyle } from '../utils/poolUiHelper';
 import PoolEscalonesPrecioSelector from '../components/PoolEscalonesPrecioSelector';
+import PoolMapaPalletSelector from '../components/PoolMapaPalletSelector';
 import PoolMediaAcordeon from '../components/PoolMediaAcordeon';
 import PoolConsultasAcordeon from '../components/PoolConsultasAcordeon';
 import PoolTrackingStepper from '../components/PoolTrackingStepper';
@@ -345,6 +346,8 @@ export default function PoolProspectoPublico({ path }) {
               </div>
             )}
 
+            <PoolMapaPalletSelector variant="mini-strip" campana={c} />
+
             <PoolEscalonesPrecioSelector
               escalones={c.escalones || []}
               selectedModalidad={modalidadPago}
@@ -582,15 +585,26 @@ export default function PoolProspectoPublico({ path }) {
           </div>
         )}
 
-        {wizardStep === 3 && (
+        {wizardStep === 3 && (() => {
+          const maxDisp = (c.disponibles_hasta_maximo !== null && c.disponibles_hasta_maximo !== undefined)
+            ? Math.max(1, Number(c.disponibles_hasta_maximo))
+            : 99;
+          return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
             <h2 style={{ margin: 0, fontSize: '1.35rem' }}>¿Cuántas cajas reservás?</h2>
+            <PoolMapaPalletSelector
+              variant="interactive"
+              campana={c}
+              cantidadSeleccionada={Number(cantidadCajas)}
+              onChangeCantidad={(n) => setCantidadCajas(Math.min(maxDisp, Math.max(1, n)))}
+              maxSeleccionable={maxDisp}
+            />
             <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
               <button type="button" onClick={() => setCantidadCajas(q => Math.max(1, q - 1))} style={{ width: '48px', height: '48px', borderRadius: '12px', border: '1px solid var(--border-glass)', background: '#0f172a', color: '#fff', fontSize: '1.4rem', cursor: 'pointer' }}>-</button>
               <div style={{ flex: 1, textAlign: 'center', fontSize: '1.8rem', fontWeight: 900 }}>
                 {cantidadCajas} <span style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-secondary)' }}>({cantidadCajas * c.peso_neto_caja_kg} kg)</span>
               </div>
-              <button type="button" onClick={() => setCantidadCajas(q => q + 1)} style={{ width: '48px', height: '48px', borderRadius: '12px', border: '1px solid var(--border-glass)', background: '#0f172a', color: '#fff', fontSize: '1.4rem', cursor: 'pointer' }}>+</button>
+              <button type="button" onClick={() => setCantidadCajas(q => Math.min(maxDisp, q + 1))} style={{ width: '48px', height: '48px', borderRadius: '12px', border: '1px solid var(--border-glass)', background: '#0f172a', color: '#fff', fontSize: '1.4rem', cursor: 'pointer' }}>+</button>
             </div>
 
             {(() => {
@@ -641,7 +655,8 @@ export default function PoolProspectoPublico({ path }) {
 
             {errorMsg && <div style={{ color: '#fca5a5', fontSize: '0.84rem' }}>{errorMsg}</div>}
           </div>
-        )}
+          );
+        })()}
       </div>
 
       {/* Botón inferior único */}

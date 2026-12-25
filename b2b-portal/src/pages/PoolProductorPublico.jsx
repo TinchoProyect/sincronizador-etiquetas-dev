@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { fetchPoolPublic, formatArs, resolvePoolMediaUrl } from '../utils/poolApi';
+import PoolMapaPalletSelector from '../components/PoolMapaPalletSelector';
 
 function fmtFechaCorta(iso) {
   if (!iso) return 'A confirmar';
@@ -961,6 +962,12 @@ export default function PoolProductorPublico({ path }) {
                     )}
                   </div>
                 </div>
+
+                <PoolMapaPalletSelector
+                  variant="executive"
+                  campana={viajeActivo}
+                  ordenesViaje={viajeActivo.ordenes || []}
+                />
 
                 <div className="pmprod-card">
                   <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase' }}>
