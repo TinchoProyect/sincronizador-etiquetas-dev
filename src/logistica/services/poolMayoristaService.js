@@ -79,7 +79,8 @@ function limpiarCuit(cuitRaw = '') {
  * Inserta un registro inmutable en public.pool_eventos_auditoria.
  */
 async function registrarEventoAuditoria(db, {
-    campanaId,
+    campanaId = null,
+    compulsaId = null,
     ordenId = null,
     envioTroncalId = null,
     actorTipo = 'SISTEMA',
@@ -98,13 +99,14 @@ async function registrarEventoAuditoria(db, {
 }) {
     const res = await db.query(
         `INSERT INTO public.pool_eventos_auditoria (
-            campana_id, orden_id, envio_troncal_id, actor_tipo, actor_id, actor_nombre,
+            campana_id, compulsa_id, orden_id, envio_troncal_id, actor_tipo, actor_id, actor_nombre,
             tipo_evento, entidad_afectada, estado_anterior, estado_nuevo,
             visible_cliente, titulo_visible_cliente, payload, archivo_id, ip_origen, user_agent
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16)
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17)
         RETURNING *`,
         [
-            Number(campanaId),
+            campanaId ? Number(campanaId) : null,
+            compulsaId ? Number(compulsaId) : null,
             ordenId ? Number(ordenId) : null,
             envioTroncalId ? Number(envioTroncalId) : null,
             String(actorTipo),
@@ -310,7 +312,12 @@ async function crearProductor(db, data = {}) {
 
 async function listarTransportistas(db) {
     const res = await db.query(`SELECT * FROM public.pool_transportistas WHERE activo = TRUE ORDER BY id DESC`);
-    return res.rows;
+    const PoolCompulsa = require('./poolCompulsaTransporteService');
+    const confMap = await PoolCompulsa.calcularConfiabilidadTransportistasMap(db, res.rows.map(r => r.id)).catch(() => new Map());
+    return res.rows.map(r => ({
+        ...r,
+        confiabilidad: confMap.get(Number(r.id)) || null
+    }));
 }
 
 async function crearTransportista(db, data = {}) {
@@ -572,11 +579,21 @@ async function obtenerCampanaDetalle360(db, campanaId) {
         hitos_pago: hitosPorOrden.get(Number(o.id)) || []
     }));
 
+    const PoolCompulsa = require('./poolCompulsaTransporteService');
+    let compulsaFlete = null;
+    const compulsaIdActiva = campana.compulsa_flete_activa_id
+        ? Number(campana.compulsa_flete_activa_id)
+        : (await db.query(`SELECT id FROM public.pool_flete_compulsas WHERE campana_id = $1 ORDER BY id DESC LIMIT 1`, [campana.id])).rows[0]?.id;
+    if (compulsaIdActiva) {
+        compulsaFlete = await PoolCompulsa.obtenerDetalleCompulsaComparativa(db, compulsaIdActiva).catch(() => null);
+    }
+
     return {
         campana,
         vidriera_productor: PoolOla1.construirVidrieraPublicaDesdeRow(campana, vidrieraMap.get(Number(campana.productor_id)) || []),
         flete_tramos: tramosFlete,
         flete_tramos_resumen: PoolOla1.resumirTramosFlete(tramosFlete),
+        compulsa_flete: compulsaFlete,
         cotizaciones_flete: cotRes.rows,
         envio_troncal: envRes.rows[0] || null,
         ordenes: ordenesConCajas,

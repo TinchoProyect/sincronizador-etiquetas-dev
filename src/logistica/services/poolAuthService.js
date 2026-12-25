@@ -70,6 +70,7 @@ function construirUrlActorPool({ rol, rawToken, slug = '', baseUrlOverride = '' 
 async function crearTokenAcceso(db, {
     rol,
     campanaId = null,
+    compulsaId = null,
     productorId = null,
     cotizacionId = null,
     ordenId = null,
@@ -99,16 +100,17 @@ async function crearTokenAcceso(db, {
 
     const ins = await db.query(
         `INSERT INTO public.pool_tokens_acceso (
-            token_hash, token_prefix, rol, campana_id, productor_id, cotizacion_id, orden_id, prospecto_id, bunker_cliente_id,
+            token_hash, token_prefix, rol, campana_id, compulsa_id, productor_id, cotizacion_id, orden_id, prospecto_id, bunker_cliente_id,
             destinatario_label, destinatario_contacto, permisos, activo, expires_at, created_by_usuario_id
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,TRUE,$13,$14)
-        RETURNING id, token_prefix, rol, campana_id, productor_id, cotizacion_id, orden_id, prospecto_id, bunker_cliente_id,
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,TRUE,$14,$15)
+        RETURNING id, token_prefix, rol, campana_id, compulsa_id, productor_id, cotizacion_id, orden_id, prospecto_id, bunker_cliente_id,
                   destinatario_label, destinatario_contacto, activo, expires_at, created_at`,
         [
             tokenHash,
             prefix,
             rolNorm,
             campanaId ? Number(campanaId) : null,
+            compulsaId ? Number(compulsaId) : null,
             productorId ? Number(productorId) : null,
             cotizacionId ? Number(cotizacionId) : null,
             ordenId ? Number(ordenId) : null,

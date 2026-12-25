@@ -37,7 +37,13 @@ router.post('/campanas/:id/tokens', ctrl.generarTokenActor);
 router.post('/tokens/:tokenId/revocar', ctrl.revocarToken);
 router.post('/campanas/:id/despachar-omnicanal', ctrl.despacharOmnicanal);
 
-// Fletes, Multi-Tramo, Precio Plano / Escalones V2 y Ola 1
+// Fletes, Multi-Tramo, Compulsa Ola 2, Precio Plano / Escalones V2 y Ola 1
+router.get('/compulsas', ctrl.listarCompulsas);
+router.post('/compulsas', ctrl.crearOAbrirCompulsa);
+router.get('/compulsas/:compulsaId', ctrl.obtenerCompulsaDetalle);
+router.post('/compulsas/:compulsaId/invitar', ctrl.invitarTransportistasCompulsa);
+router.post('/compulsas/:compulsaId/ofertas-manual', ctrl.cargarOfertaManualCompulsa);
+router.post('/compulsas/:compulsaId/adjudicar', ctrl.adjudicarCompulsa);
 router.post('/campanas/:id/cotizaciones/solicitar', ctrl.solicitarCotizacionFlete);
 router.post('/campanas/:id/cotizaciones/manual', ctrl.cargarCotizacionFleteManual);
 router.post('/campanas/:id/cotizaciones/:cotId/aprobar', ctrl.aprobarCotizacionFlete);

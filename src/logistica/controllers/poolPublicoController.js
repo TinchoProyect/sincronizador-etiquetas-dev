@@ -31,6 +31,7 @@ const {
 const PoolSvc = require('../services/poolMayoristaService');
 const PoolV2 = require('../services/poolMayoristaV2Service');
 const PoolOla1 = require('../services/poolOla1Service');
+const PoolCompulsa = require('../services/poolCompulsaTransporteService');
 const PoolModo = require('../services/poolModoService');
 
 async function resolverTokenProductor(rawToken) {
@@ -99,13 +100,27 @@ exports.obtenerVistaTransporte = async (req, res) => {
     try {
         const tok = await validarTokenAcceso(pool, req.params.token, 'TRANSPORTE_COTIZACION');
         const cotRes = await pool.query(
-            `SELECT fc.*, c.codigo AS campana_codigo, c.estado AS campana_estado, c.producto_nombre,
+            `SELECT fc.*,
+                    comp.codigo AS compulsa_codigo,
+                    comp.proposito_traslado,
+                    comp.modo_contratacion_logistica,
+                    comp.valor_declarado_mercaderia,
+                    comp.cabecera_intermedia_sugerida,
+                    comp.modalidad_origen_preferida,
+                    comp.fecha_retiro_estimada,
+                    comp.producto_descripcion AS compulsa_producto_descripcion,
+                    comp.tipo_envase AS compulsa_tipo_envase,
+                    comp.peso_bruto_caja_kg AS compulsa_peso_bruto_caja_kg,
+                    comp.origen_localidad AS compulsa_origen_localidad,
+                    comp.origen_provincia AS compulsa_origen_provincia,
+                    c.codigo AS campana_codigo, c.estado AS campana_estado, c.producto_nombre,
                     c.tipo_envase, c.peso_neto_caja_kg, c.peso_bruto_caja_kg, c.dimensiones_caja_cm,
                     c.cupo_minimo_cajas, c.cupo_maximo_cajas, c.cajas_reservadas_activas,
                     p.nombre_marca AS productor_marca, p.localidad AS origen_localidad, p.provincia AS origen_provincia
              FROM public.pool_flete_cotizaciones fc
-             INNER JOIN public.pool_campanas c ON c.id = fc.campana_id
-             INNER JOIN public.pool_productores p ON p.id = c.productor_id
+             LEFT JOIN public.pool_flete_compulsas comp ON comp.id = fc.compulsa_id
+             LEFT JOIN public.pool_campanas c ON c.id = COALESCE(fc.campana_id, comp.campana_id)
+             LEFT JOIN public.pool_productores p ON p.id = COALESCE(c.productor_id, comp.productor_id)
              WHERE fc.id = $1 LIMIT 1`,
             [tok.cotizacion_id]
         );
@@ -113,14 +128,22 @@ exports.obtenerVistaTransporte = async (req, res) => {
         const cot = cotRes.rows[0];
 
         let envioTroncal = null;
-        if (cot.estado === 'APROBADA') {
-            const envRes = await pool.query(
-                `SELECT et.*, a.archivo_uid AS remito_archivo_uid
-                 FROM public.pool_envios_troncales et
-                 LEFT JOIN public.pool_archivos a ON a.id = et.remito_archivo_id
-                 WHERE et.campana_id = $1 LIMIT 1`,
-                [cot.campana_id]
-            );
+        if (cot.estado === 'APROBADA' && (cot.campana_id || cot.compulsa_id)) {
+            const envRes = cot.campana_id
+                ? await pool.query(
+                    `SELECT et.*, a.archivo_uid AS remito_archivo_uid
+                     FROM public.pool_envios_troncales et
+                     LEFT JOIN public.pool_archivos a ON a.id = et.remito_archivo_id
+                     WHERE et.campana_id = $1 LIMIT 1`,
+                    [cot.campana_id]
+                )
+                : await pool.query(
+                    `SELECT et.*, a.archivo_uid AS remito_archivo_uid
+                     FROM public.pool_envios_troncales et
+                     LEFT JOIN public.pool_archivos a ON a.id = et.remito_archivo_id
+                     WHERE et.compulsa_id = $1 LIMIT 1`,
+                    [cot.compulsa_id]
+                );
             envioTroncal = envRes.rows[0] || null;
         }
 
@@ -130,34 +153,53 @@ exports.obtenerVistaTransporte = async (req, res) => {
             data: {
                 cotizacion: {
                     id: Number(cot.id),
+                    compulsa_id: cot.compulsa_id ? Number(cot.compulsa_id) : null,
                     estado: cot.estado,
                     nombre_transporte: cot.nombre_transporte_snapshot,
+                    tramo_cotizado: cot.tramo_cotizado || 'RUTA_COMPLETA',
+                    modalidad_origen: cot.modalidad_origen || 'RETIRO_EN_PLANTA',
+                    receptoria_origen_direccion: cot.receptoria_origen_direccion || '',
+                    modalidad_destino: cot.modalidad_destino || 'PUERTA_DEPOSITO_LAMDA_LP',
+                    cabecera_intermedia_texto: cot.cabecera_intermedia_texto || cot.cabecera_intermedia_sugerida || '',
                     origen_direccion: cot.origen_direccion,
                     destino_direccion: cot.destino_direccion,
                     cajas_estimadas: Number(cot.cajas_estimadas),
                     kilos_totales_estimados: Number(cot.kilos_totales_estimados),
                     volumen_m3_estimado: cot.volumen_m3_estimado ? Number(cot.volumen_m3_estimado) : null,
                     condiciones_estiba: cot.condiciones_estiba,
+                    tarifa_base_neta: cot.tarifa_base_neta !== null && cot.tarifa_base_neta !== undefined ? Number(cot.tarifa_base_neta) : (cot.monto_neto ? Number(cot.monto_neto) : null),
+                    seguro_modo: cot.seguro_modo || (cot.incluye_seguro ? 'INCLUIDO_EN_TARIFA' : 'SIN_SEGURO'),
+                    seguro_porcentaje: Number(cot.seguro_porcentaje || 0),
+                    seguro_monto_neto: Number(cot.seguro_monto_neto || 0),
                     monto_neto: cot.monto_neto ? Number(cot.monto_neto) : null,
                     alicuota_iva: Number(cot.alicuota_iva),
                     monto_total: cot.monto_total ? Number(cot.monto_total) : null,
                     incluye_seguro: Boolean(cot.incluye_seguro),
+                    contratante_pagador: cot.contratante_pagador || 'PRODUCTOR',
+                    factura_a_nombre_de: cot.factura_a_nombre_de || 'PRODUCTOR',
                     plazo_transito_dias: cot.plazo_transito_dias,
+                    frecuencia_salidas_texto: cot.frecuencia_salidas_texto || '',
                     validez_hasta: cot.validez_hasta,
                     observaciones_transporte: cot.observaciones_transporte,
                     cotizada_at: cot.cotizada_at
                 },
                 despacho_tecnico: {
-                    campana_codigo: cot.campana_codigo,
-                    campana_estado: cot.campana_estado,
-                    producto_descripcion_carga: cot.producto_nombre,
-                    tipo_envase: cot.tipo_envase,
-                    peso_bruto_caja_kg: Number(cot.peso_bruto_caja_kg || cot.peso_neto_caja_kg),
-                    dimensiones_caja_cm: cot.dimensiones_caja_cm,
+                    campana_codigo: cot.campana_codigo || cot.compulsa_codigo || `COT-${cot.id}`,
+                    compulsa_codigo: cot.compulsa_codigo || null,
+                    proposito_traslado: cot.proposito_traslado || 'LOTE_POOL_VENTA',
+                    campana_estado: cot.campana_estado || (cot.compulsa_id ? 'COMPULSA_ABIERTA' : 'SOLICITADA'),
+                    producto_descripcion_carga: cot.producto_nombre || cot.compulsa_producto_descripcion || 'Carga alimentaria seca',
+                    tipo_envase: cot.tipo_envase || cot.compulsa_tipo_envase || 'Caja 10 kg',
+                    peso_bruto_caja_kg: Number(cot.peso_bruto_caja_kg || cot.peso_neto_caja_kg || cot.compulsa_peso_bruto_caja_kg || 10.6),
+                    dimensiones_caja_cm: cot.dimensiones_caja_cm || {},
                     cajas_actuales_en_pool: Number(cot.cajas_reservadas_activas || cot.cajas_estimadas),
-                    productor_marca: cot.productor_marca,
-                    origen_localidad: cot.origen_localidad,
-                    origen_provincia: cot.origen_provincia
+                    valor_declarado_mercaderia: Number(cot.valor_declarado_mercaderia || 0),
+                    modalidad_origen_preferida: cot.modalidad_origen_preferida || 'INDISTINTO',
+                    cabecera_intermedia_sugerida: cot.cabecera_intermedia_sugerida || 'Villa Soldati / CABA',
+                    fecha_retiro_estimada: cot.fecha_retiro_estimada || null,
+                    productor_marca: cot.productor_marca || 'Productor',
+                    origen_localidad: cot.origen_localidad || cot.compulsa_origen_localidad || null,
+                    origen_provincia: cot.origen_provincia || cot.compulsa_origen_provincia || null
                 },
                 envio_troncal: envioTroncal
             }
@@ -171,68 +213,29 @@ exports.enviarCotizacionTransporte = async (req, res) => {
     try {
         const tok = await validarTokenAcceso(pool, req.params.token, 'TRANSPORTE_COTIZACION');
         const b = req.body || {};
-        const montoNeto = Number(b.monto_neto);
-        if (!Number.isFinite(montoNeto) || montoNeto <= 0) {
-            return res.status(400).json({ success: false, error: 'Ingresá un importe neto válido mayor a 0.' });
-        }
-        const iva = b.alicuota_iva !== undefined ? Number(b.alicuota_iva) : 21;
-        const montoTotal = PoolSvc.round2(montoNeto * (1 + iva / 100));
-
-        const updated = await ejecutarTransaccion(async (client) => {
-            const cotRes = await client.query(`SELECT * FROM public.pool_flete_cotizaciones WHERE id = $1 FOR UPDATE`, [tok.cotizacion_id]);
-            if (cotRes.rowCount === 0) throw Object.assign(new Error('Cotización no encontrada.'), { statusCode: 404 });
-            const cot = cotRes.rows[0];
-            if (!['SOLICITADA', 'COTIZADA'].includes(cot.estado)) {
-                throw Object.assign(new Error(`Esta solicitud ya está cerrada (${cot.estado}).`), { statusCode: 409 });
-            }
-
-            const upd = await client.query(
-                `UPDATE public.pool_flete_cotizaciones
-                 SET estado = 'COTIZADA',
-                     monto_neto = $2,
-                     alicuota_iva = $3,
-                     monto_total = $4,
-                     incluye_seguro = $5,
-                     plazo_transito_dias = $6,
-                     validez_hasta = COALESCE($7, NOW() + INTERVAL '7 days'),
-                     observaciones_transporte = $8,
-                     cotizada_at = NOW(),
-                     updated_at = NOW()
-                 WHERE id = $1 RETURNING *`,
-                [
-                    cot.id,
-                    PoolSvc.round2(montoNeto),
-                    iva,
-                    montoTotal,
-                    Boolean(b.incluye_seguro),
-                    b.plazo_transito_dias ? parseInt(b.plazo_transito_dias, 10) : null,
-                    b.validez_hasta ? new Date(b.validez_hasta) : null,
-                    b.observaciones ? String(b.observaciones).trim() : null
-                ]
-            );
-
-            await client.query(
-                `UPDATE public.pool_campanas
-                 SET estado = CASE WHEN estado IN ('BORRADOR','EN_CARGA_PRODUCTOR','EN_COTIZACION_FLETE') THEN 'EN_REVISION_LAMDA' ELSE estado END,
-                     updated_at = NOW()
-                 WHERE id = $1`,
-                [cot.campana_id]
-            );
-
-            await PoolSvc.registrarEventoAuditoria(client, {
-                campanaId: cot.campana_id,
-                actorTipo: 'TRANSPORTE',
-                actorId: cot.transportista_id || tok.id,
-                actorNombre: cot.nombre_transporte_snapshot,
-                tipoEvento: 'COTIZACION_FLETE_RECIBIDA',
-                entidadAfectada: 'COTIZACION',
-                estadoAnterior: cot.estado,
-                estadoNuevo: 'COTIZADA',
-                payload: { cotizacion_id: cot.id, monto_neto: montoNeto, monto_total: montoTotal, plazo_dias: b.plazo_transito_dias || null },
-                ipOrigen: getReqIp(req)
-            });
-
-            return upd.rows[0];
+        const updated = await PoolCompulsa.registrarOfertaEnCompulsa(pool, tok.cotizacion_id, {
+            tarifa_base_neta: b.tarifa_base_neta !== undefined ? b.tarifa_base_neta : b.monto_neto,
+            monto_neto: b.monto_neto,
+            alicuota_iva: b.alicuota_iva,
+            modalidad_origen: b.modalidad_origen,
+            receptoria_origen_direccion: b.receptoria_origen_direccion,
+            modalidad_destino: b.modalidad_destino,
+            cabecera_intermedia_texto: b.cabecera_intermedia_texto,
+            tramo_cotizado: b.tramo_cotizado,
+            seguro_modo: b.seguro_modo,
+            seguro_porcentaje: b.seguro_porcentaje,
+            seguro_monto_neto: b.seguro_monto_neto,
+            incluye_seguro: b.incluye_seguro,
+            contratante_pagador: b.contratante_pagador,
+            factura_a_nombre_de: b.factura_a_nombre_de,
+            plazo_transito_dias: b.plazo_transito_dias,
+            frecuencia_salidas_texto: b.frecuencia_salidas_texto,
+            validez_hasta: b.validez_hasta,
+            observaciones: b.observaciones
+        }, {
+            tipo: 'TRANSPORTE',
+            id: tok.id,
+            nombre: tok.destinatario_label || 'Transporte'
         });
 
         return res.json({ success: true, data: updated });
@@ -436,6 +439,64 @@ exports.guardarFichaProductor = async (req, res) => {
                 campanaId: campId,
                 consultaId: b.consulta_id,
                 fijada: b.fijada !== undefined ? Boolean(b.fijada) : true
+            });
+            return res.json({ success: true, data });
+        }
+        if (accion === 'ABRIR_COMPULSA_FLETE') {
+            const campId = b.campana_id ? Number(b.campana_id) : (focusCampanaId || null);
+            if (campId) await verificarViajePerteneceProductor(campId, productorId);
+            const comp = await PoolCompulsa.crearOAbrirCompulsaFlete(pool, {
+                ...b,
+                campana_id: campId,
+                productor_id: productorId
+            }, { tipo: 'PRODUCTOR', id: productorId, nombre: tok.destinatario_label || 'Productor' });
+            const det = await PoolCompulsa.obtenerDetalleCompulsaComparativa(pool, comp.id);
+            return res.status(201).json({ success: true, data: det });
+        }
+        if (accion === 'INVITAR_TRANSPORTES_COMPULSA') {
+            const compId = Number(b.compulsa_id || 0);
+            if (!compId) throw Object.assign(new Error('Indicá compulsa_id.'), { statusCode: 400 });
+            const chk = await pool.query(`SELECT id FROM public.pool_flete_compulsas WHERE id = $1 AND productor_id = $2 LIMIT 1`, [compId, productorId]);
+            if (chk.rowCount === 0) throw Object.assign(new Error('Compulsa no encontrada para este productor.'), { statusCode: 403 });
+            const baseUrl = `${req.protocol}://${req.get('host')}`;
+            const data = await PoolCompulsa.invitarTransportistasCompulsa(pool, compId, {
+                transportistas: Array.isArray(b.transportistas) ? b.transportistas : [],
+                tramoCotizado: b.tramo_cotizado || 'RUTA_COMPLETA',
+                notas: b.notas || '',
+                baseUrlOverride: esModoLaboratorioPool() ? baseUrl : ''
+            }, { tipo: 'PRODUCTOR', id: productorId, nombre: tok.destinatario_label || 'Productor' });
+            return res.status(201).json({ success: true, data });
+        }
+        if (accion === 'CARGAR_COTIZACION_PRODUCTOR') {
+            const compId = Number(b.compulsa_id || 0);
+            if (!compId) throw Object.assign(new Error('Indicá compulsa_id.'), { statusCode: 400 });
+            const chk = await pool.query(`SELECT id FROM public.pool_flete_compulsas WHERE id = $1 AND productor_id = $2 LIMIT 1`, [compId, productorId]);
+            if (chk.rowCount === 0) throw Object.assign(new Error('Compulsa no encontrada para este productor.'), { statusCode: 403 });
+            const data = await PoolCompulsa.cargarOfertaManualEnCompulsa(pool, compId, {
+                ...b,
+                origen_carga: 'MANUAL_PRODUCTOR',
+                contratante_pagador: b.contratante_pagador || 'PRODUCTOR'
+            }, { tipo: 'PRODUCTOR', id: productorId, nombre: tok.destinatario_label || 'Productor' });
+            return res.status(201).json({ success: true, data });
+        }
+        if (accion === 'ADJUDICAR_COMPULSA_FLETE') {
+            let compId = Number(b.compulsa_id || 0);
+            const campId = b.campana_id ? Number(b.campana_id) : (focusCampanaId || null);
+            if (!compId && campId) {
+                await verificarViajePerteneceProductor(campId, productorId);
+                const compAuto = await PoolCompulsa.crearOAbrirCompulsaFlete(pool, {
+                    campana_id: campId,
+                    productor_id: productorId,
+                    modo_contratacion_logistica: b.tipo_adjudicacion === 'ASUMIDA_POR_PRODUCTOR' ? 'ASUME_PRODUCTOR_PUESTO_LAMDA' : 'CONTRATA_PRODUCTOR_CON_COMPULSA'
+                }, { tipo: 'PRODUCTOR', id: productorId, nombre: tok.destinatario_label || 'Productor' });
+                compId = Number(compAuto.id);
+            }
+            const chk = await pool.query(`SELECT id FROM public.pool_flete_compulsas WHERE id = $1 AND productor_id = $2 LIMIT 1`, [compId, productorId]);
+            if (chk.rowCount === 0) throw Object.assign(new Error('Compulsa no encontrada para este productor.'), { statusCode: 403 });
+            const data = await PoolCompulsa.adjudicarCompulsaFlete(pool, compId, b, {
+                tipo: 'PRODUCTOR',
+                id: productorId,
+                nombre: tok.destinatario_label || 'Productor'
             });
             return res.json({ success: true, data });
         }

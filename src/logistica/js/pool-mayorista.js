@@ -690,7 +690,9 @@ function renderTabPublicacion() {
     }
 
     const paso1Ok = Boolean(c.productor_cbu || c.productor_alias) && Number(c.precio_productor_neto_caja || 0) > 0 && fotos.length > 0;
-    const paso2Ok = Boolean(c.cotizacion_flete_aprobada_id) || (detalleActual.flete_tramos || []).some(t => Number(t.monto_neto || 0) > 0);
+    const paso2Ok = Boolean(c.cotizacion_flete_aprobada_id)
+        || (detalleActual.flete_tramos || []).some(t => Number(t.monto_neto || 0) > 0)
+        || c.modo_contratacion_logistica === 'ASUME_PRODUCTOR_PUESTO_LAMDA';
     const paso3Ok = Number(c.precio_plano_final_caja || 0) > 0;
 
     const activeStep = congelada ? 4 : (!paso1Ok ? 1 : (!paso2Ok ? 2 : (!paso3Ok ? 3 : 4)));
@@ -763,7 +765,14 @@ function renderTabPublicacion() {
                 <div id="tramos-flete-resumen" style="font-size:0.76rem; color:#475569; margin-top:4px;"></div>
             </div>
 
+            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
+                <span class="pm-badge pm-badge-info">${esc(labelModoLogistica(c.modo_contratacion_logistica))}</span>
+                <span class="pm-badge pm-badge-muted">${c.modalidad_abastecimiento_lote === 'STOCK_PULMON_EN_LAMDA' ? '🏬 Stock pulmón LAMDA' : (c.modalidad_abastecimiento_lote === 'MIXTO_PULMON_Y_REPOSICION' ? '🔄 Pulmón + reposición' : '📦 Despacho desde origen')}</span>
+                ${detalleActual.compulsa_flete?.compulsa ? `<span class="pm-badge ${detalleActual.compulsa_flete.compulsa.estado === 'ADJUDICADA' ? 'pm-badge-ok' : 'pm-badge-warn'}">Compulsa ${esc(detalleActual.compulsa_flete.compulsa.codigo)} · ${detalleActual.compulsa_flete.resumen_estados?.cotizadas || 0} oferta(s)</span>` : ''}
+            </div>
+
             <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" ${!paso1Ok ? 'disabled' : ''} onclick="abrirModalCompulsaCampana(${c.id})">⚖️ Abrir / Comparar Compulsa Multi-Transporte</button>
                 <button type="button" class="pm-btn pm-btn-sm" ${(!paso1Ok || congelada) ? 'disabled' : ''} onclick="abrirModalSolicitarFleteLink()">🔗 Pedir Cotización por Link</button>
                 <button type="button" class="pm-btn pm-btn-sm" ${(!paso1Ok || congelada) ? 'disabled' : ''} onclick="abrirModalFleteManual()">📞 Cotización Manual Asistida</button>
             </div>
@@ -3390,4 +3399,329 @@ function renderTabTermometroInteres() {
             </tbody>
         </table>
     `;
+}
+
+// ---------------------------------------------------------------------------
+// Ola 2 Logística: Compulsa Multi-Transporte & Compulsas Independientes (Pulmón)
+// ---------------------------------------------------------------------------
+
+function labelModoLogistica(modo) {
+    switch (modo) {
+        case 'ASUME_PRODUCTOR_PUESTO_LAMDA': return '🏭 Asume Productor (Puesto LAMDA)';
+        case 'CONTRATA_PRODUCTOR_CON_COMPULSA': return '🤝 Contrata Productor c/ Compulsa';
+        case 'MIXTO_POR_TRAMOS': return '🔀 Combinado Multi-Tramo';
+        default: return '🚛 Contrata LAMDA Integral';
+    }
+}
+
+async function abrirModalCompulsaCampana(campanaId) {
+    const c = detalleActual?.campana;
+    if (!c || Number(c.id) !== Number(campanaId)) return;
+    try {
+        let compId = detalleActual?.compulsa_flete?.compulsa?.id || c.compulsa_flete_activa_id;
+        if (!compId) {
+            const created = await apiPool('/compulsas', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    campana_id: c.id,
+                    modo_contratacion_logistica: c.modo_contratacion_logistica || 'CONTRATA_LAMDA_INTEGRAL',
+                    esquema_ruta: 'DIRECTO_O_COMBINADO',
+                    valor_declarado_mercaderia: Number(c.valor_declarado_lote || 0) || Math.round(Number(c.cupo_maximo_cajas || c.cupo_minimo_cajas || 10) * Number(c.precio_productor_neto_caja || 0))
+                })
+            });
+            compId = created.data?.compulsa?.id;
+        }
+        await abrirModalDetalleCompulsa(compId, { refrescarCampana: true });
+    } catch (err) {
+        Swal.fire('Error abriendo compulsa', err.message, 'error');
+    }
+}
+
+async function abrirModalCompulsasIndependientes() {
+    try {
+        const res = await apiPool('/compulsas');
+        const list = res.data || [];
+        const productoresOpts = (productoresList || []).map(p => `<option value="${p.id}">${esc(p.nombre_marca)} (${esc(p.localidad || '')})</option>`).join('');
+
+        await Swal.fire({
+            title: '⚖️ Compulsas de Transporte (Lotes y Futuro Pulmón)',
+            width: 780,
+            html: `
+                <div style="text-align:left; font-size:0.82rem;">
+                    <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:10px; margin-bottom:10px;">
+                        <strong style="display:block; margin-bottom:6px;">+ Nueva Compulsa Anticipada (Reposición Pulmón / Guarda en Depósito LAMDA)</strong>
+                        <div style="display:grid; grid-template-columns:1.3fr 1fr 1fr; gap:6px; margin-bottom:6px;">
+                            <select id="cmp-new-prod" class="pm-select" style="padding:5px;">${productoresOpts}</select>
+                            <select id="cmp-new-prop" class="pm-select" style="padding:5px;">
+                                <option value="REPOSICION_PULMON_LAMDA">🔄 Reposición Pulmón LAMDA</option>
+                                <option value="ENVIO_GUARDA_CONSIGNACION">🏬 Envío a Guarda / Consignación</option>
+                                <option value="LOTE_POOL_VENTA">📦 Lote Pool Venta (sin campaña aún)</option>
+                            </select>
+                            <input id="cmp-new-cajas" type="number" min="1" value="54" class="pm-input" placeholder="Cajas">
+                        </div>
+                        <div style="display:grid; grid-template-columns:1.5fr 1fr 1fr auto; gap:6px;">
+                            <input id="cmp-new-desc" class="pm-input" placeholder="Producto (ej. Nuez Pecán Pallet x 54 caj)">
+                            <input id="cmp-new-peso" type="number" step="0.1" value="10.6" class="pm-input" placeholder="Kg bruto/cj">
+                            <input id="cmp-new-val" type="number" step="100" value="0" class="pm-input" placeholder="Valor decl. $">
+                            <button type="button" class="pm-btn pm-btn-primary pm-btn-sm" id="cmp-new-btn">Abrir</button>
+                        </div>
+                    </div>
+                    <div class="pm-table-wrap">
+                        <table class="pm-table">
+                            <thead><tr><th>Código</th><th>Productor / Propósito</th><th>Carga</th><th>Ofertas</th><th>Estado</th><th></th></tr></thead>
+                            <tbody>
+                                ${list.length === 0 ? '<tr><td colspan="6" style="color:var(--muted);">Sin compulsas registradas aún.</td></tr>' : list.map(cm => `
+                                    <tr>
+                                        <td><strong>${esc(cm.codigo)}</strong></td>
+                                        <td>${esc(cm.productor_marca)}<div style="font-size:0.71rem; color:var(--muted);">${esc(cm.proposito_traslado)}${cm.campana_codigo ? ` · ${esc(cm.campana_codigo)}` : ' · Desacoplada'}</div></td>
+                                        <td>${cm.cajas_estimadas} cj (${cm.kilos_totales_estimados} kg)</td>
+                                        <td>${cm.total_ofertas}/${cm.total_invitaciones}</td>
+                                        <td>${badgeEstadoHtml(cm.estado)}</td>
+                                        <td><button type="button" class="pm-btn pm-btn-sm" onclick="Swal.close(); abrirModalDetalleCompulsa(${cm.id}, { refrescarCampana: ${Boolean(cm.campana_id)} });">Abrir</button></td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `,
+            confirmButtonText: 'Cerrar',
+            didOpen: () => {
+                document.getElementById('cmp-new-btn')?.addEventListener('click', async () => {
+                    try {
+                        const r = await apiPool('/compulsas', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                productor_id: Number(document.getElementById('cmp-new-prod').value),
+                                proposito_traslado: document.getElementById('cmp-new-prop').value,
+                                cajas_estimadas: Number(document.getElementById('cmp-new-cajas').value || 10),
+                                producto_descripcion: document.getElementById('cmp-new-desc').value || 'Carga alimentaria palletizada',
+                                peso_bruto_caja_kg: Number(document.getElementById('cmp-new-peso').value || 10.6),
+                                valor_declarado_mercaderia: Number(document.getElementById('cmp-new-val').value || 0),
+                                reutilizar_abierta: false
+                            })
+                        });
+                        Swal.close();
+                        await abrirModalDetalleCompulsa(r.data.compulsa.id, { refrescarCampana: false });
+                    } catch (e) {
+                        Swal.showValidationMessage(e.message);
+                    }
+                });
+            }
+        });
+    } catch (err) {
+        Swal.fire('Error', err.message, 'error');
+    }
+}
+
+async function abrirModalDetalleCompulsa(compulsaId, { refrescarCampana = true } = {}) {
+    try {
+        const [detRes, trRes] = await Promise.all([
+            apiPool(`/compulsas/${compulsaId}`),
+            apiPool('/transportistas')
+        ]);
+        const det = detRes.data;
+        const comp = det.compulsa;
+        const cots = det.cotizaciones || [];
+        const opciones = det.opciones_comparadas || [];
+        const transportistas = trRes.data || [];
+        const bloqueada = Boolean(comp.campana_congelada_at);
+
+        const checkboxesTransp = transportistas.map(t => `
+            <label style="display:flex; align-items:center; gap:6px; padding:4px 6px; border:1px solid #e2e8f0; border-radius:6px; background:#fff; cursor:pointer; font-size:0.78rem;">
+                <input type="checkbox" class="cmp-inv-chk" value="${t.id}">
+                <span><strong>${esc(t.nombre_comercial)}</strong></span>
+                <span style="margin-left:auto; font-size:0.71rem; color:#475569;">${esc(t.confiabilidad?.badge_texto || '')}</span>
+            </label>
+        `).join('');
+
+        await Swal.fire({
+            title: `⚖️ ${esc(comp.codigo)} · Compulsa Multi-Transporte`,
+            width: 920,
+            html: `
+                <div style="text-align:left; font-size:0.81rem; max-height:70vh; overflow-y:auto; padding-right:4px;">
+                    <div style="background:#f0f9ff; border:1px solid #bae6fd; border-radius:8px; padding:8px 10px; margin-bottom:10px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+                        <div>
+                            <strong>${esc(comp.producto_descripcion)}</strong> · ${comp.cajas_estimadas} cajas (${comp.kilos_totales_estimados} kg)
+                            <div style="font-size:0.74rem; color:#0369a1;">${esc(comp.origen_direccion)} → ${esc(comp.destino_direccion)} · Valor decl.: ${fmtArs(comp.valor_declarado_mercaderia)}</div>
+                        </div>
+                        <div style="display:flex; gap:5px; align-items:center;">
+                            <span class="pm-badge pm-badge-info">${esc(comp.proposito_traslado)}</span>
+                            ${badgeEstadoHtml(comp.estado)}
+                        </div>
+                    </div>
+
+                    ${!bloqueada ? `
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+                        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:8px;">
+                            <strong style="display:block; margin-bottom:5px;">1. Invitar Transportistas (Links + Confiabilidad)</strong>
+                            <div style="display:flex; flex-direction:column; gap:4px; max-height:110px; overflow-y:auto; margin-bottom:6px;">${checkboxesTransp || '<span style="color:var(--muted);">Agregá transportes desde "+ Transporte".</span>'}</div>
+                            <div style="display:flex; gap:5px; align-items:center;">
+                                <select id="cmp-inv-tramo" class="pm-select" style="padding:4px 6px; font-size:0.75rem; flex:1;">
+                                    <option value="RUTA_COMPLETA">Ruta completa / A confirmar</option>
+                                    <option value="TRAMO_1_ORIGEN_CABECERA">Solo Tramo 1 (Origen → Cabecera)</option>
+                                    <option value="TRAMO_2_CABECERA_DESTINO">Solo Tramo 2 (Cabecera → La Plata)</option>
+                                </select>
+                                <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" id="cmp-inv-send">Invitar</button>
+                            </div>
+                        </div>
+                        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:8px;">
+                            <strong style="display:block; margin-bottom:5px;">2. + Oferta Manual / Tramo 2 Flota Propia LAMDA</strong>
+                            <div style="display:grid; grid-template-columns:1.2fr 1fr; gap:5px; margin-bottom:5px;">
+                                <input id="cmp-man-nombre" class="pm-input" style="padding:5px; font-size:0.75rem;" placeholder="Transporte (ej. Flota LAMDA)">
+                                <select id="cmp-man-origen" class="pm-select" style="padding:5px; font-size:0.75rem;">
+                                    <option value="MANUAL_ASISTIDA_LAMDA">Manual Asistida</option>
+                                    <option value="FLOTA_PROPIA_LAMDA">Flota Propia LAMDA</option>
+                                </select>
+                            </div>
+                            <div style="display:grid; grid-template-columns:1fr 1fr 0.7fr; gap:5px; margin-bottom:5px;">
+                                <select id="cmp-man-tramo" class="pm-select" style="padding:5px; font-size:0.74rem;">
+                                    <option value="TRAMO_2_CABECERA_DESTINO">Tramo 2 (Cab. → LP)</option>
+                                    <option value="TRAMO_1_ORIGEN_CABECERA">Tramo 1 (Orig. → Cab.)</option>
+                                    <option value="RUTA_COMPLETA">Directo Completo</option>
+                                </select>
+                                <input id="cmp-man-neto" type="number" step="0.01" min="0" class="pm-input" style="padding:5px; font-size:0.75rem;" placeholder="Neto $">
+                                <input id="cmp-man-dias" type="number" min="0" value="1" class="pm-input" style="padding:5px; font-size:0.75rem;" placeholder="Días">
+                            </div>
+                            <div style="display:flex; justify-content:space-between; gap:5px;">
+                                <input id="cmp-man-seg" type="number" step="0.01" min="0" value="0" class="pm-input" style="padding:5px; font-size:0.74rem; width:120px;" placeholder="Seguro adic. $">
+                                <button type="button" class="pm-btn pm-btn-sm" id="cmp-man-add">+ Agregar oferta</button>
+                            </div>
+                        </div>
+                    </div>` : ''}
+
+                    <div style="margin-bottom:10px;">
+                        <strong style="display:block; margin-bottom:4px;">Ofertas Recibidas (${cots.length})</strong>
+                        <div class="pm-table-wrap">
+                            <table class="pm-table" style="font-size:0.76rem;">
+                                <thead><tr><th>Transporte</th><th>Tramo / Condiciones</th><th>Neto (Base+Seg)</th><th>IVA / Factura</th><th>Confiab.</th><th>Estado</th></tr></thead>
+                                <tbody>
+                                    ${cots.length === 0 ? '<tr><td colspan="6" style="color:var(--muted);">Aún no hay invitaciones ni ofertas.</td></tr>' : cots.map(fc => `
+                                        <tr>
+                                            <td><strong>${esc(fc.nombre_transporte_snapshot)}</strong><div style="font-size:0.7rem; color:var(--muted);">${esc(fc.plazo_transito_dias ? `${fc.plazo_transito_dias}d` : '-')}${fc.frecuencia_salidas_texto ? ` · ${esc(fc.frecuencia_salidas_texto)}` : ''}</div></td>
+                                            <td>
+                                                <span class="pm-badge pm-badge-muted">${esc(fc.tramo_cotizado)}</span>
+                                                ${(fc.alertas_operativas || []).map(a => `<div style="font-size:0.69rem; color:${a.nivel === 'danger' ? '#b91c1c' : '#92400e'};">• ${esc(a.texto)}</div>`).join('')}
+                                            </td>
+                                            <td>${fc.monto_neto > 0 ? `<strong>${fmtArs(fc.monto_neto)}</strong>${fc.seguro_monto_neto > 0 ? `<div style="font-size:0.69rem; color:var(--muted);">Base ${fmtArs(fc.tarifa_base_neta)} + Seg ${fmtArs(fc.seguro_monto_neto)}</div>` : ''}` : '-'}</td>
+                                            <td>${Number(fc.alicuota_iva)}% · ${esc(fc.factura_a_nombre_de)}</td>
+                                            <td>${esc(fc.confiabilidad?.badge_texto || '-')}</td>
+                                            <td>${badgeEstadoHtml(fc.estado)}</td>
+                                        </tr>
+                                    `).join('')}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div>
+                        <strong style="display:block; margin-bottom:4px;">🏆 Ranking Comparativo (Directo vs Empalme Tramo 1 + Tramo 2)</strong>
+                        ${opciones.length === 0
+                            ? `<div style="color:var(--muted); padding:6px; background:#f8fafc; border-radius:6px;">${(det.tramo1_sin_tramo2 || []).length > 0 ? '⚠️ Hay ofertas que descargan en cabecera intermedia. Cargá un Tramo 2 (Expreso local o Flota Propia LAMDA) para comparar la ruta completa.' : 'Sin combinaciones evaluables aún.'}</div>`
+                            : opciones.map((op, i) => `
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; border:${op.es_adjudicada ? '2px solid #059669' : (i === 0 ? '1px solid #0284c7' : '1px solid #cbd5e1')}; background:${op.es_adjudicada ? '#ecfdf5' : '#fff'}; border-radius:8px; padding:7px 10px; margin-bottom:5px;">
+                                    <div>
+                                        <strong>${i === 0 ? '🥇 ' : ''}${esc(op.label)}</strong>
+                                        <span class="pm-badge pm-badge-info" style="margin-left:4px;">${op.tipo === 'COMBINADA_2_TRAMOS' ? '2 Tramos' : 'Directo'}</span>
+                                        <div style="font-size:0.72rem; color:#475569;">Neto total: <strong>${fmtArs(op.neto_total)}</strong> (${fmtArs(op.costo_neto_por_caja)}/cj) · Plazo: ${op.plazo_total_dias || '-'}d · Confiabilidad: ${op.score_confiabilidad}/100</div>
+                                    </div>
+                                    ${!bloqueada && !op.es_adjudicada ? `<button type="button" class="pm-btn pm-btn-sm pm-btn-ok cmp-adj-btn" data-tipo="${op.tipo}" data-t1="${op.cotizacion_tramo1_id}" data-t2="${op.cotizacion_tramo2_id || ''}">🏆 Adjudicar y volcar a costeo</button>` : (op.es_adjudicada ? '<span class="pm-badge pm-badge-ok">✅ Adjudicada</span>' : '')}
+                                </div>
+                            `).join('')}
+                        ${!bloqueada ? `<button type="button" class="pm-btn pm-btn-sm" id="cmp-adj-prod" style="margin-top:4px;">🏭 Marcar "Asume Productor (Puesto en LAMDA)"</button>` : ''}
+                    </div>
+                </div>
+            `,
+            confirmButtonText: 'Cerrar',
+            didOpen: () => {
+                document.getElementById('cmp-inv-send')?.addEventListener('click', async () => {
+                    const ids = Array.from(document.querySelectorAll('.cmp-inv-chk:checked')).map(el => ({ transportista_id: Number(el.value) }));
+                    if (ids.length === 0) {
+                        Swal.showValidationMessage('Tildá al menos un transportista.');
+                        return;
+                    }
+                    try {
+                        const r = await apiPool(`/compulsas/${comp.id}/invitar`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                transportistas: ids,
+                                tramo_cotizado: document.getElementById('cmp-inv-tramo').value
+                            })
+                        });
+                        const linksHtml = (r.data?.invitaciones || []).map(i => `<div style="margin-bottom:4px;"><strong>${esc(i.cotizacion.nombre_transporte_snapshot)}:</strong> <code style="word-break:break-all;">${esc(i.acceso_transporte.url_portal)}</code></div>`).join('');
+                        await Swal.fire({ title: 'Links generados', html: `<div style="text-align:left;font-size:0.78rem;">${linksHtml}</div>`, icon: 'success' });
+                        if (refrescarCampana && comp.campana_id) await recargarTodo();
+                        await abrirModalDetalleCompulsa(comp.id, { refrescarCampana });
+                    } catch (e) {
+                        Swal.showValidationMessage(e.message);
+                    }
+                });
+
+                document.getElementById('cmp-man-add')?.addEventListener('click', async () => {
+                    try {
+                        await apiPool(`/compulsas/${comp.id}/ofertas-manual`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                nombre_transporte: document.getElementById('cmp-man-nombre').value || 'Flota Propia LAMDA',
+                                origen_carga: document.getElementById('cmp-man-origen').value,
+                                tramo_cotizado: document.getElementById('cmp-man-tramo').value,
+                                tarifa_base_neta: Number(document.getElementById('cmp-man-neto').value || 0),
+                                seguro_modo: Number(document.getElementById('cmp-man-seg').value || 0) > 0 ? 'ADICIONAL_VALOR_DECLARADO' : 'INCLUIDO_EN_TARIFA',
+                                seguro_monto_neto: Number(document.getElementById('cmp-man-seg').value || 0),
+                                plazo_transito_dias: Number(document.getElementById('cmp-man-dias').value || 1)
+                            })
+                        });
+                        await abrirModalDetalleCompulsa(comp.id, { refrescarCampana });
+                    } catch (e) {
+                        Swal.showValidationMessage(e.message);
+                    }
+                });
+
+                document.querySelectorAll('.cmp-adj-btn').forEach(btn => {
+                    btn.addEventListener('click', async () => {
+                        try {
+                            await apiPool(`/compulsas/${comp.id}/adjudicar`, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    tipo_adjudicacion: btn.dataset.tipo,
+                                    cotizacion_tramo1_id: Number(btn.dataset.t1),
+                                    cotizacion_tramo2_id: btn.dataset.t2 ? Number(btn.dataset.t2) : null
+                                })
+                            });
+                            Swal.fire({ icon: 'success', title: 'Compulsa adjudicada', text: 'Tramos volcados automáticamente al costeo.', timer: 2000, showConfirmButton: false });
+                            if (refrescarCampana && comp.campana_id) await recargarTodo();
+                            else await abrirModalDetalleCompulsa(comp.id, { refrescarCampana });
+                        } catch (e) {
+                            Swal.showValidationMessage(e.message);
+                        }
+                    });
+                });
+
+                document.getElementById('cmp-adj-prod')?.addEventListener('click', async () => {
+                    try {
+                        await apiPool(`/compulsas/${comp.id}/adjudicar`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                tipo_adjudicacion: 'ASUMIDA_POR_PRODUCTOR',
+                                flete_incluido_neto: 0,
+                                nombre_transporte: 'Entrega propia del productor'
+                            })
+                        });
+                        Swal.fire({ icon: 'success', title: 'Registrado', text: 'El productor asume el flete puesto en LAMDA.', timer: 1800, showConfirmButton: false });
+                        if (refrescarCampana && comp.campana_id) await recargarTodo();
+                    } catch (e) {
+                        Swal.showValidationMessage(e.message);
+                    }
+                });
+            }
+        });
+    } catch (err) {
+        Swal.fire('Error', err.message, 'error');
+    }
 }

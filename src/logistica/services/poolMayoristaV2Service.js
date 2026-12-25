@@ -268,7 +268,10 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
              ORDER BY c.id DESC`,
             [prod.id]
         ),
-        db.query(`SELECT id, nombre_comercial, razon_social, telefono_whatsapp, email, zonas_cobertura FROM public.pool_transportistas WHERE activo = TRUE ORDER BY nombre_comercial ASC`)
+        db.query(`SELECT id, nombre_comercial, razon_social, telefono_whatsapp, email, zonas_cobertura,
+                         opera_retiro_planta_origen, opera_cabecera_intermedia, direccion_cabecera_intermedia,
+                         llega_puerta_la_plata, frecuencia_habitual_texto, calificacion_base_operativa
+                  FROM public.pool_transportistas WHERE activo = TRUE ORDER BY nombre_comercial ASC`)
     ]);
 
     const campIds = campsRes.rows.map(c => Number(c.id));
@@ -362,6 +365,28 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
         });
     }
 
+    const PoolCompulsa = require('./poolCompulsaTransporteService');
+    const confMap = await PoolCompulsa.calcularConfiabilidadTransportistasMap(db, transpRes.rows.map(t => t.id)).catch(() => new Map());
+    const transportistasEnriquecidos = transpRes.rows.map(t => ({
+        ...t,
+        confiabilidad: confMap.get(Number(t.id)) || null
+    }));
+
+    const compulsasProd = await PoolCompulsa.listarCompulsas(db, { productorId: prod.id }).catch(() => []);
+    const compulsaPorCampana = new Map();
+    const compulsasIndependientes = [];
+    for (const cp of compulsasProd) {
+        if (cp.campana_id) {
+            const cidKey = Number(cp.campana_id);
+            if (!compulsaPorCampana.has(cidKey)) {
+                const det = await PoolCompulsa.obtenerDetalleCompulsaComparativa(db, cp.id).catch(() => null);
+                if (det) compulsaPorCampana.set(cidKey, det);
+            }
+        } else {
+            compulsasIndependientes.push(cp);
+        }
+    }
+
     const viajes = campsRes.rows.map((c) => {
         const cid = Number(c.id);
         const ordViaje = ordenes.filter(o => Number(o.campana_id) === cid).map(o => ({
@@ -377,6 +402,7 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
             ...c,
             envio_troncal: envios.find(e => Number(e.campana_id) === cid) || null,
             flete_tramos: tramosFlete.filter(t => Number(t.campana_id) === cid),
+            compulsa_flete: compulsaPorCampana.get(cid) || null,
             cotizaciones_flete: cotizaciones.filter(q => Number(q.campana_id) === cid),
             ordenes: ordViaje,
             hitos_pago: hitosViaje,
@@ -400,7 +426,8 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
         vidriera,
         vidriera_media: vidrieraMedia,
         focus_campana_id: focusCampanaId ? Number(focusCampanaId) : null,
-        transportistas: transpRes.rows,
+        transportistas: transportistasEnriquecidos,
+        compulsas_independientes: compulsasIndependientes,
         totales,
         viajes
     };

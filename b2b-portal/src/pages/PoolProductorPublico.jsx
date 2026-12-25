@@ -71,6 +71,10 @@ export default function PoolProductorPublico({ path }) {
     alicuota_iva_producto: '21'
   });
   const [fleteSolicitadoLink, setFleteSolicitadoLink] = useState('');
+  const [wizModoLog, setWizModoLog] = useState('CONTRATA_PRODUCTOR_CON_COMPULSA');
+  const [wizTranspSeleccionados, setWizTranspSeleccionados] = useState([]);
+  const [wizCompulsaLinks, setWizCompulsaLinks] = useState([]);
+  const [verCompulsaLote, setVerCompulsaLote] = useState(false);
   const [wizMediaQueue, setWizMediaQueue] = useState([]);
 
   const [replyDrafts, setReplyDrafts] = useState({});
@@ -225,18 +229,81 @@ export default function PoolProductorPublico({ path }) {
     if (!draftCampId) return;
     try {
       setSaving(true);
-      const r = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+      const ids = wizTranspSeleccionados.length > 0
+        ? wizTranspSeleccionados.map(id => ({ transportista_id: Number(id) }))
+        : (wizForm.transportista_id ? [{ transportista_id: Number(wizForm.transportista_id) }] : [{ nombre_transporte: wizForm.nombre_transporte || 'Transporte' }]);
+      const compRes = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          accion: 'SOLICITAR_FLETE',
+          accion: 'ABRIR_COMPULSA_FLETE',
           campana_id: draftCampId,
-          transportista_id: wizForm.transportista_id ? Number(wizForm.transportista_id) : null,
-          nombre_transporte: wizForm.nombre_transporte || ''
+          modo_contratacion_logistica: wizModoLog
         })
       });
-      setFleteSolicitadoLink(r.data?.token?.url_portal || '');
+      const compId = compRes.data?.compulsa?.id;
+      const invRes = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accion: 'INVITAR_TRANSPORTES_COMPULSA',
+          compulsa_id: compId,
+          transportistas: ids,
+          tramo_cotizado: 'RUTA_COMPLETA'
+        })
+      });
+      const invs = invRes.data?.invitaciones || [];
+      setWizCompulsaLinks(invs);
+      setFleteSolicitadoLink(invs[0]?.acceso_transporte?.url_portal || '');
       await cargar();
+    } catch (err) {
+      Swal.fire('Error', err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const declararEntregaPropiaLote = async (campIdTarget) => {
+    try {
+      setSaving(true);
+      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accion: 'ADJUDICAR_COMPULSA_FLETE',
+          campana_id: campIdTarget,
+          tipo_adjudicacion: 'ASUMIDA_POR_PRODUCTOR',
+          flete_incluido_neto: 0,
+          nombre_transporte: wizForm.nombre_transporte || 'Entrega propia del productor'
+        })
+      });
+      setWizForm(p => ({ ...p, flete_total_neto: '0' }));
+      await cargar();
+      if (wizardOpen) setWizStep(3);
+      Swal.fire({ icon: 'success', title: 'Entrega propia registrada', text: 'Puesto en Depósito LAMDA La Plata.', timer: 1800, showConfirmButton: false });
+    } catch (err) {
+      Swal.fire('Error', err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const elegirOfertaCompulsaProductor = async (compId, opcion) => {
+    try {
+      setSaving(true);
+      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accion: 'ADJUDICAR_COMPULSA_FLETE',
+          compulsa_id: compId,
+          tipo_adjudicacion: opcion.tipo,
+          cotizacion_tramo1_id: opcion.cotizacion_tramo1_id,
+          cotizacion_tramo2_id: opcion.cotizacion_tramo2_id
+        })
+      });
+      await cargar();
+      Swal.fire({ icon: 'success', title: 'Transporte adjudicado', text: opcion.label, timer: 2000, showConfirmButton: false });
     } catch (err) {
       Swal.fire('Error', err.message, 'error');
     } finally {
@@ -1023,6 +1090,66 @@ export default function PoolProductorPublico({ path }) {
                   ordenesViaje={viajeActivo.ordenes || []}
                 />
 
+                {/* Bloque colapsable Directo al Hueso: Logística y Compulsa de Transporte */}
+                <div className="pmprod-card" style={{ padding: '0.7rem 0.85rem', gap: '0.5rem' }}>
+                  <button
+                    type="button"
+                    onClick={() => setVerCompulsaLote(v => !v)}
+                    style={{ width: '100%', background: 'none', border: 'none', padding: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit', color: '#0f172a' }}
+                  >
+                    <div style={{ fontSize: '0.8rem', fontWeight: 800 }}>
+                      🚛 Logística:{' '}
+                      <span style={{ fontWeight: 600, color: '#475569' }}>
+                        {viajeActivo.compulsa_flete?.compulsa?.estado === 'ADJUDICADA'
+                          ? `Adjudicado (${formatArs(Number(viajeActivo.flete_multitramo_neto_total || 0))} neto)`
+                          : viajeActivo.compulsa_flete?.resumen_estados?.cotizadas > 0
+                            ? `Compulsa · ${viajeActivo.compulsa_flete.resumen_estados.cotizadas} oferta(s)`
+                            : (viajeActivo.flete_tramos?.length > 0 ? `${viajeActivo.flete_tramos.length} tramo(s)` : 'A definir')}
+                      </span>
+                    </div>
+                    <span style={{ fontSize: '0.74rem', color: '#64748b', fontWeight: 700 }}>{verCompulsaLote ? '▴' : '▾ Ver'}</span>
+                  </button>
+                  {verCompulsaLote && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', borderTop: '1px solid #e2e8f0', paddingTop: '0.5rem', fontSize: '0.78rem' }}>
+                      {(viajeActivo.flete_tramos || []).map((t) => (
+                        <div key={t.id} style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '0.45rem 0.6rem', display: 'flex', justifyContent: 'space-between', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          <div>
+                            <strong>{t.nombre_transporte}</strong>
+                            <div style={{ fontSize: '0.71rem', color: '#64748b' }}>{t.origen_texto} → {t.destino_texto}</div>
+                          </div>
+                          <div style={{ fontWeight: 800, color: '#0369a1' }}>{formatArs(Number(t.monto_neto || 0) + Number(t.seguro_valor_declarado_neto || 0))} neto</div>
+                        </div>
+                      ))}
+                      {(viajeActivo.compulsa_flete?.opciones_comparadas || []).length > 0 && !viajeActivo.snapshot_congelado_at && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                          <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#334155' }}>Comparativa de ofertas recibidas:</div>
+                          {viajeActivo.compulsa_flete.opciones_comparadas.map((op) => (
+                            <div key={op.id_opcion} style={{ border: op.es_adjudicada ? '2px solid #059669' : '1px solid #cbd5e1', borderRadius: '8px', padding: '0.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ fontWeight: 800 }}>{op.label}</div>
+                                <div style={{ fontSize: '0.71rem', color: '#64748b' }}>⭐ {op.score_confiabilidad}/100 · {op.plazo_total_dias || '-'}d · {formatArs(op.costo_neto_por_caja)}/cj neto</div>
+                                {(op.alertas || []).map((al, idx) => (
+                                  <div key={idx} style={{ fontSize: '0.7rem', color: al.nivel === 'danger' ? '#be123c' : '#92400e' }}>• {al.texto}</div>
+                                ))}
+                              </div>
+                              {!op.es_adjudicada && (
+                                <button type="button" disabled={saving} onClick={() => elegirOfertaCompulsaProductor(viajeActivo.compulsa_flete.compulsa.id, op)} className="pmprod-btn pmprod-btn-primary" style={{ padding: '0.35rem 0.65rem', fontSize: '0.74rem' }}>
+                                  Elegir
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {!viajeActivo.snapshot_congelado_at && !viajeActivo.compulsa_flete && (
+                        <button type="button" disabled={saving} onClick={() => abrirWizardNuevo(viajeActivo)} className="pmprod-btn" style={{ alignSelf: 'flex-start', fontSize: '0.75rem' }}>
+                          ⚖️ Abrir compulsa o cargar entrega propia
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 <div className="pmprod-card">
                   <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase' }}>
                     Fotos, videos y audios del envío ({(viajeActivo.archivos || []).length})
@@ -1196,34 +1323,98 @@ export default function PoolProductorPublico({ path }) {
 
             {wizStep === 2 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.7rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-                  <div style={{ fontSize: '0.76rem', fontWeight: 800 }}>Opción A: Pedir tarifa por link a un transporte</div>
-                  <div style={{ display: 'flex', gap: '0.45rem' }}>
-                    <select value={wizForm.transportista_id} onChange={(e) => setWizForm(p => ({ ...p, transportista_id: e.target.value }))} className="pmprod-select" style={{ flex: 1 }}>
-                      <option value="">-- Transporte manual --</option>
-                      {transportistas.map(t => <option key={t.id} value={t.id}>{t.nombre_comercial}</option>)}
-                    </select>
-                    <button type="button" disabled={saving} onClick={pedirFleteTransporte} className="pmprod-btn pmprod-btn-dark">
-                      Generar link
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0.35rem' }}>
+                  {[
+                    { id: 'ASUME_PRODUCTOR_PUESTO_LAMDA', label: '🏭 Entrego puesto' },
+                    { id: 'CONTRATA_PRODUCTOR_CON_COMPULSA', label: '⚖️ Compulsa' },
+                    { id: 'CONTRATA_LAMDA_INTEGRAL', label: '🤝 Delegar LAMDA' }
+                  ].map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setWizModoLog(m.id)}
+                      className="pmprod-btn"
+                      style={{
+                        fontSize: '0.72rem',
+                        padding: '0.45rem 0.35rem',
+                        borderColor: wizModoLog === m.id ? '#047857' : '#cbd5e1',
+                        background: wizModoLog === m.id ? '#ecfdf5' : '#fff',
+                        color: wizModoLog === m.id ? '#065f46' : '#334155',
+                        fontWeight: wizModoLog === m.id ? 800 : 600
+                      }}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {wizModoLog === 'ASUME_PRODUCTOR_PUESTO_LAMDA' && (
+                  <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '0.7rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                    <div style={{ fontSize: '0.78rem', color: '#334155' }}>
+                      Entregás con medios propios o tu expreso habitual en Depósito LAMDA La Plata.
+                    </div>
+                    <input placeholder="Nombre del transporte / vehículo (opcional)" value={wizForm.nombre_transporte} onChange={(e) => setWizForm(p => ({ ...p, nombre_transporte: e.target.value }))} className="pmprod-input" />
+                    <button type="button" disabled={saving} onClick={() => declararEntregaPropiaLote(draftCampId)} className="pmprod-btn pmprod-btn-primary">
+                      Confirmar puesto en LAMDA →
                     </button>
                   </div>
-                  {fleteSolicitadoLink && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', background: '#fff', border: '1px solid #a7f3d0', borderRadius: '8px', padding: '0.45rem', fontSize: '0.72rem' }}>
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, fontFamily: 'monospace', color: '#065f46' }}>{fleteSolicitadoLink}</span>
-                      <button type="button" onClick={() => navigator.clipboard?.writeText(fleteSolicitadoLink)} className="pmprod-btn pmprod-btn-primary" style={{ padding: '0.25rem 0.5rem', fontSize: '0.72rem' }}>
-                        <Copy size={11} /> Copiar
+                )}
+
+                {wizModoLog === 'CONTRATA_PRODUCTOR_CON_COMPULSA' && (
+                  <>
+                    <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.7rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                      <div style={{ fontSize: '0.76rem', fontWeight: 800 }}>Invitar 1 o varios transportes a cotizar</div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', maxHeight: '130px', overflowY: 'auto' }}>
+                        {transportistas.map(t => {
+                          const checked = wizTranspSeleccionados.includes(Number(t.id));
+                          return (
+                            <label key={t.id} style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.78rem', cursor: 'pointer' }}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const idNum = Number(t.id);
+                                  setWizTranspSeleccionados(prev => e.target.checked ? [...prev, idNum] : prev.filter(x => x !== idNum));
+                                }}
+                              />
+                              <span style={{ fontWeight: 700 }}>{t.nombre_comercial}</span>
+                              {t.confiabilidad && <span style={{ fontSize: '0.7rem', color: '#64748b' }}>{t.confiabilidad.badge_texto}</span>}
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <button type="button" disabled={saving} onClick={pedirFleteTransporte} className="pmprod-btn pmprod-btn-dark">
+                        Generar links de compulsa
                       </button>
+                      {wizCompulsaLinks.map((inv, idx) => (
+                        <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', background: '#fff', border: '1px solid #a7f3d0', borderRadius: '8px', padding: '0.4rem', fontSize: '0.71rem' }}>
+                          <strong style={{ whiteSpace: 'nowrap' }}>{inv.cotizacion?.nombre_transporte_snapshot}:</strong>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, fontFamily: 'monospace', color: '#065f46' }}>{inv.acceso_transporte?.url_portal}</span>
+                          <button type="button" onClick={() => navigator.clipboard?.writeText(inv.acceso_transporte?.url_portal || '')} className="pmprod-btn pmprod-btn-primary" style={{ padding: '0.2rem 0.45rem', fontSize: '0.7rem' }}>
+                            <Copy size={11} />
+                          </button>
+                        </div>
+                      ))}
+                      {fleteSolicitadoLink && wizCompulsaLinks.length === 0 && (
+                        <div style={{ fontSize: '0.72rem', color: '#065f46', wordBreak: 'break-all' }}>{fleteSolicitadoLink}</div>
+                      )}
                     </div>
-                  )}
-                </div>
 
-                <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '0.65rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-                  <div style={{ fontSize: '0.76rem', fontWeight: 800 }}>Opción B: Ya cerré el costo de flete con transporte</div>
-                  <input placeholder="Nombre del transporte (ej: Transporte Mostto)" value={wizForm.nombre_transporte} onChange={(e) => setWizForm(p => ({ ...p, nombre_transporte: e.target.value }))} className="pmprod-input" />
-                  <input type="number" min="0" step="100" placeholder="Costo total neto del flete ($ ARS)" value={wizForm.flete_total_neto} onChange={(e) => setWizForm(p => ({ ...p, flete_total_neto: e.target.value }))} className="pmprod-input" style={{ fontWeight: 700 }} />
-                </div>
+                    <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '0.65rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                      <div style={{ fontSize: '0.76rem', fontWeight: 800 }}>O si ya cerraste un costo neto directo:</div>
+                      <input placeholder="Nombre del transporte (ej: Transporte Mostto)" value={wizForm.nombre_transporte} onChange={(e) => setWizForm(p => ({ ...p, nombre_transporte: e.target.value }))} className="pmprod-input" />
+                      <input type="number" min="0" step="100" placeholder="Costo total neto del flete ($ ARS)" value={wizForm.flete_total_neto} onChange={(e) => setWizForm(p => ({ ...p, flete_total_neto: e.target.value }))} className="pmprod-input" style={{ fontWeight: 700 }} />
+                    </div>
+                  </>
+                )}
 
-                <button type="button" disabled={!wizForm.cotizacion_flete_id && wizForm.flete_total_neto === ''} onClick={() => setWizStep(3)} className="pmprod-btn pmprod-btn-primary">
+                {wizModoLog === 'CONTRATA_LAMDA_INTEGRAL' && (
+                  <div style={{ background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: '10px', padding: '0.75rem', fontSize: '0.8rem', color: '#0c4a6e' }}>
+                    LAMDA armará la compulsa multi-tramo (ej. origen → cabecera CABA → Depósito La Plata) antes de publicar el precio final consolidado. Podés avanzar con flete estimado en $0 provisorio o cerrar este paso y esperar confirmación de LAMDA.
+                  </div>
+                )}
+
+                <button type="button" disabled={wizModoLog === 'CONTRATA_PRODUCTOR_CON_COMPULSA' && !wizForm.cotizacion_flete_id && wizForm.flete_total_neto === ''} onClick={() => setWizStep(3)} className="pmprod-btn pmprod-btn-primary">
                   Continuar a Precios →
                 </button>
               </div>

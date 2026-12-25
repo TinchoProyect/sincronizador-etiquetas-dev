@@ -21,6 +21,7 @@ const { imprimirRotulosCajasZebra, generarPdfRotulosOrden } = require('../servic
 const PoolSvc = require('../services/poolMayoristaService');
 const PoolV2 = require('../services/poolMayoristaV2Service');
 const PoolOla1 = require('../services/poolOla1Service');
+const PoolCompulsa = require('../services/poolCompulsaTransporteService');
 const PoolBridge = require('../services/poolProveedoresBridgeService');
 const PoolLiqSvc = require('../services/poolLiquidacionService');
 const PoolModo = require('../services/poolModoService');
@@ -1634,5 +1635,95 @@ exports.obtenerTermometroInteres = async (req, res) => {
         return res.json({ success: true, data });
     } catch (err) {
         return handleError(res, err, 'POOL-TERMOMETRO');
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Ola 2 Logística: Compulsa / Pool de Cotizaciones Multi-Transporte
+// ---------------------------------------------------------------------------
+
+exports.listarCompulsas = async (req, res) => {
+    try {
+        const data = await PoolCompulsa.listarCompulsas(pool, {
+            productorId: req.query.productor_id ? Number(req.query.productor_id) : null,
+            campanaId: req.query.campana_id ? Number(req.query.campana_id) : null,
+            soloIndependientes: req.query.independientes === '1' || req.query.independientes === 'true'
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-COMPULSAS-LIST');
+    }
+};
+
+exports.crearOAbrirCompulsa = async (req, res) => {
+    try {
+        const u = getActorUsuario(req);
+        const comp = await PoolCompulsa.crearOAbrirCompulsaFlete(pool, req.body || {}, {
+            tipo: 'LAMDA_ADMIN',
+            id: u.id,
+            nombre: u.usuario
+        });
+        const detalle = await PoolCompulsa.obtenerDetalleCompulsaComparativa(pool, comp.id);
+        return res.status(201).json({ success: true, data: detalle });
+    } catch (err) {
+        return handleError(res, err, 'POOL-COMPULSAS-CREATE');
+    }
+};
+
+exports.obtenerCompulsaDetalle = async (req, res) => {
+    try {
+        const data = await PoolCompulsa.obtenerDetalleCompulsaComparativa(pool, req.params.compulsaId);
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-COMPULSAS-DETAIL');
+    }
+};
+
+exports.invitarTransportistasCompulsa = async (req, res) => {
+    try {
+        const u = getActorUsuario(req);
+        const b = req.body || {};
+        const baseUrl = `${req.protocol}://${req.get('host')}`;
+        const data = await PoolCompulsa.invitarTransportistasCompulsa(pool, req.params.compulsaId, {
+            transportistas: Array.isArray(b.transportistas) ? b.transportistas : [],
+            tramoCotizado: b.tramo_cotizado || 'RUTA_COMPLETA',
+            notas: b.notas || '',
+            baseUrlOverride: esModoLaboratorioPool() ? baseUrl : ''
+        }, {
+            tipo: 'LAMDA_ADMIN',
+            id: u.id,
+            nombre: u.usuario
+        });
+        return res.status(201).json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-COMPULSAS-INVITAR');
+    }
+};
+
+exports.cargarOfertaManualCompulsa = async (req, res) => {
+    try {
+        const u = getActorUsuario(req);
+        const data = await PoolCompulsa.cargarOfertaManualEnCompulsa(pool, req.params.compulsaId, req.body || {}, {
+            tipo: 'LAMDA_ADMIN',
+            id: u.id,
+            nombre: u.usuario
+        });
+        return res.status(201).json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-COMPULSAS-OFERTA-MANUAL');
+    }
+};
+
+exports.adjudicarCompulsa = async (req, res) => {
+    try {
+        const u = getActorUsuario(req);
+        const data = await PoolCompulsa.adjudicarCompulsaFlete(pool, req.params.compulsaId, req.body || {}, {
+            tipo: 'LAMDA_ADMIN',
+            id: u.id,
+            nombre: u.usuario
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-COMPULSAS-ADJUDICAR');
     }
 };

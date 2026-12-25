@@ -24,7 +24,8 @@ async function asegurarEsquemaPoolMayorista(dbPool, opts = {}) {
         const migs = yaTieneOla1
             ? [
                 '45_pool_mayorista_ola1.sql',
-                '46_pool_pase_calle_alta_diferida.sql'
+                '46_pool_pase_calle_alta_diferida.sql',
+                '47_pool_compulsa_transporte_ola2.sql'
             ]
             : [
                 '36_pool_mayorista_b2b.sql',
@@ -33,7 +34,8 @@ async function asegurarEsquemaPoolMayorista(dbPool, opts = {}) {
                 '39_pool_modo_proximamente_interes.sql',
                 '40_pool_interes_comentario.sql',
                 '45_pool_mayorista_ola1.sql',
-                '46_pool_pase_calle_alta_diferida.sql'
+                '46_pool_pase_calle_alta_diferida.sql',
+                '47_pool_compulsa_transporte_ola2.sql'
             ];
         for (const mig of migs) {
             const sqlPath = path.resolve(__dirname, '../../../migrations', mig);
