@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Torre de Control — Pool Mayorista B2B | LAMDA</title>
     <link rel="icon" type="image/x-icon" href="../favicon.ico?v=2">
-    <link rel="stylesheet" href="../css/pool-mayorista.css?v=3">
+    <link rel="stylesheet" href="../css/pool-mayorista.css?v=4">
 </head>
 <body>
 <div class="pm-shell">
@@ -186,7 +186,22 @@
         <div id="interes-modo-banner" style="margin-bottom:14px;"></div>
 
         <div class="pm-card" style="margin-bottom:14px;">
-            <div class="pm-kpis" id="interes-kpis-grid" style="grid-template-columns:repeat(4, minmax(0, 1fr));"></div>
+            <div class="pm-kpis" id="interes-kpis-grid" style="grid-template-columns:repeat(5, minmax(0, 1fr));"></div>
+        </div>
+
+        <div class="pm-card" style="margin-bottom:14px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:8px;">
+                <div>
+                    <h3 style="margin:0;">🧪 Anillo Piloto · Clientes B2B Habilitados (<code>PILOTO_CONTROLADO</code>)</h3>
+                    <div style="font-size:0.78rem; color:var(--muted);">Buscá cualquier cliente de <code>bunker_clientes</code> para habilitar o revocar su acceso piloto mientras el resto del portal ve "Próximamente".</div>
+                </div>
+                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                    <input type="search" id="piloto-bunker-search" class="pm-input" style="width:260px; padding:6px 10px; font-size:0.82rem;" placeholder="Buscar cliente en Búnker (CUIT, nombre, código)..." oninput="buscarClientesBunkerPiloto(this.value)">
+                    <button type="button" class="pm-btn pm-btn-sm" onclick="buscarClientesBunkerPiloto(document.getElementById('piloto-bunker-search').value)">🔎 Buscar</button>
+                </div>
+            </div>
+            <div id="piloto-bunker-resultados" style="margin-bottom:8px;"></div>
+            <div id="piloto-clientes-activos-wrap"></div>
         </div>
 
         <div class="pm-card">
@@ -198,6 +213,7 @@
                 <div class="pm-interes-filtros">
                     <div class="pm-btn-group" id="interes-filtros-group">
                         <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" data-filtro="TODOS" onclick="setFiltroInteres('TODOS')">Todos</button>
+                        <button type="button" class="pm-btn pm-btn-sm" data-filtro="PILOTO" onclick="setFiltroInteres('PILOTO')">🧪 Piloto</button>
                         <button type="button" class="pm-btn pm-btn-sm" data-filtro="INTERESADO" onclick="setFiltroInteres('INTERESADO')">👍 Me interesa</button>
                         <button type="button" class="pm-btn pm-btn-sm" data-filtro="CON_COMENTARIO" onclick="setFiltroInteres('CON_COMENTARIO')">💬 Con comentario</button>
                         <button type="button" class="pm-btn pm-btn-sm" data-filtro="SIN_VOTAR" onclick="setFiltroInteres('SIN_VOTAR')">👀 Miraron sin marcar</button>
@@ -213,6 +229,6 @@
 
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-<script src="../js/pool-mayorista.js?v=4"></script>
+<script src="../js/pool-mayorista.js?v=5"></script>
 </body>
 </html>

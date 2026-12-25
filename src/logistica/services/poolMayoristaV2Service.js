@@ -11,6 +11,7 @@ const crypto = require('crypto');
 const { pool, ejecutarTransaccion } = require('../config/database');
 const { normalizarTelefonoCanonicoAR } = require('./portalB2BAccesoService');
 const { crearTokenAcceso } = require('./poolAuthService');
+const PoolOla1 = require('./poolOla1Service');
 
 const round2 = (n) => {
     const num = Number(n);
@@ -278,9 +279,10 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
     let archivos = [];
     let cupos = [];
     let envios = [];
+    let tramosFlete = [];
 
     if (campIds.length > 0) {
-        const [cotR, ordR, hitR, conR, arcR, cupR, envR] = await Promise.all([
+        const [cotR, ordR, hitR, conR, arcR, cupR, envR, tramR] = await Promise.all([
             db.query(
                 `SELECT fc.*, t.nombre_comercial AS transportista_nombre
                  FROM public.pool_flete_cotizaciones fc
@@ -300,7 +302,9 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
             ),
             db.query(
                 `SELECT hp.*, a.archivo_uid AS comprobante_archivo_uid,
-                        o.codigo_orden, o.comprador_razon_social, o.comprador_nombre_fantasia, o.cantidad_cajas, o.modalidad_pago
+                        o.codigo_orden, o.comprador_razon_social, o.comprador_nombre_fantasia, o.comprador_cuit, o.comprador_condicion_iva,
+                        o.cantidad_cajas, o.modalidad_pago, o.factura_productor_nro,
+                        o.monto_facturable_productor_final, o.monto_facturable_lamda_final
                  FROM public.pool_orden_pagos hp
                  JOIN public.pool_ordenes o ON o.id = hp.orden_id
                  LEFT JOIN public.pool_archivos a ON a.id = hp.comprobante_archivo_id
@@ -326,6 +330,12 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
                  LEFT JOIN public.pool_archivos a ON a.id = et.remito_archivo_id
                  WHERE et.campana_id = ANY($1::bigint[])`,
                 [campIds]
+            ),
+            db.query(
+                `SELECT * FROM public.pool_flete_tramos
+                 WHERE campana_id = ANY($1::bigint[])
+                 ORDER BY campana_id ASC, orden_tramo ASC`,
+                [campIds]
             )
         ]);
         cotizaciones = cotR.rows;
@@ -335,7 +345,12 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
         archivos = arcR.rows.map(a => ({ ...a, url_publica: `/api/public/pool/media/${a.archivo_uid}` }));
         cupos = cupR.rows;
         envios = envR.rows;
+        tramosFlete = tramR.rows;
     }
+
+    const vidrieraMap = await PoolOla1.obtenerMediaVidrieraPorProductores(db, [prod.id]);
+    const vidrieraMedia = vidrieraMap.get(Number(prod.id)) || [];
+    const vidriera = PoolOla1.construirVidrieraPublicaDesdeRow(prod, vidrieraMedia);
 
     const hitosPorOrden = new Map();
     for (const h of hitosPago) {
@@ -361,6 +376,7 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
         return {
             ...c,
             envio_troncal: envios.find(e => Number(e.campana_id) === cid) || null,
+            flete_tramos: tramosFlete.filter(t => Number(t.campana_id) === cid),
             cotizaciones_flete: cotizaciones.filter(q => Number(q.campana_id) === cid),
             ordenes: ordViaje,
             hitos_pago: hitosViaje,
@@ -371,8 +387,9 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
     });
 
     const totales = {
-        pagos_por_validar: hitosPago.filter(h => h.estado === 'COMPROBANTE_SUBIDO').length
+        pagos_por_validar: hitosPago.filter(h => ['COMPROBANTE_SUBIDO', 'PREAUDITADO_LAMDA'].includes(h.estado)).length
             + ordenes.filter(o => o.estado === 'COMPROBANTE_EN_REVISION' && !(hitosPorOrden.get(Number(o.id)) || []).length).length,
+        pagos_preauditados_lamda: hitosPago.filter(h => h.estado === 'PREAUDITADO_LAMDA').length,
         consultas_sin_responder: consultas.filter(q => !q.respondida_at).length,
         cajas_vendidas_activas: viajes.reduce((acc, v) => acc + Number(v.cajas_reservadas_activas || 0), 0),
         viajes_activos: viajes.filter(v => !['CERRADA_LIQUIDADA', 'CANCELADA_ADMINISTRATIVA', 'CANCELADA_SIN_CUPO'].includes(v.estado)).length
@@ -380,6 +397,8 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
 
     return {
         productor: prod,
+        vidriera,
+        vidriera_media: vidrieraMedia,
         focus_campana_id: focusCampanaId ? Number(focusCampanaId) : null,
         transportistas: transpRes.rows,
         totales,
@@ -419,6 +438,13 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
     const codigo = `POOL-${new Date().getFullYear()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     const slug = `${slugify(`${prod.nombre_marca}-${productoNombre}`)}-${crypto.randomBytes(2).toString('hex')}`;
 
+    const reglasValidas = new Set(['AL_COMPLETAR_CUPO', 'CONTRA_GUIA_TRANSPORTE', 'INMEDIATA_NIVEL_2']);
+    const reglaRaw = String(data.regla_activacion_sena || '').trim().toUpperCase();
+    const reglaSena = reglasValidas.has(reglaRaw)
+        ? reglaRaw
+        : ((prod.nivel_confianza_cobro === 'NIVEL_2_INMEDIATO') ? 'INMEDIATA_NIVEL_2' : 'CONTRA_GUIA_TRANSPORTE');
+    const cupoMin = parseInt(data.cupo_minimo_cajas, 10) || 1;
+
     return ejecutarTransaccion(async (client) => {
         const ins = await client.query(
             `INSERT INTO public.pool_campanas (
@@ -428,11 +454,11 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
                 cupo_minimo_cajas, cupo_maximo_cajas, fecha_corte_sugerida, fecha_corte_efectiva,
                 fecha_salida_comprometida, fecha_llegada_estimada, fecha_limite_pago_anticipado,
                 porcentaje_sena, plazo_horas_subir_comprobante, plazo_horas_pagar_saldo_arribo, plazo_horas_pago_al_arribo,
-                permite_ampliacion_cupo, nivel_confianza_cobro,
+                permite_ampliacion_cupo, nivel_confianza_cobro, regla_activacion_sena,
                 alicuota_iva_producto, pagador_flete, comision_tipo, comision_valor, comision_minima_por_caja
              ) VALUES (
                 $1,$2,$3,'EN_COTIZACION_FLETE',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
-                $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,'PRODUCTOR','PORCENTAJE',$28,$29
+                $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,'PRODUCTOR','PORCENTAJE',$29,$30
              ) RETURNING *`,
             [
                 codigo,
@@ -448,7 +474,7 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
                 round2(pesoNeto + 0.6),
                 data.condiciones_estiba || 'Carga seca alimentaria.',
                 data.notas_tecnicas ? String(data.notas_tecnicas).trim() : null,
-                1, // En V2 no hay mínimo para que salga el camión, pero cupo_minimo_cajas > 0
+                cupoMin,
                 totalCajas,
                 fechaLlegada,
                 fechaLlegada,
@@ -461,6 +487,7 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
                 parseInt(data.plazo_horas_pago_al_arribo || prod.plazo_horas_arribo_default || 72, 10),
                 data.permite_ampliacion_cupo !== false,
                 prod.nivel_confianza_cobro || 'NIVEL_1_CONTRA_GUIA',
+                reglaSena,
                 data.alicuota_iva_producto !== undefined ? Number(data.alicuota_iva_producto) : 21,
                 Number(prod.comision_default_porcentaje || 8),
                 Number(prod.comision_minima_por_caja || 0)
@@ -1076,10 +1103,12 @@ async function registrarComprobanteHitoPago(db, { ordenId, hitoId = null, archiv
             throw crearErrorHttp(409, 'Todavía no hay un hito de pago habilitado para subir comprobante en esta orden.');
         }
         const hito = hitoRes.rows[0];
-        if (['BLOQUEADO_ESPERANDO_GUIA', 'BLOQUEADO_ESPERANDO_ARRIBO'].includes(hito.estado)) {
-            throw crearErrorHttp(409, hito.estado === 'BLOQUEADO_ESPERANDO_GUIA'
-                ? 'Este pago se habilita automáticamente cuando el transporte confirme que retiró el lote.'
-                : 'Este pago se habilita recién cuando el lote llegue al depósito LAMDA en La Plata.');
+        if (['BLOQUEADO_ESPERANDO_CUPO', 'BLOQUEADO_ESPERANDO_GUIA', 'BLOQUEADO_ESPERANDO_ARRIBO'].includes(hito.estado)) {
+            throw crearErrorHttp(409, hito.estado === 'BLOQUEADO_ESPERANDO_CUPO'
+                ? 'Tu reserva está garantizada sin pago todavía. La transferencia se habilita apenas el pool complete el cupo mínimo.'
+                : (hito.estado === 'BLOQUEADO_ESPERANDO_GUIA'
+                    ? 'Este pago se habilita automáticamente cuando el transporte confirme que retiró el lote.'
+                    : 'Este pago se habilita recién cuando el lote llegue al depósito LAMDA en La Plata.'));
         }
 
         const updHito = await client.query(

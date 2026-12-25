@@ -16,11 +16,21 @@ async function asegurarEsquemaPoolMayorista(dbPool, opts = {}) {
     if (_promesaEsquema && !opts.force) return _promesaEsquema;
 
     _promesaEsquema = (async () => {
-        const migs = [
-            '36_pool_mayorista_b2b.sql',
-            '37_pool_mayorista_fase2.sql',
-            '38_pool_mayorista_v2_cartelera.sql'
-        ];
+        const ola1Check = await dbPool.query(
+            `SELECT to_regclass('public.pool_flete_tramos') AS t`
+        ).catch(() => ({ rows: [{ t: null }] }));
+        const yaTieneOla1 = Boolean(ola1Check?.rows?.[0]?.t);
+
+        const migs = yaTieneOla1
+            ? ['45_pool_mayorista_ola1.sql']
+            : [
+                '36_pool_mayorista_b2b.sql',
+                '37_pool_mayorista_fase2.sql',
+                '38_pool_mayorista_v2_cartelera.sql',
+                '39_pool_modo_proximamente_interes.sql',
+                '40_pool_interes_comentario.sql',
+                '45_pool_mayorista_ola1.sql'
+            ];
         for (const mig of migs) {
             const sqlPath = path.resolve(__dirname, '../../../migrations', mig);
             if (fs.existsSync(sqlPath)) {

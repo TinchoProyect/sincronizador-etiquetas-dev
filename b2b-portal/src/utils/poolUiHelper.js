@@ -4,7 +4,7 @@ export function esOrdenActivaPool(orden) {
 
 export function esOrdenEditablePorCliente(orden, campana) {
   if (!orden || !campana) return false;
-  if (orden.estado !== 'RESERVADA' && orden.estado !== 'ESPERANDO_CARGA_TRANSPORTE') return false;
+  if (!['RESERVADA', 'ESPERANDO_CARGA_TRANSPORTE', 'ESPERANDO_HABILITACION_PAGO'].includes(orden.estado)) return false;
   if (!['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA', 'PUBLICADA_PREVENTA'].includes(campana.estado)) return false;
   if (campana.fecha_corte_efectiva && new Date(campana.fecha_corte_efectiva).getTime() <= Date.now()) {
     return false;
@@ -78,6 +78,30 @@ export function resolverEstadoVisualCampana(c) {
     };
   }
 
+  if (c.estado === 'CUPO_CONFIRMADO_INTEGRANDO_SENAS') {
+    return {
+      badgeTexto: 'Cupo completo · Integrando señas',
+      badgeTone: 'warn',
+      mostrarReloj: false,
+      puedeReservar: disp !== 0,
+      ctaLabel: disp !== 0 ? 'Sumarme al lote' : 'Cupo completo',
+      textoCupo: `${res} de ${min} cajas confirmadas`,
+      textoSecundarioCupo: disp !== null && disp > 0 ? `Quedan ${disp} cajas adicionales disponibles` : ''
+    };
+  }
+
+  if (c.estado === 'DESPACHO_GARANTIZADO_AUTORIZADO') {
+    return {
+      badgeTexto: 'Despacho garantizado',
+      badgeTone: 'ok',
+      mostrarReloj: false,
+      puedeReservar: false,
+      ctaLabel: 'Lote en preparación de despacho',
+      textoCupo: `${res} de ${min} cajas confirmadas`,
+      textoSecundarioCupo: '100% de señas conciliadas por LAMDA'
+    };
+  }
+
   if (['EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'CERRADA_PREVENTA_EN_TRANSITO'].includes(c.estado) && disp !== 0) {
     return {
       badgeTexto: 'En viaje a La Plata',
@@ -117,6 +141,7 @@ export function resolverEstadoVisualCampana(c) {
   const labelsCerradas = {
     EN_DECISION_CORTE: 'Cierre en evaluación',
     CONFIRMADA_EN_COBRO: 'Lote confirmado · En cobro',
+    DESPACHO_GARANTIZADO_AUTORIZADO: 'Despacho garantizado autorizado',
     LISTA_PARA_DESPACHO: 'Preparando despacho en origen',
     EN_TRANSITO_ORIGEN: 'En viaje hacia La Plata',
     EN_DEPOSITO_LAMDA: 'Recibido en depósito LAMDA',
@@ -143,6 +168,8 @@ export function resolverEstadoOrdenComercial(orden) {
   switch (est) {
     case 'ESPERANDO_CARGA_TRANSPORTE':
       return { label: 'Cupo firme · Esperando confirmación de carga y guía', tone: 'info', requiereAccion: false };
+    case 'ESPERANDO_HABILITACION_PAGO':
+      return { label: 'Reserva firme · Esperando completar cupo del lote para señar', tone: 'info', requiereAccion: false };
     case 'RESERVADA':
       return { label: 'Reserva confirmada · Pago al arribo', tone: 'info', requiereAccion: false };
     case 'PENDIENTE_PAGO':
@@ -179,6 +206,34 @@ export function resolverEstadoOrdenComercial(orden) {
     default:
       return { label: 'En seguimiento', tone: 'info', requiereAccion: false };
   }
+}
+
+export function calcularEstimadoBeneficiosPublico(campana, cantidadCajas, precioUnitFinalBase) {
+  const qty = Math.max(1, parseInt(cantidadCajas || 1, 10));
+  const baseTotal = Math.round((qty * Number(precioUnitFinalBase || 0) + Number.EPSILON) * 100) / 100;
+  const prev = campana?.preventa || {};
+  const dispPrev = Number(prev.cajas_disponibles || 0);
+  const dtoPrevPct = Number(prev.descuento_pct || 0);
+  const cajasPrev = (dispPrev > 0 && dtoPrevPct > 0) ? Math.min(qty, dispPrev) : 0;
+
+  const escala = Array.isArray(campana?.escala_volumen) ? campana.escala_volumen : [];
+  let dtoVolPct = 0;
+  for (const tr of escala) {
+    if (qty >= Number(tr.min_cajas || 999)) dtoVolPct = Number(tr.descuento_pct || 0);
+  }
+
+  const ahorroPrev = cajasPrev > 0 ? Math.round((cajasPrev * Number(precioUnitFinalBase || 0) * (dtoPrevPct / 100) + Number.EPSILON) * 100) / 100 : 0;
+  const sub = baseTotal - ahorroPrev;
+  const ahorroVol = dtoVolPct > 0 ? Math.round((sub * (dtoVolPct / 100) + Number.EPSILON) * 100) / 100 : 0;
+  const ahorro = Math.min(Math.round((ahorroPrev + ahorroVol + Number.EPSILON) * 100) / 100, Math.round((baseTotal * 0.4 + Number.EPSILON) * 100) / 100);
+  return {
+    baseTotal,
+    totalFinal: Math.round((baseTotal - ahorro + Number.EPSILON) * 100) / 100,
+    ahorro,
+    cajasPrev,
+    dtoPrevPct: cajasPrev > 0 ? dtoPrevPct : 0,
+    dtoVolPct
+  };
 }
 
 export function getToneBadgeStyle(tone) {

@@ -8,9 +8,14 @@ const ctrl = require('../controllers/poolMayoristaController');
 router.get('/configuracion', ctrl.obtenerConfiguracionModo);
 router.put('/configuracion/modo', ctrl.actualizarConfiguracionModo);
 router.get('/termometro-interes', ctrl.obtenerTermometroInteres);
+router.get('/clientes-piloto', ctrl.listarClientesPiloto);
+router.post('/clientes-piloto/toggle', ctrl.toggleClientePiloto);
+router.get('/clientes/:bunkerClienteId/contactos-omnicanal', ctrl.obtenerContactosOmnicanal);
 router.get('/productores', ctrl.listarProductores);
 router.post('/productores', ctrl.crearProductor);
 router.patch('/productores/:productorId/acuerdo-marco', ctrl.actualizarAcuerdoMarco);
+router.patch('/productores/:productorId/vidriera', ctrl.actualizarVidrieraProductor);
+router.post('/productores/:productorId/archivos', ctrl.subirArchivoVidrieraProductor);
 router.post('/productores/:productorId/portal-token', ctrl.generarTokenPortalProductor);
 router.get('/transportistas', ctrl.listarTransportistas);
 router.post('/transportistas', ctrl.crearTransportista);
@@ -31,16 +36,22 @@ router.post('/campanas/:id/tokens', ctrl.generarTokenActor);
 router.post('/tokens/:tokenId/revocar', ctrl.revocarToken);
 router.post('/campanas/:id/despachar-omnicanal', ctrl.despacharOmnicanal);
 
-// Fletes y Precio Plano / Escalones V2
+// Fletes, Multi-Tramo, Precio Plano / Escalones V2 y Ola 1
 router.post('/campanas/:id/cotizaciones/solicitar', ctrl.solicitarCotizacionFlete);
 router.post('/campanas/:id/cotizaciones/manual', ctrl.cargarCotizacionFleteManual);
 router.post('/campanas/:id/cotizaciones/:cotId/aprobar', ctrl.aprobarCotizacionFlete);
+router.put('/campanas/:id/flete-tramos', ctrl.guardarTramosFlete);
 router.post('/precio-plano/simular', ctrl.simularPrecioPlano);
 router.post('/escalones-v2/simular', ctrl.simularTresEscalones);
+router.post('/campanas/:id/economia-ola1/simular', ctrl.simularEconomiaOla1);
+router.put('/campanas/:id/economia-ola1', ctrl.guardarEconomiaOla1);
 router.put('/campanas/:id/precio-plano', ctrl.guardarPrecioPlano);
 
-// Transiciones de estado de Campaña, Kill-Switch, Ampliación y Sobrante
+// Transiciones de estado de Campaña, Garantía Simétrica, Kill-Switch, Ampliación y Sobrante
 router.post('/campanas/:id/publicar', ctrl.publicarCampana);
+router.post('/campanas/:id/activar-ventana-senas', ctrl.activarVentanaSenas);
+router.post('/campanas/:id/autorizar-despacho-garantizado', ctrl.autorizarDespachoGarantizado);
+router.post('/hitos/:hitoId/preauditar', ctrl.preauditarHitoPago);
 router.post('/campanas/:id/pausar', ctrl.pausarOReanudarCampana);
 router.post('/campanas/:id/ampliar-cupo', ctrl.ampliarCupoCampana);
 router.post('/campanas/:id/derivar-remanente', ctrl.derivarRemanenteCompras);

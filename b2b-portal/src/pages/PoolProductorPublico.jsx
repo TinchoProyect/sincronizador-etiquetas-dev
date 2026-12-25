@@ -77,6 +77,21 @@ export default function PoolProductorPublico({ path }) {
   const [viajeMediaCat, setViajeMediaCat] = useState('FOTO_LOTE');
   const [viajeMediaFile, setViajeMediaFile] = useState(null);
 
+  // Estado Ola 1: Vidriera Institucional + Planilla Pre-auditada + Facturas por orden
+  const [vidForm, setVidForm] = useState({
+    descripcion_institucional: '',
+    planta_proceso_resumen: '',
+    rne_numero: '',
+    rnpa_resumen: '',
+    certificaciones_badges: '',
+    video_institucional_url: '',
+    sitio_web_instagram: '',
+    anos_trayectoria: ''
+  });
+  const [vidMediaCat, setVidMediaCat] = useState('FOTO_PLANTA_PRODUCTOR');
+  const [vidMediaFile, setVidMediaFile] = useState(null);
+  const [facturasPorOrden, setFacturasPorOrden] = useState({});
+
   const cargar = async () => {
     try {
       setLoading(true);
@@ -84,6 +99,17 @@ export default function PoolProductorPublico({ path }) {
       const res = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}`);
       const d = res.data || {};
       setPortal(d);
+      const vp = d.vidriera || d.productor || {};
+      setVidForm({
+        descripcion_institucional: vp.descripcion_institucional || '',
+        planta_proceso_resumen: vp.planta_proceso_resumen || '',
+        rne_numero: vp.rne_numero || '',
+        rnpa_resumen: vp.rnpa_resumen || '',
+        certificaciones_badges: Array.isArray(vp.certificaciones_badges) ? vp.certificaciones_badges.join(', ') : '',
+        video_institucional_url: vp.video_institucional_url || '',
+        sitio_web_instagram: vp.sitio_web_instagram || '',
+        anos_trayectoria: vp.anos_trayectoria ? String(vp.anos_trayectoria) : ''
+      });
       const viajes = d.viajes || [];
       if (viajes.length > 0) {
         setSelectedViajeId((prev) => {
@@ -154,10 +180,11 @@ export default function PoolProductorPublico({ path }) {
     e.preventDefault();
     try {
       setSaving(true);
-      const r = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/viajes`, {
-        method: 'POST',
+      const r = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          accion: 'CREAR_VIAJE',
           producto_nombre: wizForm.producto_nombre,
           tipo_envase: wizForm.tipo_envase,
           peso_neto_caja_kg: Number(wizForm.peso_neto_caja_kg),
@@ -186,10 +213,12 @@ export default function PoolProductorPublico({ path }) {
     if (!draftCampId) return;
     try {
       setSaving(true);
-      const r = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/viajes/${draftCampId}/solicitar-flete`, {
-        method: 'POST',
+      const r = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          accion: 'SOLICITAR_FLETE',
+          campana_id: draftCampId,
           transportista_id: wizForm.transportista_id ? Number(wizForm.transportista_id) : null,
           nombre_transporte: wizForm.nombre_transporte || ''
         })
@@ -212,16 +241,19 @@ export default function PoolProductorPublico({ path }) {
         const fd = new FormData();
         fd.append('archivo', item.file);
         fd.append('categoria', item.categoria);
-        await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/viajes/${draftCampId}/media`, {
+        fd.append('campana_id', String(draftCampId));
+        await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/fotos`, {
           method: 'POST',
           body: fd
         });
       }
 
-      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/viajes/${draftCampId}/publicar`, {
-        method: 'POST',
+      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          accion: 'PUBLICAR_VIAJE',
+          campana_id: draftCampId,
           cotizacion_flete_id: wizForm.cotizacion_flete_id ? Number(wizForm.cotizacion_flete_id) : null,
           flete_total_neto: wizForm.flete_total_neto !== '' ? Number(wizForm.flete_total_neto) : undefined,
           nombre_transporte_acordado: wizForm.nombre_transporte || undefined,
@@ -272,10 +304,10 @@ export default function PoolProductorPublico({ path }) {
 
     try {
       setSaving(true);
-      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/viajes/${viajeActivo.id}/hitos/${hito.id}/validar`, {
+      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ordenes/${hito.orden_id}/validar-pago`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accion, motivo, factura_productor_nro: facturaNro })
+        body: JSON.stringify({ accion, hito_id: hito.id, motivo, factura_productor_nro: facturaNro })
       });
       await cargar();
     } catch (err) {
@@ -320,14 +352,28 @@ export default function PoolProductorPublico({ path }) {
 
     try {
       setSaving(true);
-      const fd = new FormData();
-      fd.append('texto_respuesta', texto);
-      if (file) fd.append('archivo', file);
-
-      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/viajes/${viajeActivo.id}/consultas/${consultaId}/responder`, {
-        method: 'POST',
-        body: fd
-      });
+      if (file) {
+        const fd = new FormData();
+        fd.append('campana_id', String(viajeActivo.id));
+        fd.append('consulta_id', String(consultaId));
+        fd.append('texto_respuesta', texto);
+        fd.append('archivo', file);
+        await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/fotos`, {
+          method: 'POST',
+          body: fd
+        });
+      } else {
+        await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            accion: 'RESPONDER_CONSULTA',
+            campana_id: viajeActivo.id,
+            consulta_id: consultaId,
+            texto_respuesta: texto
+          })
+        });
+      }
       setReplyDrafts(prev => ({ ...prev, [consultaId]: '' }));
       setReplyFiles(prev => ({ ...prev, [consultaId]: null }));
       await cargar();
@@ -342,10 +388,15 @@ export default function PoolProductorPublico({ path }) {
     if (!viajeActivo) return;
     try {
       setSaving(true);
-      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/viajes/${viajeActivo.id}/consultas/${q.id}/fijar`, {
-        method: 'POST',
+      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fijada: !q.fijada })
+        body: JSON.stringify({
+          accion: 'FIJAR_CONSULTA',
+          campana_id: viajeActivo.id,
+          consulta_id: q.id,
+          fijada: !q.fijada
+        })
       });
       await cargar();
     } catch (err) {
@@ -369,10 +420,12 @@ export default function PoolProductorPublico({ path }) {
     if (!r.isConfirmed || !Number(r.value)) return;
     try {
       setSaving(true);
-      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/viajes/${viajeActivo.id}/ampliar-cupo`, {
-        method: 'POST',
+      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          accion: 'AMPLIAR_CUPO',
+          campana_id: viajeActivo.id,
           cantidad_cajas_adicionales: Number(r.value),
           descripcion_tramo: 'Cupo adicional acoplado al viaje'
         })
@@ -393,7 +446,8 @@ export default function PoolProductorPublico({ path }) {
       const fd = new FormData();
       fd.append('archivo', viajeMediaFile);
       fd.append('categoria', viajeMediaCat);
-      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/viajes/${viajeActivo.id}/media`, {
+      fd.append('campana_id', String(viajeActivo.id));
+      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/fotos`, {
         method: 'POST',
         body: fd
       });
@@ -410,13 +464,101 @@ export default function PoolProductorPublico({ path }) {
     if (!viajeActivo) return;
     try {
       setSaving(true);
-      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/viajes/${viajeActivo.id}/entregar-transporte`, {
+      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/entregar-transporte`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cajas_declaradas: viajeActivo.cupo_maximo_cajas || viajeActivo.cajas_reservadas_activas })
+        body: JSON.stringify({
+          campana_id: viajeActivo.id,
+          cajas_declaradas: viajeActivo.cupo_maximo_cajas || viajeActivo.cajas_reservadas_activas
+        })
       });
       await cargar();
       Swal.fire('Despacho registrado', 'Se notificó que la carga fue entregada al transporte.', 'success');
+    } catch (err) {
+      Swal.fire('Error', err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // --- OLA 1: VIDRIERA, CONFORMIDAD LOTE, PLANILLA PRE-AUDITADA ---
+  const guardarVidriera = async (e) => {
+    e.preventDefault();
+    try {
+      setSaving(true);
+      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accion: 'ACTUALIZAR_VIDRIERA',
+          ...vidForm,
+          anos_trayectoria: vidForm.anos_trayectoria ? Number(vidForm.anos_trayectoria) : null
+        })
+      });
+      await cargar();
+      Swal.fire({ icon: 'success', title: 'Vidriera guardada', timer: 1800, showConfirmButton: false });
+    } catch (err) {
+      Swal.fire('Error guardando vidriera', err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const subirMediaVidriera = async () => {
+    if (!vidMediaFile) return;
+    try {
+      setSaving(true);
+      const fd = new FormData();
+      fd.append('archivo', vidMediaFile);
+      fd.append('categoria', vidMediaCat);
+      fd.append('es_vidriera_productor', '1');
+      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/fotos`, {
+        method: 'POST',
+        body: fd
+      });
+      setVidMediaFile(null);
+      await cargar();
+      Swal.fire({ icon: 'success', title: 'Archivo institucional subido', timer: 1600, showConfirmButton: false });
+    } catch (err) {
+      Swal.fire('Error subiendo archivo', err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const confirmarConformidadLote = async () => {
+    if (!viajeActivo) return;
+    try {
+      setSaving(true);
+      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accion: 'CONFORMIDAD_LOTE', campana_id: viajeActivo.id })
+      });
+      await cargar();
+      Swal.fire({ icon: 'success', title: 'Conformidad registrada', text: 'LAMDA recibió tu validación del lote publicado.', timer: 2000, showConfirmButton: false });
+    } catch (err) {
+      Swal.fire('Error', err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const aprobarPlanillaEnUnClic = async () => {
+    if (!viajeActivo) return;
+    try {
+      setSaving(true);
+      const r = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accion: 'CONFORMIDAD_PLANILLA_PAGOS',
+          campana_id: viajeActivo.id,
+          facturas_por_orden: facturasPorOrden
+        })
+      });
+      await cargar();
+      Swal.fire('Planilla confirmada', `Se acreditaron ${r.data?.hitos_acreditados || 0} pago(s) pre-auditados por LAMDA y se guardaron tus facturas.`, 'success');
     } catch (err) {
       Swal.fire('Error', err.message, 'error');
     } finally {
@@ -445,11 +587,14 @@ export default function PoolProductorPublico({ path }) {
   }
 
   const nivelEs2 = prod.nivel_confianza_cobro === 'NIVEL_2_INMEDIATO';
-  const hitosPorValidar = (viajeActivo?.hitos_pago || []).filter(h => ['COMPROBANTE_SUBIDO', 'EXIGIBLE', 'RECHAZADO'].includes(h.estado));
+  const hitosPorValidar = (viajeActivo?.hitos_pago || []).filter(h => ['COMPROBANTE_SUBIDO', 'PREAUDITADO_LAMDA', 'EXIGIBLE', 'RECHAZADO'].includes(h.estado));
+  const hitosPreauditados = (viajeActivo?.hitos_pago || []).filter(h => h.estado === 'PREAUDITADO_LAMDA');
   const hitosAcreditados = (viajeActivo?.hitos_pago || []).filter(h => ['ACREDITADO', 'CTA_CTE_AUTORIZADA'].includes(h.estado));
   const consultasViaje = viajeActivo?.consultas || [];
   const pendientesConsultas = consultasViaje.filter(q => !q.respondida_at).length;
-  const pagosPendVal = hitosPorValidar.filter(h => h.estado === 'COMPROBANTE_SUBIDO').length;
+  const pagosPendVal = hitosPorValidar.filter(h => ['COMPROBANTE_SUBIDO', 'PREAUDITADO_LAMDA'].includes(h.estado)).length;
+  const despachoAutorizado = Boolean(viajeActivo?.despacho_garantizado_autorizado_at || viajeActivo?.estado === 'DESPACHO_GARANTIZADO_AUTORIZADO');
+  const vidrieraMedia = portal?.vidriera_media || [];
 
   return (
     <div className="pmprod-page">
@@ -535,27 +680,89 @@ export default function PoolProductorPublico({ path }) {
         )}
 
         {viajeActivo && (
+          <div
+            className="pmprod-card"
+            style={{
+              background: despachoAutorizado ? '#ecfdf5' : '#fffbeb',
+              borderColor: despachoAutorizado ? '#34d399' : '#fbbf24',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '0.6rem'
+            }}
+          >
+            <div>
+              <div style={{ fontSize: '0.86rem', fontWeight: 800, color: despachoAutorizado ? '#065f46' : '#92400e' }}>
+                {despachoAutorizado
+                  ? '🟢 LUZ VERDE · Despacho Garantizado Autorizado por LAMDA'
+                  : '🟡 Integrando cupo y señas · No despachar todavía'}
+              </div>
+              <div style={{ fontSize: '0.76rem', color: despachoAutorizado ? '#047857' : '#78350f', marginTop: '2px' }}>
+                {despachoAutorizado
+                  ? '100% de señas auditadas y cubiertas. Ya podés coordinar el retiro y cargar la guía/remito.'
+                  : `Cupo actual: ${viajeActivo.cajas_reservadas_activas || 0}/${viajeActivo.cupo_minimo_cajas || viajeActivo.cupo_maximo_cajas || '-'} cj. LAMDA te habilitará la Luz Verde apenas concilie el 100% de las señas.`}
+              </div>
+            </div>
+            {!viajeActivo.conformidad_lote_productor_at ? (
+              <button type="button" disabled={saving} onClick={confirmarConformidadLote} className="pmprod-btn pmprod-btn-primary">
+                <CheckCircle2 size={14} /> Dar conformidad al lote publicado
+              </button>
+            ) : (
+              <span className="pmprod-pill" style={{ background: '#d1fae5', color: '#065f46' }}>
+                ✓ Lote confirmado ({fmtFechaCorta(viajeActivo.conformidad_lote_productor_at)})
+              </span>
+            )}
+          </div>
+        )}
+
+        {(viajeActivo || true) && (
           <>
             <nav className="pmprod-tabs">
-              <button type="button" onClick={() => setActiveTab('pagos')} className={`pmprod-tab ${activeTab === 'pagos' ? 'is-active' : ''}`}>
-                <Wallet size={15} /> Pagos
-                {pagosPendVal > 0 && (
-                  <span style={{ padding: '1px 6px', borderRadius: '999px', background: '#fbbf24', color: '#0f172a', fontSize: '0.68rem', fontWeight: 900 }}>{pagosPendVal}</span>
-                )}
-              </button>
-              <button type="button" onClick={() => setActiveTab('consultas')} className={`pmprod-tab ${activeTab === 'consultas' ? 'is-active' : ''}`}>
-                <MessageSquare size={15} /> Consultas
-                {pendientesConsultas > 0 && (
-                  <span style={{ padding: '1px 6px', borderRadius: '999px', background: '#fbbf24', color: '#0f172a', fontSize: '0.68rem', fontWeight: 900 }}>{pendientesConsultas}</span>
-                )}
-              </button>
-              <button type="button" onClick={() => setActiveTab('viaje')} className={`pmprod-tab ${activeTab === 'viaje' ? 'is-active' : ''}`}>
-                <Truck size={15} /> Viaje
+              {viajeActivo && (
+                <>
+                  <button type="button" onClick={() => setActiveTab('pagos')} className={`pmprod-tab ${activeTab === 'pagos' ? 'is-active' : ''}`}>
+                    <Wallet size={15} /> Pagos y Facturas
+                    {pagosPendVal > 0 && (
+                      <span style={{ padding: '1px 6px', borderRadius: '999px', background: '#fbbf24', color: '#0f172a', fontSize: '0.68rem', fontWeight: 900 }}>{pagosPendVal}</span>
+                    )}
+                  </button>
+                  <button type="button" onClick={() => setActiveTab('consultas')} className={`pmprod-tab ${activeTab === 'consultas' ? 'is-active' : ''}`}>
+                    <MessageSquare size={15} /> Consultas
+                    {pendientesConsultas > 0 && (
+                      <span style={{ padding: '1px 6px', borderRadius: '999px', background: '#fbbf24', color: '#0f172a', fontSize: '0.68rem', fontWeight: 900 }}>{pendientesConsultas}</span>
+                    )}
+                  </button>
+                  <button type="button" onClick={() => setActiveTab('viaje')} className={`pmprod-tab ${activeTab === 'viaje' ? 'is-active' : ''}`}>
+                    <Truck size={15} /> Viaje
+                  </button>
+                </>
+              )}
+              <button type="button" onClick={() => setActiveTab('vidriera')} className={`pmprod-tab ${activeTab === 'vidriera' || !viajeActivo ? 'is-active' : ''}`}>
+                <Factory size={15} /> Mi Vidriera
               </button>
             </nav>
 
-            {activeTab === 'pagos' && (
+            {viajeActivo && activeTab === 'pagos' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                {hitosPreauditados.length > 0 && (
+                  <div className="pmprod-card" style={{ background: '#f5f3ff', borderColor: '#c4b5fd' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                      <div>
+                        <div style={{ fontWeight: 800, fontSize: '0.9rem', color: '#4c1d95' }}>
+                          Planilla Pre-Auditada por LAMDA ({hitosPreauditados.length} pago{hitosPreauditados.length === 1 ? '' : 's'})
+                        </div>
+                        <div style={{ fontSize: '0.76rem', color: '#5b21b6' }}>
+                          LAMDA ya controló montos, CUIT y comprobantes. Podés imputar el N° de factura y aprobar todo en 1 clic.
+                        </div>
+                      </div>
+                      <button type="button" disabled={saving} onClick={aprobarPlanillaEnUnClic} className="pmprod-btn pmprod-btn-primary">
+                        <CheckCircle2 size={14} /> Aprobar planilla completa en 1 clic
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {hitosPorValidar.length === 0 && hitosAcreditados.length === 0 && (
                   <div className="pmprod-card" style={{ textAlign: 'center', color: '#64748b', fontSize: '0.86rem' }}>
                     Todavía no hay comprobantes o reservas pendientes de acreditar en este viaje.
@@ -568,13 +775,24 @@ export default function PoolProductorPublico({ path }) {
                       <div>
                         <div style={{ fontWeight: 800, fontSize: '0.92rem' }}>{h.comprador_nombre_fantasia || h.comprador_razon_social}</div>
                         <div style={{ fontSize: '0.76rem', color: '#64748b' }}>
-                          {h.codigo_orden} · {h.cantidad_cajas} caja(s) · Hito: <strong>{h.tipo_hito}</strong>
+                          {h.codigo_orden} · CUIT {h.comprador_cuit || '-'} · {h.comprador_condicion_iva || 'RI'} · {h.cantidad_cajas} caja(s) · Hito: <strong>{h.tipo_hito}</strong>
                         </div>
+                        {Number(h.monto_facturable_productor_final || 0) > 0 && (
+                          <div style={{ fontSize: '0.74rem', color: '#0369a1', marginTop: '2px' }}>
+                            Monto facturable productor: <strong>{formatArs(h.monto_facturable_productor_final)}</strong>
+                          </div>
+                        )}
                       </div>
                       <div style={{ textAlign: 'right' }}>
                         <div style={{ fontWeight: 900, fontSize: '1rem' }}>{formatArs(h.monto_final)}</div>
-                        <span className="pmprod-pill" style={{ background: h.estado === 'COMPROBANTE_SUBIDO' ? '#fef3c7' : '#f1f5f9', color: h.estado === 'COMPROBANTE_SUBIDO' ? '#92400e' : '#475569' }}>
-                          {h.estado}
+                        <span
+                          className="pmprod-pill"
+                          style={{
+                            background: h.estado === 'PREAUDITADO_LAMDA' ? '#ede9fe' : (h.estado === 'COMPROBANTE_SUBIDO' ? '#fef3c7' : '#f1f5f9'),
+                            color: h.estado === 'PREAUDITADO_LAMDA' ? '#5b21b6' : (h.estado === 'COMPROBANTE_SUBIDO' ? '#92400e' : '#475569')
+                          }}
+                        >
+                          {h.estado === 'PREAUDITADO_LAMDA' ? '✓ Pre-auditado LAMDA' : h.estado}
                         </span>
                       </div>
                     </div>
@@ -588,7 +806,15 @@ export default function PoolProductorPublico({ path }) {
                       </div>
                     )}
 
-                    <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <input
+                        type="text"
+                        placeholder="N° factura emitida (opcional)"
+                        value={facturasPorOrden[String(h.orden_id)] ?? h.factura_productor_nro ?? ''}
+                        onChange={(e) => setFacturasPorOrden(prev => ({ ...prev, [String(h.orden_id)]: e.target.value }))}
+                        className="pmprod-input"
+                        style={{ maxWidth: '210px', padding: '0.4rem 0.6rem', fontSize: '0.78rem' }}
+                      />
                       <button type="button" disabled={saving} onClick={() => validarHito(h, 'LIBERAR_PAGO')} className="pmprod-btn pmprod-btn-primary" style={{ flex: 1 }}>
                         <CheckCircle2 size={14} /> Acreditar pago
                       </button>
@@ -609,7 +835,7 @@ export default function PoolProductorPublico({ path }) {
                     </div>
                     {hitosAcreditados.map((h) => (
                       <div key={h.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', paddingTop: '6px', borderTop: '1px solid #f1f5f9' }}>
-                        <span><strong>{h.comprador_nombre_fantasia || h.comprador_razon_social}</strong> · {h.tipo_hito} ({h.cantidad_cajas} cj)</span>
+                        <span><strong>{h.comprador_nombre_fantasia || h.comprador_razon_social}</strong> · {h.tipo_hito} ({h.cantidad_cajas} cj){h.factura_productor_nro ? ` · FC ${h.factura_productor_nro}` : ''}</span>
                         <span style={{ fontWeight: 800, color: '#047857' }}>{formatArs(h.monto_final)} ✓</span>
                       </div>
                     ))}
@@ -753,6 +979,73 @@ export default function PoolProductorPublico({ path }) {
                       Subir
                     </button>
                   </div>
+                </div>
+              </div>
+            )}
+
+            {(activeTab === 'vidriera' || !viajeActivo) && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                <form onSubmit={guardarVidriera} className="pmprod-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                  <div style={{ fontWeight: 800, fontSize: '0.96rem' }}>🏛️ Mi Vidriera Institucional</div>
+                  <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                    Esta información queda guardada para todos tus envíos en el Pool Mayorista (planta, proceso, RNE/RNPA y sellos).
+                  </div>
+                  <label style={{ fontSize: '0.74rem', fontWeight: 700 }}>Presentación de tu establecimiento
+                    <textarea rows={3} value={vidForm.descripcion_institucional} onChange={(e) => setVidForm(p => ({ ...p, descripcion_institucional: e.target.value }))} className="pmprod-textarea" placeholder="Historia, origen, trayectoria..." />
+                  </label>
+                  <label style={{ fontSize: '0.74rem', fontWeight: 700 }}>Planta, maquinaria y proceso
+                    <textarea rows={2} value={vidForm.planta_proceso_resumen} onChange={(e) => setVidForm(p => ({ ...p, planta_proceso_resumen: e.target.value }))} className="pmprod-textarea" placeholder="Secado, partido, selección, vacío..." />
+                  </label>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.45rem' }}>
+                    <label style={{ fontSize: '0.72rem', fontWeight: 700 }}>RNE N°
+                      <input value={vidForm.rne_numero} onChange={(e) => setVidForm(p => ({ ...p, rne_numero: e.target.value }))} className="pmprod-input" />
+                    </label>
+                    <label style={{ fontSize: '0.72rem', fontWeight: 700 }}>RNPA
+                      <input value={vidForm.rnpa_resumen} onChange={(e) => setVidForm(p => ({ ...p, rnpa_resumen: e.target.value }))} className="pmprod-input" />
+                    </label>
+                    <label style={{ fontSize: '0.72rem', fontWeight: 700 }}>Años trayect.
+                      <input type="number" min="0" value={vidForm.anos_trayectoria} onChange={(e) => setVidForm(p => ({ ...p, anos_trayectoria: e.target.value }))} className="pmprod-input" />
+                    </label>
+                  </div>
+                  <label style={{ fontSize: '0.74rem', fontWeight: 700 }}>Certificaciones / Sellos (separados por coma)
+                    <input value={vidForm.certificaciones_badges} onChange={(e) => setVidForm(p => ({ ...p, certificaciones_badges: e.target.value }))} className="pmprod-input" placeholder="Sin TACC, RNE Vigente, Exportación..." />
+                  </label>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem' }}>
+                    <label style={{ fontSize: '0.72rem', fontWeight: 700 }}>Video institucional (URL)
+                      <input value={vidForm.video_institucional_url} onChange={(e) => setVidForm(p => ({ ...p, video_institucional_url: e.target.value }))} className="pmprod-input" placeholder="https://..." />
+                    </label>
+                    <label style={{ fontSize: '0.72rem', fontWeight: 700 }}>Web / Instagram
+                      <input value={vidForm.sitio_web_instagram} onChange={(e) => setVidForm(p => ({ ...p, sitio_web_instagram: e.target.value }))} className="pmprod-input" placeholder="@marca" />
+                    </label>
+                  </div>
+                  <button type="submit" disabled={saving} className="pmprod-btn pmprod-btn-primary">
+                    Guardar Mi Vidriera
+                  </button>
+                </form>
+
+                <div className="pmprod-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                  <div style={{ fontWeight: 800, fontSize: '0.88rem' }}>Fotos, videos y certificados institucionales ({vidrieraMedia.length})</div>
+                  <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <select value={vidMediaCat} onChange={(e) => setVidMediaCat(e.target.value)} className="pmprod-select" style={{ width: 'auto' }}>
+                      <option value="FOTO_PLANTA_PRODUCTOR">Foto de planta</option>
+                      <option value="VIDEO_PLANTA_PRODUCTOR">Video de planta</option>
+                      <option value="CERTIFICADO_PRODUCTOR">Certificado (PDF/img)</option>
+                      <option value="LOGO_PRODUCTOR">Logo de marca</option>
+                    </select>
+                    <input type="file" accept="image/*,video/*,application/pdf" onChange={(e) => setVidMediaFile(e.target.files?.[0] || null)} style={{ fontSize: '0.78rem', flex: 1 }} />
+                    <button type="button" disabled={saving || !vidMediaFile} onClick={subirMediaVidriera} className="pmprod-btn pmprod-btn-dark">
+                      Subir
+                    </button>
+                  </div>
+                  {vidrieraMedia.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                      {vidrieraMedia.map(m => (
+                        <a key={m.archivo_uid} href={resolvePoolMediaUrl(m.url_publica)} target="_blank" rel="noreferrer" className="pmprod-pill" style={{ textDecoration: 'none', color: '#0f172a' }}>
+                          {m.categoria.replace('_PRODUCTOR', '')} · {m.nombre_original}
+                        </a>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             )}

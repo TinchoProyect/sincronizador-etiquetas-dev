@@ -34,7 +34,12 @@ const CATEGORIAS_VALIDAS = new Set([
     'CONSULTA_MEDIA_FOTO',
     'CONSULTA_MEDIA_VIDEO',
     'CONSULTA_MEDIA_AUDIO',
-    'FLETE_GUIA_CARGA'
+    'FLETE_GUIA_CARGA',
+    'FOTO_PLANTA_PRODUCTOR',
+    'VIDEO_PLANTA_PRODUCTOR',
+    'CERTIFICADO_PRODUCTOR',
+    'LOGO_PRODUCTOR',
+    'FACTURA_LAMDA_LOGISTICA'
 ]);
 
 const CATEGORIAS_PUBLICAS_LOTE = new Set([
@@ -45,7 +50,11 @@ const CATEGORIAS_PUBLICAS_LOTE = new Set([
     'AUDIO_PRODUCTOR',
     'CONSULTA_MEDIA_FOTO',
     'CONSULTA_MEDIA_VIDEO',
-    'CONSULTA_MEDIA_AUDIO'
+    'CONSULTA_MEDIA_AUDIO',
+    'FOTO_PLANTA_PRODUCTOR',
+    'VIDEO_PLANTA_PRODUCTOR',
+    'CERTIFICADO_PRODUCTOR',
+    'LOGO_PRODUCTOR'
 ]);
 
 function esModoLaboratorioMedia() {
@@ -146,6 +155,7 @@ async function guardarArchivoPool({
     file,
     categoria,
     campanaId = null,
+    productorId = null,
     ordenId = null,
     envioTroncalId = null,
     cotizacionId = null,
@@ -201,7 +211,9 @@ async function guardarArchivoPool({
 
     const sha256 = crypto.createHash('sha256').update(finalBuf).digest('hex');
     const archivoUid = `pm_${crypto.randomBytes(10).toString('hex')}`;
-    const subDir = campanaId ? `campana_${Number(campanaId)}` : 'general';
+    const subDir = campanaId
+        ? `campana_${Number(campanaId)}`
+        : (productorId ? `productor_${Number(productorId)}` : 'general');
     const fileName = `${archivoUid}.${finalExt}`;
     const relPath = `${subDir}/${fileName}`;
     const rootDir = obtenerDirectorioPoolMedia();
@@ -213,14 +225,15 @@ async function guardarArchivoPool({
 
     const ins = await db.query(
         `INSERT INTO public.pool_archivos (
-            archivo_uid, campana_id, orden_id, envio_troncal_id, cotizacion_id,
+            archivo_uid, campana_id, productor_id, orden_id, envio_troncal_id, cotizacion_id,
             categoria, nombre_original, ruta_relativa, mime_type, bytes, sha256,
             subido_por_actor_tipo, subido_por_actor_label, duracion_segundos, activo
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,TRUE)
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,TRUE)
         RETURNING *`,
         [
             archivoUid,
             campanaId ? Number(campanaId) : null,
+            productorId ? Number(productorId) : null,
             ordenId ? Number(ordenId) : null,
             envioTroncalId ? Number(envioTroncalId) : null,
             cotizacionId ? Number(cotizacionId) : null,
@@ -252,6 +265,7 @@ async function guardarPngOWeBpBufferEnPool({
     nombreOriginal = 'lote_demo.webp',
     categoria = 'FOTO_LOTE',
     campanaId = null,
+    productorId = null,
     actorTipo = 'SISTEMA',
     actorLabel = 'Seed Laboratorio'
 }) {
@@ -260,6 +274,7 @@ async function guardarPngOWeBpBufferEnPool({
         file: { buffer, originalname: nombreOriginal },
         categoria,
         campanaId,
+        productorId,
         actorTipo,
         actorLabel
     });

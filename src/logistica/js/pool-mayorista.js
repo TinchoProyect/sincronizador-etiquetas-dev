@@ -16,6 +16,9 @@ let termometroInteresData = null;
 let filtroInteresActivo = 'TODOS';
 let busquedaInteres = '';
 let tabAutoSeleccionadaAlInicio = false;
+let tramosDraft = [];
+let escalaVolumenDraft = [];
+let simOla1Timer = null;
 const labTokensCache = new Map(); // `${campId}:${rol}` -> { token, cotizacion_id }
 
 const fmtArs = (n) => {
@@ -119,11 +122,14 @@ function cambiarTabPool(tab) {
 
 function badgeEstadoHtml(estado) {
     const e = String(estado || '');
-    if (['PUBLICADA', 'PUBLICADA_PREVENTA', 'CUPO_ALCANZADO_ABIERTA', 'PAGO_LIBERADO', 'APROBADA', 'ENTREGADA', 'CONTROLADO_OK', 'CERRADA_LIQUIDADA', 'ACREDITADO', 'CTA_CTE_AUTORIZADA'].includes(e)) {
+    if (['PUBLICADA', 'PUBLICADA_PREVENTA', 'CUPO_ALCANZADO_ABIERTA', 'DESPACHO_GARANTIZADO_AUTORIZADO', 'PAGO_LIBERADO', 'APROBADA', 'ENTREGADA', 'CONTROLADO_OK', 'CERRADA_LIQUIDADA', 'ACREDITADO', 'CTA_CTE_AUTORIZADA', 'COMPLETADO'].includes(e)) {
         return `<span class="pm-badge pm-badge-ok">${esc(e)}</span>`;
     }
-    if (['EN_DECISION_CORTE', 'COMPROBANTE_EN_REVISION', 'COMPROBANTE_SUBIDO', 'CONFIRMADA_EN_COBRO', 'EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'PENDIENTE_SENA', 'PENDIENTE_PAGO_AL_ARRIBO', 'ENTREGADA_PARCIAL', 'CONTROLADO_CON_NOVEDADES', 'PAUSADA_POR_LAMDA'].includes(e)) {
+    if (['CUPO_CONFIRMADO_INTEGRANDO_SENAS', 'PREAUDITADO_LAMDA', 'EN_DECISION_CORTE', 'COMPROBANTE_EN_REVISION', 'COMPROBANTE_SUBIDO', 'CONFIRMADA_EN_COBRO', 'EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'PENDIENTE_SENA', 'PENDIENTE_PAGO_AL_ARRIBO', 'ENTREGADA_PARCIAL', 'CONTROLADO_CON_NOVEDADES', 'PAUSADA_POR_LAMDA'].includes(e)) {
         return `<span class="pm-badge pm-badge-warn">${esc(e)}</span>`;
+    }
+    if (e === 'BLOQUEADO_ESPERANDO_CUPO' || e === 'ESPERANDO_HABILITACION_PAGO' || e === 'SOLO_PILOTO' || e === 'PILOTO_CONTROLADO') {
+        return `<span class="pm-badge pm-badge-piloto">${esc(e)}</span>`;
     }
     if (e.includes('CANCELADA') || e.includes('CUARENTENA') || e === 'RECHAZADO') {
         return `<span class="pm-badge pm-badge-danger">${esc(e)}</span>`;
@@ -252,10 +258,11 @@ function renderBarraLabActores() {
     const modoActual = (labModoPortalSeleccionado === '5173' && labNetworkInfo.vite_activo) ? '5173' : '3005';
     const puertoLog = labNetworkInfo.puerto_logistica || 3005;
     const hayCampana = Boolean(detalleActual?.campana?.id);
-    const esProx = Boolean(configModoPool?.es_proximamente);
-    const modoLabel = esProx ? '🟡 Modo Portal: PRÓXIMAMENTE' : '🟢 Modo Portal: ACTIVO';
-    const modoTarget = esProx ? 'ACTIVO' : 'PROXIMAMENTE';
-    const modoBtnTexto = esProx ? '🟢 Pasar Lab a ACTIVO' : '🟡 Pasar Lab a PRÓXIMAMENTE';
+    const modoActualCfg = String(configModoPool?.modo_operacion || (configModoPool?.es_proximamente ? 'PROXIMAMENTE' : 'ACTIVO')).toUpperCase();
+    const modoPillCls = modoActualCfg === 'PROXIMAMENTE' ? 'is-warn' : (modoActualCfg === 'PILOTO_CONTROLADO' ? 'is-piloto' : 'is-ok');
+    const modoLabel = modoActualCfg === 'PROXIMAMENTE'
+        ? '🟡 Modo Portal: PRÓXIMAMENTE'
+        : (modoActualCfg === 'PILOTO_CONTROLADO' ? '🟣 Modo Portal: PILOTO CONTROLADO' : '🟢 Modo Portal: ACTIVO');
 
     const viteBadge = labNetworkInfo.vite_activo
         ? `<span class="pm-lab-pill is-ok">⚡ Vite :5173 activo (PC usando :${modoActual})</span>`
@@ -266,8 +273,12 @@ function renderBarraLabActores() {
             <div class="pm-lab-bar-group">
                 <span class="pm-lab-pill">🧪 Ver como Actor (Laboratorio)</span>
                 ${viteBadge}
-                <span class="pm-lab-pill ${esProx ? 'is-warn' : 'is-ok'}">${modoLabel}</span>
-                <button type="button" class="pm-btn pm-btn-sm ${esProx ? 'pm-btn-ok' : 'pm-btn-warn'}" onclick="cambiarModoOperacionPool('${modoTarget}')">${modoBtnTexto}</button>
+                <span class="pm-lab-pill ${modoPillCls}">${modoLabel}</span>
+                <div class="pm-btn-group">
+                    <button type="button" class="pm-btn pm-btn-sm ${modoActualCfg === 'PROXIMAMENTE' ? 'pm-btn-warn' : ''}" onclick="cambiarModoOperacionPool('PROXIMAMENTE')">🟡 Próx.</button>
+                    <button type="button" class="pm-btn pm-btn-sm ${modoActualCfg === 'PILOTO_CONTROLADO' ? 'pm-btn-piloto' : ''}" onclick="cambiarModoOperacionPool('PILOTO_CONTROLADO')">🟣 Piloto</button>
+                    <button type="button" class="pm-btn pm-btn-sm ${modoActualCfg === 'ACTIVO' ? 'pm-btn-ok' : ''}" onclick="cambiarModoOperacionPool('ACTIVO')">🟢 Activo</button>
+                </div>
             </div>
             <div class="pm-lab-bar-group" style="font-size:0.78rem;">
                 <label style="font-weight:700; color:#4c1d95;">IP para QR Celular (:${puertoLog}):</label>
@@ -601,11 +612,19 @@ function renderCabeceraKpis() {
 
     // Alertas accionables
     const alerts = [];
+    const minCupo = Number(c.cupo_minimo_cajas || 1);
+    const maxCupo = c.cupo_maximo_cajas ? Number(c.cupo_maximo_cajas) : null;
     if (c.estado === 'CUPO_ALCANZADO_ABIERTA') {
-        alerts.push(`<span class="pm-alert-pill pm-alert-ok">🎯 Cupo mínimo alcanzado (${resv}/${min}). Podés cerrar anticipadamente a cobro o seguir hasta ${max || 'corte'}.</span>`);
+        alerts.push(`<span class="pm-alert-pill pm-alert-ok">🎯 Cupo mínimo alcanzado (${resv}/${minCupo}). Podés activar ventana de señas o seguir hasta ${maxCupo || 'corte'}.</span>`);
+    }
+    if (c.estado === 'CUPO_CONFIRMADO_INTEGRANDO_SENAS') {
+        alerts.push(`<span class="pm-alert-pill pm-alert-warn">🛡️ Integrando señas del cupo confirmado (${resv}/${minCupo}). Pre-auditá comprobantes en Pestaña 2 para emitir Luz Verde.</span>`);
+    }
+    if (c.estado === 'DESPACHO_GARANTIZADO_AUTORIZADO') {
+        alerts.push(`<span class="pm-alert-pill pm-alert-ok">🟢 Despacho Garantizado autorizado al productor (100% señas conciliadas).</span>`);
     }
     if (c.estado === 'EN_DECISION_CORTE') {
-        alerts.push(`<span class="pm-alert-pill pm-alert-danger">⏰ Fecha de corte vencida sin cupo mínimo (${resv}/${min}). Elegí Prorrogar, Cierre Excepcional o Cancelar.</span>`);
+        alerts.push(`<span class="pm-alert-pill pm-alert-danger">⏰ Fecha de corte vencida sin cupo mínimo (${resv}/${minCupo}). Elegí Prorrogar, Absorción LAMDA o Cancelar.</span>`);
     }
     if (revCount > 0) {
         alerts.push(`<span class="pm-alert-pill pm-alert-warn">🧾 ${revCount} comprobante(s) esperando validación de pago</span>`);
@@ -671,7 +690,7 @@ function renderTabPublicacion() {
     }
 
     const paso1Ok = Boolean(c.productor_cbu || c.productor_alias) && Number(c.precio_productor_neto_caja || 0) > 0 && fotos.length > 0;
-    const paso2Ok = Boolean(c.cotizacion_flete_aprobada_id);
+    const paso2Ok = Boolean(c.cotizacion_flete_aprobada_id) || (detalleActual.flete_tramos || []).some(t => Number(t.monto_neto || 0) > 0);
     const paso3Ok = Number(c.precio_plano_final_caja || 0) > 0;
 
     const activeStep = congelada ? 4 : (!paso1Ok ? 1 : (!paso2Ok ? 2 : (!paso3Ok ? 3 : 4)));
@@ -685,39 +704,68 @@ function renderTabPublicacion() {
     };
 
     const cotAprobada = cots.find(x => Number(x.id) === Number(c.cotizacion_flete_aprobada_id));
-    const fleteBaseNeto = Number(cotAprobada?.monto_neto || 0);
+    const fleteBaseNeto = Number(c.flete_multitramo_neto_total || cotAprobada?.monto_neto || 0);
+
+    tramosDraft = (detalleActual.flete_tramos || []).map(t => ({ ...t }));
+    escalaVolumenDraft = Array.isArray(c.escala_volumen_json) ? c.escala_volumen_json.map(x => ({ ...x })) : [];
+    const visBadge = c.visibilidad_campana === 'ENSAYO_PRIVADO'
+        ? '<span class="pm-badge pm-badge-danger">🔒 ENSAYO PRIVADO</span>'
+        : (c.visibilidad_campana === 'SOLO_PILOTO'
+            ? '<span class="pm-badge pm-badge-piloto">🧪 SOLO PILOTO</span>'
+            : '<span class="pm-badge pm-badge-ok">🌐 GENERAL</span>');
+    const confProdBadge = c.conformidad_lote_productor_at
+        ? `<span class="pm-badge pm-badge-ok">✅ Conformidad productor: ${esc(fmtFechaCorta(c.conformidad_lote_productor_at))}</span>`
+        : `<span class="pm-badge pm-badge-muted">⏳ Sin conformidad lote del productor aún</span>`;
 
     document.getElementById('steps-publicacion-grid').innerHTML = `
         <!-- PASO 1: PRODUCTOR Y FICHA -->
         <div class="pm-step-card ${stepClass(1, paso1Ok)}">
             <div class="pm-step-head">
                 <div class="pm-step-title"><span class="pm-step-num">1</span> Productor, Ficha Técnica y Fotos</div>
-                ${paso1Ok ? '<span class="pm-badge pm-badge-ok">Completo</span>' : '<span class="pm-badge pm-badge-warn">Pendiente</span>'}
+                <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap;">
+                    ${visBadge}
+                    ${paso1Ok ? '<span class="pm-badge pm-badge-ok">Completo</span>' : '<span class="pm-badge pm-badge-warn">Pendiente</span>'}
+                </div>
             </div>
             <div style="font-size:0.83rem; line-height:1.5;">
                 <div><strong>${esc(c.productor_marca)}</strong> (${esc(c.productor_razon_social)}) · CUIT ${esc(c.productor_cuit)}</div>
                 <div>Producto: <strong>${esc(c.producto_nombre)}</strong> · ${esc(c.calibre_categoria || '-')}</div>
                 <div>Envase: ${esc(c.tipo_envase)} (${Number(c.peso_neto_caja_kg)} kg) · Base planta: <strong>${fmtArs(c.precio_productor_neto_caja || 0)}/caja</strong></div>
                 <div>Fotos cargadas: <strong>${fotos.length}</strong> · CBU/Alias: <strong>${esc(c.productor_alias || c.productor_cbu || 'Falta')}</strong></div>
+                <div style="margin-top:4px;">${confProdBadge}</div>
             </div>
             ${fotos.length > 0 ? `<div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">${fotos.map(f => `<img src="${esc(f.url_publica)}" alt="Lote" style="width:76px;height:56px;object-fit:cover;border-radius:6px;border:1px solid var(--border);">`).join('')}</div>` : ''}
             <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
                 <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" onclick="enviarOabrirAccesoProductor(${c.productor_id}, true)">📲 Enviar Portal Productor</button>
                 <button type="button" class="pm-btn pm-btn-sm" onclick="enviarOabrirAccesoProductor(${c.productor_id}, false)">👁️ Abrir Portal Productor</button>
+                <button type="button" class="pm-btn pm-btn-sm pm-btn-piloto" onclick="abrirModalVidrieraProductor(${c.productor_id})">🏛️ Vidriera Institucional</button>
                 <button type="button" class="pm-btn pm-btn-sm" ${congelada ? 'disabled' : ''} onclick="abrirModalEditarFichaAsistida()">✏️ Editar Ficha Asistida</button>
                 <button type="button" class="pm-btn pm-btn-sm" ${congelada ? 'disabled' : ''} onclick="subirFotoAdminModal()">📷 Subir Foto Lote</button>
             </div>
         </div>
 
-        <!-- PASO 2: COTIZACIONES FLETE -->
+        <!-- PASO 2: COTIZACIONES FLETE + MULTI-TRAMO -->
         <div class="pm-step-card ${stepClass(2, paso2Ok)}">
             <div class="pm-step-head">
-                <div class="pm-step-title"><span class="pm-step-num">2</span> Cotizaciones de Flete (Link o Manual)</div>
+                <div class="pm-step-title"><span class="pm-step-num">2</span> Logística Multi-Tramo y Cotizaciones</div>
                 ${!paso1Ok && !congelada ? '<span class="pm-step-lock-msg">Completá el paso anterior</span>' : (paso2Ok ? '<span class="pm-badge pm-badge-ok">Aprobado</span>' : '<span class="pm-badge pm-badge-warn">Pendiente</span>')}
             </div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-                <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" ${(!paso1Ok || congelada) ? 'disabled' : ''} onclick="abrirModalSolicitarFleteLink()">🔗 Solicitar por Link a Transporte</button>
-                <button type="button" class="pm-btn pm-btn-sm" ${(!paso1Ok || congelada) ? 'disabled' : ''} onclick="abrirModalFleteManual()">📞 Cargar Cotización Manual Asistida</button>
+
+            <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:10px; margin-bottom:10px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+                    <strong style="font-size:0.82rem;">🛣️ Cadena Multi-Tramo (ej. Origen → CABA → Depósito La Plata)</strong>
+                    <div style="display:flex; gap:6px;">
+                        ${!congelada ? `<button type="button" class="pm-btn pm-btn-sm" onclick="agregarTramoFleteDraft()">+ Agregar tramo</button>` : ''}
+                        <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" onclick="guardarTramosFleteSubmit()">💾 ${congelada ? 'Guardar Seguimiento' : 'Guardar Tramos y Consolidar'}</button>
+                    </div>
+                </div>
+                <div id="tramos-flete-editor"></div>
+                <div id="tramos-flete-resumen" style="font-size:0.76rem; color:#475569; margin-top:4px;"></div>
+            </div>
+
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                <button type="button" class="pm-btn pm-btn-sm" ${(!paso1Ok || congelada) ? 'disabled' : ''} onclick="abrirModalSolicitarFleteLink()">🔗 Pedir Cotización por Link</button>
+                <button type="button" class="pm-btn pm-btn-sm" ${(!paso1Ok || congelada) ? 'disabled' : ''} onclick="abrirModalFleteManual()">📞 Cotización Manual Asistida</button>
             </div>
             <div class="pm-table-wrap">
                 <table class="pm-table">
@@ -741,79 +789,104 @@ function renderTabPublicacion() {
             </div>
         </div>
 
-        <!-- PASO 3: ESTRUCTURA DE 3 ESCALONES -->
+        <!-- PASO 3: CONFIGURADOR ECONOMICO Y FISCAL DUAL OLA 1 -->
         <div class="pm-step-card ${stepClass(3, paso3Ok)}">
             <div class="pm-step-head">
-                <div class="pm-step-title"><span class="pm-step-num">3</span> Estructura de 3 Escalones La Plata</div>
+                <div class="pm-step-title"><span class="pm-step-num">3</span> Configurador Económico, Fiscal y Beneficios (Ola 1)</div>
                 ${!paso2Ok && !congelada ? '<span class="pm-step-lock-msg">Completá el paso anterior</span>' : (paso3Ok ? '<span class="pm-badge pm-badge-ok">Configurado</span>' : '')}
             </div>
-            ${c.precio_anticipado_final_caja ? `
-                <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:10px; font-size:0.8rem;">
-                    <div style="background:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:8px;">
-                        <div style="color:var(--muted); font-weight:700;">1. Anticipado 100%</div>
-                        <div style="font-size:0.98rem; font-weight:800; color:#047857;">${fmtArs(c.precio_anticipado_final_caja)}</div>
-                        <div style="font-size:0.72rem; color:var(--muted);">Prod neto: ${fmtArs(c.precio_prod_anticipado_neto)} · Com: ${fmtArs(c.comision_anticipado_neta_caja)}</div>
-                    </div>
-                    <div style="background:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:8px;">
-                        <div style="color:var(--muted); font-weight:700;">2. Reserva Seña ${Number(c.porcentaje_sena || 30)}%</div>
-                        <div style="font-size:0.98rem; font-weight:800;">${fmtArs(c.precio_sena_final_caja)}</div>
-                        <div style="font-size:0.72rem; color:var(--muted);">Prod neto: ${fmtArs(c.precio_prod_sena_neto)} · Com: ${fmtArs(c.comision_sena_neta_caja)}</div>
-                    </div>
-                    <div style="background:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:8px;">
-                        <div style="color:var(--muted); font-weight:700;">3. Pago al Arribo</div>
-                        <div style="font-size:0.98rem; font-weight:800;">${fmtArs(c.precio_arribo_final_caja)}</div>
-                        <div style="font-size:0.72rem; color:var(--muted);">Prod neto: ${fmtArs(c.precio_prod_arribo_neto)} · Com: ${fmtArs(c.comision_arribo_neta_caja)}</div>
-                    </div>
-                </div>
-            ` : ''}
-            <form id="form-constructor-pp" onsubmit="guardarPrecioPlanoSubmit(event)">
+            <form id="form-economia-ola1" onsubmit="guardarEconomiaOla1Submit(event)">
                 <div class="pm-form-grid">
                     <div class="pm-field">
-                        <label>Base Productor Neto / Caja ($)</label>
-                        <input type="number" step="0.01" id="pp-base-caja" class="pm-input" value="${Number(c.precio_productor_neto_caja || 0)}" ${(!paso2Ok || congelada) ? 'disabled' : ''} oninput="recalcularPreviewPrecioPlano()">
+                        <label>Visibilidad del Lote (3 Anillos)</label>
+                        <select id="o1-visibilidad" class="pm-select" ${congelada ? 'disabled' : ''}>
+                            <option value="ENSAYO_PRIVADO" ${c.visibilidad_campana === 'ENSAYO_PRIVADO' ? 'selected' : ''}>🔒 ENSAYO_PRIVADO (Solo Torre + Link Productor)</option>
+                            <option value="SOLO_PILOTO" ${c.visibilidad_campana === 'SOLO_PILOTO' ? 'selected' : ''}>🧪 SOLO_PILOTO (Clientes habilitados)</option>
+                            <option value="GENERAL" ${(!c.visibilidad_campana || c.visibilidad_campana === 'GENERAL') ? 'selected' : ''}>🌐 GENERAL (Toda la cartera activa)</option>
+                        </select>
+                    </div>
+                    <div class="pm-field">
+                        <label>Modalidad Fiscal de Facturación</label>
+                        <select id="o1-modo-fiscal" class="pm-select" ${(!paso2Ok || congelada) ? 'disabled' : ''} onchange="agendarSimulacionOla1()">
+                            <option value="MODO_A_FACTURA_UNICA_PRODUCTOR" ${c.modo_facturacion_pool !== 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA' ? 'selected' : ''}>Modo A · Factura Única Productor (100%)</option>
+                            <option value="MODO_B_DESDOBLADA_PRODUCTOR_LAMDA" ${c.modo_facturacion_pool === 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA' ? 'selected' : ''}>Modo B · Desdoblada (Productor + LAMDA 21%)</option>
+                        </select>
+                    </div>
+                    <div class="pm-field">
+                        <label>Regla de Activación de Seña / Garantía</label>
+                        <select id="o1-regla-sena" class="pm-select" ${(!paso2Ok || congelada) ? 'disabled' : ''}>
+                            <option value="AL_COMPLETAR_CUPO" ${(!c.regla_activacion_sena || c.regla_activacion_sena === 'AL_COMPLETAR_CUPO') ? 'selected' : ''}>Al completar cupo mínimo (Recomendado Ola 1)</option>
+                            <option value="CONTRA_GUIA_TRANSPORTE" ${c.regla_activacion_sena === 'CONTRA_GUIA_TRANSPORTE' ? 'selected' : ''}>Contra guía de transporte (Nivel 1)</option>
+                            <option value="INMEDIATA_NIVEL_2" ${c.regla_activacion_sena === 'INMEDIATA_NIVEL_2' ? 'selected' : ''}>Inmediata al reservar (Nivel 2)</option>
+                        </select>
+                    </div>
+                    <div class="pm-field">
+                        <label>% Seña Obligatoria / Horas Ventana Pago</label>
+                        <div style="display:flex; gap:6px;">
+                            <input type="number" min="5" max="95" step="1" id="o1-pct-sena" class="pm-input" value="${Number(c.porcentaje_sena || 50)}" ${(!paso2Ok || congelada) ? 'disabled' : ''} title="% de seña">
+                            <input type="number" min="6" max="168" step="1" id="o1-horas-sena" class="pm-input" value="${Number(c.plazo_horas_subir_comprobante || 48)}" ${(!paso2Ok || congelada) ? 'disabled' : ''} title="Horas para transferir seña">
+                        </div>
+                    </div>
+                    <div class="pm-field">
+                        <label>Base Productor Neto / Caja ($) (Escalón base)</label>
+                        <input type="number" step="0.01" id="o1-base-caja" class="pm-input" value="${Number(c.precio_prod_anticipado_neto || c.precio_productor_neto_caja || 0)}" ${(!paso2Ok || congelada) ? 'disabled' : ''} oninput="agendarSimulacionOla1()">
                     </div>
                     <div class="pm-field">
                         <label>Alícuota IVA Producto</label>
-                        <select id="pp-iva" class="pm-select" ${(!paso2Ok || congelada) ? 'disabled' : ''} onchange="recalcularPreviewPrecioPlano()">
+                        <select id="o1-iva" class="pm-select" ${(!paso2Ok || congelada) ? 'disabled' : ''} onchange="agendarSimulacionOla1()">
+                            <option value="10.5" ${Number(c.alicuota_iva_producto) === 10.5 ? 'selected' : ''}>10,5% (Agro / Frutos secos)</option>
                             <option value="21" ${Number(c.alicuota_iva_producto) === 21 ? 'selected' : ''}>21% (General)</option>
-                            <option value="10.5" ${Number(c.alicuota_iva_producto) === 10.5 ? 'selected' : ''}>10,5% (Diferencial)</option>
                             <option value="0" ${Number(c.alicuota_iva_producto) === 0 ? 'selected' : ''}>0% (Exento)</option>
                         </select>
                     </div>
                     <div class="pm-field">
-                        <label>Pagador del Flete Troncal</label>
-                        <select id="pp-pagador-flete" class="pm-select" ${(!paso2Ok || congelada) ? 'disabled' : ''} onchange="recalcularPreviewPrecioPlano()">
-                            <option value="PRODUCTOR" ${c.pagador_flete === 'PRODUCTOR' ? 'selected' : ''}>PRODUCTOR (Default · Paga directo)</option>
-                            <option value="LAMDA_CON_RECUPERO" ${c.pagador_flete === 'LAMDA_CON_RECUPERO' ? 'selected' : ''}>LAMDA_CON_RECUPERO</option>
-                        </select>
-                    </div>
-                    <div class="pm-field">
-                        <label>Tipo de Comisión LAMDA</label>
-                        <select id="pp-com-tipo" class="pm-select" ${(!paso2Ok || congelada) ? 'disabled' : ''} onchange="recalcularPreviewPrecioPlano()">
-                            <option value="PORCENTAJE" ${c.comision_tipo === 'PORCENTAJE' ? 'selected' : ''}>% sobre base productor</option>
-                            <option value="MONTO_POR_CAJA" ${c.comision_tipo === 'MONTO_POR_CAJA' ? 'selected' : ''}>$ fijo por caja</option>
-                            <option value="MONTO_POR_KG" ${c.comision_tipo === 'MONTO_POR_KG' ? 'selected' : ''}>$ fijo por kg</option>
-                        </select>
-                    </div>
-                    <div class="pm-field">
-                        <label>Valor Comisión</label>
-                        <input type="number" step="0.01" id="pp-com-valor" class="pm-input" value="${Number(c.comision_valor || 8)}" ${(!paso2Ok || congelada) ? 'disabled' : ''} oninput="recalcularPreviewPrecioPlano()">
-                    </div>
-                    <div class="pm-field">
-                        <label>Cupo Comprometido del Viaje (Mín / Total cajas)</label>
+                        <label>Comisión LAMDA (% / Piso $/caja)</label>
                         <div style="display:flex; gap:6px;">
-                            <input type="number" min="1" id="pp-cupo-min" class="pm-input" value="${Number(c.cupo_minimo_cajas || 10)}" ${(!paso2Ok || congelada) ? 'disabled' : ''} oninput="recalcularPreviewPrecioPlano()">
-                            <input type="number" min="1" id="pp-cupo-max" class="pm-input" value="${c.cupo_maximo_cajas || ''}" placeholder="Máx" ${(!paso2Ok || congelada) ? 'disabled' : ''} oninput="recalcularPreviewPrecioPlano()">
+                            <input type="number" step="0.1" min="0" id="o1-com-pct" class="pm-input" value="${Number(c.comision_valor || 8)}" ${(!paso2Ok || congelada) ? 'disabled' : ''} oninput="agendarSimulacionOla1()">
+                            <input type="number" step="100" min="0" id="o1-com-min" class="pm-input" value="${Number(c.comision_minima_por_caja || 0)}" placeholder="Piso $" ${(!paso2Ok || congelada) ? 'disabled' : ''} oninput="agendarSimulacionOla1()">
                         </div>
+                    </div>
+                    <div class="pm-field">
+                        <label>Cupo del Lote (Mín / Máx cajas)</label>
+                        <div style="display:flex; gap:6px;">
+                            <input type="number" min="1" id="o1-cupo-min" class="pm-input" value="${Number(c.cupo_minimo_cajas || 10)}" ${(!paso2Ok || congelada) ? 'disabled' : ''} oninput="agendarSimulacionOla1()">
+                            <input type="number" min="1" id="o1-cupo-max" class="pm-input" value="${c.cupo_maximo_cajas || ''}" placeholder="Máx" ${(!paso2Ok || congelada) ? 'disabled' : ''} oninput="agendarSimulacionOla1()">
+                        </div>
+                    </div>
+                    <div class="pm-field" style="grid-column:1 / -1;">
+                        <label>Escalones de Pago Habilitados para el Comprador</label>
+                        <div style="display:flex; gap:14px; flex-wrap:wrap; font-size:0.8rem; margin-top:2px;">
+                            <label><input type="checkbox" id="o1-hab-ant" ${c.habilitar_escalon_anticipo !== false ? 'checked' : ''} ${(!paso2Ok || congelada) ? 'disabled' : ''}> Anticipado 100%</label>
+                            <label><input type="checkbox" id="o1-hab-sena" ${c.habilitar_escalon_sena !== false ? 'checked' : ''} ${(!paso2Ok || congelada) ? 'disabled' : ''}> Reserva con Seña (${Number(c.porcentaje_sena || 50)}%)</label>
+                            <label><input type="checkbox" id="o1-hab-arr" ${c.habilitar_escalon_arribo !== false ? 'checked' : ''} ${(!paso2Ok || congelada) ? 'disabled' : ''}> Pago al Arribo</label>
+                        </div>
+                    </div>
+                    <div class="pm-field" style="grid-column:1 / -1; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:8px;">
+                        <label style="color:#4c1d95;">🚀 Beneficios de Preventa ("Butacas") y Escala por Volumen</label>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:6px;">
+                            <div>
+                                <span style="font-size:0.72rem; color:var(--muted);">Primeras X cajas con preventa</span>
+                                <input type="number" min="0" id="o1-prev-cupo" class="pm-input" value="${Number(c.preventa_primeras_cajas_cupo || 0)}" ${(!paso2Ok || congelada) ? 'disabled' : ''}>
+                            </div>
+                            <div>
+                                <span style="font-size:0.72rem; color:var(--muted);">% Dto. preventa primeras cajas</span>
+                                <input type="number" min="0" max="40" step="0.5" id="o1-prev-dto" class="pm-input" value="${Number(c.preventa_primeras_cajas_descuento_pct || 0)}" ${(!paso2Ok || congelada) ? 'disabled' : ''}>
+                            </div>
+                        </div>
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                            <span style="font-size:0.72rem; font-weight:700; color:#475569;">Escala por volumen (ej. 3+ cajas → 3% dto)</span>
+                            ${(!congelada && paso2Ok) ? `<button type="button" class="pm-btn pm-btn-sm" onclick="agregarEscalaVolumenDraft()">+ Tramo vol.</button>` : ''}
+                        </div>
+                        <div id="o1-escala-vol-editor"></div>
                     </div>
                 </div>
                 <input type="hidden" id="pp-flete-neto-hidden" value="${fleteBaseNeto}">
                 <input type="hidden" id="pp-peso-kg-hidden" value="${Number(c.peso_neto_caja_kg || 10)}">
 
-                <div class="pm-precio-preview" id="pp-preview-box"></div>
+                <div class="pm-precio-preview" id="o1-preview-box">Calculando simulación fiscal Ola 1...</div>
 
-                <div style="margin-top:10px; display:flex; gap:8px;">
-                    <button type="submit" class="pm-btn pm-btn-primary" ${(!paso2Ok || congelada) ? 'disabled' : ''}>💾 Guardar Precios La Plata</button>
+                <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+                    <button type="submit" class="pm-btn pm-btn-primary" ${(!paso2Ok || congelada) ? 'disabled' : ''}>💾 Guardar Configuración Económica Ola 1</button>
                 </div>
             </form>
         </div>
@@ -825,7 +898,7 @@ function renderTabPublicacion() {
                 ${!paso3Ok && !congelada ? '<span class="pm-step-lock-msg">Completá el paso anterior</span>' : (congelada ? '<span class="pm-badge pm-badge-ok">Publicada</span>' : '')}
             </div>
             <p style="font-size:0.83rem; color:var(--muted); margin-top:0;">
-                Al publicar, PostgreSQL congela el snapshot técnico y económico de la campaña (SHA-256) para que ningún actor pueda alterar precio, fotos ni condiciones durante la preventa. Los datos bancarios del productor permanecen ocultos hasta confirmar el pool.
+                Al publicar, PostgreSQL congela el snapshot técnico y económico de la campaña (SHA-256) para que ningún actor pueda alterar precio, fotos ni condiciones. En modo <code>AL_COMPLETAR_CUPO</code>, los datos bancarios del productor siguen ocultos hasta completar el cupo mínimo.
             </p>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button type="button" class="pm-btn pm-btn-ok" ${(!paso3Ok || congelada) ? 'disabled' : ''} onclick="publicarYCongelar()">🚀 Publicar Ronda y Congelar Snapshot</button>
@@ -833,65 +906,237 @@ function renderTabPublicacion() {
         </div>
     `;
 
-    recalcularPreviewPrecioPlano();
+    renderTramosFleteEditor(congelada);
+    renderEscalaVolumenEditor(!paso2Ok || congelada);
+    ejecutarSimulacionOla1();
 }
 
-function recalcularPreviewPrecioPlano() {
-    const box = document.getElementById('pp-preview-box');
-    if (!box) return;
-    const baseCaja = Number(document.getElementById('pp-base-caja')?.value || 0);
-    const ivaPct = Number(document.getElementById('pp-iva')?.value || 21);
-    const comTipo = document.getElementById('pp-com-tipo')?.value || 'PORCENTAJE';
-    const comVal = Number(document.getElementById('pp-com-valor')?.value || 0);
-    const cupoMin = Math.max(1, parseInt(document.getElementById('pp-cupo-min')?.value || '10', 10));
-    const fleteNeto = Number(document.getElementById('pp-flete-neto-hidden')?.value || 0);
-    const pesoKg = Math.max(0.1, Number(document.getElementById('pp-peso-kg-hidden')?.value || 10));
-
-    const r2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
-    const fleteCaja = r2(fleteNeto / cupoMin);
-    let comCaja = 0;
-    if (comTipo === 'PORCENTAJE') comCaja = r2(baseCaja * comVal / 100);
-    else if (comTipo === 'MONTO_POR_CAJA') comCaja = r2(comVal);
-    else comCaja = r2(comVal * pesoKg);
-
-    const planoNetoCaja = r2(baseCaja + fleteCaja + comCaja);
-    const planoNetoKg = r2(planoNetoCaja / pesoKg);
-    const planoFinalCaja = r2(planoNetoCaja * (1 + ivaPct / 100));
-
-    box.innerHTML = `
-        <div style="font-size:0.75rem; opacity:0.8; margin-bottom:4px;">
-            Flete prorrateado: ${fmtArs(fleteCaja)}/caja · Comisión LAMDA: ${fmtArs(comCaja)}/caja (Total margen mín: ${fmtArs(comCaja * cupoMin)})
-        </div>
-        <div class="pm-precio-preview-main">
-            Precio Neto: ${fmtArs(planoNetoKg)}/kg · ${fmtArs(planoNetoCaja)}/caja + IVA ${ivaPct}%
-        </div>
-        <div class="pm-precio-preview-final">
-            Total Final (IVA incl.): ${fmtArs(planoFinalCaja)} / caja
-        </div>
-    `;
+function renderTramosFleteEditor(congelada) {
+    const wrap = document.getElementById('tramos-flete-editor');
+    const sumEl = document.getElementById('tramos-flete-resumen');
+    if (!wrap) return;
+    if (tramosDraft.length === 0) {
+        wrap.innerHTML = `<div style="font-size:0.78rem; color:var(--muted); padding:4px 0;">Sin tramos cargados. Agregá Tramo 1 (Origen → Cabecera CABA) y Tramo 2 (CABA → Depósito La Plata).</div>`;
+    } else {
+        wrap.innerHTML = tramosDraft.map((t, i) => `
+            <div class="pm-tramo-card">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px; gap:6px;">
+                    <strong style="font-size:0.78rem;">Tramo #${i + 1}</strong>
+                    <div style="display:flex; gap:4px; align-items:center;">
+                        <select class="pm-select" style="width:auto; padding:3px 6px; font-size:0.74rem;" onchange="tramosDraft[${i}].estado_tramo=this.value">
+                            <option value="PLANIFICADO" ${t.estado_tramo === 'PLANIFICADO' || !t.estado_tramo ? 'selected' : ''}>PLANIFICADO</option>
+                            <option value="EN_TRANSITO" ${t.estado_tramo === 'EN_TRANSITO' ? 'selected' : ''}>EN_TRANSITO</option>
+                            <option value="EN_CABECERA" ${t.estado_tramo === 'EN_CABECERA' ? 'selected' : ''}>EN_CABECERA</option>
+                            <option value="COMPLETADO" ${t.estado_tramo === 'COMPLETADO' ? 'selected' : ''}>COMPLETADO</option>
+                        </select>
+                        ${!congelada ? `<button type="button" class="pm-btn pm-btn-sm pm-btn-danger" style="padding:2px 6px;" onclick="quitarTramoFleteDraft(${i})">✕</button>` : ''}
+                    </div>
+                </div>
+                <div class="pm-tramo-grid">
+                    <input class="pm-input" style="padding:5px 7px; font-size:0.76rem;" placeholder="Nombre tramo (ej. Origen -> Soldati)" value="${esc(t.nombre_tramo || '')}" ${congelada ? 'disabled' : ''} oninput="tramosDraft[${i}].nombre_tramo=this.value">
+                    <select class="pm-select" style="padding:5px 7px; font-size:0.76rem;" ${congelada ? 'disabled' : ''} onchange="tramosDraft[${i}].modalidad_operativa=this.value">
+                        <option value="EXPRESO_TERCERO" ${t.modalidad_operativa === 'EXPRESO_TERCERO' || !t.modalidad_operativa ? 'selected' : ''}>Expreso tercero</option>
+                        <option value="COMISIONISTA" ${t.modalidad_operativa === 'COMISIONISTA' ? 'selected' : ''}>Comisionista</option>
+                        <option value="FLOTA_PROPIA_LAMDA" ${t.modalidad_operativa === 'FLOTA_PROPIA_LAMDA' ? 'selected' : ''}>Flota propia LAMDA</option>
+                    </select>
+                    <input class="pm-input" style="padding:5px 7px; font-size:0.76rem;" placeholder="Transporte (ej. Mostto)" value="${esc(t.nombre_transporte || '')}" ${congelada ? 'disabled' : ''} oninput="tramosDraft[${i}].nombre_transporte=this.value">
+                    <input class="pm-input" style="padding:5px 7px; font-size:0.76rem;" placeholder="Origen" value="${esc(t.origen_texto || '')}" ${congelada ? 'disabled' : ''} oninput="tramosDraft[${i}].origen_texto=this.value">
+                    <input class="pm-input" style="padding:5px 7px; font-size:0.76rem;" placeholder="Destino" value="${esc(t.destino_texto || '')}" ${congelada ? 'disabled' : ''} oninput="tramosDraft[${i}].destino_texto=this.value">
+                    <select class="pm-select" style="padding:5px 7px; font-size:0.76rem;" ${congelada ? 'disabled' : ''} onchange="tramosDraft[${i}].contratante_pagador=this.value">
+                        <option value="PRODUCTOR" ${t.contratante_pagador === 'PRODUCTOR' || !t.contratante_pagador ? 'selected' : ''}>Paga: Productor</option>
+                        <option value="LAMDA_CON_RECUPERO" ${t.contratante_pagador === 'LAMDA_CON_RECUPERO' ? 'selected' : ''}>Paga: LAMDA (recupero)</option>
+                        <option value="LAMDA_SERVICIO_PROPIO" ${t.contratante_pagador === 'LAMDA_SERVICIO_PROPIO' ? 'selected' : ''}>Paga: LAMDA (propio)</option>
+                    </select>
+                    <input type="number" step="0.01" min="0" class="pm-input" style="padding:5px 7px; font-size:0.76rem;" placeholder="Neto $" value="${Number(t.monto_neto || 0)}" ${congelada ? 'disabled' : ''} oninput="tramosDraft[${i}].monto_neto=Number(this.value||0); actualizarResumenTramosDraft();">
+                    <div style="display:flex; gap:4px;">
+                        <select class="pm-select" style="padding:5px 4px; font-size:0.74rem;" ${congelada ? 'disabled' : ''} onchange="tramosDraft[${i}].alicuota_iva=Number(this.value); actualizarResumenTramosDraft();">
+                            <option value="21" ${Number(t.alicuota_iva ?? 21) === 21 ? 'selected' : ''}>IVA 21%</option>
+                            <option value="10.5" ${Number(t.alicuota_iva) === 10.5 ? 'selected' : ''}>10,5%</option>
+                            <option value="0" ${Number(t.alicuota_iva) === 0 ? 'selected' : ''}>0%</option>
+                        </select>
+                        <input type="number" step="0.01" min="0" class="pm-input" style="padding:5px 6px; font-size:0.74rem;" placeholder="Seg $" value="${Number(t.seguro_valor_declarado_neto || 0)}" title="Seguro valor declarado neto" ${congelada ? 'disabled' : ''} oninput="tramosDraft[${i}].seguro_valor_declarado_neto=Number(this.value||0); actualizarResumenTramosDraft();">
+                    </div>
+                    <input class="pm-input" style="padding:5px 7px; font-size:0.76rem;" placeholder="N° Guía / Remito" value="${esc(t.numero_guia_remito || '')}" oninput="tramosDraft[${i}].numero_guia_remito=this.value">
+                </div>
+            </div>
+        `).join('');
+    }
+    if (sumEl) actualizarResumenTramosDraft();
 }
 
-async function guardarPrecioPlanoSubmit(e) {
+function actualizarResumenTramosDraft() {
+    const sumEl = document.getElementById('tramos-flete-resumen');
+    if (!sumEl) return;
+    let neto = 0, iva = 0, seg = 0;
+    for (const t of tramosDraft) {
+        const b = Number(t.monto_neto || 0);
+        const s = Number(t.seguro_valor_declarado_neto || 0);
+        const sub = b + s;
+        const a = [0, 10.5, 21].includes(Number(t.alicuota_iva ?? 21)) ? Number(t.alicuota_iva ?? 21) : 21;
+        neto += sub;
+        iva += sub * (a / 100);
+        seg += s;
+    }
+    sumEl.innerHTML = `Total cadena (${tramosDraft.length} tramo/s): <strong>Neto ${fmtArs(neto)}</strong> + IVA ${fmtArs(iva)} = <strong>${fmtArs(neto + iva)}</strong>${seg > 0 ? ` (incl. seguro ${fmtArs(seg)})` : ''}`;
+}
+
+function agregarTramoFleteDraft() {
+    const idx = tramosDraft.length + 1;
+    tramosDraft.push({
+        orden_tramo: idx,
+        nombre_tramo: idx === 1 ? 'Origen → Cabecera CABA' : 'CABA → Depósito LAMDA La Plata',
+        modalidad_operativa: idx === 1 ? 'EXPRESO_TERCERO' : 'COMISIONISTA',
+        nombre_transporte: idx === 1 ? 'Transporte Mostto' : 'Expreso Local / Flota LAMDA',
+        origen_texto: idx === 1 ? (detalleActual?.campana?.origen_texto || '') : 'Villa Soldati, CABA',
+        destino_texto: idx === 1 ? 'Villa Soldati, CABA' : 'Depósito LAMDA La Plata',
+        contratante_pagador: idx === 1 ? 'PRODUCTOR' : 'LAMDA_CON_RECUPERO',
+        monto_neto: 0,
+        alicuota_iva: 21,
+        seguro_valor_declarado_neto: 0,
+        numero_guia_remito: '',
+        estado_tramo: 'PLANIFICADO'
+    });
+    renderTramosFleteEditor(Boolean(detalleActual?.campana?.snapshot_congelado_at));
+}
+
+function quitarTramoFleteDraft(idx) {
+    tramosDraft.splice(idx, 1);
+    renderTramosFleteEditor(Boolean(detalleActual?.campana?.snapshot_congelado_at));
+}
+
+async function guardarTramosFleteSubmit() {
+    try {
+        await apiPool(`/campanas/${campanaActivaId}/flete-tramos`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tramos: tramosDraft.map((t, i) => ({ ...t, orden_tramo: i + 1 })) })
+        });
+        Swal.fire({ icon: 'success', title: 'Tramos de flete guardados', timer: 1600, showConfirmButton: false });
+        await seleccionarCampana(campanaActivaId);
+    } catch (err) {
+        Swal.fire('Error guardando tramos', err.message, 'error');
+    }
+}
+
+function renderEscalaVolumenEditor(disabled) {
+    const el = document.getElementById('o1-escala-vol-editor');
+    if (!el) return;
+    if (escalaVolumenDraft.length === 0) {
+        el.innerHTML = `<div style="font-size:0.74rem; color:var(--muted);">Sin escala por volumen configurada.</div>`;
+        return;
+    }
+    el.innerHTML = escalaVolumenDraft.map((r, i) => `
+        <div style="display:flex; gap:6px; align-items:center; margin-bottom:4px;">
+            <span style="font-size:0.74rem;">Desde</span>
+            <input type="number" min="2" class="pm-input" style="width:74px; padding:4px 6px; font-size:0.76rem;" value="${Number(r.min_cajas || 3)}" ${disabled ? 'disabled' : ''} oninput="escalaVolumenDraft[${i}].min_cajas=Number(this.value||2)">
+            <span style="font-size:0.74rem;">cajas →</span>
+            <input type="number" min="0.5" max="40" step="0.5" class="pm-input" style="width:74px; padding:4px 6px; font-size:0.76rem;" value="${Number(r.descuento_pct || 3)}" ${disabled ? 'disabled' : ''} oninput="escalaVolumenDraft[${i}].descuento_pct=Number(this.value||0)">
+            <span style="font-size:0.74rem;">% dto</span>
+            ${!disabled ? `<button type="button" class="pm-btn pm-btn-sm pm-btn-danger" style="padding:2px 6px;" onclick="escalaVolumenDraft.splice(${i},1); renderEscalaVolumenEditor(false);">✕</button>` : ''}
+        </div>
+    `).join('');
+}
+
+function agregarEscalaVolumenDraft() {
+    const nextMin = escalaVolumenDraft.length > 0 ? Math.max(...escalaVolumenDraft.map(x => Number(x.min_cajas || 2))) + 2 : 3;
+    escalaVolumenDraft.push({ min_cajas: nextMin, descuento_pct: 3 });
+    renderEscalaVolumenEditor(false);
+}
+
+function agendarSimulacionOla1() {
+    if (simOla1Timer) clearTimeout(simOla1Timer);
+    simOla1Timer = setTimeout(() => ejecutarSimulacionOla1(), 220);
+}
+
+async function ejecutarSimulacionOla1() {
+    const box = document.getElementById('o1-preview-box');
+    if (!box || !detalleActual?.campana) return;
+    const baseCaja = Number(document.getElementById('o1-base-caja')?.value || 0);
+    if (baseCaja <= 0) {
+        box.innerHTML = `<div style="font-size:0.8rem;">Ingresá un precio base neto del productor mayor a $0 para simular.</div>`;
+        return;
+    }
+    try {
+        const res = await apiPool(`/campanas/${campanaActivaId}/economia-ola1/simular`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                precio_prod_anticipado_neto: baseCaja,
+                alicuota_iva_producto: Number(document.getElementById('o1-iva')?.value || 10.5),
+                comision_porcentaje: Number(document.getElementById('o1-com-pct')?.value || 8),
+                comision_minima_por_caja: Number(document.getElementById('o1-com-min')?.value || 0),
+                cupo_base_prorrateo_cajas: Number(document.getElementById('o1-cupo-min')?.value || 10),
+                modo_facturacion_pool: document.getElementById('o1-modo-fiscal')?.value || 'MODO_A_FACTURA_UNICA_PRODUCTOR',
+                flete_total_neto: Number(document.getElementById('pp-flete-neto-hidden')?.value || 0)
+            })
+        });
+        const d = res.data;
+        const esSena = d.escalon_sena;
+        const esAnt = d.escalon_anticipado;
+        const esArr = d.escalon_arribo;
+        const modoTxt = d.modo_facturacion_pool === 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA'
+            ? `Modo B Desdoblada → Factura Prod: ${fmtArs(esSena.factura_productor_final_caja)} (${d.alicuota_iva_producto}% IVA) + Factura LAMDA: ${fmtArs(esSena.factura_lamda_comprador_final_caja)} (21% IVA)`
+            : `Modo A Factura Única → Productor factura 100%: ${fmtArs(esSena.factura_productor_final_caja)}`;
+        box.innerHTML = `
+            <div style="font-size:0.74rem; opacity:0.86; margin-bottom:4px;">
+                Flete prorrateado: ${fmtArs(esSena.flete_neto_caja)} neto + ${fmtArs(esSena.flete_iva_caja)} IVA · Comisión LAMDA: ${fmtArs(esSena.comision_neta_caja)} neto + ${fmtArs(esSena.comision_iva_caja)} IVA
+            </div>
+            <div class="pm-precio-preview-main">
+                Ant: ${fmtArs(esAnt.cliente_final_caja)} · Seña: ${fmtArs(esSena.cliente_final_caja)} · Arribo: ${fmtArs(esArr.cliente_final_caja)} / caja
+            </div>
+            <div class="pm-precio-preview-final">
+                Precio Consolidado La Plata (Seña): ${fmtArs(esSena.cliente_final_caja)} / caja (${fmtArs(esSena.cliente_final_kg)}/kg)
+            </div>
+            <div style="font-size:0.73rem; color:#fde68a; margin-top:4px;">
+                ${esc(modoTxt)}
+                ${Number(d.diferencial_fiscal_iva_caja) > 0 ? ` · 🛡️ Diferencial IVA 10,5%/21% protegido: +${fmtArs(d.diferencial_fiscal_iva_caja)}/caja` : ''}
+            </div>
+        `;
+    } catch (err) {
+        box.innerHTML = `<div style="font-size:0.78rem; color:#fca5a5;">${esc(err.message)}</div>`;
+    }
+}
+
+async function guardarEconomiaOla1Submit(e) {
     e.preventDefault();
     try {
-        await apiPool(`/campanas/${campanaActivaId}/precio-plano`, {
+        await apiPool(`/campanas/${campanaActivaId}/economia-ola1`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                precio_productor_neto_caja: Number(document.getElementById('pp-base-caja').value),
-                alicuota_iva_producto: Number(document.getElementById('pp-iva').value),
-                pagador_flete: document.getElementById('pp-pagador-flete').value,
-                comision_tipo: document.getElementById('pp-com-tipo').value,
-                comision_valor: Number(document.getElementById('pp-com-valor').value),
-                cupo_minimo_cajas: Number(document.getElementById('pp-cupo-min').value),
-                cupo_maximo_cajas: document.getElementById('pp-cupo-max').value ? Number(document.getElementById('pp-cupo-max').value) : null
+                visibilidad_campana: document.getElementById('o1-visibilidad').value,
+                modo_facturacion_pool: document.getElementById('o1-modo-fiscal').value,
+                regla_activacion_sena: document.getElementById('o1-regla-sena').value,
+                porcentaje_sena: Number(document.getElementById('o1-pct-sena').value || 50),
+                plazo_horas_subir_comprobante: Number(document.getElementById('o1-horas-sena').value || 48),
+                precio_prod_anticipado_neto: Number(document.getElementById('o1-base-caja').value),
+                alicuota_iva_producto: Number(document.getElementById('o1-iva').value),
+                comision_porcentaje: Number(document.getElementById('o1-com-pct').value),
+                comision_minima_por_caja: Number(document.getElementById('o1-com-min').value || 0),
+                cupo_minimo_cajas: Number(document.getElementById('o1-cupo-min').value),
+                cupo_maximo_cajas: document.getElementById('o1-cupo-max').value ? Number(document.getElementById('o1-cupo-max').value) : null,
+                habilitar_escalon_anticipo: document.getElementById('o1-hab-ant').checked,
+                habilitar_escalon_sena: document.getElementById('o1-hab-sena').checked,
+                habilitar_escalon_arribo: document.getElementById('o1-hab-arr').checked,
+                preventa_primeras_cajas_cupo: Number(document.getElementById('o1-prev-cupo').value || 0),
+                preventa_primeras_cajas_descuento_pct: Number(document.getElementById('o1-prev-dto').value || 0),
+                escala_volumen_json: escalaVolumenDraft,
+                flete_total_neto: Number(document.getElementById('pp-flete-neto-hidden').value || 0)
             })
         });
-        Swal.fire({ icon: 'success', title: 'Precios guardados', timer: 1600, showConfirmButton: false });
+        Swal.fire({ icon: 'success', title: 'Configuración Ola 1 guardada', timer: 1600, showConfirmButton: false });
         await seleccionarCampana(campanaActivaId);
     } catch (err) {
-        Swal.fire('Error', err.message, 'error');
+        Swal.fire('Error guardando configuración', err.message, 'error');
     }
+}
+
+async function recalcularPreviewPrecioPlano() {
+    return ejecutarSimulacionOla1();
+}
+
+async function guardarPrecioPlanoSubmit(e) {
+    return guardarEconomiaOla1Submit(e);
 }
 
 async function aprobarCotizacion(cotId) {
@@ -1078,21 +1323,36 @@ async function cancelarCampanaSinCupo() {
 // ---------------------------------------------------------------------------
 
 function renderTabOrdenes() {
+    const c = detalleActual?.campana || {};
     const ordenes = detalleActual.ordenes || [];
     const wrap = document.getElementById('ordenes-tabla-wrap');
+    const barraGarantias = `
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:10px; margin-bottom:10px;">
+            <div style="font-size:0.8rem;">
+                <strong>Garantía Simétrica del Lote:</strong> ${badgeEstadoHtml(c.estado)}
+                · Cupo: <strong>${Number(c.cajas_reservadas_activas || 0)}/${Number(c.cupo_minimo_cajas || 1)} cj</strong>
+                ${Number(c.cajas_garantizadas_absorcion_lamda || 0) > 0 ? `<span class="pm-badge pm-badge-piloto">Absorción LAMDA: ${c.cajas_garantizadas_absorcion_lamda} cj (0% com.)</span>` : ''}
+                ${c.despacho_garantizado_autorizado_at ? `<span class="pm-badge pm-badge-ok">🟢 Luz Verde emitida: ${esc(fmtFechaCorta(c.despacho_garantizado_autorizado_at))}</span>` : ''}
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="pm-btn pm-btn-sm pm-btn-piloto" onclick="abrirModalActivarVentanaSenas()">🛡️ Activar Ventana de Señas / Absorción LAMDA</button>
+                <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" onclick="autorizarDespachoGarantizadoPrompt()">🟢 Autorizar Despacho Garantizado</button>
+            </div>
+        </div>
+    `;
     if (ordenes.length === 0) {
-        wrap.innerHTML = `<p style="color:var(--muted);">Todavía no hay reservas registradas en esta campaña.</p>`;
+        wrap.innerHTML = `${barraGarantias}<p style="color:var(--muted);">Todavía no hay reservas registradas en esta campaña.</p>`;
         return;
     }
 
-    wrap.innerHTML = `
+    wrap.innerHTML = `${barraGarantias}
         <table class="pm-table">
             <thead>
                 <tr>
                     <th>Orden</th>
                     <th>Comprador / Entrega</th>
-                    <th>Volumen / Total</th>
-                    <th>Estado</th>
+                    <th>Volumen / Total / Fiscal</th>
+                    <th>Estado & Hitos (Pre-Auditoría)</th>
                     <th>Comprobante & Liberación</th>
                     <th>QC / Entrega</th>
                     <th>Acciones</th>
@@ -1103,6 +1363,15 @@ function renderTabOrdenes() {
                     const candadoOk = Boolean(o.liberado_para_despacho);
                     const aprobPend = Math.max(0, Number(o.cajas_aprobadas_qc || 0) - Number(o.cajas_entregadas || 0));
                     const puedeEntregar = candadoOk && aprobPend > 0;
+                    const hitosHtml = (o.hitos_pago || []).map(h => `
+                        <div style="font-size:0.71rem; margin-top:4px; padding:4px 6px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px;">
+                            <div><b>${esc(h.tipo_hito)}</b> (${fmtArs(h.monto_final)}) · ${badgeEstadoHtml(h.estado)}</div>
+                            ${h.comprobante_archivo_uid ? `<a href="/api/public/pool/media/${esc(h.comprobante_archivo_uid)}" target="_blank" style="font-size:0.69rem;">🧾 Comprobante</a>` : ''}
+                            ${['COMPROBANTE_SUBIDO', 'EXIGIBLE', 'RECHAZADO'].includes(h.estado)
+                                ? `<button type="button" class="pm-btn pm-btn-sm pm-btn-piloto" style="padding:1px 6px; font-size:0.68rem; margin-left:4px;" onclick="preauditarHitoLamdaPrompt(${h.id}, '${esc(o.codigo_orden)}', '${esc(h.tipo_hito)}')">✅ Pre-Auditar LAMDA</button>`
+                                : (h.preauditado_lamda ? `<span style="color:#059669; font-weight:700;"> · Pre-aud. OK</span>` : '')}
+                        </div>
+                    `).join('');
                     return `
                         <tr>
                             <td><strong>${esc(o.codigo_orden)}</strong><div style="font-size:0.72rem;color:var(--muted);">${esc(o.tipo_comprador)}</div></td>
@@ -1112,12 +1381,16 @@ function renderTabOrdenes() {
                             </td>
                             <td>
                                 <strong>${o.cantidad_cajas} caja(s)</strong> (${Number(o.kilos_totales)} kg)
-                                <div style="font-size:0.75rem;color:var(--muted);">${fmtArs(o.total_final)}</div>
+                                <div style="font-size:0.78rem; font-weight:700;">${fmtArs(o.total_final)}</div>
+                                ${Number(o.ahorro_beneficios_total || 0) > 0 ? `<div style="font-size:0.69rem; color:#059669;">Ahorro benef.: -${fmtArs(o.ahorro_beneficios_total)}</div>` : ''}
+                                ${o.modo_facturacion_aplicado === 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA'
+                                    ? `<div style="font-size:0.68rem; color:#475569;">Modo B: Prod ${fmtArs(o.monto_facturable_productor_final)} · LAMDA ${fmtArs(o.monto_facturable_lamda_final)}</div>`
+                                    : `<div style="font-size:0.68rem; color:#475569;">Modo A: Prod ${fmtArs(o.monto_facturable_productor_final || o.total_final)}</div>`}
                             </td>
                             <td>
                                 ${badgeEstadoHtml(o.estado)}
                                 <div style="font-size:0.71rem; color:var(--muted); margin-top:3px;">${esc(o.modalidad_pago || 'PAGO_ANTICIPADO_TOTAL')}</div>
-                                ${(o.hitos_pago || []).length > 0 ? `<div style="font-size:0.7rem; margin-top:3px;">${o.hitos_pago.map(h => `<span>• ${esc(h.tipo_hito)}: <b>${esc(h.estado)}</b></span>`).join('<br>')}</div>` : ''}
+                                ${hitosHtml}
                             </td>
                             <td>
                                 ${candadoOk
@@ -1130,6 +1403,7 @@ function renderTabOrdenes() {
                                 <div>Aprob: <strong>${o.cajas_aprobadas_qc}</strong> · Cuar: <strong>${o.cajas_cuarentena_qc}</strong> · Entreg: <strong>${o.cajas_entregadas}</strong></div>
                             </td>
                             <td style="display:flex; flex-direction:column; gap:5px;">
+                                ${o.bunker_cliente_id ? `<button type="button" class="pm-btn pm-btn-sm" onclick="abrirModalOmnicanalClienteOrden(${o.bunker_cliente_id}, '${esc(o.codigo_orden)}', '${esc(o.comprador_razon_social || '')}')">📩 Avisar Cliente</button>` : ''}
                                 ${(!candadoOk && !o.estado.startsWith('CANCELADA'))
                                     ? `<button type="button" class="pm-btn pm-btn-sm pm-btn-warn" onclick="abrirModalLiberarAsistido(${o.id}, '${esc(o.codigo_orden)}')">🔓 Liberación Asistida LAMDA</button>
                                        <button type="button" class="pm-btn pm-btn-sm pm-btn-danger" onclick="abrirModalCancelarFaltaPago(${o.id}, '${esc(o.codigo_orden)}', ${Number(o.cantidad_cajas || 0)})">❌ Caer por Falta de Pago</button>`
@@ -1144,6 +1418,120 @@ function renderTabOrdenes() {
             </tbody>
         </table>
     `;
+}
+
+async function abrirModalActivarVentanaSenas() {
+    const c = detalleActual?.campana;
+    if (!c) return;
+    const faltantes = Math.max(0, Number(c.cupo_minimo_cajas || 1) - Number(c.cajas_reservadas_activas || 0));
+    const { value: form } = await Swal.fire({
+        title: '🛡️ Activar Ventana de Señas',
+        width: 500,
+        html: `
+            <div style="text-align:left; font-size:0.84rem;">
+                <p style="margin-top:0;">Reservas actuales: <strong>${Number(c.cajas_reservadas_activas || 0)}/${Number(c.cupo_minimo_cajas || 1)}</strong> cajas.</p>
+                ${faltantes > 0 ? `
+                    <label style="display:flex; gap:6px; align-items:center; background:#f3e8ff; border:1px solid #d8b4fe; padding:8px; border-radius:8px; margin-bottom:8px;">
+                        <input type="checkbox" id="sw-abs-chk" checked>
+                        <span>Absorber <strong>${faltantes} caja(s)</strong> faltantes como stock propio LAMDA (0% comisión) para habilitar señas ya</span>
+                    </label>
+                ` : '<input type="hidden" id="sw-abs-chk" value="">'}
+                <label style="font-weight:700; display:block; margin-bottom:4px;">Nota operativa (opcional)</label>
+                <input id="sw-abs-nota" class="pm-input" placeholder="Ej: Cupo confirmado, se habilitan 48 hs para señas">
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: 'Abrir Ventana de Señas',
+        preConfirm: () => {
+            const chk = document.getElementById('sw-abs-chk');
+            return {
+                absorber_cajas_faltantes: Boolean(chk && chk.type === 'checkbox' && chk.checked),
+                nota: document.getElementById('sw-abs-nota').value.trim()
+            };
+        }
+    });
+    if (!form) return;
+    try {
+        const res = await apiPool(`/campanas/${campanaActivaId}/activar-ventana-senas`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(form)
+        });
+        Swal.fire('Ventana de señas habilitada', `Se desbloquearon ${res.data?.hitos_desbloqueados || 0} hito(s).`, 'success');
+        await recargarTodo();
+    } catch (err) {
+        Swal.fire('No se pudo activar', err.message, 'error');
+    }
+}
+
+async function preauditarHitoLamdaPrompt(hitoId, codigoOrden, tipoHito) {
+    const { value: form } = await Swal.fire({
+        title: `✅ Pre-Auditar ${tipoHito} · ${codigoOrden}`,
+        html: `
+            <div style="text-align:left; font-size:0.84rem;">
+                <p style="margin-top:0; color:#475569;">Al pre-auditar, el comprobante aparece en la planilla consolidada del productor para aprobación en 1 clic.</p>
+                <label style="font-weight:700; display:block; margin-bottom:4px;">Nota de auditoría</label>
+                <input id="sw-pa-nota" class="pm-input" value="Monto, CUIT y referencia verificados por LAMDA" style="margin-bottom:8px;">
+                <label style="display:flex; gap:6px; align-items:center;">
+                    <input type="checkbox" id="sw-pa-dir"> Marcar directamente como ACREDITADO (si el productor ya confirmó por otra vía)
+                </label>
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: 'Confirmar Pre-Auditoría',
+        preConfirm: () => ({
+            nota: document.getElementById('sw-pa-nota').value.trim(),
+            acreditar_directo: document.getElementById('sw-pa-dir').checked
+        })
+    });
+    if (!form) return;
+    try {
+        await apiPool(`/hitos/${hitoId}/preauditar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(form)
+        });
+        Swal.fire('Pre-auditoría registrada', '', 'success');
+        await seleccionarCampana(campanaActivaId);
+    } catch (err) {
+        Swal.fire('Error', err.message, 'error');
+    }
+}
+
+async function autorizarDespachoGarantizadoPrompt() {
+    const { value: nota, isConfirmed } = await Swal.fire({
+        title: '🟢 Emitir Luz Verde · Despacho Garantizado',
+        text: 'Se verificará que el 100% de las señas/pagos iniciales estén pre-auditados o acreditados antes de habilitar al productor a despachar.',
+        input: 'text',
+        inputPlaceholder: 'Nota opcional (ej: 100% señas verificadas, coordinar retiro Mostto)',
+        showCancelButton: true,
+        confirmButtonText: 'Emitir Luz Verde',
+        confirmButtonColor: '#059669'
+    });
+    if (!isConfirmed) return;
+    try {
+        await apiPool(`/campanas/${campanaActivaId}/autorizar-despacho-garantizado`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ nota: nota || '' })
+        });
+        Swal.fire('Luz Verde emitida', 'El productor ya tiene autorizado el despacho garantizado.', 'success');
+        await recargarTodo();
+    } catch (err) {
+        Swal.fire('Bloqueado', err.message, 'error');
+    }
+}
+
+async function abrirModalOmnicanalClienteOrden(bunkerClienteId, codigoOrden, razonSocial) {
+    const c = detalleActual?.campana || {};
+    await abrirModalOmnicanalPool({
+        titulo: `📩 Aviso a ${razonSocial || 'Cliente'} (${codigoOrden})`,
+        urlEnlace: window.location.origin,
+        bunkerClienteId,
+        asuntoDefault: `Pool Mayorista LAMDA · Actualización orden ${codigoOrden}`,
+        mensajeDefault: `Hola ${razonSocial || ''}! Te escribimos por tu reserva ${codigoOrden} en el Pool "${c.titulo_comercial || ''}".`,
+        contextoActor: 'CLIENTE_B2B'
+    });
 }
 
 async function abrirModalLiberarAsistido(ordenId, codigoOrden) {
@@ -1691,25 +2079,44 @@ async function cargarEventosFiltrados() {
 // MODALES OMNICANAL INTERNOS (Motor WhatsApp :3004 + Email SMTP) Y ALTAS
 // ---------------------------------------------------------------------------
 
-async function abrirModalOmnicanalPool({ titulo, urlEnlace, qrDataUrl, waDefault = '', emailDefault = '', mensajeDefault = '', asuntoDefault = '', contextoActor = 'ACTOR' }) {
+async function abrirModalOmnicanalPool({ titulo, urlEnlace, qrDataUrl, waDefault = '', emailDefault = '', mensajeDefault = '', asuntoDefault = '', contextoActor = 'ACTOR', bunkerClienteId = null }) {
+    let contactos = { telefonos: [], emails: [] };
+    if (bunkerClienteId) {
+        try {
+            const cRes = await apiPool(`/clientes/${bunkerClienteId}/contactos-omnicanal`);
+            if (cRes?.data) contactos = cRes.data;
+        } catch (_) {}
+    }
+    const telsHtml = (contactos.telefonos || []).length > 0
+        ? `<div style="margin-bottom:6px; font-size:0.75rem;">${contactos.telefonos.map((t, idx) => `<label style="margin-right:10px;"><input type="checkbox" class="om-tel-pick" value="${esc(t.valor)}" ${idx === 0 ? 'checked' : ''}> ${esc(t.valor)} <span style="color:#64748b;">(${esc(t.label)})</span></label>`).join('')}</div>`
+        : '';
+    const emsHtml = (contactos.emails || []).length > 0
+        ? `<div style="margin-bottom:6px; font-size:0.75rem;">${contactos.emails.map((em, idx) => `<label style="margin-right:10px;"><input type="checkbox" class="om-em-pick" value="${esc(em.valor)}" ${idx === 0 ? 'checked' : ''}> ${esc(em.valor)} <span style="color:#64748b;">(${esc(em.label)})</span></label>`).join('')}</div>`
+        : '';
+
+    const waInit = waDefault || (contactos.telefonos?.[0]?.valor || '');
+    const emInit = emailDefault || (contactos.emails?.[0]?.valor || '');
+
     const res = await Swal.fire({
         title: titulo,
-        width: 560,
+        width: 580,
         html: `
             <div style="text-align:left; font-size:0.84rem;">
                 ${qrDataUrl ? `<div style="text-align:center; margin-bottom:8px;"><img src="${qrDataUrl}" style="width:140px;height:140px;border:1px solid #cbd5e1;border-radius:8px;"></div>` : ''}
-                <div style="display:flex; gap:6px; margin-bottom:10px;">
+                ${urlEnlace ? `<div style="display:flex; gap:6px; margin-bottom:10px;">
                     <input id="om-url" type="text" readonly class="pm-input" value="${esc(urlEnlace)}">
                     <button type="button" class="pm-btn pm-btn-sm" onclick="navigator.clipboard.writeText('${esc(urlEnlace)}')">📋 Copiar</button>
-                </div>
+                </div>` : ''}
                 <div style="display:flex; gap:14px; margin-bottom:8px;">
-                    <label style="font-weight:700; color:#059669;"><input type="checkbox" id="om-chk-wa" ${waDefault ? 'checked' : 'checked'}> WhatsApp (:3004)</label>
-                    <label style="font-weight:700; color:#2563eb;"><input type="checkbox" id="om-chk-em" ${emailDefault ? 'checked' : ''}> Email SMTP</label>
+                    <label style="font-weight:700; color:#059669;"><input type="checkbox" id="om-chk-wa" checked> WhatsApp (:3004)</label>
+                    <label style="font-weight:700; color:#2563eb;"><input type="checkbox" id="om-chk-em" ${emInit ? 'checked' : ''}> Email SMTP</label>
                 </div>
-                <label style="font-size:0.75rem; font-weight:700;">Destinatario WhatsApp</label>
-                <input id="om-wa" type="text" class="pm-input" value="${esc(waDefault)}" placeholder="Ej: 2216615746" style="margin-bottom:6px;">
-                <label style="font-size:0.75rem; font-weight:700;">Destinatario Email</label>
-                <input id="om-em" type="text" class="pm-input" value="${esc(emailDefault)}" placeholder="correo@empresa.com" style="margin-bottom:6px;">
+                ${telsHtml}
+                <label style="font-size:0.75rem; font-weight:700;">Destinatario(s) WhatsApp manuales (separados por coma)</label>
+                <input id="om-wa" type="text" class="pm-input" value="${esc(waInit)}" placeholder="Ej: 2216615746" style="margin-bottom:6px;">
+                ${emsHtml}
+                <label style="font-size:0.75rem; font-weight:700;">Destinatario(s) Email manuales (separados por coma)</label>
+                <input id="om-em" type="text" class="pm-input" value="${esc(emInit)}" placeholder="correo@empresa.com" style="margin-bottom:6px;">
                 <label style="font-size:0.75rem; font-weight:700;">Asunto Email</label>
                 <input id="om-asunto" type="text" class="pm-input" value="${esc(asuntoDefault)}" style="margin-bottom:6px;">
                 <label style="font-size:0.75rem; font-weight:700;">Mensaje</label>
@@ -1718,19 +2125,27 @@ async function abrirModalOmnicanalPool({ titulo, urlEnlace, qrDataUrl, waDefault
         `,
         showCancelButton: true,
         confirmButtonText: '📤 Despachar vía Backend LAMDA',
-        preConfirm: () => ({
-            canales: {
-                whatsapp: document.getElementById('om-chk-wa').checked,
-                email: document.getElementById('om-chk-em').checked
-            },
-            destinatarios_whatsapp: document.getElementById('om-wa').value,
-            destinatarios_email: document.getElementById('om-em').value,
-            asunto_email: document.getElementById('om-asunto').value,
-            mensaje_whatsapp: document.getElementById('om-msg').value,
-            mensaje_email: document.getElementById('om-msg').value,
-            url_enlace: urlEnlace,
-            contexto_actor: contextoActor
-        })
+        preConfirm: () => {
+            const pickedTels = Array.from(document.querySelectorAll('.om-tel-pick:checked')).map(el => el.value);
+            const manualTels = document.getElementById('om-wa').value.split(',').map(x => x.trim()).filter(Boolean);
+            const pickedEms = Array.from(document.querySelectorAll('.om-em-pick:checked')).map(el => el.value);
+            const manualEms = document.getElementById('om-em').value.split(',').map(x => x.trim()).filter(Boolean);
+            const tels = Array.from(new Set([...pickedTels, ...manualTels])).join(',');
+            const ems = Array.from(new Set([...pickedEms, ...manualEms])).join(',');
+            return {
+                canales: {
+                    whatsapp: document.getElementById('om-chk-wa').checked,
+                    email: document.getElementById('om-chk-em').checked
+                },
+                destinatarios_whatsapp: tels,
+                destinatarios_email: ems,
+                asunto_email: document.getElementById('om-asunto').value,
+                mensaje_whatsapp: document.getElementById('om-msg').value,
+                mensaje_email: document.getElementById('om-msg').value,
+                url_enlace: urlEnlace,
+                contexto_actor: contextoActor
+            };
+        }
     });
     if (!res.isConfirmed || !res.value) return;
     try {
@@ -1755,7 +2170,7 @@ async function generarYEnviarLinkActor(rol) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 rol,
-                base_url: (labNetworkInfo && labNetworkInfo.es_laboratorio) ? obtenerPortalBaseSeleccionado() : '',
+                base_url: (labNetworkInfo && labNetworkInfo.es_laboratorio) ? obtenerBasePortalPc() : '',
                 destinatario_label: rol === 'PRODUCTOR_CAMPANA' ? c.productor_marca : 'Invitación Pool',
                 destinatario_contacto: rol === 'PRODUCTOR_CAMPANA' ? (c.productor_whatsapp || '') : ''
             })
@@ -1784,7 +2199,7 @@ async function abrirModalInvitarComprador(labelSugerido = '') {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 rol: 'PROSPECTO_INVITACION',
-                base_url: (labNetworkInfo && labNetworkInfo.es_laboratorio) ? obtenerPortalBaseSeleccionado() : '',
+                base_url: (labNetworkInfo && labNetworkInfo.es_laboratorio) ? obtenerBasePortalPc() : '',
                 destinatario_label: labelSugerido || 'Comercio invitado'
             })
         });
@@ -1830,7 +2245,7 @@ async function abrirModalSolicitarFleteLink() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 ...form,
-                base_url: (labNetworkInfo && labNetworkInfo.es_laboratorio) ? obtenerPortalBaseSeleccionado() : ''
+                base_url: (labNetworkInfo && labNetworkInfo.es_laboratorio) ? obtenerBasePortalPc() : ''
             })
         });
         const tok = res.data.acceso_transporte;
@@ -2052,6 +2467,7 @@ async function abrirModalProductoresYAccesos() {
                 </td>
                 <td>
                     <div style="display:flex; gap:5px; flex-wrap:wrap;">
+                        <button type="button" class="pm-btn pm-btn-sm pm-btn-piloto" onclick="Swal.close(); abrirModalVidrieraProductor(${p.id});">🏛️ Vidriera</button>
                         <button type="button" class="pm-btn pm-btn-sm" onclick="Swal.close(); abrirModalEditarAcuerdoProductor(${p.id});">⚙️ Acuerdo Marco</button>
                         <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" onclick="Swal.close(); enviarOabrirAccesoProductor(${p.id}, true);">📲 Enviar Acceso</button>
                         <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" onclick="enviarOabrirAccesoProductor(${p.id}, false);">👁️ Abrir Portal</button>
@@ -2391,9 +2807,103 @@ function onBuscarInteres(val) {
     }, 220);
 }
 
+async function abrirModalVidrieraProductor(productorId) {
+    const prod = productoresList.find(p => Number(p.id) === Number(productorId)) || detalleActual?.campana && {
+        id: detalleActual.campana.productor_id,
+        nombre_marca: detalleActual.campana.productor_marca,
+        ...(detalleActual.vidriera_productor || {})
+    };
+    if (!prod) return Swal.fire('Productor no encontrado', '', 'error');
+    const vid = (Number(detalleActual?.campana?.productor_id) === Number(productorId) && detalleActual?.vidriera_productor)
+        ? detalleActual.vidriera_productor
+        : prod;
+    const badgesStr = Array.isArray(vid.certificaciones_badges) ? vid.certificaciones_badges.join(', ') : '';
+
+    const swalRes = await Swal.fire({
+        title: `🏛️ Vidriera Institucional · ${esc(prod.nombre_marca || '')}`,
+        width: 660,
+        html: `
+            <div style="text-align:left; font-size:0.82rem; display:grid; gap:8px;">
+                <label><b>Historia / Presentación institucional</b>
+                    <textarea id="vp-desc" rows="3" class="pm-textarea">${esc(vid.descripcion_institucional || '')}</textarea>
+                </label>
+                <label><b>Planta, maquinaria y proceso productivo</b>
+                    <textarea id="vp-proc" rows="2" class="pm-textarea">${esc(vid.planta_proceso_resumen || '')}</textarea>
+                </label>
+                <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px;">
+                    <label><b>RNE N°</b><input id="vp-rne" class="pm-input" value="${esc(vid.rne_numero || '')}"></label>
+                    <label><b>RNPA resumen</b><input id="vp-rnpa" class="pm-input" value="${esc(vid.rnpa_resumen || '')}"></label>
+                    <label><b>Años trayect.</b><input id="vp-anos" type="number" min="0" class="pm-input" value="${esc(vid.anos_trayectoria || '')}"></label>
+                </div>
+                <label><b>Sellos / Certificaciones (separados por coma)</b>
+                    <input id="vp-badges" class="pm-input" value="${esc(badgesStr)}" placeholder="Ej: Sin TACC, RNE Vigente, Exportación, Buenas Prácticas">
+                </label>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+                    <label><b>URL Video institucional (YouTube/Vimeo/MP4)</b><input id="vp-vid" class="pm-input" value="${esc(vid.video_institucional_url || '')}"></label>
+                    <label><b>Web / Instagram</b><input id="vp-web" class="pm-input" value="${esc(vid.sitio_web_instagram || '')}"></label>
+                </div>
+                <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:8px;">
+                    <div style="font-weight:700; margin-bottom:4px;">Subir archivo institucional (opcional)</div>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                        <select id="vp-file-cat" class="pm-select" style="width:auto; padding:4px 8px; font-size:0.78rem;">
+                            <option value="FOTO_PLANTA_PRODUCTOR">📷 Foto Planta</option>
+                            <option value="VIDEO_PLANTA_PRODUCTOR">🎬 Video Planta</option>
+                            <option value="CERTIFICADO_PRODUCTOR">📄 Certificado (RNE/RNPA/Sin TACC)</option>
+                            <option value="LOGO_PRODUCTOR">🏷️ Logo Marca</option>
+                        </select>
+                        <input id="vp-file" type="file" accept="image/*,video/*,application/pdf" style="font-size:0.78rem;">
+                    </div>
+                </div>
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: '💾 Guardar Vidriera',
+        preConfirm: () => ({
+            descripcion_institucional: document.getElementById('vp-desc').value.trim(),
+            planta_proceso_resumen: document.getElementById('vp-proc').value.trim(),
+            rne_numero: document.getElementById('vp-rne').value.trim(),
+            rnpa_resumen: document.getElementById('vp-rnpa').value.trim(),
+            anos_trayectoria: document.getElementById('vp-anos').value.trim(),
+            certificaciones_badges: document.getElementById('vp-badges').value,
+            video_institucional_url: document.getElementById('vp-vid').value.trim(),
+            sitio_web_instagram: document.getElementById('vp-web').value.trim(),
+            file_cat: document.getElementById('vp-file-cat').value,
+            file: document.getElementById('vp-file').files[0] || null
+        })
+    });
+    if (!swalRes.isConfirmed || !swalRes.value) return;
+    try {
+        const f = swalRes.value;
+        await apiPool(`/productores/${productorId}/vidriera`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                descripcion_institucional: f.descripcion_institucional,
+                planta_proceso_resumen: f.planta_proceso_resumen,
+                rne_numero: f.rne_numero,
+                rnpa_resumen: f.rnpa_resumen,
+                anos_trayectoria: f.anos_trayectoria || null,
+                certificaciones_badges: f.certificaciones_badges,
+                video_institucional_url: f.video_institucional_url,
+                sitio_web_instagram: f.sitio_web_instagram
+            })
+        });
+        if (f.file) {
+            const fd = new FormData();
+            fd.append('archivo', f.file);
+            fd.append('categoria', f.file_cat);
+            await apiPool(`/productores/${productorId}/archivos`, { method: 'POST', body: fd });
+        }
+        Swal.fire('Vidriera actualizada', 'Los datos institucionales quedaron persistidos para todos los lotes del productor.', 'success');
+        await recargarTodo();
+    } catch (err) {
+        Swal.fire('Error guardando vidriera', err.message, 'error');
+    }
+}
+
 async function cambiarModoOperacionPool(nuevoModo) {
     const modoNorm = String(nuevoModo || '').toUpperCase();
-    if (!['PROXIMAMENTE', 'ACTIVO'].includes(modoNorm)) return;
+    if (!['PROXIMAMENTE', 'PILOTO_CONTROLADO', 'ACTIVO'].includes(modoNorm)) return;
     const esLab = Boolean(configModoPool?.es_laboratorio ?? labNetworkInfo?.es_laboratorio);
 
     if (!esLab && modoNorm === 'ACTIVO') {
@@ -2416,18 +2926,30 @@ async function cambiarModoOperacionPool(nuevoModo) {
         });
         if (!confProd.isConfirmed) return;
     } else {
-        const titulo = modoNorm === 'PROXIMAMENTE'
-            ? '¿Cambiar Pool Mayorista a modo "Próximamente"?'
-            : '¿Cambiar Pool Mayorista a modo "ACTIVO"?';
-        const texto = modoNorm === 'PROXIMAMENTE'
-            ? 'El Portal B2B mostrará la pantalla "Próximamente" con los 2 botones de interés y bloqueará las rutas operativas/públicas.'
-            : 'Se habilita la cartelera completa y los endpoints de todos los actores.';
+        const labels = {
+            PROXIMAMENTE: {
+                t: '¿Cambiar Pool Mayorista a modo "Próximamente"?',
+                x: 'Todo el Portal B2B verá la pantalla "Próximamente" con el termómetro de interés.',
+                b: 'Sí, poner en Próximamente'
+            },
+            PILOTO_CONTROLADO: {
+                t: '¿Cambiar a "Piloto Controlado" (3 Anillos)?',
+                x: 'Se habilitan los links de Productor/Transporte y únicamente los clientes B2B marcados como Piloto. El resto de la cartera sigue viendo "Próximamente".',
+                b: 'Sí, activar Piloto Controlado'
+            },
+            ACTIVO: {
+                t: '¿Cambiar Pool Mayorista a modo "ACTIVO"?',
+                x: 'Se habilita la cartelera general para todos los clientes B2B.',
+                b: 'Sí, poner en ACTIVO'
+            }
+        };
+        const cfgL = labels[modoNorm];
         const conf = await Swal.fire({
             icon: 'question',
-            title: titulo,
-            text: texto,
+            title: cfgL.t,
+            text: cfgL.x,
             showCancelButton: true,
-            confirmButtonText: modoNorm === 'PROXIMAMENTE' ? 'Sí, poner en Próximamente' : 'Sí, poner en ACTIVO',
+            confirmButtonText: cfgL.b,
             cancelButtonText: 'Cancelar'
         });
         if (!conf.isConfirmed) return;
@@ -2454,6 +2976,67 @@ async function cambiarModoOperacionPool(nuevoModo) {
         });
     } catch (err) {
         Swal.fire('No se pudo cambiar el modo', err.message, 'error');
+    }
+}
+
+let timerBuscarBunkerPiloto = null;
+function buscarClientesBunkerPiloto(q) {
+    if (timerBuscarBunkerPiloto) clearTimeout(timerBuscarBunkerPiloto);
+    timerBuscarBunkerPiloto = setTimeout(async () => {
+        const wrap = document.getElementById('piloto-bunker-resultados');
+        if (!wrap) return;
+        const term = String(q || '').trim();
+        if (term.length < 2) {
+            wrap.innerHTML = '';
+            return;
+        }
+        try {
+            const res = await apiPool(`/clientes-bunker-resumen?q=${encodeURIComponent(term)}`);
+            const rows = res.data || [];
+            if (rows.length === 0) {
+                wrap.innerHTML = `<div style="font-size:0.78rem; color:var(--muted);">Sin resultados en Búnker para "${esc(term)}".</div>`;
+                return;
+            }
+            const pilotoIds = new Set((termometroInteresData?.clientes_piloto || []).filter(x => x.habilitado).map(x => Number(x.bunker_cliente_id)));
+            wrap.innerHTML = `
+                <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:8px; display:flex; flex-direction:column; gap:5px;">
+                    ${rows.slice(0, 8).map(cli => {
+                        const ya = pilotoIds.has(Number(cli.id));
+                        return `
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:0.8rem;">
+                                <div><strong>${esc(cli.codigo_bunker_cliente)}</strong> · ${esc(cli.razon_social || cli.cliente_nombre)} <span style="color:var(--muted);">${esc(cli.cuit_cuil || '')}</span></div>
+                                <button type="button" class="pm-btn pm-btn-sm ${ya ? 'pm-btn-danger' : 'pm-btn-piloto'}" onclick="toggleClientePilotoDesdeTorre(${cli.id}, ${!ya}, 'BUSCADOR_BUNKER')">
+                                    ${ya ? 'Quitar Piloto' : '🧪 Habilitar Piloto'}
+                                </button>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `;
+        } catch (err) {
+            wrap.innerHTML = `<div style="font-size:0.78rem; color:#dc2626;">${esc(err.message)}</div>`;
+        }
+    }, 250);
+}
+
+async function toggleClientePilotoDesdeTorre(bunkerClienteId, habilitar, origen = 'TERMOMETRO') {
+    try {
+        await apiPool('/clientes-piloto/toggle', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                bunker_cliente_id: Number(bunkerClienteId),
+                habilitado: Boolean(habilitar),
+                origen
+            })
+        });
+        await cargarTermometroInteres();
+        const srch = document.getElementById('piloto-bunker-search');
+        if (srch && srch.value.trim().length >= 2) {
+            buscarClientesBunkerPiloto(srch.value);
+        }
+    } catch (err) {
+        Swal.fire('Error actualizando piloto', err.message, 'error');
     }
 }
 
@@ -2489,7 +3072,19 @@ function renderTabTermometroInteres() {
     if (!bannerEl || !kpisEl || !tablaEl) return;
 
     const cfg = termometroInteresData?.configuracion || configModoPool || { modo_operacion: 'ACTIVO', es_proximamente: false };
-    const esProx = Boolean(cfg.es_proximamente);
+    const modoCfg = String(cfg.modo_operacion || (cfg.es_proximamente ? 'PROXIMAMENTE' : 'ACTIVO')).toUpperCase();
+    const bannerCls = modoCfg === 'PROXIMAMENTE' ? 'is-proximamente' : (modoCfg === 'PILOTO_CONTROLADO' ? 'is-piloto' : 'is-activo');
+    const bannerTitle = modoCfg === 'PROXIMAMENTE'
+        ? '🟡 MODO PRÓXIMAMENTE · Captura de Interés B2B'
+        : (modoCfg === 'PILOTO_CONTROLADO'
+            ? '🟣 PILOTO CONTROLADO (3 Anillos) · Ensayo con Productor y Clientes Invitados'
+            : '🟢 MODO ACTIVO GENERAL · Circuito Multi-Actor Habilitado');
+    const bannerDesc = modoCfg === 'PROXIMAMENTE'
+        ? 'Todos los clientes ven la portada "Próximamente". Las rutas operativas están bloqueadas.'
+        : (modoCfg === 'PILOTO_CONTROLADO'
+            ? 'Links tokenizados de Productor/Transporte activos y solo los clientes B2B con Piloto habilitado ven el Pool. El resto sigue viendo "Próximamente".'
+            : 'Toda la cartera B2B ve la cartelera general y opera reservas normalmente.');
+
     const k = termometroInteresData?.kpis || {
         total_visitantes: 0,
         total_interesados: 0,
@@ -2498,38 +3093,51 @@ function renderTabTermometroInteres() {
         pct_con_comentario: 0,
         total_sin_votar: 0,
         pct_sin_votar: 0,
-        total_visitas_acumuladas: 0
+        total_visitas_acumuladas: 0,
+        total_clientes_piloto_activos: 0
     };
     const clientes = termometroInteresData?.clientes || [];
+    const pilotosActivos = (termometroInteresData?.clientes_piloto || []).filter(x => x.habilitado);
 
     bannerEl.innerHTML = `
-        <div class="pm-modo-banner ${esProx ? 'is-proximamente' : 'is-activo'}">
+        <div class="pm-modo-banner ${bannerCls}">
             <div>
-                <div style="font-weight:800; font-size:0.95rem; color:#0f172a;">
-                    ${esProx
-                        ? '🟡 MODO PRÓXIMAMENTE ACTIVO · Captura de Interés B2B'
-                        : '🟢 MODO OPERATIVO ACTIVO · Circuito Multi-Actor Habilitado'}
-                </div>
+                <div style="font-weight:800; font-size:0.95rem; color:#0f172a;">${bannerTitle}</div>
                 <div style="font-size:0.8rem; color:#334155; margin-top:3px;">
-                    ${esProx
-                        ? 'Los clientes ven la portada "Próximamente", el concepto cooperativo, el botón "Me interesa" y el comentario opcional. Las rutas operativas están bloqueadas.'
-                        : 'Los clientes ven la cartelera completa y operan reservas normalmente. En Producción iniciará bloqueado en PRÓXIMAMENTE.'}
+                    ${bannerDesc}
                     ${cfg.updated_at ? ` · Último cambio: ${esc(fmtFechaCorta(cfg.updated_at))} (${esc(cfg.updated_by_nombre || 'Sistema')})` : ''}
                 </div>
             </div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-                ${esProx
-                    ? `<button type="button" class="pm-btn pm-btn-ok" onclick="cambiarModoOperacionPool('ACTIVO')">🟢 Activar Pool Mayorista</button>`
-                    : `<button type="button" class="pm-btn pm-btn-warn" onclick="cambiarModoOperacionPool('PROXIMAMENTE')">🟡 Cambiar a Modo Próximamente</button>`}
+            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                <button type="button" class="pm-btn pm-btn-sm ${modoCfg === 'PROXIMAMENTE' ? 'pm-btn-warn' : ''}" onclick="cambiarModoOperacionPool('PROXIMAMENTE')">🟡 Próximamente</button>
+                <button type="button" class="pm-btn pm-btn-sm ${modoCfg === 'PILOTO_CONTROLADO' ? 'pm-btn-piloto' : ''}" onclick="cambiarModoOperacionPool('PILOTO_CONTROLADO')">🟣 Piloto Controlado</button>
+                <button type="button" class="pm-btn pm-btn-sm ${modoCfg === 'ACTIVO' ? 'pm-btn-ok' : ''}" onclick="cambiarModoOperacionPool('ACTIVO')">🟢 Activo General</button>
             </div>
         </div>
     `;
+
+    const pilotosWrap = document.getElementById('piloto-clientes-activos-wrap');
+    if (pilotosWrap) {
+        pilotosWrap.innerHTML = pilotosActivos.length === 0
+            ? `<div style="font-size:0.78rem; color:var(--muted);">Ningún cliente B2B habilitado en el anillo piloto todavía.</div>`
+            : `<div>${pilotosActivos.map(p => `
+                <span class="pm-piloto-chip">
+                    🧪 ${esc(p.codigo_bunker_cliente)} · ${esc(p.razon_social || p.cliente_nombre || '')}
+                    <button type="button" title="Quitar de piloto" onclick="toggleClientePilotoDesdeTorre(${p.bunker_cliente_id}, false, 'CHIP')">✕</button>
+                </span>
+            `).join('')}</div>`;
+    }
 
     kpisEl.innerHTML = `
         <div class="pm-kpi">
             <div class="pm-kpi-label">Clientes únicos que entraron</div>
             <div class="pm-kpi-val">${k.total_visitantes}</div>
             <div class="pm-kpi-sub">${k.total_visitas_acumuladas} ingreso(s) totales</div>
+        </div>
+        <div class="pm-kpi">
+            <div class="pm-kpi-label">🧪 Clientes Piloto activos</div>
+            <div class="pm-kpi-val" style="color:#7c3aed;">${k.total_clientes_piloto_activos || pilotosActivos.length}</div>
+            <div class="pm-kpi-sub">Con acceso en Piloto Controlado</div>
         </div>
         <div class="pm-kpi">
             <div class="pm-kpi-label">👍 Marcaron "Me interesa"</div>
@@ -2564,10 +3172,10 @@ function renderTabTermometroInteres() {
                     <th>Código</th>
                     <th>Cliente / Razón Social</th>
                     <th>Estado</th>
+                    <th>Acceso Piloto</th>
                     <th>Comentario / Sugerencia</th>
                     <th style="text-align:center;">Ingresos</th>
                     <th>Última visita</th>
-                    <th>Fecha voto</th>
                     <th>Dispositivo</th>
                 </tr>
             </thead>
@@ -2580,6 +3188,11 @@ function renderTabTermometroInteres() {
                             ${c.email_usuario_portal ? `<div style="font-size:0.75rem; color:var(--muted);">${esc(c.email_usuario_portal)}</div>` : ''}
                         </td>
                         <td>${badgeVotoInteres(c.voto)}</td>
+                        <td>
+                            <button type="button" class="pm-switch-piloto ${c.es_cliente_piloto ? 'is-on' : ''}" onclick="toggleClientePilotoDesdeTorre(${c.bunker_cliente_id}, ${!c.es_cliente_piloto}, 'TERMOMETRO')">
+                                ${c.es_cliente_piloto ? '🧪 Piloto ON' : '○ Habilitar'}
+                            </button>
+                        </td>
                         <td style="max-width:300px; white-space:normal; font-size:0.82rem; line-height:1.35;">
                             ${c.comentario
                                 ? `<div style="color:#0f172a;">${esc(c.comentario)}</div>`
@@ -2587,7 +3200,6 @@ function renderTabTermometroInteres() {
                         </td>
                         <td style="text-align:center; font-weight:700;">${Number(c.cantidad_visitas || 1)}</td>
                         <td style="font-size:0.8rem;">${esc(fmtFechaCorta(c.ultima_vista_at))}</td>
-                        <td style="font-size:0.8rem;">${esc(fmtFechaCorta(c.voto_updated_at || c.voto_at))}</td>
                         <td><span class="pm-badge pm-badge-info">${c.origen_dispositivo === 'MOVIL' ? '📱 Móvil' : (c.origen_dispositivo === 'PC' ? '💻 PC' : '—')}</span></td>
                     </tr>
                 `).join('')}

@@ -30,6 +30,7 @@ const {
 } = require('../services/poolAuthService');
 const PoolSvc = require('../services/poolMayoristaService');
 const PoolV2 = require('../services/poolMayoristaV2Service');
+const PoolOla1 = require('../services/poolOla1Service');
 const PoolModo = require('../services/poolModoService');
 
 async function resolverTokenProductor(rawToken) {
@@ -357,11 +358,96 @@ exports.obtenerVistaProductor = async (req, res) => {
 
 exports.guardarFichaProductor = async (req, res) => {
     try {
-        const tok = await validarTokenAcceso(pool, req.params.token, 'PRODUCTOR_CAMPANA');
+        const { tok, productorId, focusCampanaId } = await resolverTokenProductor(req.params.token);
         const b = req.body || {};
+        const accion = String(b.accion || '').trim().toUpperCase();
+
+        // Dispatch Cloud-Safe sobre PUT /api/public/pool/productor/:token/ficha (whitelisteado en lamdaCloudAuthGuard.js)
+        if (accion === 'ACTUALIZAR_VIDRIERA') {
+            const data = await PoolOla1.actualizarVidrieraProductor(pool, productorId, b, {
+                tipo: 'PRODUCTOR',
+                id: productorId,
+                nombre: tok.destinatario_label || 'Productor'
+            });
+            return res.json({ success: true, data });
+        }
+        if (accion === 'CREAR_VIAJE') {
+            const data = await PoolV2.crearBorradorViajeProductor(pool, productorId, b);
+            return res.status(201).json({ success: true, data });
+        }
+        if (accion === 'SOLICITAR_FLETE') {
+            const campId = Number(b.campana_id || focusCampanaId);
+            await verificarViajePerteneceProductor(campId, productorId);
+            const baseUrl = `${req.protocol}://${req.get('host')}`;
+            const data = await PoolSvc.solicitarCotizacionFlete(pool, campId, {
+                transportistaId: b.transportista_id ? Number(b.transportista_id) : null,
+                nombreTransporte: b.nombre_transporte || '',
+                destinoDireccion: b.destino_direccion || 'Depósito LAMDA La Plata, Buenos Aires',
+                notas: b.notas || 'Pedido de tarifa para salida confirmada de Pool',
+                baseUrlOverride: esModoLaboratorioPool() ? baseUrl : ''
+            }, { id: productorId, usuario: 'Productor Portal' });
+            return res.status(201).json({ success: true, data });
+        }
+        if (accion === 'PUBLICAR_VIAJE') {
+            const campId = Number(b.campana_id || focusCampanaId);
+            const data = await PoolV2.publicarViajeAutonomoProductor(pool, campId, productorId, b);
+            return res.json({ success: true, data });
+        }
+        if (accion === 'AMPLIAR_CUPO') {
+            const campId = Number(b.campana_id || focusCampanaId);
+            const data = await PoolV2.ampliarCupoViajeProductor(pool, campId, productorId, {
+                cantidadCajasAdicionales: b.cantidad_cajas_adicionales,
+                descripcionTramo: b.descripcion_tramo || '2do pallet / cupo adicional acoplado al viaje',
+                diferenciaFlete: b.diferencia_flete || 0
+            }, { tipo: 'PRODUCTOR', nombre: tok.destinatario_label || 'Productor' });
+            return res.json({ success: true, data });
+        }
+        if (accion === 'CONFORMIDAD_LOTE') {
+            const campId = Number(b.campana_id || focusCampanaId);
+            const data = await PoolOla1.darConformidadLoteProductor(pool, { campanaId: campId, productorId }, tok.destinatario_label || 'Productor');
+            return res.json({ success: true, data });
+        }
+        if (accion === 'CONFORMIDAD_PLANILLA_PAGOS' || accion === 'IMPUTAR_FACTURAS') {
+            const campId = Number(b.campana_id || focusCampanaId);
+            const data = await PoolOla1.aprobarPlanillaPreauditadaProductor(pool, {
+                campanaId: campId,
+                productorId,
+                facturasPorOrden: b.facturas_por_orden || {}
+            }, tok.destinatario_label || 'Productor');
+            return res.json({ success: true, data });
+        }
+        if (accion === 'RESPONDER_CONSULTA') {
+            const campId = Number(b.campana_id || focusCampanaId);
+            await verificarViajePerteneceProductor(campId, productorId);
+            const data = await PoolV2.responderConsultaPublica(pool, {
+                consultaId: b.consulta_id,
+                campanaId: campId,
+                autorTipo: 'PRODUCTOR',
+                autorLabel: tok.destinatario_label || 'Productor',
+                textoRespuesta: b.texto_respuesta || '',
+                mediaArchivosIds: Array.isArray(b.media_archivos_ids) ? b.media_archivos_ids : []
+            });
+            return res.status(201).json({ success: true, data });
+        }
+        if (accion === 'FIJAR_CONSULTA') {
+            const campId = Number(b.campana_id || focusCampanaId);
+            await verificarViajePerteneceProductor(campId, productorId);
+            const data = await PoolV2.fijarConsultaProductor(pool, {
+                campanaId: campId,
+                consultaId: b.consulta_id,
+                fijada: b.fijada !== undefined ? Boolean(b.fijada) : true
+            });
+            return res.json({ success: true, data });
+        }
+
+        const campanaIdTarget = focusCampanaId || Number(b.campana_id || 0);
+        if (!campanaIdTarget) {
+            throw Object.assign(new Error('No se especificó la campaña ni la acción.'), { statusCode: 400 });
+        }
+        await verificarViajePerteneceProductor(campanaIdTarget, productorId);
 
         const updated = await ejecutarTransaccion(async (client) => {
-            const cRes = await client.query(`SELECT * FROM public.pool_campanas WHERE id = $1 FOR UPDATE`, [tok.campana_id]);
+            const cRes = await client.query(`SELECT * FROM public.pool_campanas WHERE id = $1 FOR UPDATE`, [campanaIdTarget]);
             if (cRes.rowCount === 0) throw Object.assign(new Error('Campaña no encontrada.'), { statusCode: 404 });
             const c = cRes.rows[0];
             if (c.snapshot_congelado_at) {
@@ -444,11 +530,55 @@ exports.subirFotoProductor = [
     async (req, res) => {
         try {
             const { tok, productorId } = await resolverTokenProductor(req.params.token);
+            const esVidrieraProd = req.body?.es_vidriera_productor === '1' || req.body?.es_vidriera_productor === 'true'
+                || PoolOla1.CATEGORIAS_VIDRIERA_PRODUCTOR.includes(String(req.body?.categoria || '').toUpperCase());
+
+            // 1. Subida a la Vidriera Institucional Persistente del Productor
+            if (esVidrieraProd) {
+                const arch = await guardarArchivoPool({
+                    db: pool,
+                    file: req.file,
+                    categoria: String(req.body?.categoria || 'FOTO_PLANTA_PRODUCTOR').toUpperCase(),
+                    productorId,
+                    campanaId: null,
+                    actorTipo: 'PRODUCTOR',
+                    actorLabel: tok.destinatario_label || 'Productor',
+                    duracionSegundos: req.body?.duracion_segundos ? parseInt(req.body.duracion_segundos, 10) : null
+                });
+                return res.status(201).json({ success: true, data: arch });
+            }
+
             const targetCampanaId = Number(req.params.campanaId || req.body?.campana_id || tok.campana_id);
             if (!targetCampanaId) {
                 return res.status(400).json({ success: false, error: 'campana_id requerido.' });
             }
             await verificarViajePerteneceProductor(targetCampanaId, productorId);
+
+            // 2. Respuesta multimedia a una consulta (Cloud-Safe sobre POST /productor/:token/fotos)
+            if (req.body?.consulta_id) {
+                const mime = String(req.file?.mimetype || '').toLowerCase();
+                let cat = 'CONSULTA_MEDIA_FOTO';
+                if (mime.startsWith('video/')) cat = 'CONSULTA_MEDIA_VIDEO';
+                else if (mime.startsWith('audio/')) cat = 'CONSULTA_MEDIA_AUDIO';
+                const arch = req.file ? await guardarArchivoPool({
+                    db: pool,
+                    file: req.file,
+                    categoria: String(req.body?.categoria || cat).toUpperCase(),
+                    campanaId: targetCampanaId,
+                    actorTipo: 'PRODUCTOR',
+                    actorLabel: tok.destinatario_label || 'Productor',
+                    duracionSegundos: req.body?.duracion_segundos ? parseInt(req.body.duracion_segundos, 10) : null
+                }) : null;
+                const resp = await PoolV2.responderConsultaPublica(pool, {
+                    consultaId: Number(req.body.consulta_id),
+                    campanaId: targetCampanaId,
+                    autorTipo: 'PRODUCTOR',
+                    autorLabel: tok.destinatario_label || 'Productor',
+                    textoRespuesta: req.body?.texto_respuesta || '',
+                    mediaArchivosIds: arch ? [Number(arch.id)] : []
+                });
+                return res.status(201).json({ success: true, data: resp, archivo: arch });
+            }
 
             const arch = await guardarArchivoPool({
                 db: pool,
@@ -623,6 +753,16 @@ exports.validarPagoOrdenProductor = async (req, res) => {
         const campanaId = Number(req.params.campanaId || req.body?.campana_id || tok.campana_id);
         await verificarViajePerteneceProductor(campanaId, productorId);
         const b = req.body || {};
+        if (b.hito_id) {
+            const data = await PoolV2.validarHitoPagoProductor(pool, {
+                campanaId,
+                hitoId: Number(b.hito_id),
+                accion: b.accion,
+                motivo: b.motivo || '',
+                facturaNro: b.factura_productor_nro || ''
+            }, tok.destinatario_label || 'Productor');
+            return res.json({ success: true, data });
+        }
         const data = await PoolSvc.validarPagoPorProductor(pool, campanaId, req.params.ordenId, {
             accion: b.accion,
             motivo: b.motivo || '',
@@ -656,21 +796,29 @@ exports.registrarEntregaTransporteProductor = async (req, res) => {
 exports.listarCampanasB2B = async (req, res) => {
     try {
         const { cliente } = await autenticarClienteB2BDesdeRequest(pool, req);
+        const acceso = await PoolModo.resolverAccesoModuloParaClienteB2B(pool, cliente.id);
+        const esPiloto = Boolean(acceso.es_cliente_piloto);
         const r = await pool.query(
             `SELECT c.*, p.nombre_marca AS productor_marca, p.razon_social AS productor_razon_social,
-                    p.localidad AS productor_localidad, p.provincia AS productor_provincia
+                    p.localidad AS productor_localidad, p.provincia AS productor_provincia,
+                    p.descripcion_institucional, p.planta_proceso_resumen, p.rne_numero, p.rnpa_resumen,
+                    p.certificaciones_badges, p.video_institucional_url, p.sitio_web_instagram, p.anos_trayectoria
              FROM public.pool_campanas c
              INNER JOIN public.pool_productores p ON p.id = c.productor_id
              WHERE c.estado IN (
                  'PUBLICADA','CUPO_ALCANZADO_ABIERTA','PUBLICADA_PREVENTA',
+                 'CUPO_CONFIRMADO_INTEGRANDO_SENAS','DESPACHO_GARANTIZADO_AUTORIZADO',
                  'EN_TRANSITO','EN_TRANSITO_ORIGEN','CERRADA_PREVENTA_EN_TRANSITO','PAUSADA_POR_LAMDA'
              )
+               AND c.visibilidad_campana <> 'ENSAYO_PRIVADO'
+               AND (c.visibilidad_campana = 'GENERAL' OR $1::boolean = TRUE)
                AND (
-                   c.estado IN ('EN_TRANSITO','EN_TRANSITO_ORIGEN','CERRADA_PREVENTA_EN_TRANSITO','PAUSADA_POR_LAMDA')
+                   c.estado IN ('CUPO_CONFIRMADO_INTEGRANDO_SENAS','DESPACHO_GARANTIZADO_AUTORIZADO','EN_TRANSITO','EN_TRANSITO_ORIGEN','CERRADA_PREVENTA_EN_TRANSITO','PAUSADA_POR_LAMDA')
                    OR c.fecha_corte_efectiva IS NULL
                    OR c.fecha_corte_efectiva > NOW()
                )
-             ORDER BY c.fecha_llegada_estimada ASC NULLS LAST, c.id DESC`
+             ORDER BY c.fecha_llegada_estimada ASC NULLS LAST, c.id DESC`,
+            [esPiloto]
         );
 
         const ordB2B = await pool.query(
@@ -686,7 +834,11 @@ exports.listarCampanasB2B = async (req, res) => {
         }
 
         const campIds = r.rows.map(x => Number(x.id));
-        const consultasTodas = campIds.length > 0 ? await PoolV2.listarConsultasPorCampanas(pool, campIds, { incluirOcultas: false }) : [];
+        const prodIds = r.rows.map(x => Number(x.productor_id));
+        const [consultasTodas, vidrieraMap] = await Promise.all([
+            campIds.length > 0 ? PoolV2.listarConsultasPorCampanas(pool, campIds, { incluirOcultas: false }) : [],
+            PoolOla1.obtenerMediaVidrieraPorProductores(pool, prodIds)
+        ]);
 
         const campanas = [];
         for (const row of r.rows) {
@@ -702,6 +854,7 @@ exports.listarCampanasB2B = async (req, res) => {
                 ...f,
                 url: `/api/public/pool/media/${f.archivo_uid}`
             })));
+            campSan.vidriera_productor = PoolOla1.construirVidrieraPublicaDesdeRow(row, vidrieraMap.get(Number(row.productor_id)) || []);
             campSan.consultas = consultasTodas.filter(q => Number(q.campana_id) === Number(row.id));
             campSan.consultas_count = campSan.consultas.length;
             campSan.mi_orden_activa = ordenPorCampana.get(Number(row.id)) || null;
@@ -716,7 +869,8 @@ exports.listarCampanasB2B = async (req, res) => {
                 razon_social: cliente.razon_social || cliente.cliente_nombre,
                 nombre: cliente.cliente_nombre,
                 cuit: cliente.cuit_cuil,
-                condicion_iva: cliente.condicion_iva
+                condicion_iva: cliente.condicion_iva,
+                es_cliente_piloto: esPiloto
             },
             data: campanas
         });
@@ -728,9 +882,12 @@ exports.listarCampanasB2B = async (req, res) => {
 exports.obtenerCampanaB2B = async (req, res) => {
     try {
         const { cliente, domicilios } = await autenticarClienteB2BDesdeRequest(pool, req);
+        const acceso = await PoolModo.resolverAccesoModuloParaClienteB2B(pool, cliente.id);
         const r = await pool.query(
             `SELECT c.*, p.nombre_marca AS productor_marca, p.razon_social AS productor_razon_social,
-                    p.localidad AS productor_localidad, p.provincia AS productor_provincia
+                    p.localidad AS productor_localidad, p.provincia AS productor_provincia,
+                    p.descripcion_institucional, p.planta_proceso_resumen, p.rne_numero, p.rnpa_resumen,
+                    p.certificaciones_badges, p.video_institucional_url, p.sitio_web_instagram, p.anos_trayectoria
              FROM public.pool_campanas c
              INNER JOIN public.pool_productores p ON p.id = c.productor_id
              WHERE c.slug = $1 LIMIT 1`,
@@ -738,8 +895,14 @@ exports.obtenerCampanaB2B = async (req, res) => {
         );
         if (r.rowCount === 0) return res.status(404).json({ success: false, error: 'Campaña no encontrada.' });
         const row = r.rows[0];
+        if (row.visibilidad_campana === 'ENSAYO_PRIVADO') {
+            return res.status(403).json({ success: false, error: 'Esta campaña está en modo ensayo privado.' });
+        }
+        if (row.visibilidad_campana === 'SOLO_PILOTO' && !acceso.es_cliente_piloto) {
+            return res.status(403).json({ success: false, error: 'Esta salida está reservada para comercios del grupo piloto.' });
+        }
 
-        const [mediaRes, consultas] = await Promise.all([
+        const [mediaRes, consultas, vidrieraMap] = await Promise.all([
             pool.query(
                 `SELECT archivo_uid, categoria, mime_type, duracion_segundos, nombre_original
                  FROM public.pool_archivos
@@ -748,7 +911,8 @@ exports.obtenerCampanaB2B = async (req, res) => {
                  ORDER BY created_at ASC`,
                 [row.id]
             ),
-            PoolV2.listarConsultasCampana(pool, row.id, { incluirOcultas: false })
+            PoolV2.listarConsultasCampana(pool, row.id, { incluirOcultas: false }),
+            PoolOla1.obtenerMediaVidrieraPorProductores(pool, [row.productor_id])
         ]);
 
         await PoolSvc.registrarVistaCampana(pool, {
@@ -763,6 +927,7 @@ exports.obtenerCampanaB2B = async (req, res) => {
             ...f,
             url: `/api/public/pool/media/${f.archivo_uid}`
         })));
+        campSan.vidriera_productor = PoolOla1.construirVidrieraPublicaDesdeRow(row, vidrieraMap.get(Number(row.productor_id)) || []);
         campSan.consultas = consultas;
 
         return res.json({
@@ -960,7 +1125,9 @@ exports.obtenerCampanaProspectoPublico = async (req, res) => {
         const invToken = String(req.query.inv || '').trim();
         const r = await pool.query(
             `SELECT c.*, p.nombre_marca AS productor_marca, p.razon_social AS productor_razon_social,
-                    p.localidad AS productor_localidad, p.provincia AS productor_provincia
+                    p.localidad AS productor_localidad, p.provincia AS productor_provincia,
+                    p.descripcion_institucional, p.planta_proceso_resumen, p.rne_numero, p.rnpa_resumen,
+                    p.certificaciones_badges, p.video_institucional_url, p.sitio_web_instagram, p.anos_trayectoria
              FROM public.pool_campanas c
              INNER JOIN public.pool_productores p ON p.id = c.productor_id
              WHERE c.slug = $1 LIMIT 1`,
@@ -971,11 +1138,19 @@ exports.obtenerCampanaProspectoPublico = async (req, res) => {
         const evalRow = await PoolSvc.evaluarVencimientoCorteSiAplica(pool, row.id);
         if (evalRow?.estado) row.estado = evalRow.estado;
 
-        if (!row.snapshot_congelado_at && !['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA', 'PUBLICADA_PREVENTA', 'EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'CERRADA_PREVENTA_EN_TRANSITO', 'PAUSADA_POR_LAMDA', 'CONFIRMADA_EN_COBRO'].includes(row.estado)) {
+        const cfgModo = await PoolModo.obtenerConfiguracionModoPool(pool);
+        if (row.visibilidad_campana === 'ENSAYO_PRIVADO') {
+            return res.status(403).json({ success: false, error: 'Esta campaña está en ensayo privado.' });
+        }
+        if (cfgModo.modo_operacion === 'PILOTO_CONTROLADO' && !invToken) {
+            return res.status(403).json({ success: false, code: 'POOL_MODO_PROXIMAMENTE', error: 'Acceso habilitado solo con invitación de piloto.' });
+        }
+
+        if (!row.snapshot_congelado_at && !['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA', 'PUBLICADA_PREVENTA', 'CUPO_CONFIRMADO_INTEGRANDO_SENAS', 'DESPACHO_GARANTIZADO_AUTORIZADO', 'EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'CERRADA_PREVENTA_EN_TRANSITO', 'PAUSADA_POR_LAMDA', 'CONFIRMADA_EN_COBRO'].includes(row.estado)) {
             return res.status(404).json({ success: false, error: 'Esta campaña todavía no está publicada.' });
         }
 
-        const [mediaRes, consultas] = await Promise.all([
+        const [mediaRes, consultas, vidrieraMap] = await Promise.all([
             pool.query(
                 `SELECT archivo_uid, categoria, mime_type, duracion_segundos, nombre_original
                  FROM public.pool_archivos
@@ -984,7 +1159,8 @@ exports.obtenerCampanaProspectoPublico = async (req, res) => {
                  ORDER BY created_at ASC`,
                 [row.id]
             ),
-            PoolV2.listarConsultasCampana(pool, row.id, { incluirOcultas: false })
+            PoolV2.listarConsultasCampana(pool, row.id, { incluirOcultas: false }),
+            PoolOla1.obtenerMediaVidrieraPorProductores(pool, [row.productor_id])
         ]);
 
         let invitacionValida = null;
@@ -1020,6 +1196,7 @@ exports.obtenerCampanaProspectoPublico = async (req, res) => {
             ...f,
             url: `/api/public/pool/media/${f.archivo_uid}`
         })));
+        campSan.vidriera_productor = PoolOla1.construirVidrieraPublicaDesdeRow(row, vidrieraMap.get(Number(row.productor_id)) || []);
         campSan.consultas = consultas;
 
         return res.json({
@@ -1520,8 +1697,18 @@ exports.crearConsultaProspectoPublico = async (req, res) => {
 
 exports.middlewareBloqueoModoProximamente = async (req, res, next) => {
     try {
+        const p = String(req.path || req.url || '').split('?')[0].toLowerCase();
+        // Media pública (fotos/videos/certificados de lote y vidriera) nunca se bloquea acá (el controller verifica permisos privados)
+        if (p.startsWith('/media/')) {
+            return next();
+        }
+
         const cfg = await PoolModo.obtenerConfiguracionModoPool(pool);
-        if (cfg.es_proximamente) {
+        if (cfg.modo_operacion === 'ACTIVO') {
+            return next();
+        }
+
+        if (cfg.modo_operacion === 'PROXIMAMENTE') {
             return res.status(403).json({
                 success: false,
                 ok: false,
@@ -1530,6 +1717,32 @@ exports.middlewareBloqueoModoProximamente = async (req, res, next) => {
                 error: 'Pool Mayorista se encuentra actualmente en modo Próximamente.'
             });
         }
+
+        // PILOTO_CONTROLADO (3 Anillos):
+        // - Anillo 1: Productor, Transporte y Tracking (protegidos por token criptográfico) siempre habilitados
+        if (p.startsWith('/productor/') || p.startsWith('/transporte/') || p.startsWith('/tracking/')) {
+            return next();
+        }
+        // - Prospectos / invitaciones y lookup: permitidos (el handler valida que no sea ENSAYO_PRIVADO y exige ?inv=)
+        if (p.startsWith('/campana/') || p.startsWith('/prospecto/')) {
+            return next();
+        }
+        // - Clientes B2B: solo pasan si están en la lista blanca pool_clientes_piloto
+        if (p.startsWith('/b2b/')) {
+            try {
+                const { cliente } = await autenticarClienteB2BDesdeRequest(pool, req);
+                const esPiloto = await PoolModo.esClientePilotoHabilitado(pool, cliente.id);
+                if (esPiloto) return next();
+            } catch (_) {}
+            return res.status(403).json({
+                success: false,
+                ok: false,
+                code: 'POOL_MODO_PROXIMAMENTE',
+                modo_operacion: 'PILOTO_CONTROLADO',
+                error: 'Pool Mayorista se encuentra en piloto cerrado para comercios habilitados.'
+            });
+        }
+
         return next();
     } catch (err) {
         return handleError(res, err);
@@ -1539,7 +1752,7 @@ exports.middlewareBloqueoModoProximamente = async (req, res, next) => {
 exports.obtenerEstadoModuloB2B = async (req, res) => {
     try {
         const { user, cliente } = await autenticarClienteB2BDesdeRequest(pool, req);
-        const cfg = await PoolModo.obtenerConfiguracionModoPool(pool);
+        const acceso = await PoolModo.resolverAccesoModuloParaClienteB2B(pool, cliente.id);
         const registrarVisita = req.query.registrar_visita === '1' || req.query.registrar_visita === 'true';
 
         const miInteres = registrarVisita
@@ -1553,9 +1766,12 @@ exports.obtenerEstadoModuloB2B = async (req, res) => {
         return res.json({
             success: true,
             data: {
-                modo_operacion: cfg.modo_operacion,
-                es_proximamente: cfg.es_proximamente,
-                es_laboratorio: cfg.es_laboratorio,
+                modo_operacion: acceso.modo_efectivo_cliente,
+                modo_sistema_real: acceso.modo_sistema_real,
+                es_proximamente: acceso.es_proximamente,
+                es_piloto_controlado: acceso.es_piloto_controlado,
+                es_cliente_piloto: acceso.es_cliente_piloto,
+                es_laboratorio: acceso.configuracion.es_laboratorio,
                 cliente: {
                     id: Number(cliente.id),
                     codigo_bunker_cliente: cliente.codigo_bunker_cliente,
@@ -1573,6 +1789,28 @@ exports.registrarInteresB2B = async (req, res) => {
     try {
         const { user, cliente } = await autenticarClienteB2BDesdeRequest(pool, req);
         const body = req.body || {};
+
+        // Dispatch Cloud-Safe para crear consulta B2B (usa POST /api/public/pool/b2b/interes ya permitido en lamdaCloudAuthGuard.js)
+        if (String(body.accion || '').toUpperCase() === 'CREAR_CONSULTA') {
+            const acceso = await PoolModo.resolverAccesoModuloParaClienteB2B(pool, cliente.id);
+            if (acceso.modo_efectivo_cliente !== 'ACTIVO') {
+                return res.status(403).json({ success: false, code: 'POOL_MODO_PROXIMAMENTE', error: 'Pool Mayorista no está habilitado para tu cuenta todavía.' });
+            }
+            const cRes = await pool.query(`SELECT id, visibilidad_campana FROM public.pool_campanas WHERE slug = $1 LIMIT 1`, [String(body.slug || '').trim()]);
+            if (cRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Publicación no encontrada.' });
+            if (cRes.rows[0].visibilidad_campana === 'ENSAYO_PRIVADO') {
+                return res.status(403).json({ success: false, error: 'Publicación en ensayo privado.' });
+            }
+            const data = await PoolV2.crearConsultaPublica(pool, {
+                campanaId: cRes.rows[0].id,
+                autorTipo: 'CLIENTE_B2B',
+                bunkerClienteId: cliente.id,
+                autorAlias: body.alias_publico || 'Comercio B2B verificado · La Plata',
+                preguntaTexto: body.pregunta_texto || ''
+            });
+            return res.status(201).json({ success: true, data });
+        }
+
         const voto = body.voto || 'INTERESADO';
         const tieneComentario = Object.prototype.hasOwnProperty.call(body, 'comentario');
         const miInteres = await PoolModo.registrarVotoInteresCliente(pool, {
@@ -1582,12 +1820,14 @@ exports.registrarInteresB2B = async (req, res) => {
             comentario: tieneComentario ? body.comentario : undefined,
             userAgent: req.headers['user-agent'] || ''
         });
-        const cfg = await PoolModo.obtenerConfiguracionModoPool(pool);
+        const acceso = await PoolModo.resolverAccesoModuloParaClienteB2B(pool, cliente.id);
         return res.json({
             success: true,
             data: {
-                modo_operacion: cfg.modo_operacion,
-                es_proximamente: cfg.es_proximamente,
+                modo_operacion: acceso.modo_efectivo_cliente,
+                modo_sistema_real: acceso.modo_sistema_real,
+                es_proximamente: acceso.es_proximamente,
+                es_cliente_piloto: acceso.es_cliente_piloto,
                 mi_interes: miInteres
             }
         });

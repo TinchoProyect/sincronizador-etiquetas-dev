@@ -461,3 +461,105 @@ body {
         grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     }
 }
+
+.pm-btn-piloto {
+    background: #f3e8ff;
+    border-color: #a855f7;
+    color: #6b21a8;
+}
+.pm-btn-piloto:hover:not(:disabled) {
+    background: #e9d5ff;
+}
+.pm-badge-piloto {
+    background: #f3e8ff;
+    color: #6b21a8;
+    border: 1px solid #d8b4fe;
+}
+.pm-lab-pill.is-piloto {
+    background: #f3e8ff;
+    color: #6b21a8;
+    border: 1px solid #d8b4fe;
+}
+.pm-modo-banner.is-piloto {
+    background: linear-gradient(135deg, #faf5ff 0%, #ede9fe 100%);
+    border-color: #8b5cf6;
+}
+.pm-tramo-row {
+    display: grid;
+    grid-template-columns: 52px 1.2fr 1.1fr 1.1fr 1fr 1fr 90px 80px 90px auto;
+    gap: 6px;
+    align-items: center;
+    padding: 6px;
+    background: var(--surface-muted);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 6px;
+}
+@media (max-width: 1180px) {
+    .pm-tramo-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+.pm-tramo-card {
+    border: 1px solid var(--border);
+    background: var(--surface-muted);
+    border-radius: 8px;
+    padding: 8px;
+    margin-bottom: 8px;
+}
+.pm-tramo-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+}
+@media (max-width: 720px) {
+    .pm-tramo-grid { grid-template-columns: 1fr; }
+}
+.pm-fiscal-box {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 0.77rem;
+    line-height: 1.45;
+    margin-top: 8px;
+}
+.pm-switch-piloto {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid #cbd5e1;
+    background: #fff;
+    font-size: 0.74rem;
+    font-weight: 700;
+    cursor: pointer;
+    color: #475569;
+}
+.pm-switch-piloto.is-on {
+    background: #f3e8ff;
+    border-color: #9333ea;
+    color: #6b21a8;
+}
+.pm-piloto-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #f3e8ff;
+    border: 1px solid #d8b4fe;
+    color: #581c87;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 0.76rem;
+    font-weight: 700;
+    margin: 3px;
+}
+.pm-piloto-chip button {
+    border: none;
+    background: transparent;
+    color: #7e22ce;
+    cursor: pointer;
+    font-weight: 900;
+    padding: 0 2px;
+}

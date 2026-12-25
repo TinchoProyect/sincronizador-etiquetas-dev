@@ -7,9 +7,10 @@
 
 const { esModoLaboratorioPool } = require('./poolAuthService');
 
-const MODOS_VALIDOS = new Set(['PROXIMAMENTE', 'ACTIVO']);
+const MODOS_VALIDOS = new Set(['PROXIMAMENTE', 'PILOTO_CONTROLADO', 'ACTIVO']);
 const VOTOS_VALIDOS = new Set(['INTERESADO', 'NO_INTERESADO']);
-const FILTROS_VALIDOS = new Set(['TODOS', 'INTERESADO', 'CON_COMENTARIO', 'NO_INTERESADO', 'SIN_VOTAR']);
+const FILTROS_VALIDOS = new Set(['TODOS', 'INTERESADO', 'CON_COMENTARIO', 'NO_INTERESADO', 'SIN_VOTAR', 'PILOTO']);
+const ORIGENES_PILOTO_VALIDOS = new Set(['MANUAL', 'TERMOMETRO_INTERES', 'SEED_LAB']);
 
 let esquemaAsegurado = false;
 let promesaEsquema = null;
@@ -36,12 +37,30 @@ async function asegurarTablasModoInteres(db) {
         await db.query(`
             CREATE TABLE IF NOT EXISTS public.pool_configuracion (
                 id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-                modo_operacion TEXT NOT NULL DEFAULT 'PROXIMAMENTE' CHECK (modo_operacion IN ('PROXIMAMENTE', 'ACTIVO')),
+                modo_operacion TEXT NOT NULL DEFAULT 'PROXIMAMENTE' CHECK (modo_operacion IN ('PROXIMAMENTE', 'PILOTO_CONTROLADO', 'ACTIVO')),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_by_usuario_id INTEGER,
                 updated_by_nombre TEXT,
                 nota_cambio TEXT
             );
+
+            CREATE TABLE IF NOT EXISTS public.pool_clientes_piloto (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                bunker_cliente_id INTEGER NOT NULL UNIQUE REFERENCES public.bunker_clientes(id) ON DELETE CASCADE,
+                codigo_bunker_cliente TEXT NOT NULL,
+                razon_social TEXT,
+                habilitado BOOLEAN NOT NULL DEFAULT TRUE,
+                origen TEXT NOT NULL DEFAULT 'MANUAL' CHECK (origen IN ('MANUAL', 'TERMOMETRO_INTERES', 'SEED_LAB')),
+                nota TEXT,
+                habilitado_por_usuario_id INTEGER,
+                habilitado_por_nombre TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_pool_clientes_piloto_activos
+                ON public.pool_clientes_piloto (bunker_cliente_id)
+                WHERE habilitado = TRUE;
 
             CREATE TABLE IF NOT EXISTS public.pool_interes_clientes (
                 id SERIAL PRIMARY KEY,
@@ -94,12 +113,128 @@ function formatearConfig(row) {
     return {
         modo_operacion: modo,
         es_proximamente: modo === 'PROXIMAMENTE',
+        es_piloto_controlado: modo === 'PILOTO_CONTROLADO',
+        es_activo_general: modo === 'ACTIVO',
         es_laboratorio: esModoLaboratorioPool(),
         updated_at: row?.updated_at || null,
         updated_by_usuario_id: row?.updated_by_usuario_id ? Number(row.updated_by_usuario_id) : null,
         updated_by_nombre: row?.updated_by_nombre || 'Sistema LAMDA',
         nota_cambio: row?.nota_cambio || null
     };
+}
+
+async function esClientePilotoHabilitado(db, bunkerClienteId) {
+    if (!bunkerClienteId) return false;
+    await asegurarTablasModoInteres(db);
+    const res = await db.query(
+        `SELECT habilitado FROM public.pool_clientes_piloto WHERE bunker_cliente_id = $1 LIMIT 1`,
+        [Number(bunkerClienteId)]
+    );
+    return Boolean(res.rows[0]?.habilitado === true);
+}
+
+async function resolverAccesoModuloParaClienteB2B(db, bunkerClienteId) {
+    const cfg = await obtenerConfiguracionModoPool(db);
+    const esPiloto = bunkerClienteId ? await esClientePilotoHabilitado(db, bunkerClienteId) : false;
+
+    if (cfg.modo_operacion === 'ACTIVO') {
+        return {
+            modo_sistema_real: 'ACTIVO',
+            modo_efectivo_cliente: 'ACTIVO',
+            es_proximamente: false,
+            es_piloto_controlado: false,
+            es_cliente_piloto: esPiloto,
+            configuracion: cfg
+        };
+    }
+
+    if (cfg.modo_operacion === 'PILOTO_CONTROLADO') {
+        return {
+            modo_sistema_real: 'PILOTO_CONTROLADO',
+            modo_efectivo_cliente: esPiloto ? 'ACTIVO' : 'PROXIMAMENTE',
+            es_proximamente: !esPiloto,
+            es_piloto_controlado: true,
+            es_cliente_piloto: esPiloto,
+            configuracion: cfg
+        };
+    }
+
+    return {
+        modo_sistema_real: 'PROXIMAMENTE',
+        modo_efectivo_cliente: 'PROXIMAMENTE',
+        es_proximamente: true,
+        es_piloto_controlado: false,
+        es_cliente_piloto: esPiloto,
+        configuracion: cfg
+    };
+}
+
+async function toggleClientePilotoPool(db, {
+    bunkerClienteId,
+    habilitado = true,
+    origen = 'MANUAL',
+    nota = '',
+    usuarioId = null,
+    usuarioNombre = 'Operador LAMDA'
+}) {
+    await asegurarTablasModoInteres(db);
+    const cid = Number(bunkerClienteId);
+    if (!Number.isInteger(cid) || cid <= 0) {
+        throw crearErrorHttp(400, 'bunker_cliente_id inválido.');
+    }
+    const cliRes = await db.query(
+        `SELECT id, codigo_bunker_cliente, razon_social, cliente_nombre
+         FROM public.bunker_clientes WHERE id = $1 LIMIT 1`,
+        [cid]
+    );
+    if (cliRes.rowCount === 0) {
+        throw crearErrorHttp(404, 'Cliente Búnker no encontrado.');
+    }
+    const cli = cliRes.rows[0];
+    const origenNorm = ORIGENES_PILOTO_VALIDOS.has(String(origen || '').trim().toUpperCase())
+        ? String(origen).trim().toUpperCase()
+        : 'MANUAL';
+
+    const res = await db.query(
+        `INSERT INTO public.pool_clientes_piloto (
+            bunker_cliente_id, codigo_bunker_cliente, razon_social,
+            habilitado, origen, nota, habilitado_por_usuario_id, habilitado_por_nombre,
+            created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW(),NOW())
+        ON CONFLICT (bunker_cliente_id) DO UPDATE SET
+            codigo_bunker_cliente = EXCLUDED.codigo_bunker_cliente,
+            razon_social = COALESCE(EXCLUDED.razon_social, public.pool_clientes_piloto.razon_social),
+            habilitado = EXCLUDED.habilitado,
+            origen = CASE WHEN EXCLUDED.habilitado THEN EXCLUDED.origen ELSE public.pool_clientes_piloto.origen END,
+            nota = COALESCE(NULLIF(EXCLUDED.nota, ''), public.pool_clientes_piloto.nota),
+            habilitado_por_usuario_id = EXCLUDED.habilitado_por_usuario_id,
+            habilitado_por_nombre = EXCLUDED.habilitado_por_nombre,
+            updated_at = NOW()
+        RETURNING *`,
+        [
+            cid,
+            String(cli.codigo_bunker_cliente || `ID-${cid}`).trim(),
+            String(cli.razon_social || cli.cliente_nombre || '').trim() || null,
+            Boolean(habilitado),
+            origenNorm,
+            String(nota || '').trim().slice(0, 300) || null,
+            usuarioId ? Number(usuarioId) : null,
+            String(usuarioNombre || 'Operador LAMDA').slice(0, 140)
+        ]
+    );
+    return res.rows[0];
+}
+
+async function listarClientesPilotoPool(db) {
+    await asegurarTablasModoInteres(db);
+    const res = await db.query(
+        `SELECT pcp.*, bc.cliente_nombre, bc.cuit_cuil, bc.condicion_iva,
+                bc.whatsapp_facturas, bc.email_portal, bc.email_facturas
+         FROM public.pool_clientes_piloto pcp
+         LEFT JOIN public.bunker_clientes bc ON bc.id = pcp.bunker_cliente_id
+         ORDER BY pcp.habilitado DESC, pcp.updated_at DESC`
+    );
+    return res.rows;
 }
 
 async function obtenerConfiguracionModoPool(db) {
@@ -117,7 +252,7 @@ async function actualizarModoOperacionPool(db, {
     await asegurarTablasModoInteres(db);
     const modoNorm = String(modoOperacion || '').trim().toUpperCase();
     if (!MODOS_VALIDOS.has(modoNorm)) {
-        throw crearErrorHttp(400, `Modo inválido (${modoNorm}). Debe ser PROXIMAMENTE o ACTIVO.`);
+        throw crearErrorHttp(400, `Modo inválido (${modoNorm}). Debe ser PROXIMAMENTE, PILOTO_CONTROLADO o ACTIVO.`);
     }
 
     const res = await db.query(
@@ -155,7 +290,8 @@ function formatearFilaInteres(row) {
         voto_updated_at: row.voto_updated_at || null,
         comentario: row.comentario || null,
         comentario_at: row.comentario_at || null,
-        origen_dispositivo: row.origen_dispositivo || null
+        origen_dispositivo: row.origen_dispositivo || null,
+        es_cliente_piloto: Boolean(row.es_cliente_piloto)
     };
 }
 
@@ -266,16 +402,23 @@ async function obtenerTermometroInteres(db, { filtro = 'TODOS', busqueda = '' } 
     await asegurarTablasModoInteres(db);
     const configuracion = await obtenerConfiguracionModoPool(db);
 
-    const kpisRes = await db.query(`
-        SELECT
-            COUNT(*)::int AS total_visitantes,
-            COUNT(*) FILTER (WHERE voto = 'INTERESADO')::int AS total_interesados,
-            COUNT(*) FILTER (WHERE voto = 'NO_INTERESADO')::int AS total_no_interesados,
-            COUNT(*) FILTER (WHERE voto IS NULL)::int AS total_sin_votar,
-            COUNT(*) FILTER (WHERE NULLIF(TRIM(COALESCE(comentario, '')), '') IS NOT NULL)::int AS total_con_comentario,
-            COALESCE(SUM(cantidad_visitas), 0)::int AS total_visitas_acumuladas
-        FROM public.pool_interes_clientes
-    `);
+    const [kpisRes, pilotoCountRes] = await Promise.all([
+        db.query(`
+            SELECT
+                COUNT(*)::int AS total_visitantes,
+                COUNT(*) FILTER (WHERE voto = 'INTERESADO')::int AS total_interesados,
+                COUNT(*) FILTER (WHERE voto = 'NO_INTERESADO')::int AS total_no_interesados,
+                COUNT(*) FILTER (WHERE voto IS NULL)::int AS total_sin_votar,
+                COUNT(*) FILTER (WHERE NULLIF(TRIM(COALESCE(comentario, '')), '') IS NOT NULL)::int AS total_con_comentario,
+                COALESCE(SUM(cantidad_visitas), 0)::int AS total_visitas_acumuladas
+            FROM public.pool_interes_clientes
+        `),
+        db.query(`
+            SELECT COUNT(*)::int AS activos
+            FROM public.pool_clientes_piloto
+            WHERE habilitado = TRUE
+        `)
+    ]);
 
     const kRaw = kpisRes.rows[0] || {};
     const total = Number(kRaw.total_visitantes || 0);
@@ -291,7 +434,8 @@ async function obtenerTermometroInteres(db, { filtro = 'TODOS', busqueda = '' } 
         pct_sin_votar: pct(kRaw.total_sin_votar),
         total_con_comentario: Number(kRaw.total_con_comentario || 0),
         pct_con_comentario: pct(kRaw.total_con_comentario),
-        total_visitas_acumuladas: Number(kRaw.total_visitas_acumuladas || 0)
+        total_visitas_acumuladas: Number(kRaw.total_visitas_acumuladas || 0),
+        total_clientes_piloto_activos: Number(pilotoCountRes.rows[0]?.activos || 0)
     };
 
     const filtroNorm = FILTROS_VALIDOS.has(String(filtro || '').trim().toUpperCase())
@@ -303,39 +447,45 @@ async function obtenerTermometroInteres(db, { filtro = 'TODOS', busqueda = '' } 
     const params = [];
 
     if (filtroNorm === 'INTERESADO') {
-        whereClauses.push(`voto = 'INTERESADO'`);
+        whereClauses.push(`pic.voto = 'INTERESADO'`);
     } else if (filtroNorm === 'CON_COMENTARIO') {
-        whereClauses.push(`NULLIF(TRIM(COALESCE(comentario, '')), '') IS NOT NULL`);
+        whereClauses.push(`NULLIF(TRIM(COALESCE(pic.comentario, '')), '') IS NOT NULL`);
     } else if (filtroNorm === 'NO_INTERESADO') {
-        whereClauses.push(`voto = 'NO_INTERESADO'`);
+        whereClauses.push(`pic.voto = 'NO_INTERESADO'`);
     } else if (filtroNorm === 'SIN_VOTAR') {
-        whereClauses.push(`voto IS NULL`);
+        whereClauses.push(`pic.voto IS NULL`);
+    } else if (filtroNorm === 'PILOTO') {
+        whereClauses.push(`COALESCE(pcp.habilitado, FALSE) = TRUE`);
     }
 
     if (qClean) {
         params.push(`%${qClean}%`);
         const pIdx = params.length;
         whereClauses.push(`(
-            codigo_bunker_cliente ILIKE $${pIdx}
-            OR COALESCE(razon_social, '') ILIKE $${pIdx}
-            OR COALESCE(email_usuario_portal, '') ILIKE $${pIdx}
-            OR COALESCE(comentario, '') ILIKE $${pIdx}
+            pic.codigo_bunker_cliente ILIKE $${pIdx}
+            OR COALESCE(pic.razon_social, '') ILIKE $${pIdx}
+            OR COALESCE(pic.email_usuario_portal, '') ILIKE $${pIdx}
+            OR COALESCE(pic.comentario, '') ILIKE $${pIdx}
         )`);
     }
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
     const listRes = await db.query(
-        `SELECT *
-         FROM public.pool_interes_clientes
+        `SELECT pic.*, COALESCE(pcp.habilitado, FALSE) AS es_cliente_piloto
+         FROM public.pool_interes_clientes pic
+         LEFT JOIN public.pool_clientes_piloto pcp ON pcp.bunker_cliente_id = pic.bunker_cliente_id
          ${whereSql}
-         ORDER BY ultima_vista_at DESC, id DESC`,
+         ORDER BY pic.ultima_vista_at DESC, pic.id DESC`,
         params
     );
+
+    const clientesPiloto = await listarClientesPilotoPool(db);
 
     return {
         configuracion,
         kpis,
-        clientes: listRes.rows.map(formatearFilaInteres)
+        clientes: listRes.rows.map(formatearFilaInteres),
+        clientes_piloto: clientesPiloto
     };
 }
 
@@ -345,6 +495,10 @@ module.exports = {
     asegurarTablasModoInteres,
     obtenerConfiguracionModoPool,
     actualizarModoOperacionPool,
+    esClientePilotoHabilitado,
+    resolverAccesoModuloParaClienteB2B,
+    toggleClientePilotoPool,
+    listarClientesPilotoPool,
     obtenerInteresCliente,
     registrarVisitaInteresCliente,
     registrarVotoInteresCliente,

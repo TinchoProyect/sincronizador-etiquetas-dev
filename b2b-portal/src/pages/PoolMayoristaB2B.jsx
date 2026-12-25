@@ -24,6 +24,7 @@ import {
   esOrdenEditablePorCliente,
   ordenRequiereAccionCliente,
   resolverEstadoVisualCampana,
+  calcularEstimadoBeneficiosPublico,
   getToneBadgeStyle
 } from '../utils/poolUiHelper';
 import PoolEscalonesPrecioSelector from '../components/PoolEscalonesPrecioSelector';
@@ -178,8 +179,8 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
   // Cartelera V2: salidas confirmadas, en preventa o en tránsito con stock disponible
   const campanasAbiertas = useMemo(() => {
     return (campanas || []).filter((c) => {
-      const enCartelera = ['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA', 'PUBLICADA_PREVENTA', 'EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'CERRADA_PREVENTA_EN_TRANSITO', 'PAUSADA_POR_LAMDA'].includes(c.estado);
-      const enRutaOPausada = ['EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'CERRADA_PREVENTA_EN_TRANSITO', 'PAUSADA_POR_LAMDA'].includes(c.estado);
+      const enCartelera = ['PUBLICADA', 'CUPO_ALCANZADO_ABIERTA', 'PUBLICADA_PREVENTA', 'CUPO_CONFIRMADO_INTEGRANDO_SENAS', 'EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'CERRADA_PREVENTA_EN_TRANSITO', 'PAUSADA_POR_LAMDA'].includes(c.estado);
+      const enRutaOPausada = ['CUPO_CONFIRMADO_INTEGRANDO_SENAS', 'EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'CERRADA_PREVENTA_EN_TRANSITO', 'PAUSADA_POR_LAMDA'].includes(c.estado);
       const vencida = !enRutaOPausada && Boolean(c.fecha_corte_efectiva && new Date(c.fecha_corte_efectiva).getTime() <= Date.now());
       return enCartelera && !vencida;
     });
@@ -247,10 +248,10 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
   const enviarConsultaB2B = async (camp, texto) => {
     try {
       setEnviandoConsulta(true);
-      const r = await fetchPoolB2B(`/b2b/campanas/${camp.slug}/consultas`, profile, {
+      const r = await fetchPoolB2B('/b2b/interes', profile, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pregunta_texto: texto })
+        body: JSON.stringify({ accion: 'CREAR_CONSULTA', slug: camp.slug, pregunta_texto: texto })
       });
       if (r?.data && modalCampana && Number(modalCampana.id) === Number(camp.id)) {
         setModalCampana(prev => prev ? ({
@@ -565,9 +566,16 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
       {/* Encabezado austero */}
       <div className="pmv2-header">
         <div>
-          <h1 className="pmv2-title">
-            <Layers size={22} style={{ color: '#6ee7b7' }} /> Pool de Compras Conjuntas
-          </h1>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <h1 className="pmv2-title">
+              <Layers size={22} style={{ color: '#6ee7b7' }} /> Pool de Compras Conjuntas
+            </h1>
+            {estadoModulo?.es_piloto_controlado && estadoModulo?.es_cliente_piloto && (
+              <span style={{ fontSize: '0.7rem', fontWeight: 800, padding: '2px 8px', borderRadius: '999px', background: 'rgba(168,85,247,0.2)', border: '1px solid rgba(192,132,252,0.45)', color: '#e9d5ff' }}>
+                Acceso Piloto
+              </span>
+            )}
+          </div>
           <p className="pmv2-sub">Salidas directas de productor con arribo programado</p>
         </div>
 
@@ -674,6 +682,12 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
                       <> · Quedan <strong style={{ color: '#6ee7b7' }}>{c.disponibles_hasta_maximo}</strong> cajas</>
                     )}
                   </div>
+
+                  {c.preventa?.activa && (
+                    <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#fde68a', background: 'rgba(245,158,11,0.14)', border: '1px solid rgba(245,158,11,0.35)', borderRadius: '8px', padding: '0.28rem 0.55rem' }}>
+                      🚀 Preventa: -{c.preventa.descuento_pct}% en las próximas {c.preventa.cajas_disponibles} caja(s)
+                    </div>
+                  )}
 
                   <div className="pmv2-anchor-price">
                     <span className="pmv2-anchor-label">
@@ -891,11 +905,20 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
 
               {(() => {
                 const escSel = (modalCampana.escalones || []).find(e => e.key === modalidadElegida) || { final_caja: modalCampana.precio_plano?.final_caja || 0 };
-                const totCalc = Number(cantidadCajas) * Number(escSel.final_caja || 0);
+                const est = calcularEstimadoBeneficiosPublico(modalCampana, cantidadCajas, escSel.final_caja);
                 return (
                   <div className="pmv2-anchor-price">
-                    <span className="pmv2-anchor-label">Total ({cantidadCajas} caja/s · IVA inc.)</span>
-                    <span className="pmv2-anchor-val">{formatArs(totCalc)}</span>
+                    <span className="pmv2-anchor-label">
+                      Total puesto en La Plata ({cantidadCajas} caja/s · IVA inc.)
+                    </span>
+                    <span className="pmv2-anchor-val">{formatArs(est.totalFinal)}</span>
+                    {est.ahorro > 0 && (
+                      <span className="pmv2-anchor-sub" style={{ color: '#6ee7b7', fontWeight: 700 }}>
+                        Ahorro aplicado: -{formatArs(est.ahorro)}
+                        {est.dtoPrevPct > 0 ? ` (Preventa -${est.dtoPrevPct}% en ${est.cajasPrev} cj)` : ''}
+                        {est.dtoVolPct > 0 ? ` (Volumen -${est.dtoVolPct}%)` : ''}
+                      </span>
+                    )}
                   </div>
                 );
               })()}
@@ -929,15 +952,51 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
                 submitting={enviandoConsulta}
                 onEnviarPregunta={(txt) => enviarConsultaB2B(modalCampana, txt)}
               />
+              {modalCampana.vidriera_productor && (modalCampana.vidriera_productor.descripcion_institucional || modalCampana.vidriera_productor.rne_numero || (modalCampana.vidriera_productor.certificaciones_badges || []).length > 0) && (
+                <details className="pmv2-acc">
+                  <summary className="pmv2-acc-btn" style={{ listStyle: 'none' }}>
+                    <span>🏛️ Sobre el productor · {modalCampana.vidriera_productor.nombre_marca}</span>
+                    <ChevronDown size={15} />
+                  </summary>
+                  <div className="pmv2-acc-panel" style={{ fontSize: '0.78rem', color: '#cbd5e1', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                    {modalCampana.vidriera_productor.descripcion_institucional && <div>{modalCampana.vidriera_productor.descripcion_institucional}</div>}
+                    {modalCampana.vidriera_productor.planta_proceso_resumen && <div style={{ color: '#94a3b8' }}><strong style={{ color: '#e2e8f0' }}>Planta y proceso:</strong> {modalCampana.vidriera_productor.planta_proceso_resumen}</div>}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                      {modalCampana.vidriera_productor.rne_numero && <span style={{ padding: '2px 7px', borderRadius: '999px', background: 'rgba(16,185,129,0.16)', color: '#6ee7b7', fontSize: '0.7rem', fontWeight: 700 }}>RNE {modalCampana.vidriera_productor.rne_numero}</span>}
+                      {modalCampana.vidriera_productor.rnpa_resumen && <span style={{ padding: '2px 7px', borderRadius: '999px', background: 'rgba(56,189,248,0.14)', color: '#bae6fd', fontSize: '0.7rem', fontWeight: 700 }}>RNPA {modalCampana.vidriera_productor.rnpa_resumen}</span>}
+                      {(modalCampana.vidriera_productor.certificaciones_badges || []).map(b => (
+                        <span key={b} style={{ padding: '2px 7px', borderRadius: '999px', background: 'rgba(139,92,246,0.18)', color: '#ddd6fe', fontSize: '0.7rem', fontWeight: 700 }}>{b}</span>
+                      ))}
+                    </div>
+                    {modalCampana.vidriera_productor.video_institucional_url && (
+                      <a href={modalCampana.vidriera_productor.video_institucional_url} target="_blank" rel="noreferrer" style={{ color: '#93c5fd', fontWeight: 700 }}>
+                        Ver video institucional →
+                      </a>
+                    )}
+                    {(modalCampana.vidriera_productor.fotos_planta || []).length > 0 && (
+                      <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                        {modalCampana.vidriera_productor.fotos_planta.map(f => (
+                          <img key={f.archivo_uid} src={resolvePoolMediaUrl(f.url_publica)} alt="" style={{ width: '76px', height: '56px', objectFit: 'cover', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.12)' }} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </details>
+              )}
               <details className="pmv2-acc">
                 <summary className="pmv2-acc-btn" style={{ listStyle: 'none' }}>
-                  <span>📋 Ficha técnica, plazos y resguardo</span>
+                  <span>📋 Ficha técnica, facturación y resguardo</span>
                   <ChevronDown size={15} />
                 </summary>
-                <div className="pmv2-acc-panel" style={{ fontSize: '0.77rem', color: '#94a3b8' }}>
+                <div className="pmv2-acc-panel" style={{ fontSize: '0.77rem', color: '#94a3b8', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
                   <div>Producto: <strong style={{ color: '#e2e8f0' }}>{modalCampana.producto_nombre}</strong> · {modalCampana.calibre_categoria || 'Estándar'} · {modalCampana.cosecha || 'Nueva cosecha'}</div>
                   <div>Estiba: {modalCampana.condiciones_estiba || 'Carga seca alimentaria'}</div>
-                  <div>Resguardo: {modalCampana.nivel_confianza_cobro === 'NIVEL_2_INMEDIATO' ? 'Productor verificado (habilitación inmediata de transferencia)' : 'Protección Nivel 1: pagás recién cuando el transporte confirme carga y guía.'}</div>
+                  {modalCampana.desglose_fiscal_publico?.resumen && (
+                    <div><strong style={{ color: '#e2e8f0' }}>Facturación:</strong> {modalCampana.desglose_fiscal_publico.resumen}</div>
+                  )}
+                  <div>Resguardo: {modalCampana.regla_activacion_sena === 'AL_COMPLETAR_CUPO'
+                    ? 'Garantía simétrica: reservás firme sin transferir dinero hasta completar el cupo mínimo del lote.'
+                    : (modalCampana.nivel_confianza_cobro === 'NIVEL_2_INMEDIATO' ? 'Productor verificado (habilitación inmediata de transferencia)' : 'Protección Nivel 1: pagás recién cuando el transporte confirme carga y guía.')}</div>
                 </div>
               </details>
             </div>

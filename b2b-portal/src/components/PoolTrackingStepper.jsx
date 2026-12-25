@@ -106,9 +106,19 @@ export default function PoolTrackingStepper({ trackingData, onUploadComprobante,
           </div>
         </div>
         <div style={{ textAlign: 'right' }}>
-          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Total Final (IVA {Number(orden.alicuota_iva)}%)</div>
+          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Total Consolidado (IVA inc.)</div>
           <div style={{ fontSize: '1.22rem', fontWeight: 900, color: '#6ee7b7' }}>{formatArs(orden.total_final)}</div>
           <div style={{ fontSize: '0.74rem', color: '#cbd5e1' }}>Neto: {formatArs(orden.total_neto)}</div>
+          {Number(orden.ahorro_beneficios_total || 0) > 0 && (
+            <div style={{ fontSize: '0.72rem', color: '#fde68a', fontWeight: 700 }}>
+              Ahorro aplicado: -{formatArs(orden.ahorro_beneficios_total)}
+            </div>
+          )}
+          {orden.modo_facturacion_aplicado === 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA' && Number(orden.monto_facturable_lamda_final || 0) > 0 && (
+            <div style={{ fontSize: '0.7rem', color: '#94a3b8', marginTop: '2px' }}>
+              Fact. Prod: {formatArs(orden.monto_facturable_productor_final)} + LAMDA: {formatArs(orden.monto_facturable_lamda_final)}
+            </div>
+          )}
         </div>
       </div>
 
@@ -199,10 +209,12 @@ export default function PoolTrackingStepper({ trackingData, onUploadComprobante,
               border: '1px solid var(--border-glass)',
               background: h.estado === 'ACREDITADO' || h.estado === 'CTA_CTE_AUTORIZADA'
                 ? 'rgba(16,185,129,0.14)'
-                : (h.estado === 'EXIGIBLE' || h.estado === 'RECHAZADO' ? 'rgba(245,158,11,0.16)' : 'rgba(255,255,255,0.03)'),
+                : (h.estado === 'PREAUDITADO_LAMDA'
+                  ? 'rgba(139,92,246,0.22)'
+                  : (h.estado === 'EXIGIBLE' || h.estado === 'RECHAZADO' ? 'rgba(245,158,11,0.16)' : 'rgba(255,255,255,0.03)')),
               color: '#e2e8f0'
             }}>
-              <strong>{h.tipo_hito.replace(/_/g, ' ')}:</strong> {formatArs(h.monto_final)} · <span style={{ opacity: 0.85 }}>{h.estado}</span>
+              <strong>{h.tipo_hito.replace(/_/g, ' ')}:</strong> {formatArs(h.monto_final)} · <span style={{ opacity: 0.85 }}>{h.estado === 'BLOQUEADO_ESPERANDO_CUPO' ? 'Esperando cupo' : (h.estado === 'PREAUDITADO_LAMDA' ? 'Pre-auditado LAMDA' : h.estado)}</span>
             </div>
           ))}
         </div>

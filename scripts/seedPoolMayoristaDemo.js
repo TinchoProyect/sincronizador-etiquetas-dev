@@ -22,6 +22,8 @@ const { guardarArchivoPool, guardarPngOWeBpBufferEnPool } = require('../src/logi
 const { crearTokenAcceso } = require('../src/logistica/services/poolAuthService');
 const PoolSvc = require('../src/logistica/services/poolMayoristaService');
 const PoolV2 = require('../src/logistica/services/poolMayoristaV2Service');
+const PoolModo = require('../src/logistica/services/poolModoService');
+const PoolOla1 = require('../src/logistica/services/poolOla1Service');
 
 const COD_PECAN_ACTIVA = 'POOL-2026-PECAN-01';
 const COD_RETAIL_FLETE = 'POOL-2026-RETAIL-02';
@@ -145,7 +147,7 @@ async function run() {
             await client.query('BEGIN');
             await client.query(`SET LOCAL lamda.pool_demo_reset = 'etiquetas_pruebas'`);
             const oldCamps = await client.query(
-                `SELECT id FROM public.pool_campanas WHERE codigo = ANY($1::text[]) OR codigo LIKE 'POOL-V2TEST-%'`,
+                `SELECT id FROM public.pool_campanas WHERE codigo = ANY($1::text[]) OR codigo LIKE 'POOL-V2TEST-%' OR codigo LIKE 'POOL-OLA1TEST-%'`,
                 [CODIGOS_DEMO]
             );
             const oldIds = oldCamps.rows.map(r => Number(r.id));
@@ -155,6 +157,7 @@ async function run() {
                     [oldIds]
                 );
                 const factIds = liqFacts.rows.map(r => Number(r.factura_lamda_id)).filter(Boolean);
+                await client.query(`DELETE FROM public.pool_flete_tramos WHERE campana_id = ANY($1::bigint[])`, [oldIds]);
                 await client.query(`DELETE FROM public.pool_remanente_derivaciones WHERE campana_id = ANY($1::bigint[])`, [oldIds]);
                 await client.query(`DELETE FROM public.pool_consulta_respuestas WHERE campana_id = ANY($1::bigint[])`, [oldIds]);
                 await client.query(`DELETE FROM public.pool_consultas WHERE campana_id = ANY($1::bigint[])`, [oldIds]);
@@ -177,6 +180,7 @@ async function run() {
                 await client.query(`DELETE FROM public.pool_campanas WHERE id = ANY($1::bigint[])`, [oldIds]);
             }
             await client.query(`DELETE FROM public.pool_tokens_acceso WHERE rol = 'PRODUCTOR_PORTAL'`);
+            await client.query(`DELETE FROM public.pool_archivos WHERE campana_id IS NULL AND productor_id IS NOT NULL AND nombre_original IN ('planta-helnuts-demo.webp')`);
             await client.query(`DELETE FROM public.bunker_prospectos WHERE origen_contacto = 'POOL_MAYORISTA'`);
             await client.query('COMMIT');
         }
@@ -206,7 +210,16 @@ async function run() {
             comision_default_porcentaje: 8,
             comision_minima_por_caja: 5000,
             cupo_max_cajas_por_viaje: 300,
-            porcentaje_sena_default: 30
+            porcentaje_sena_default: 50
+        });
+        await PoolOla1.actualizarVidrieraProductor(client, helnuts.id, {
+            descripcion_institucional: "Planta peladora y seleccionadora de nuez pecán en Gualeguaychú, Entre Ríos. Venta directa del productor a comercios B2B de La Plata con recepción y garantía operativa de LAMDA.",
+            planta_proceso_resumen: "Secado controlado, pelado y calibrado mecánico, selección manual de mitades mariposa y envasado al vacío en bolsas de 5 kg dentro de cajas lisas de 10 kg.",
+            rne_numero: '08-004125',
+            rnpa_resumen: '08-039811 (Mariposa) · 08-039812 (Partida)',
+            certificaciones_badges: ['Sin TACC', 'RNE Vigente', 'Envasado al Vacío', 'Cosecha 2026'],
+            sitio_web_instagram: '@helnuts.pecan',
+            anos_trayectoria: 11
         });
 
         const finca = await PoolSvc.crearProductor(client, {
@@ -297,40 +310,92 @@ async function run() {
         const fotoPasas = await generarImagenDemoLoteBuffer('pasas');
         const wavAudio = generarWavSilencioDemoBuffer(1);
 
+        // Foto institucional persistente en Vidriera de Helnut's
+        await guardarPngOWeBpBufferEnPool({
+            db: client,
+            buffer: fotoPecan,
+            nombreOriginal: 'planta-helnuts-demo.webp',
+            categoria: 'FOTO_PLANTA_PRODUCTOR',
+            productorId: helnuts.id,
+            campanaId: null,
+            actorTipo: 'PRODUCTOR',
+            actorLabel: "Helnut's"
+        });
+
         // ====================================================================
-        // VIAJE 1: Helnut's Pecán Mariposa 10 kg — PUBLICADA_PREVENTA (NIVEL_2)
+        // VIAJE 1: Helnut's Pecán Mariposa 10 kg — Lote Piloto Realista Ola 1
         // ====================================================================
         const camp1 = await PoolV2.crearBorradorViajeProductor(client, helnuts.id, {
-            titulo_comercial: "Nuez Pecán Pelada Mariposa (Mitades) — Salida Helnut's",
+            titulo_comercial: "Nuez Pecán Pelada Mariposa (Mitades) — Piloto Helnut's",
             producto_nombre: 'Nuez Pecán Pelada Mariposa (Mitades)',
             calibre_categoria: 'Mitades enteras · Cosecha 2026',
             tipo_envase: 'Caja lisa 10 kg (2 × 5 kg al vacío)',
             peso_neto_caja_kg: 10,
+            cupo_minimo_cajas: 10,
             cupo_maximo_cajas: 15,
             fecha_salida_comprometida: new Date(Date.now() + 4 * 86400000),
             fecha_llegada_estimada: new Date(Date.now() + 6 * 86400000),
             fecha_limite_pago_anticipado: new Date(Date.now() + 3 * 86400000),
-            porcentaje_sena: 30
+            porcentaje_sena: 50,
+            alicuota_iva_producto: 10.5,
+            regla_activacion_sena: 'AL_COMPLETAR_CUPO'
         });
         await client.query(`UPDATE public.pool_campanas SET codigo = $2, slug = $3 WHERE id = $1`, [camp1.id, COD_PECAN_ACTIVA, 'helnuts-nuez-pecan-mariposa']);
 
         await guardarPngOWeBpBufferEnPool({ db: client, buffer: fotoPecan, nombreOriginal: 'pecan-mariposa.webp', categoria: 'FOTO_LOTE', campanaId: camp1.id, actorTipo: 'PRODUCTOR', actorLabel: "Helnut's" });
         const audioIntro = await guardarArchivoPool({ db: client, file: { buffer: wavAudio, originalname: 'presentacion-bruno-cosecha.wav', mimetype: 'audio/wav' }, categoria: 'AUDIO_PRODUCTOR', campanaId: camp1.id, actorTipo: 'PRODUCTOR', actorLabel: 'Bruno Jahn', duracionSegundos: 1 });
 
-        const pub1 = await PoolV2.publicarViajeAutonomoProductor(client, camp1.id, helnuts.id, {
-            transportista_id: mostto.id,
-            nombre_transporte_acordado: mostto.nombre_comercial,
-            flete_total_neto: 90000,
-            precio_prod_anticipado_neto: 150000,
-            precio_prod_sena_neto: 156000,
-            precio_prod_arribo_neto: 162000,
-            alicuota_iva_producto: 21,
-            porcentaje_sena: 30
-        });
+        await PoolOla1.guardarTramosFleteCampana(client, camp1.id, [
+            {
+                orden_tramo: 1,
+                nombre_tramo: 'Gualeguaychú → Cabecera Villa Soldati (CABA)',
+                modalidad_operativa: 'EXPRESO_TERCERO',
+                transportista_id: mostto.id,
+                nombre_transporte: mostto.nombre_comercial,
+                origen_texto: 'Urquiza 2892, Gualeguaychú, Entre Ríos',
+                destino_texto: 'Villa Soldati, CABA',
+                contratante_pagador: 'PRODUCTOR',
+                monto_neto: 58000,
+                alicuota_iva: 21,
+                seguro_valor_declarado_neto: 4000
+            },
+            {
+                orden_tramo: 2,
+                nombre_tramo: 'Cabecera CABA → Depósito LAMDA La Plata',
+                modalidad_operativa: 'COMISIONISTA',
+                nombre_transporte: 'Conexión CABA → La Plata',
+                origen_texto: 'Villa Soldati, CABA',
+                destino_texto: 'Depósito LAMDA La Plata',
+                contratante_pagador: 'LAMDA_CON_RECUPERO',
+                monto_neto: 28000,
+                alicuota_iva: 21,
+                seguro_valor_declarado_neto: 0
+            }
+        ], { id: 1, usuario: 'Seed Demo Ola 1' });
 
-        // 1 reserva B2B ya tomada con Seña + comprobante subido para validar en Portal
+        const pub1 = await PoolOla1.guardarConfiguracionEconomicaOla1(client, camp1.id, {
+            visibilidad_campana: 'SOLO_PILOTO',
+            modo_facturacion_pool: 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA',
+            regla_activacion_sena: 'AL_COMPLETAR_CUPO',
+            porcentaje_sena: 50,
+            plazo_horas_subir_comprobante: 48,
+            precio_prod_anticipado_neto: 150000,
+            alicuota_iva_producto: 10.5,
+            comision_porcentaje: 8,
+            comision_minima_por_caja: 5000,
+            cupo_minimo_cajas: 10,
+            cupo_maximo_cajas: 15,
+            preventa_primeras_cajas_cupo: 3,
+            preventa_primeras_cajas_descuento_pct: 4,
+            escala_volumen_json: [{ min_cajas: 3, descuento_pct: 3 }]
+        }, { id: 1, usuario: 'Seed Demo Ola 1' });
+
+        await PoolSvc.publicarYCongelarCampana(client, camp1.id, { id: 1, usuario: 'Seed Demo Ola 1' });
+        await PoolOla1.darConformidadLoteProductor(client, { campanaId: camp1.id, productorId: helnuts.id }, "Bruno Jahn · Helnut's");
+
+        // 1 reserva piloto firme de 4 cajas (sin transferir aún porque falta completar cupo 4/10)
         if (cli1) {
-            const ord1 = await PoolSvc.crearReservaOrden(client, {
+            await PoolSvc.crearReservaOrden(client, {
                 campanaSlugOrId: camp1.id,
                 tipoComprador: 'CLIENTE_B2B',
                 bunkerClienteId: cli1.id,
@@ -346,11 +411,6 @@ async function run() {
                 cantidadCajas: 4,
                 modalidadPago: 'RESERVA_CON_SENA'
             });
-            const hSena = ord1.orden.hitos_pago.find(h => h.tipo_hito === 'SENA');
-            if (hSena) {
-                const compArch = await guardarPngOWeBpBufferEnPool({ db: client, buffer: fotoPecan, nombreOriginal: 'comprobante-sena.webp', categoria: 'COMPROBANTE_PAGO', campanaId: camp1.id, actorTipo: 'CLIENTE_B2B', actorLabel: cli1.cliente_nombre });
-                await PoolV2.registrarComprobanteHitoPago(client, { ordenId: ord1.orden.id, hitoId: hSena.id, archivoId: compArch.id, referencia: 'TRF-2026-88412', actorTipo: 'CLIENTE_B2B', actorNombre: cli1.cliente_nombre });
-            }
         }
 
         // Consultas públicas V2 con respuesta multimedia + fijada
@@ -518,6 +578,29 @@ async function run() {
             });
         }
 
+        // Configurar modo PILOTO_CONTROLADO y habilitar clientes piloto para ensayo en :3005
+        await PoolModo.actualizarModoOperacionPool(client, {
+            modoOperacion: 'PILOTO_CONTROLADO',
+            usuarioNombre: 'Seed Demo Ola 1',
+            nota: 'Modo ensayo controlado 3 anillos para piloto Helnut\'s'
+        });
+        if (cli1) {
+            await PoolModo.toggleClientePilotoPool(client, {
+                bunkerClienteId: cli1.id,
+                habilitado: true,
+                origen: 'MANUAL',
+                nota: 'Cliente piloto demo 1 (Helnut\'s)'
+            });
+        }
+        if (cli2 && (!cli1 || Number(cli2.id) !== Number(cli1.id))) {
+            await PoolModo.toggleClientePilotoPool(client, {
+                bunkerClienteId: cli2.id,
+                habilitado: true,
+                origen: 'MANUAL',
+                nota: 'Cliente piloto demo 2 (Helnut\'s)'
+            });
+        }
+
         const red = detectarIpLanYTailscale();
         const ipMovil = red.lan || red.tailscale || 'localhost';
         const portLog = Number(process.env.LOGISTICA_PORT || 3005);
@@ -526,9 +609,11 @@ async function run() {
         const codB2b = cli1?.codigo_bunker_cliente || 'CB-0001';
 
         console.log('\n======================================================================');
-        console.log('🌰 SEED POOL MAYORISTA B2B V2 — LABORATORIO (etiquetas_pruebas)');
+        console.log('🌰 SEED POOL MAYORISTA OLA 1 (PILOTO HELNUT\'S) — LABORATORIO');
         console.log('======================================================================');
-        console.log(`Viaje 1 (Activa N2) : ${COD_PECAN_ACTIVA} (id=${camp1.id}) · PUBLICADA_PREVENTA · Ant $${pub1.calculo.escalon_anticipado.cliente_final_caja}`);
+        console.log(`Modo Pool           : PILOTO_CONTROLADO (3 Anillos)`);
+        console.log(`Clientes Piloto     : ${[cli1?.codigo_bunker_cliente, cli2 && Number(cli2.id) !== Number(cli1?.id) ? cli2.codigo_bunker_cliente : null].filter(Boolean).join(', ') || '-'}`);
+        console.log(`Viaje 1 (Piloto O1) : ${COD_PECAN_ACTIVA} (id=${camp1.id}) · SOLO_PILOTO · Modo B · Ant $${pub1.calculo.escalon_anticipado.cliente_final_caja}`);
         console.log(`Viaje 2 (Flete)     : ${COD_RETAIL_FLETE} (id=${camp2.id}) · EN_COTIZACION_FLETE (Transporte Mostto)`);
         console.log(`Viaje 3 (Sobrante)  : ${COD_DEPOSITO_SOB} (id=${camp3.id}) · EN_DEPOSITO_LAMDA (6 Pool + 4 sobrantes p/ Compras)`);
         console.log(`Viaje 4 (Nivel 1)   : ${COD_PASAS_NIVEL1} (id=${camp4.id}) · PUBLICADA_PREVENTA (orden en ESPERANDO_CARGA_TRANSPORTE)`);

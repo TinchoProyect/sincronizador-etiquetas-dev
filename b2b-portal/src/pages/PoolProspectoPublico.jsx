@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Loader2, ArrowLeft, ArrowRight, CheckCircle2, Clock, MapPin, ShieldCheck, Send } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { fetchPoolPublic, formatArs, formatTiempoRestante, resolvePoolMediaUrl } from '../utils/poolApi';
-import { resolverEstadoVisualCampana, getToneBadgeStyle } from '../utils/poolUiHelper';
+import { resolverEstadoVisualCampana, calcularEstimadoBeneficiosPublico, getToneBadgeStyle } from '../utils/poolUiHelper';
 import PoolEscalonesPrecioSelector from '../components/PoolEscalonesPrecioSelector';
 import PoolMediaAcordeon from '../components/PoolMediaAcordeon';
 import PoolConsultasAcordeon from '../components/PoolConsultasAcordeon';
@@ -339,12 +339,36 @@ export default function PoolProspectoPublico({ path }) {
               </div>
             </div>
 
+            {c.preventa?.activa && (
+              <div style={{ fontSize: '0.75rem', fontWeight: 800, color: '#fde68a', background: 'rgba(245,158,11,0.14)', border: '1px solid rgba(245,158,11,0.35)', borderRadius: '8px', padding: '0.35rem 0.65rem' }}>
+                🚀 Preventa activa: -{c.preventa.descuento_pct}% en las próximas {c.preventa.cajas_disponibles} caja(s)
+              </div>
+            )}
+
             <PoolEscalonesPrecioSelector
               escalones={c.escalones || []}
               selectedModalidad={modalidadPago}
               onSelect={setModalidadPago}
               pesoCajaKg={c.peso_neto_caja_kg}
             />
+
+            {c.vidriera_productor && (c.vidriera_productor.descripcion_institucional || c.vidriera_productor.rne_numero || (c.vidriera_productor.certificaciones_badges || []).length > 0) && (
+              <details className="pmv2-acc">
+                <summary className="pmv2-acc-btn" style={{ listStyle: 'none' }}>
+                  <span>🏛️ Sobre el productor · {c.vidriera_productor.nombre_marca}</span>
+                </summary>
+                <div className="pmv2-acc-panel" style={{ fontSize: '0.78rem', color: '#cbd5e1', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                  {c.vidriera_productor.descripcion_institucional && <div>{c.vidriera_productor.descripcion_institucional}</div>}
+                  {c.vidriera_productor.planta_proceso_resumen && <div style={{ color: '#94a3b8' }}><strong>Planta:</strong> {c.vidriera_productor.planta_proceso_resumen}</div>}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                    {c.vidriera_productor.rne_numero && <span style={{ padding: '2px 7px', borderRadius: '999px', background: 'rgba(16,185,129,0.16)', color: '#6ee7b7', fontSize: '0.7rem', fontWeight: 700 }}>RNE {c.vidriera_productor.rne_numero}</span>}
+                    {(c.vidriera_productor.certificaciones_badges || []).map(b => (
+                      <span key={b} style={{ padding: '2px 7px', borderRadius: '999px', background: 'rgba(139,92,246,0.18)', color: '#ddd6fe', fontSize: '0.7rem', fontWeight: 700 }}>{b}</span>
+                    ))}
+                  </div>
+                </div>
+              </details>
+            )}
 
             <PoolMediaAcordeon
               fotos={c.fotos || []}
@@ -364,7 +388,7 @@ export default function PoolProspectoPublico({ path }) {
               <div className="pmv2-acc-panel" style={{ fontSize: '0.77rem', color: '#94a3b8' }}>
                 <div>{c.calibre_categoria || c.producto_nombre} · Cosecha {c.cosecha || 'Actual'}</div>
                 <div>Estiba: {c.condiciones_estiba || 'Carga seca alimentaria'}</div>
-                <div>Pagás directo al productor · Entrega en tu local con logística LAMDA.</div>
+                {c.desglose_fiscal_publico?.resumen && <div>{c.desglose_fiscal_publico.resumen}</div>}
               </div>
             </details>
 
@@ -571,14 +595,22 @@ export default function PoolProspectoPublico({ path }) {
 
             {(() => {
               const escSel = (c.escalones || []).find(e => e.key === modalidadPago) || { titulo: 'Precio elegido', final_caja: c.precio_plano.final_caja };
+              const est = calcularEstimadoBeneficiosPublico(c, cantidadCajas, escSel.final_caja || c.precio_plano.final_caja);
               return (
                 <div style={{ background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.35)', borderRadius: '12px', padding: '0.9rem' }}>
                   <div style={{ fontSize: '0.8rem', color: '#cbd5e1' }}>
-                    {escSel.titulo} · IVA {c.precio_plano.alicuota_iva}% incluido
+                    {escSel.titulo} · Precio consolidado La Plata (IVA inc.)
                   </div>
                   <div style={{ fontSize: '1.15rem', fontWeight: 900, color: '#6ee7b7', marginTop: '4px' }}>
-                    Total Final: {formatArs(cantidadCajas * Number(escSel.final_caja || c.precio_plano.final_caja))}
+                    Total Final: {formatArs(est.totalFinal)}
                   </div>
+                  {est.ahorro > 0 && (
+                    <div style={{ fontSize: '0.76rem', color: '#fde68a', marginTop: '3px', fontWeight: 700 }}>
+                      Ahorro aplicado: -{formatArs(est.ahorro)}
+                      {est.dtoPrevPct > 0 ? ` (Preventa -${est.dtoPrevPct}%)` : ''}
+                      {est.dtoVolPct > 0 ? ` (Volumen -${est.dtoVolPct}%)` : ''}
+                    </div>
+                  )}
                 </div>
               );
             })()}

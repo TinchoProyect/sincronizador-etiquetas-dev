@@ -20,6 +20,7 @@ const { crearTokenAcceso, revocarTokenAcceso, esModoLaboratorioPool } = require(
 const { imprimirRotulosCajasZebra, generarPdfRotulosOrden } = require('../services/poolZebraRotulosService');
 const PoolSvc = require('../services/poolMayoristaService');
 const PoolV2 = require('../services/poolMayoristaV2Service');
+const PoolOla1 = require('../services/poolOla1Service');
 const PoolBridge = require('../services/poolProveedoresBridgeService');
 const PoolLiqSvc = require('../services/poolLiquidacionService');
 const PoolModo = require('../services/poolModoService');
@@ -424,6 +425,174 @@ exports.obtenerLabNetworkInfo = async (_req, res) => {
         });
     } catch (err) {
         return handleError(res, err, 'POOL-LAB-NET');
+    }
+};
+
+// ---------------------------------------------------------------------------
+// OLA 1: Piloto Controlado, Contactos Omnicanal, Vidriera, Multi-Tramo,
+//        Economía Dual (Modo A/B) y Garantías Simétricas
+// ---------------------------------------------------------------------------
+
+exports.listarClientesPiloto = async (_req, res) => {
+    try {
+        const data = await PoolModo.listarClientesPilotoPool(pool);
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-PILOTO-LIST');
+    }
+};
+
+exports.toggleClientePiloto = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const u = getActorUsuario(req);
+        const data = await PoolModo.toggleClientePilotoPool(pool, {
+            bunkerClienteId: b.bunker_cliente_id,
+            habilitado: b.habilitado !== undefined ? Boolean(b.habilitado) : true,
+            origen: b.origen || 'MANUAL',
+            nota: b.nota || '',
+            usuarioId: u.id,
+            usuarioNombre: u.usuario
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-PILOTO-TOGGLE');
+    }
+};
+
+exports.obtenerContactosOmnicanal = async (req, res) => {
+    try {
+        const data = await PoolOla1.obtenerContactosOmnicanalCliente(pool, req.params.bunkerClienteId);
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-CONTACTOS-OMNI');
+    }
+};
+
+exports.actualizarVidrieraProductor = async (req, res) => {
+    try {
+        const u = getActorUsuario(req);
+        const data = await PoolOla1.actualizarVidrieraProductor(pool, req.params.productorId, req.body || {}, {
+            tipo: 'LAMDA_ADMIN',
+            id: u.id,
+            nombre: u.usuario
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-VIDRIERA-PATCH');
+    }
+};
+
+exports.subirArchivoVidrieraProductor = [
+    middlewareUploadUnico,
+    async (req, res) => {
+        try {
+            const usuario = getActorUsuario(req);
+            const productorId = Number(req.params.productorId);
+            const cat = String(req.body?.categoria || 'FOTO_PLANTA_PRODUCTOR').toUpperCase();
+            const arch = await guardarArchivoPool({
+                db: pool,
+                file: req.file,
+                categoria: cat,
+                productorId,
+                campanaId: null,
+                actorTipo: 'LAMDA_ADMIN',
+                actorLabel: usuario.usuario
+            });
+            return res.status(201).json({ success: true, data: arch });
+        } catch (err) {
+            return handleError(res, err, 'POOL-VIDRIERA-UPLOAD');
+        } finally {
+            await limpiarArchivoTemporal(req.file);
+        }
+    }
+];
+
+exports.guardarTramosFlete = async (req, res) => {
+    try {
+        const tramos = Array.isArray(req.body?.tramos) ? req.body.tramos : [];
+        const data = await PoolOla1.guardarTramosFleteCampana(pool, req.params.id, tramos, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-TRAMOS-FLETE');
+    }
+};
+
+exports.simularEconomiaOla1 = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const tramos = Array.isArray(b.tramos_flete)
+            ? b.tramos_flete
+            : await PoolOla1.listarTramosFleteCampana(pool, req.params.id);
+        const data = PoolOla1.calcularEstructuraEconomicaOla1({
+            precioProdAnticipadoNeto: b.precio_prod_anticipado_neto ?? b.precio_productor_neto_caja,
+            precioProdSenaNeto: b.precio_prod_sena_neto,
+            precioProdArriboNeto: b.precio_prod_arribo_neto,
+            recargoSenaPorcentaje: b.recargo_sena_porcentaje ?? 4,
+            recargoArriboPorcentaje: b.recargo_arribo_porcentaje ?? 8,
+            pesoNetoCajaKg: b.peso_neto_caja_kg ?? 10,
+            alicuotaIvaProducto: b.alicuota_iva_producto ?? 10.5,
+            tramosFlete: tramos,
+            fleteTotalNeto: b.flete_total_neto ?? 0,
+            alicuotaIvaFleteDefault: b.alicuota_iva_flete_default ?? 21,
+            cupoBaseProrrateoCajas: b.cupo_base_prorrateo_cajas ?? b.cupo_minimo_cajas ?? 10,
+            comisionPorcentaje: b.comision_porcentaje ?? b.comision_valor ?? 8,
+            comisionMinimaPorCaja: b.comision_minima_por_caja ?? 0,
+            modoFacturacion: b.modo_facturacion_pool || 'MODO_A_FACTURA_UNICA_PRODUCTOR',
+            habilitarAnticipado: b.habilitar_escalon_anticipo !== false,
+            habilitarSena: b.habilitar_escalon_sena !== false,
+            habilitarArribo: b.habilitar_escalon_arribo !== false
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-ECO-OLA1-SIM');
+    }
+};
+
+exports.guardarEconomiaOla1 = async (req, res) => {
+    try {
+        const data = await PoolOla1.guardarConfiguracionEconomicaOla1(pool, req.params.id, req.body || {}, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-ECO-OLA1-SAVE');
+    }
+};
+
+exports.activarVentanaSenas = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const data = await PoolOla1.activarVentanaSenasConAbsorcionLamda(pool, req.params.id, {
+            absorberCajasFaltantes: Boolean(b.absorber_cajas_faltantes),
+            nota: b.nota || ''
+        }, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-ACTIVAR-SENAS');
+    }
+};
+
+exports.preauditarHitoPago = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const data = await PoolOla1.preauditarHitoPagoLamda(pool, {
+            hitoId: req.params.hitoId,
+            nota: b.nota || '',
+            acreditarDirecto: Boolean(b.acreditar_directo)
+        }, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-PREAUDITAR-HITO');
+    }
+};
+
+exports.autorizarDespachoGarantizado = async (req, res) => {
+    try {
+        const data = await PoolOla1.autorizarDespachoGarantizadoLamda(pool, req.params.id, {
+            nota: req.body?.nota || ''
+        }, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-LUZ-VERDE');
     }
 };
 
