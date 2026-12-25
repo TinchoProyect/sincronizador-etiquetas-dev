@@ -105,6 +105,30 @@ async function runQaVisual(outDir) {
 
             await page.screenshot({ path: path.join(outDir, `emprender_clean_${vp.key}.png`) });
 
+            if (vp.key === 'desktop_1366x768') {
+                const heroBtns = await page.evaluate(() => {
+                    const p = document.querySelector('.hero-band .btn-sage').getBoundingClientRect();
+                    const v = document.getElementById('btnHeroVerVideoEmprender').getBoundingClientRect();
+                    const a = document.querySelector('.hero-band a.btn-outline').getBoundingClientRect();
+                    return {
+                        primary: { top: p.top, height: p.height },
+                        video: { top: v.top, height: v.height },
+                        anchor: { top: a.top, height: a.height }
+                    };
+                });
+                assert.ok(Math.abs(heroBtns.primary.top - heroBtns.video.top) <= 2, `Botones del Hero desalineados verticalmente: primary=${heroBtns.primary.top}, video=${heroBtns.video.top}`);
+                assert.ok(Math.abs(heroBtns.primary.top - heroBtns.anchor.top) <= 2, `Botón de ancla del Hero saltó de fila: primary=${heroBtns.primary.top}, anchor=${heroBtns.anchor.top}`);
+                assert.ok(Math.abs(heroBtns.primary.height - heroBtns.video.height) <= 2, `Alturas desparejas en Hero: primary=${heroBtns.primary.height}, video=${heroBtns.video.height}`);
+                console.log(`  ✅ Fila CTA Hero desktop alineada: primary=${heroBtns.primary.height.toFixed(1)}px, video=${heroBtns.video.height.toFixed(1)}px, anchor=${heroBtns.anchor.height.toFixed(1)}px`);
+            }
+
+            // Captura del disparador discreto sobre el simulador
+            await page.evaluate(() => document.getElementById('simulador-ganancias').scrollIntoView({ behavior: 'instant', block: 'start' }));
+            await new Promise(r => setTimeout(r, 150));
+            await page.screenshot({ path: path.join(outDir, `emprender_sim_trigger_${vp.key}.png`) });
+            await page.evaluate(() => window.scrollTo(0, 0));
+            await new Promise(r => setTimeout(r, 100));
+
             // Abrir desde Hero y validar geometría exacta contenida en el viewport
             await page.click('#btnHeroVerVideoEmprender');
             await page.waitForSelector('#modalVideoEmprender.open', { visible: true, timeout: 3000 });
@@ -285,6 +309,13 @@ async function main() {
     assert.ok(htmlEmprender.includes('preload="none"'), 'El video del lightbox debe usar preload="none"');
     assert.ok(htmlEmprender.includes('id="btnHeroVerVideoEmprender"'), '/emprender no incluye #btnHeroVerVideoEmprender');
     assert.ok(htmlEmprender.includes('id="btnSimVerVideoEmprender"'), '/emprender no incluye #btnSimVerVideoEmprender');
+    assert.ok(htmlEmprender.includes('class="btn btn-video"'), '/emprender no usa .btn-video en el Hero');
+    assert.ok(htmlEmprender.includes('<svg class="video-play-svg"'), '/emprender no incluye ícono SVG de Play en el Hero');
+    assert.ok(htmlEmprender.includes('Ver video explicativo'), '/emprender no incluye copy explícito "Ver video explicativo"');
+    assert.ok(htmlEmprender.includes('video-dur-badge'), '/emprender no incluye pastilla de duración 0:45');
+    assert.ok(htmlEmprender.includes('class="inline-video-pill"'), '/emprender no usa .inline-video-pill sobre el simulador');
+    assert.ok(!htmlEmprender.includes('▶ Ver cómo funciona'), '/emprender aún conserva carácter plano "▶ Ver cómo funciona"');
+    assert.ok(!htmlEmprender.includes('▶ Mirar explicación'), '/emprender aún conserva carácter plano "▶ Mirar explicación"');
     assert.ok(htmlEmprender.includes('/web-assets/emprender-explicativo.mp4'), '/emprender no referencia emprender-explicativo.mp4');
     assert.ok(htmlEmprender.includes('/web-assets/emprender-video-poster.webp'), '/emprender no referencia emprender-video-poster.webp');
     assert.ok(htmlEmprender.includes('VideoObject'), '/emprender no incluye JSON-LD VideoObject');

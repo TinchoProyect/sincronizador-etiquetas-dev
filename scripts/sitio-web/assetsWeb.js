@@ -336,6 +336,58 @@ a { color: inherit; }
 }
 .btn-outline:hover { background: var(--bg-stone); border-color: #b4b4ae; }
 
+.btn-video {
+  background: #ffffff;
+  color: var(--lamda-ink);
+  border: 1px solid var(--lamda-plum-line);
+  padding: 9.5px 13px 9.5px 11px;
+  gap: 8px;
+  box-shadow: 0 2px 8px rgba(130, 70, 126, 0.07);
+}
+.btn-video:hover {
+  background: var(--lamda-plum-tint);
+  border-color: var(--lamda-plum);
+}
+.btn-video:hover .video-play-svg,
+.inline-video-pill:hover .video-play-svg {
+  color: var(--lamda-plum-dark);
+  transform: scale(1.05);
+}
+
+.video-play-svg {
+  display: block;
+  width: 22px;
+  height: 22px;
+  color: var(--lamda-plum);
+  flex-shrink: 0;
+  transition: color 0.15s ease, transform 0.15s ease;
+}
+.video-play-svg.sm {
+  width: 18px;
+  height: 18px;
+}
+
+.video-dur-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--lamda-plum-tint);
+  border: 1px solid var(--lamda-plum-line);
+  color: var(--lamda-plum-dark);
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.video-dur-badge.sm {
+  font-size: 11px;
+  padding: 1.5px 6px;
+}
+
 .btn-ghost-light {
   background: rgba(255, 255, 255, 0.1);
   color: #ffffff;
@@ -973,27 +1025,40 @@ table.lamda-table tbody tr:hover {
   height: auto;
 }
 
-.sim-video-inline-note {
-  margin-top: 8px;
-  font-size: 13.8px;
+.sim-video-inline-row {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sim-video-inline-lbl {
+  font-size: 13.6px;
   color: var(--lamda-steel);
 }
 
-.inline-video-link {
-  background: none;
-  border: none;
-  padding: 0;
-  margin-left: 4px;
-  font: inherit;
-  font-weight: 800;
-  color: var(--lamda-sage-dark);
+.inline-video-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px 5px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--lamda-plum-line);
+  background: #ffffff;
+  color: var(--lamda-ink);
+  font-family: inherit;
+  font-size: 12.8px;
+  font-weight: 700;
+  line-height: 1.2;
   cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
 }
 
-.inline-video-link:hover {
-  color: var(--lamda-ink);
+.inline-video-pill:hover {
+  background: var(--lamda-plum-tint);
+  border-color: var(--lamda-plum);
+  transform: translateY(-1px);
 }
 
 .video-modal-backdrop {

@@ -116,7 +116,14 @@ function generarPaginaEmprender(muestraProductos = []) {
                     </p>
                     <div class="cta-row">
                         <button type="button" class="btn btn-sage" onclick="window.LAMDAWeb.abrirWhatsappPerfil('emprender','hero_emprender')">💬 Quiero probar mi tienda</button>
-                        <button type="button" id="btnHeroVerVideoEmprender" class="btn btn-outline" onclick="window.LAMDAWeb.abrirModalVideoEmprender('hero_emprender')">▶ Ver cómo funciona (45 s)</button>
+                        <button type="button" id="btnHeroVerVideoEmprender" class="btn btn-video" onclick="window.LAMDAWeb.abrirModalVideoEmprender('hero_emprender')">
+                            <svg class="video-play-svg" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                <circle cx="12" cy="12" r="11" fill="currentColor"/>
+                                <polygon points="9.8,7.6 16.8,12 9.8,16.4" fill="#ffffff"/>
+                            </svg>
+                            <span>Ver video explicativo</span>
+                            <span class="video-dur-badge">0:45</span>
+                        </button>
                         <a href="#simulador-ganancias" class="btn btn-outline">Calcular mi ganancia ↓</a>
                     </div>
                 </div>
@@ -265,10 +272,17 @@ function generarPaginaEmprender(muestraProductos = []) {
                     <div class="kicker terracotta">Números reales de hoy</div>
                     <h2>Cómo ganás plata · Simulá tu propio margen</h2>
                     <p>Mové el deslizador para probar distintos márgenes sobre 6 productos reales fraccionados. En tu tienda vas a poder elegir el porcentaje que prefieras en cada artículo.</p>
-                    <p class="sim-video-inline-note">
-                        ¿Preferís verlo primero en movimiento?
-                        <button type="button" id="btnSimVerVideoEmprender" class="inline-video-link" onclick="window.LAMDAWeb.abrirModalVideoEmprender('simulador_emprender')">▶ Mirar explicación en 45 s</button>
-                    </p>
+                    <div class="sim-video-inline-row">
+                        <span class="sim-video-inline-lbl">¿Preferís entenderlo antes de simular?</span>
+                        <button type="button" id="btnSimVerVideoEmprender" class="inline-video-pill" onclick="window.LAMDAWeb.abrirModalVideoEmprender('simulador_emprender')">
+                            <svg class="video-play-svg sm" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                <circle cx="12" cy="12" r="11" fill="currentColor"/>
+                                <polygon points="9.8,7.6 16.8,12 9.8,16.4" fill="#ffffff"/>
+                            </svg>
+                            <span>Ver video explicativo</span>
+                            <span class="video-dur-badge sm">0:45</span>
+                        </button>
+                    </div>
                 </div>
 
                 <div class="sim-box">
