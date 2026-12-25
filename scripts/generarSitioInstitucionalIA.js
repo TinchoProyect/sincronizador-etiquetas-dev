@@ -526,7 +526,6 @@ Sitemap: ${SITE_URL}/sitemap.xml
   Content-Type: image/png
 
 /web-assets/emprender-explicativo.mp4
-  Cache-Control: public, max-age=604800
   Content-Type: video/mp4
 
 /web-assets/*

@@ -116,7 +116,7 @@ function generarPaginaEmprender(muestraProductos = []) {
                     </p>
                     <div class="cta-row">
                         <button type="button" class="btn btn-sage" onclick="window.LAMDAWeb.abrirWhatsappPerfil('emprender','hero_emprender')">💬 Quiero probar mi tienda</button>
-                        <a href="#video-explicativo" class="btn btn-outline">▶ Ver cómo funciona (45 s)</a>
+                        <button type="button" id="btnHeroVerVideoEmprender" class="btn btn-outline" onclick="window.LAMDAWeb.abrirModalVideoEmprender('hero_emprender')">▶ Ver cómo funciona (45 s)</button>
                         <a href="#simulador-ganancias" class="btn btn-outline">Calcular mi ganancia ↓</a>
                     </div>
                 </div>
@@ -133,54 +133,6 @@ function generarPaginaEmprender(muestraProductos = []) {
                     <div class="zero-box">
                         <div class="zv">$0 Stock inicial</div>
                         <div class="zl">Sin inmovilizar mercadería antes de vender</div>
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <section id="video-explicativo" class="band band-cream">
-            <div class="container">
-                <div class="emprender-video-stage">
-                    <div class="video-phone-col">
-                        <div class="phone-frame video-phone-frame">
-                            <div class="phone-notch"></div>
-                            <div class="phone-screen">
-                                <video id="emprenderVideoExplicativo" controls playsinline preload="metadata" poster="/web-assets/emprender-video-poster.webp" aria-label="Video explicativo de 45 segundos sobre cómo funciona tu propia tienda online con LAMDA">
-                                    <source src="/web-assets/emprender-explicativo.mp4" type="video/mp4">
-                                    Tu navegador no puede reproducir el video.
-                                </video>
-                            </div>
-                        </div>
-                        <div class="phone-caption">
-                            <strong>🔊 0:45 · Con audio y subtítulos</strong><br>
-                            Podés mirarlo con o sin sonido desde el celular.
-                        </div>
-                    </div>
-
-                    <div class="video-copy-col">
-                        <div class="kicker-pill sage" style="margin-bottom:8px;">En menos de un minuto</div>
-                        <h2>Entendelo en 44 segundos: sin listas de precios ni compra de stock</h2>
-                        <p class="video-lead">
-                            Antes de bajar al simulador, mirá en pantallas reales cómo funciona tu panel: los costos vivos ya vienen actualizados por LAMDA, así que tu único foco es elegir cuánto querés ganar, armar combos si querés y atender a tus clientes.
-                        </p>
-                        <ul class="video-points-list">
-                            <li>
-                                <span class="role-dot sage">✓</span>
-                                <span><strong>Olvidate de planillas y PDFs:</strong> ajustás tu porcentaje o ganancia en pesos y ves al instante cuánto te queda limpio.</span>
-                            </li>
-                            <li>
-                                <span class="role-dot sage">✓</span>
-                                <span><strong>Pedidos ya fraccionados y separados por cliente:</strong> elegís retiro en tu lugar, reparto en tu zona o las dos opciones.</span>
-                            </li>
-                            <li>
-                                <span class="role-dot sage">✓</span>
-                                <span><strong>Probá antes de lanzar:</strong> te habilitamos una tienda en Modo Prueba aunque todavía no tengas nombre definitivo.</span>
-                            </li>
-                        </ul>
-                        <div class="cta-row" style="margin-top:20px;">
-                            <a href="#simulador-ganancias" class="btn btn-sage">Probar simulador de ganancia ↓</a>
-                            <button type="button" class="btn btn-outline" onclick="window.LAMDAWeb.abrirWhatsappPerfil('emprender','video_emprender')">💬 Pedir tienda en Modo Prueba</button>
-                        </div>
                     </div>
                 </div>
             </div>
@@ -245,7 +197,7 @@ function generarPaginaEmprender(muestraProductos = []) {
                                 </li>
                                 <li>
                                     <span class="role-dot">✓</span>
-                                    <span><strong>Pedidos ya fraccionados:</strong> preparamos cada artículo en planta con calidad controlada, sin que tengas que envasar ni manipular mercadería.</span>
+                                    <span><strong>Pedidos ya fraccionados y separados por cliente:</strong> preparamos cada artículo en planta con calidad controlada, sin que tengas que envasar ni manipular mercadería.</span>
                                 </li>
                                 <li>
                                     <span class="role-dot">✓</span>
@@ -313,6 +265,10 @@ function generarPaginaEmprender(muestraProductos = []) {
                     <div class="kicker terracotta">Números reales de hoy</div>
                     <h2>Cómo ganás plata · Simulá tu propio margen</h2>
                     <p>Mové el deslizador para probar distintos márgenes sobre 6 productos reales fraccionados. En tu tienda vas a poder elegir el porcentaje que prefieras en cada artículo.</p>
+                    <p class="sim-video-inline-note">
+                        ¿Preferís verlo primero en movimiento?
+                        <button type="button" id="btnSimVerVideoEmprender" class="inline-video-link" onclick="window.LAMDAWeb.abrirModalVideoEmprender('simulador_emprender')">▶ Mirar explicación en 45 s</button>
+                    </p>
                 </div>
 
                 <div class="sim-box">
@@ -412,6 +368,28 @@ function generarPaginaEmprender(muestraProductos = []) {
                 </div>
             </div>
         </section>
+
+        <div id="modalVideoEmprender" class="modal-backdrop video-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="videoEmprenderModalTitle">
+            <div class="video-lightbox-shell">
+                <div class="video-lightbox-head">
+                    <div class="video-lightbox-title">
+                        <strong id="videoEmprenderModalTitle">Cómo funciona tu tienda online</strong>
+                        <span>0:45 · Con audio y subtítulos</span>
+                    </div>
+                    <button type="button" id="btnCerrarModalVideoEmprender" class="video-lightbox-close" aria-label="Cerrar video" onclick="window.LAMDAWeb.cerrarModalVideoEmprender()">✕</button>
+                </div>
+                <div class="video-lightbox-stage">
+                    <video id="emprenderVideoExplicativo" class="video-lightbox-player" controls playsinline preload="none" poster="/web-assets/emprender-video-poster.webp" aria-label="Video explicativo de 45 segundos sobre cómo funciona tu propia tienda online con LAMDA">
+                        <source src="/web-assets/emprender-explicativo.mp4" type="video/mp4">
+                        Tu navegador no puede reproducir el video.
+                    </video>
+                </div>
+                <div class="video-lightbox-foot">
+                    <span class="video-lightbox-cta-txt">¿Querés probarla por dentro?</span>
+                    <button type="button" id="btnCtaModalVideoEmprender" class="btn btn-sage btn-sm video-lightbox-cta-btn" onclick="window.LAMDAWeb.pedirPruebaDesdeVideoEmprender()">💬 Quiero probar mi tienda</button>
+                </div>
+            </div>
+        </div>
     `;
 
     return renderLayoutWeb({

@@ -13,6 +13,7 @@
  */
 
 const assert = require('assert');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
@@ -77,26 +78,101 @@ async function runQaVisual(outDir) {
         headless: 'new',
         args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage']
     });
+    const viewports = [
+        { key: 'desktop_1366x768', width: 1366, height: 768, deviceScaleFactor: 1 },
+        { key: 'mobile_390x844', width: 390, height: 844, deviceScaleFactor: 2 }
+    ];
     try {
-        const pDesk = await browser.newPage();
-        await pDesk.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
-        await pDesk.goto(`${baseUrl}/emprender`, { waitUntil: 'networkidle2' });
-        await pDesk.evaluate(() => document.getElementById('video-explicativo')?.scrollIntoView({ behavior: 'instant', block: 'center' }));
-        await new Promise(r => setTimeout(r, 400));
-        await pDesk.screenshot({ path: path.join(outDir, 'emprender_video_desktop.png') });
-        await pDesk.close();
+        for (const vp of viewports) {
+            const page = await browser.newPage();
+            const mp4Requests = [];
+            page.on('request', req => {
+                if (req.url().includes('emprender-explicativo.mp4')) mp4Requests.push(req.url());
+            });
+            await page.setViewport({ width: vp.width, height: vp.height, deviceScaleFactor: vp.deviceScaleFactor });
+            await page.goto(`${baseUrl}/emprender`, { waitUntil: 'networkidle2' });
 
-        const pMob = await browser.newPage();
-        await pMob.setViewport({ width: 390, height: 844, deviceScaleFactor: 2 });
-        await pMob.goto(`${baseUrl}/emprender`, { waitUntil: 'networkidle2' });
-        const hasOverflow = await pMob.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
-        assert.strictEqual(hasOverflow, false, 'Se detectó overflow horizontal en /emprender móvil');
-        await pMob.evaluate(() => document.getElementById('video-explicativo')?.scrollIntoView({ behavior: 'instant', block: 'start' }));
-        await new Promise(r => setTimeout(r, 400));
-        await pMob.screenshot({ path: path.join(outDir, 'emprender_video_mobile.png') });
-        await pMob.close();
+            const initCheck = await page.evaluate(() => {
+                const modal = document.getElementById('modalVideoEmprender');
+                return {
+                    hasOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+                    modalDisplay: modal ? getComputedStyle(modal).display : 'missing'
+                };
+            });
+            assert.strictEqual(initCheck.hasOverflow, false, `Overflow horizontal detectado en /emprender (${vp.key})`);
+            assert.strictEqual(initCheck.modalDisplay, 'none', `El modal de video debería iniciar oculto (${vp.key})`);
+            assert.strictEqual(mp4Requests.length, 0, `preload="none" incumplido: se pidió el MP4 antes del clic (${vp.key})`);
 
-        console.log(`  ✅ QA visual /emprender guardado en ${outDir} (0 overflow móvil)`);
+            await page.screenshot({ path: path.join(outDir, `emprender_clean_${vp.key}.png`) });
+
+            // Abrir desde Hero y validar geometría exacta contenida en el viewport
+            await page.click('#btnHeroVerVideoEmprender');
+            await page.waitForSelector('#modalVideoEmprender.open', { visible: true, timeout: 3000 });
+            await new Promise(r => setTimeout(r, 350));
+
+            const geom = await page.evaluate(() => {
+                const shell = document.querySelector('.video-lightbox-shell').getBoundingClientRect();
+                const video = document.getElementById('emprenderVideoExplicativo').getBoundingClientRect();
+                const closeBtn = document.getElementById('btnCerrarModalVideoEmprender').getBoundingClientRect();
+                const foot = document.querySelector('.video-lightbox-foot').getBoundingClientRect();
+                return {
+                    innerWidth: window.innerWidth,
+                    innerHeight: window.innerHeight,
+                    shell: { top: shell.top, bottom: shell.bottom, left: shell.left, right: shell.right, width: shell.width, height: shell.height },
+                    video: { width: video.width, height: video.height, ratio: video.height > 0 ? video.width / video.height : 0 },
+                    closeBtn: { top: closeBtn.top, bottom: closeBtn.bottom, right: closeBtn.right },
+                    foot: { top: foot.top, bottom: foot.bottom }
+                };
+            });
+
+            assert.ok(geom.shell.top >= -0.5, `Shell recortado arriba (${geom.shell.top}) en ${vp.key}`);
+            assert.ok(geom.shell.bottom <= geom.innerHeight + 0.5, `Shell desborda abajo (${geom.shell.bottom} > ${geom.innerHeight}) en ${vp.key}`);
+            assert.ok(geom.shell.left >= -0.5, `Shell recortado a la izquierda (${geom.shell.left}) en ${vp.key}`);
+            assert.ok(geom.shell.right <= geom.innerWidth + 0.5, `Shell recortado a la derecha (${geom.shell.right} > ${geom.innerWidth}) en ${vp.key}`);
+            assert.ok(Math.abs(geom.video.ratio - (9 / 16)) < 0.03, `Proporción de video alterada (${geom.video.ratio.toFixed(3)}) en ${vp.key}`);
+            assert.ok(geom.foot.bottom <= geom.innerHeight + 0.5, `Pie del modal fuera de pantalla en ${vp.key}`);
+            await page.screenshot({ path: path.join(outDir, `emprender_modal_${vp.key}.png`) });
+
+            // Probar cierre 1: Escape
+            await page.keyboard.press('Escape');
+            await new Promise(r => setTimeout(r, 150));
+            const closeEsc = await page.evaluate(() => ({
+                isOpen: document.getElementById('modalVideoEmprender').classList.contains('open'),
+                paused: document.getElementById('emprenderVideoExplicativo').paused
+            }));
+            assert.strictEqual(closeEsc.isOpen, false, `Escape no cerró el modal (${vp.key})`);
+            assert.strictEqual(closeEsc.paused, true, `Escape no pausó el video (${vp.key})`);
+
+            // Reabrir desde link discreto del simulador y probar cierre 2: clic en backdrop exterior
+            await page.evaluate(() => document.getElementById('btnSimVerVideoEmprender').scrollIntoView({ behavior: 'instant', block: 'center' }));
+            await page.click('#btnSimVerVideoEmprender');
+            await page.waitForSelector('#modalVideoEmprender.open', { visible: true, timeout: 3000 });
+            await page.mouse.click(4, 4);
+            await new Promise(r => setTimeout(r, 150));
+            const closeBackdrop = await page.evaluate(() => ({
+                isOpen: document.getElementById('modalVideoEmprender').classList.contains('open'),
+                paused: document.getElementById('emprenderVideoExplicativo').paused
+            }));
+            assert.strictEqual(closeBackdrop.isOpen, false, `Clic exterior no cerró el modal (${vp.key})`);
+            assert.strictEqual(closeBackdrop.paused, true, `Clic exterior no pausó el video (${vp.key})`);
+
+            // Reabrir desde Hero y probar cierre 3: botón ✕
+            await page.evaluate(() => window.scrollTo(0, 0));
+            await page.click('#btnHeroVerVideoEmprender');
+            await page.waitForSelector('#modalVideoEmprender.open', { visible: true, timeout: 3000 });
+            await page.click('#btnCerrarModalVideoEmprender');
+            await new Promise(r => setTimeout(r, 150));
+            const closeBtnRes = await page.evaluate(() => ({
+                isOpen: document.getElementById('modalVideoEmprender').classList.contains('open'),
+                paused: document.getElementById('emprenderVideoExplicativo').paused
+            }));
+            assert.strictEqual(closeBtnRes.isOpen, false, `Botón ✕ no cerró el modal (${vp.key})`);
+            assert.strictEqual(closeBtnRes.paused, true, `Botón ✕ no pausó el video (${vp.key})`);
+
+            console.log(`  ✅ QA geométrico ${vp.key}: shell ${Math.round(geom.shell.width)}×${Math.round(geom.shell.height)}px (top=${Math.round(geom.shell.top)}, bottom=${Math.round(geom.shell.bottom)}/${geom.innerHeight}), video ${Math.round(geom.video.width)}×${Math.round(geom.video.height)}px, 0 requests MP4 iniciales, 3 cierres OK`);
+            await page.close();
+        }
+        console.log(`  ✅ Capturas QA guardadas en ${outDir}`);
     } finally {
         await browser.close();
         srv.close();
@@ -188,15 +264,34 @@ async function main() {
     assert.strictEqual(c5.sugerirVideoExplicativoNodos, false, 'No debe sugerir en carril MAYORISTA');
     console.log('  ✅ Detección determinista + memoria anti-repetición OK (6 escenarios)');
 
-    // 3. Higiene comercial 1:1 en /emprender y servicios IA
+    // 3. Higiene comercial 1:1, austeridad y hash SHA-256 anti-caché en /emprender y servicios IA
     assert.ok(fs.existsSync(EMPRENDER_HTML_PATH), 'Falta pagina-publica-web/dist/emprender/index.html');
     const htmlEmprender = fs.readFileSync(EMPRENDER_HTML_PATH, 'utf8');
+    const htmlIndex = fs.readFileSync(path.join(DIST_DIR, 'index.html'), 'utf8');
+    const cssHashReal = crypto.createHash('sha256').update(fs.readFileSync(path.join(DIST_DIR, 'web-assets', 'lamda-web.css'), 'utf8'), 'utf8').digest('hex').slice(0, 10);
+    const jsHashReal = crypto.createHash('sha256').update(fs.readFileSync(path.join(DIST_DIR, 'web-assets', 'lamda-web-core.js'), 'utf8'), 'utf8').digest('hex').slice(0, 10);
+
+    for (const [nombre, html] of [['/emprender', htmlEmprender], ['/', htmlIndex]]) {
+        assert.ok(!html.includes('20261220e'), `${nombre} aún conserva versión manual fija 20261220e`);
+        assert.ok(html.includes(`/web-assets/lamda-web.css?v=${cssHashReal}`), `${nombre} no tiene el hash SHA-256 real de lamda-web.css (${cssHashReal})`);
+        assert.ok(html.includes(`/web-assets/lamda-web-core.js?v=${jsHashReal}`), `${nombre} no tiene el hash SHA-256 real de lamda-web-core.js (${jsHashReal})`);
+    }
+    const headersTxt = fs.readFileSync(path.join(DIST_DIR, '_headers'), 'utf8');
+    assert.ok(!headersTxt.includes('max-age=604800\n  Content-Type: video/mp4'), '_headers aún duplica Cache-Control en emprender-explicativo.mp4');
+
+    assert.ok(!htmlEmprender.includes('id="video-explicativo"'), '/emprender aún incluye la sección fija #video-explicativo');
+    assert.ok(!htmlEmprender.includes('emprender-video-stage'), '/emprender aún incluye la grilla emprender-video-stage');
+    assert.ok(htmlEmprender.includes('id="modalVideoEmprender"'), '/emprender no incluye #modalVideoEmprender');
+    assert.ok(htmlEmprender.includes('preload="none"'), 'El video del lightbox debe usar preload="none"');
+    assert.ok(htmlEmprender.includes('id="btnHeroVerVideoEmprender"'), '/emprender no incluye #btnHeroVerVideoEmprender');
+    assert.ok(htmlEmprender.includes('id="btnSimVerVideoEmprender"'), '/emprender no incluye #btnSimVerVideoEmprender');
     assert.ok(htmlEmprender.includes('/web-assets/emprender-explicativo.mp4'), '/emprender no referencia emprender-explicativo.mp4');
     assert.ok(htmlEmprender.includes('/web-assets/emprender-video-poster.webp'), '/emprender no referencia emprender-video-poster.webp');
     assert.ok(htmlEmprender.includes('VideoObject'), '/emprender no incluye JSON-LD VideoObject');
-    assert.ok(htmlEmprender.includes('Pedidos ya fraccionados'), '/emprender no incluye el copy alineado');
+    assert.ok(htmlEmprender.includes('Pedidos ya fraccionados y separados por cliente'), '/emprender no incluye el copy alineado');
     assert.ok(!/rotulad[oa]\s+con\s+(?:tu|su)\s+marca/i.test(htmlEmprender), '/emprender aún menciona "rotulado con tu marca"');
     assert.ok(!/hoja\s+de\s+ruta/i.test(htmlEmprender), '/emprender aún menciona "hoja de ruta"');
+    console.log(`  ✅ Austeridad y cache-busting SHA-256 OK (css=${cssHashReal}, js=${jsHashReal})`);
 
     const txtSvcNodos = fs.readFileSync(path.join(ROOT, 'src', 'services', 'nodosCaptacionCrmService.js'), 'utf8');
     const txtSvcLlm = fs.readFileSync(path.join(ROOT, 'src', 'services', 'whatsappAgenteHibridoLlmService.js'), 'utf8');
@@ -215,6 +310,7 @@ async function main() {
         'src/app-etiquetas/js/crm-whatsapp-mesa-agentes.js',
         'src/app-etiquetas/js/crm-whatsapp-hub.js',
         'src/logistica/app.js',
+        'scripts/sitio-web/layoutBase.js',
         'scripts/sitio-web/pageEmprender.js',
         'scripts/sitio-web/assetsWeb.js',
         'scripts/generarSitioInstitucionalIA.js'

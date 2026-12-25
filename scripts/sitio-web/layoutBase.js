@@ -3,6 +3,7 @@
  * - Selector ES / 中文 se muestra ÚNICAMENTE cuando enableLangSwitcher === true (solo en /).
  */
 
+const crypto = require('crypto');
 const {
     SITE_URL,
     PORTAL_B2B_URL,
@@ -14,6 +15,13 @@ const {
     escHtmlServer,
     obtenerFechaActualArg
 } = require('./configWeb');
+const { generarCssWeb, generarJsCoreWeb } = require('./assetsWeb');
+
+function obtenerHashesAssetsWeb() {
+    const cssHash = crypto.createHash('sha256').update(generarCssWeb(), 'utf8').digest('hex').slice(0, 10);
+    const jsHash = crypto.createHash('sha256').update(generarJsCoreWeb(), 'utf8').digest('hex').slice(0, 10);
+    return { cssHash, jsHash };
+}
 
 function renderizarTarjetasTiendasActivasSSR(nodosActivos = []) {
     if (!Array.isArray(nodosActivos) || nodosActivos.length === 0) {
@@ -77,6 +85,7 @@ function renderLayoutWeb({
     const canonicalUrl = `${SITE_URL}${canonicalPath === '/' ? '/' : canonicalPath}`;
     const fechaActual = obtenerFechaActualArg();
     const ogImgUrl = ogImage || `${SITE_URL}/logo_LAMDA.png`;
+    const { cssHash, jsHash } = obtenerHashesAssetsWeb();
 
     const navHtml = NAV_ITEMS.map((item) => {
         const isCurrent = item.id === pageId;
@@ -317,7 +326,7 @@ function renderLayoutWeb({
     <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png">
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon.png">
     <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png">
-    <link rel="stylesheet" href="/web-assets/lamda-web.css?v=20261220e">
+    <link rel="stylesheet" href="/web-assets/lamda-web.css?v=${cssHash}">
     <script type="application/ld+json">
 ${JSON.stringify(jsonLd, null, 2)}
     </script>
@@ -406,7 +415,7 @@ ${bodyHtml}
     ${modalWaHtml}
     ${modalContactoHtml}
 
-    <script src="/web-assets/lamda-web-core.js?v=20261220e" defer></script>
+    <script src="/web-assets/lamda-web-core.js?v=${jsHash}" defer></script>
     ${extraScriptsHtml}
 </body>
 </html>`;

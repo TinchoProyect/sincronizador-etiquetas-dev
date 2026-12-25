@@ -973,68 +973,140 @@ table.lamda-table tbody tr:hover {
   height: auto;
 }
 
-.phone-screen video {
-  display: block;
-  width: 100%;
-  height: auto;
-  aspect-ratio: 9 / 16;
-  background: #0f172a;
+.sim-video-inline-note {
+  margin-top: 8px;
+  font-size: 13.8px;
+  color: var(--lamda-steel);
 }
 
-#video-explicativo {
-  scroll-margin-top: 78px;
-}
-
-.emprender-video-stage {
-  display: grid;
-  grid-template-columns: 300px 1fr;
-  gap: 40px;
-  align-items: center;
-}
-
-.video-phone-frame {
-  max-width: 300px;
-}
-
-.video-copy-col h2 {
-  font-size: clamp(1.55rem, 2.7vw, 2.15rem);
-  line-height: 1.18;
-  letter-spacing: -0.02em;
-  color: var(--lamda-ink);
-  margin: 0 0 12px;
-}
-
-.video-lead {
-  font-size: 1.02rem;
-  line-height: 1.58;
-  color: var(--lamda-muted);
-  margin: 0 0 18px;
-  max-width: 590px;
-}
-
-.video-points-list {
-  list-style: none;
-  margin: 0;
+.inline-video-link {
+  background: none;
+  border: none;
   padding: 0;
+  margin-left: 4px;
+  font: inherit;
+  font-weight: 800;
+  color: var(--lamda-sage-dark);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.inline-video-link:hover {
+  color: var(--lamda-ink);
+}
+
+.video-modal-backdrop {
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(4px);
+  padding: 12px;
+  z-index: 330;
+}
+
+.video-lightbox-shell {
+  background: #111827;
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 18px;
+  padding: 10px 12px 11px;
+  box-shadow: 0 26px 64px rgba(0, 0, 0, 0.5);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
+  width: fit-content;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
 }
 
-.video-points-list li {
+.video-lightbox-head {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  font-size: 0.96rem;
-  line-height: 1.48;
-  color: #334155;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  flex-shrink: 0;
 }
 
-.video-points-list .role-dot.sage {
-  background: #4a6b53;
+.video-lightbox-title {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+
+.video-lightbox-title strong {
+  font-size: 13.5px;
+  font-weight: 800;
   color: #ffffff;
-  flex-shrink: 0;
+}
+
+.video-lightbox-title span {
+  font-size: 11.3px;
+  color: #cbd5e1;
   margin-top: 2px;
+}
+
+.video-lightbox-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.15s ease;
+}
+
+.video-lightbox-close:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.video-lightbox-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 1;
+  min-height: 0;
+}
+
+.video-lightbox-player {
+  display: block;
+  width: min(88vw, 336px, calc((100vh - 140px) * 9 / 16));
+  width: min(88vw, 336px, calc((100dvh - 140px) * 9 / 16));
+  aspect-ratio: 9 / 16;
+  height: auto;
+  border-radius: 12px;
+  background: #0b1120;
+  object-fit: contain;
+}
+
+.video-lightbox-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+  flex-shrink: 0;
+}
+
+.video-lightbox-cta-txt {
+  font-size: 12px;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.video-lightbox-cta-btn {
+  padding: 7px 12px;
+  font-size: 12.5px;
+  border-radius: 9px;
+  white-space: nowrap;
 }
 
 .phone-caption {
@@ -1985,8 +2057,6 @@ details.faq-item p {
   .brand-sub { display: none; }
   .hero-grid { grid-template-columns: 1fr; gap: 26px; }
   .emprender-stage { grid-template-columns: 1fr; gap: 24px; }
-  .emprender-video-stage { grid-template-columns: 1fr; gap: 24px; text-align: left; }
-  .video-phone-frame { max-width: 280px; }
   .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
@@ -2011,6 +2081,11 @@ details.faq-item p {
   .wa-fab { right: 14px; bottom: 14px; padding: 11px 15px; font-size: 13px; }
   table.earnings-table { font-size: 12.8px; }
   table.earnings-table thead th, table.earnings-table tbody td { padding: 10px 8px; }
+}
+
+@media (max-width: 400px) {
+  .video-lightbox-cta-txt { display: none; }
+  .video-lightbox-cta-btn { width: 100%; justify-content: center; }
 }
 `;
 }
@@ -2949,9 +3024,50 @@ function generarJsCoreWeb() {
     });
   }
 
+  function pausarVideoEmprender() {
+    var vid = document.getElementById('emprenderVideoExplicativo');
+    if (vid) {
+      try { vid.pause(); } catch (_) {}
+    }
+  }
+
+  function abrirModalVideoEmprender(origen) {
+    var modal = document.getElementById('modalVideoEmprender');
+    if (!modal) return;
+    modal.classList.add('open');
+    document.body.style.overflow = 'hidden';
+    var vid = document.getElementById('emprenderVideoExplicativo');
+    if (vid) {
+      try {
+        vid.muted = false;
+        var p = vid.play();
+        if (p && typeof p.catch === 'function') p.catch(function() {});
+      } catch (_) {}
+    }
+    registrarTelemetriaSitio('apertura_video_emprender', {
+      termino_busqueda: origen || 'hero_emprender',
+      detalle: 'Apertura lightbox video explicativo desde ' + (origen || obtenerPagePath())
+    });
+  }
+
+  function cerrarModalVideoEmprender() {
+    pausarVideoEmprender();
+    var modal = document.getElementById('modalVideoEmprender');
+    if (modal) modal.classList.remove('open');
+    document.body.style.overflow = '';
+  }
+
+  function pedirPruebaDesdeVideoEmprender() {
+    cerrarModalVideoEmprender();
+    abrirWhatsappPerfil('emprender', 'modal_video_emprender');
+  }
+
   window.LAMDAWeb = {
     registrarTelemetriaSitio: registrarTelemetriaSitio,
     abrirWhatsappPerfil: abrirWhatsappPerfil,
+    abrirModalVideoEmprender: abrirModalVideoEmprender,
+    cerrarModalVideoEmprender: cerrarModalVideoEmprender,
+    pedirPruebaDesdeVideoEmprender: pedirPruebaDesdeVideoEmprender,
     abrirModalContacto: abrirModalContacto,
     cerrarModalContacto: cerrarModalContacto,
     cambiarCanalContacto: cambiarCanalContacto,
@@ -3015,6 +3131,7 @@ function generarJsCoreWeb() {
     document.querySelectorAll('.modal-backdrop').forEach(function(bd) {
       bd.addEventListener('click', function(ev) {
         if (ev.target === bd) {
+          if (bd.id === 'modalVideoEmprender') pausarVideoEmprender();
           bd.classList.remove('open');
           document.body.style.overflow = '';
         }
@@ -3022,6 +3139,9 @@ function generarJsCoreWeb() {
     });
     document.addEventListener('keydown', function(ev) {
       if (ev.key === 'Escape') {
+        if (document.getElementById('modalVideoEmprender')?.classList.contains('open')) {
+          pausarVideoEmprender();
+        }
         document.querySelectorAll('.modal-backdrop.open').forEach(function(m) { m.classList.remove('open'); });
         var drawer = document.getElementById('mobileNavDrawer');
         if (drawer) drawer.classList.remove('open');
