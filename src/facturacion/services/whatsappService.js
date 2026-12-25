@@ -1440,13 +1440,13 @@ const enviarImagenBase64 = async (numeros, base64Data, mimeType, filename, mensa
  * @param {string} filename - Nombre visible del archivo
  * @param {string} mensajeTexto - Epígrafe opcional del video
  */
-const enviarVideoArchivo = async (numeros, filePath, filename = 'video.mp4', mensajeTexto = '') => {
+const enviarVideoArchivo = async (numeros, filePath, filename = 'video.mp4', mensajeTexto = '', opciones = {}) => {
     if (!filePath || !fs.existsSync(filePath)) {
         throw new Error('El archivo de video MP4 especificado no existe en disco.');
     }
 
     const { listaPermitidos, numerosPermitidosStr, bloqueados } = await validarYFiltrarDestinatariosOptOut(numeros, {
-        permitirManualCrm: false,
+        permitirManualCrm: Boolean(opciones && opciones.permitirManualCrm),
         origenEnvio: 'video_mp4'
     });
     if (listaPermitidos.length === 0) {
@@ -1475,7 +1475,7 @@ const enviarVideoArchivo = async (numeros, filePath, filename = 'video.mp4', men
                 const { sanitizado, targetChatId, canonicalChatId } = await resolverChatId(numero);
                 console.log(`🎬 [WHATSAPP-SERVICE] Enviando video MP4 a: ${targetChatId}`);
 
-                const sentMsg = await enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, media, { caption: captionFinal });
+                const sentMsg = await enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, media, { caption: captionFinal, sendMediaAsDocument: false });
                 const msgId = sentMsg?.id?.id || sentMsg?.id?._serialized || null;
 
                 await crmWhatsappDb.registrarMensajeWhatsapp({

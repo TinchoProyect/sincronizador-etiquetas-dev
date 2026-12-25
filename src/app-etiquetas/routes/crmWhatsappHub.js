@@ -2500,6 +2500,7 @@ router.get('/crm/whatsapp/chats/:id/detalle', async (req, res) => {
             : null;
 
         // Frente Captación de Nodos: detección determinista del hilo + tiendas reales + caché aislado por chat
+        const videoNodosYaEnviadoDetalle = await consultarVideoExplicativoYaEnviadoDb({ chatJid: chat.chat_id });
         const contextoNodosDetalle = nodosCaptacionCrm.detectarContextoHiloNodosWa({
             mensajesRecientes: mensajesUnicos,
             categoriaContacto: chat.categoria_contacto,
@@ -2507,7 +2508,8 @@ router.get('/crm/whatsapp/chats/:id/detalle', async (req, res) => {
             nodoCaptacionJson: chat.nodo_captacion_json,
             clienteNombre: chat.cliente_nombre || '',
             contactoNombre: chat.contacto_nombre || chat.pushname_wa || '',
-            bunkerClienteId: chat.bunker_cliente_id
+            bunkerClienteId: chat.bunker_cliente_id,
+            videoExplicativoYaEnviadoDb: videoNodosYaEnviadoDetalle
         });
         const nodosReferencia = await nodosCaptacionCrm.obtenerReferenciasNodosActivos().catch(() => nodosCaptacionCrm.REFERENCIAS_NODOS_FALLBACK);
         const ultimoMsgIdDetalle = mensajesUnicos.length > 0 ? Number(mensajesUnicos[mensajesUnicos.length - 1].id || 0) : 0;
@@ -5082,6 +5084,7 @@ router.get('/crm/whatsapp/clientes/:clienteId/sintesis-hibrida', async (req, res
         }).catch(() => null);
 
         // Evaluar contexto del frente Captación de Nodos para evitar servir caché mayorista viejo (ej. REACTIVACION_PORTAL)
+        const videoNodosYaEnviadoSint = await consultarVideoExplicativoYaEnviadoDb({ chatJid: chatRowPortal?.chat_id || '', chatPk: chatId });
         const detNodosSint = nodosCaptacionCrm.detectarContextoHiloNodosWa({
             mensajesRecientes: mensajesRecientesChat,
             categoriaContacto: chatRowPortal?.categoria_contacto || 'CLIENTE_BUNKER',
@@ -5089,7 +5092,8 @@ router.get('/crm/whatsapp/clientes/:clienteId/sintesis-hibrida', async (req, res
             nodoCaptacionJson: chatRowPortal?.nodo_captacion_json || null,
             clienteNombre: cli.cliente_nombre || '',
             contactoNombre: chatRowPortal?.contacto_nombre || '',
-            bunkerClienteId: clienteId
+            bunkerClienteId: clienteId,
+            videoExplicativoYaEnviadoDb: videoNodosYaEnviadoSint
         });
 
         const ultimoMsgIdActual = mensajesRecientesChat.length > 0
@@ -5651,6 +5655,10 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             }
         }
 
+        const videoNodosYaEnviadoGen = await consultarVideoExplicativoYaEnviadoDb({
+            chatJid: chatRowDb?.chat_id || '',
+            chatPk: chatRowDb?.id || body.chatId || 0
+        });
         const detNodos = nodosCaptacionCrm.detectarContextoHiloNodosWa({
             mensajesRecientes: mensajesArr,
             categoriaContacto: categoriaEfectiva,
@@ -5660,7 +5668,8 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             clienteNombre: body.clienteNombre || chatRowDb?.cliente_nombre || '',
             contactoNombre: body.contactoNombre || chatRowDb?.contacto_nombre || chatRowDb?.pushname_wa || '',
             bunkerClienteId: effectiveCliId || null,
-            subgrupoWeb: contextoWebProspecto?.consulta_web?.subgrupo_comercial || ''
+            subgrupoWeb: contextoWebProspecto?.consulta_web?.subgrupo_comercial || '',
+            videoExplicativoYaEnviadoDb: videoNodosYaEnviadoGen
         });
 
         const esProveedorOPersonal = agenteHibridoLlm.esAgenteExternoNoB2B(agenteObjNorm)
@@ -6258,6 +6267,142 @@ router.post('/crm/whatsapp/enviar-instructivo-ensobrado', async (req, res) => {
     } catch (error) {
         console.error('❌ [CRM-WA-HUB] Error en /crm/whatsapp/enviar-instructivo-ensobrado:', error.message);
         res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// ============================================================================
+// VIDEO EXPLICATIVO TIENDA ONLINE PROPIA (44 s · Master único compartido con /emprender)
+// ============================================================================
+const VIDEO_TIENDA_ONLINE_FILENAME = 'Tienda_Online_LAMDA_44s.mp4';
+const VIDEO_TIENDA_ONLINE_PATH = path.resolve(__dirname, '..', '..', '..', 'pagina-publica-web', 'assets', 'emprender-explicativo.mp4');
+
+async function consultarVideoExplicativoYaEnviadoDb({ chatJid = '', chatPk = 0 } = {}) {
+    try {
+        let jid = String(chatJid || '').trim();
+        const pk = parseInt(chatPk, 10) || 0;
+        if (!jid && pk > 0) {
+            const cRes = await pool.query('SELECT chat_id FROM public.crm_whatsapp_chats WHERE id = $1 LIMIT 1', [pk]);
+            jid = String(cRes.rows[0]?.chat_id || '').trim();
+        }
+        if (!jid) return false;
+        const r = await pool.query(`
+            SELECT EXISTS (
+                SELECT 1
+                FROM public.crm_whatsapp_mensajes
+                WHERE chat_id = $1
+                  AND from_me = true
+                  AND (
+                      origen_envio = 'lamda_video'
+                      OR media_filename ILIKE '%Tienda_Online_LAMDA%'
+                      OR media_filename ILIKE '%emprender-explicativo%'
+                      OR cuerpo ILIKE '%Tienda_Online_LAMDA_44s.mp4%'
+                  )
+            ) AS ya_enviado
+        `, [jid]);
+        return Boolean(r.rows[0]?.ya_enviado);
+    } catch (_) {
+        return false;
+    }
+}
+
+/**
+ * GET /api/crm/whatsapp/video-tienda-online-mp4
+ * Sirve el MP4 master con soporte nativo Range (206 Partial Content) para vista previa en Consola.
+ */
+router.get('/crm/whatsapp/video-tienda-online-mp4', (req, res) => {
+    try {
+        if (!fs.existsSync(VIDEO_TIENDA_ONLINE_PATH)) {
+            return res.status(404).json({ success: false, error: 'Video explicativo no encontrado en pagina-publica-web/assets/emprender-explicativo.mp4.' });
+        }
+        res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('Content-Disposition', `inline; filename="${VIDEO_TIENDA_ONLINE_FILENAME}"`);
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        return res.sendFile(VIDEO_TIENDA_ONLINE_PATH);
+    } catch (error) {
+        console.error('❌ [CRM-WA-HUB] Error sirviendo video explicativo:', error.message);
+        return res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/crm/whatsapp/enviar-video-tienda-online
+ * Envía el MP4 explicativo de Tienda Online como video inline vía :3004 (sin envío automático).
+ */
+router.post('/crm/whatsapp/enviar-video-tienda-online', async (req, res) => {
+    try {
+        if (!fs.existsSync(VIDEO_TIENDA_ONLINE_PATH)) {
+            return res.status(404).json({ success: false, error: 'El video explicativo maestro no existe en disco.' });
+        }
+
+        const { chatId, telefono, destinatarios, mensajeTexto, esPrueba } = req.body || {};
+        const chatPk = parseInt(chatId, 10) || 0;
+        const flagPrueba = Boolean(esPrueba);
+        let destinatario = String(destinatarios || telefono || '').replace(/[^0-9]/g, '').trim();
+
+        if (!flagPrueba && !destinatario && chatPk > 0) {
+            const chRes = await pool.query('SELECT telefono_normalizado FROM public.crm_whatsapp_chats WHERE id = $1 LIMIT 1', [chatPk]);
+            destinatario = String(chRes.rows[0]?.telefono_normalizado || '').replace(/[^0-9]/g, '').trim();
+        }
+        if (!destinatario) {
+            return res.status(400).json({ success: false, error: 'Falta teléfono o chatId válido para enviar el video.' });
+        }
+
+        const caption = String(mensajeTexto || '').trim();
+        const response = await fetchWaServiceConTimeout('http://127.0.0.1:3004/facturacion/whatsapp/enviar-video', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                destinatarios: destinatario,
+                filePath: VIDEO_TIENDA_ONLINE_PATH,
+                filename: VIDEO_TIENDA_ONLINE_FILENAME,
+                mensajeTexto: caption,
+                permitirManualCrm: true
+            })
+        }, 90000);
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.success) {
+            const detalleError = (Array.isArray(data.detalles) && data.detalles[0]?.error)
+                ? data.detalles[0].error
+                : (data.error || data.message || 'No se pudo enviar el video explicativo por WhatsApp.');
+            const safeStatus = [502, 503, 504].includes(response.status) ? 500 : (response.status || 500);
+            return res.status(safeStatus).json({ success: false, error: detalleError, detalles: data.detalles || [] });
+        }
+
+        const msgId = extraerMsgIdRespuestaWa(data);
+        let dbSyncWarning = null;
+        if (!flagPrueba && chatPk > 0) {
+            try {
+                await pool.query(`
+                    UPDATE public.crm_whatsapp_chats
+                    SET esperando_respuesta = false,
+                        no_leidos = 0,
+                        marcado_pendiente_manual = false,
+                        postergado_motivo = NULL,
+                        postergado_at = NULL,
+                        silenciado_hasta = CASE WHEN postergado_motivo IS NOT NULL THEN NULL ELSE silenciado_hasta END,
+                        atendido_hasta_at = NOW(),
+                        ultimo_mensaje_texto = $2,
+                        ultimo_mensaje_from_me = true,
+                        ultimo_mensaje_at = NOW(),
+                        updated_at = NOW()
+                    WHERE id = $1
+                `, [chatPk, `🎬 [${VIDEO_TIENDA_ONLINE_FILENAME}] ${caption}`.trim()]);
+            } catch (postErr) {
+                dbSyncWarning = postErr.message;
+            }
+        }
+
+        return res.json({
+            ...data,
+            success: true,
+            msgId,
+            filename: VIDEO_TIENDA_ONLINE_FILENAME,
+            db_sync_warning: dbSyncWarning
+        });
+    } catch (error) {
+        console.error('❌ [CRM-WA-HUB] Error en /crm/whatsapp/enviar-video-tienda-online:', error.message);
+        return res.status(500).json({ success: false, error: error.message });
     }
 });
 

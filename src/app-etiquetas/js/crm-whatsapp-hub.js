@@ -82,6 +82,7 @@
     function crearEstadoEnvioProgresoVacioWa() {
         return {
             pdfLista: 'PENDIENTE',
+            videoNodo: 'PENDIENTE',
             b1: 'PENDIENTE',
             pdfCc: 'PENDIENTE',
             pdfEnsobrado: 'PENDIENTE',
@@ -3162,6 +3163,7 @@
         const selAlcPdf = document.getElementById('wa-asist-com-sel-alcance-pdf')?.value || st.alcancePdfAdjunto || 'LISTA_COMPLETA';
         const chkPdfCc = Boolean(document.getElementById('wa-asist-com-chk-pdf-cc')?.checked);
         const chkPdfEns = Boolean(document.getElementById('wa-asist-com-chk-pdf-ensobrado')?.checked);
+        const chkVideoNodo = Boolean(document.getElementById('wa-asist-com-chk-video-nodo')?.checked);
 
         const caps = [];
         if (chkB2 && valB2) {
@@ -3192,6 +3194,9 @@
         }
         if (chkPdfEns) {
             caps.push(`<span class="wa-composer-capsule pdf"><span>📎 Instructivo Ensobrado</span><button type="button" onclick="window.desacoplarCapsulaCompositorWa('pdfEns')" title="Quitar">×</button></span>`);
+        }
+        if (chkVideoNodo) {
+            caps.push(`<span class="wa-composer-capsule" style="background:#f0fdf4; border-color:#86efac; color:#14532d;"><span>🎬 Video Tienda Online (44s)</span><button type="button" onclick="window.abrirModalPreviewVideoTiendaOnlineWa()" title="Previsualizar video">👁️ Ver</button><button type="button" onclick="window.desacoplarCapsulaCompositorWa('videoNodo')" title="Quitar video">×</button></span>`);
         }
 
         if (caps.length === 0) {
@@ -3251,8 +3256,73 @@
             const chk = document.getElementById('wa-asist-com-chk-pdf-ensobrado');
             if (chk) chk.checked = false;
             if (st) st.adjuntarPdfEnsobrado = false;
+        } else if (tipo === 'videoNodo') {
+            const chk = document.getElementById('wa-asist-com-chk-video-nodo');
+            if (chk) chk.checked = false;
+            if (st) {
+                st.adjuntarVideoTiendaOnline = false;
+                resetearProgresoEnvioAsistenteWa(st, ['videoNodo']);
+            }
         }
         window.renderizarCapsulasCompositorUnificadoWa();
+    };
+
+    window.acoplarVideoTiendaOnlineAlCompositorWa = function (forzarValor = true) {
+        const st = estadoAsistenteComercialWa;
+        if (!st) return;
+        const val = Boolean(forzarValor);
+        const chk = document.getElementById('wa-asist-com-chk-video-nodo');
+        if (chk) chk.checked = val;
+        st.adjuntarVideoTiendaOnline = val;
+        st._opcionAcopladaAlChat = true;
+        resetearProgresoEnvioAsistenteWa(st, ['videoNodo']);
+
+        if (val) {
+            const inputChat = document.getElementById('wa-hub-input-texto');
+            const area1 = document.getElementById('wa-asist-com-textarea');
+            if (inputChat && !String(inputChat.value || '').trim()) {
+                const epSug = 'Te dejo este video cortito de 44 segundos donde se ve en el celular cómo funciona tu propia tienda online con nosotros, sin comprar stock ni manejar listas de precios.';
+                inputChat.value = epSug;
+                if (area1) area1.value = epSug;
+                inputChat.rows = Math.min(6, Math.max(2, Math.ceil(epSug.length / 64)));
+                if (st.chatId && typeof window.guardarBorradorChatWa === 'function') {
+                    window.guardarBorradorChatWa(st.chatId, epSug);
+                }
+            }
+            if (inputChat) {
+                inputChat.focus();
+                try { inputChat.setSelectionRange(inputChat.value.length, inputChat.value.length); } catch (_) {}
+            }
+        }
+        window.renderizarCapsulasCompositorUnificadoWa?.();
+    };
+
+    window.abrirModalPreviewVideoTiendaOnlineWa = function () {
+        if (typeof Swal === 'undefined') {
+            window.open('/api/crm/whatsapp/video-tienda-online-mp4?v=20261225', '_blank');
+            return;
+        }
+        Swal.fire({
+            title: '🎬 Video Explicativo · Tienda Online (44s)',
+            width: 400,
+            showCancelButton: true,
+            confirmButtonText: '🎬 Acoplar al cuadro para revisar y enviar',
+            cancelButtonText: 'Cerrar',
+            confirmButtonColor: '#15803d',
+            html: `
+                <div style="text-align:center;">
+                    <video controls playsinline preload="metadata" poster="/web-assets/emprender-video-poster.webp" src="/api/crm/whatsapp/video-tienda-online-mp4?v=20261225" style="width:100%; max-width:255px; aspect-ratio:9/16; border-radius:14px; background:#0f172a; display:block; margin:0 auto; box-shadow:0 10px 26px rgba(15,23,42,0.25);"></video>
+                    <div style="font-size:0.75rem; color:#475569; margin-top:10px; line-height:1.35;">
+                        <strong>45 s · ~1,9 MB</strong> · Reproducción inline con audio y subtítulos.<br>
+                        Al acoplarlo <strong>no se envía solo</strong>: queda listo en el cuadro con tu texto como epígrafe.
+                    </div>
+                </div>
+            `
+        }).then((res) => {
+            if (res.isConfirmed) {
+                window.acoplarVideoTiendaOnlineAlCompositorWa(true);
+            }
+        });
     };
 
     window.despacharCompositorUnificadoWa = async function (chatPk) {
@@ -3267,6 +3337,7 @@
                 || document.getElementById('wa-asist-com-chk-pdf')?.checked
                 || document.getElementById('wa-asist-com-chk-pdf-cc')?.checked
                 || document.getElementById('wa-asist-com-chk-pdf-ensobrado')?.checked
+                || document.getElementById('wa-asist-com-chk-video-nodo')?.checked
             )
         );
 
@@ -11009,8 +11080,32 @@
 
         const avisoPedidoListaNodosHtml = (esAgenteNodosUi && Boolean(st.contextoNodos?.pideListaPreciosEnNodos || st.razonamientoIa?.contexto_nodos_detectado?.pide_lista_precios_en_nodos))
             ? `
-                <div id="wa-copilot-nodos-lista-banner" style="background:#fffbeb; border:1px solid #fcd34d; border-left:3px solid #d97706; border-radius:7px; padding:5px 8px; font-size:0.68rem; color:#92400e; line-height:1.3;">
-                    ⚡ <strong>Pidió lista de precios en rama Tienda Online:</strong> elegí tarjeta para aclarar y definir carril, o cortá a Mayorista en 1 clic.
+                <div id="wa-copilot-nodos-lista-banner" style="background:#fffbeb; border:1px solid #fcd34d; border-left:3px solid #d97706; border-radius:7px; padding:5px 8px; font-size:0.68rem; color:#92400e; line-height:1.3; display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+                    <span>⚡ <strong>Pidió lista de precios en rama Tienda Online:</strong> elegí tarjeta para aclarar y definir carril, o cortá a Mayorista en 1 clic.</span>
+                    ${!Boolean(st.contextoNodos?.videoExplicativoYaEnviado || st.razonamientoIa?.contexto_nodos_detectado?.video_explicativo_ya_enviado) ? `<button type="button" onclick="window.acoplarVideoTiendaOnlineAlCompositorWa(true)" style="background:#15803d; color:#ffffff; border:none; border-radius:5px; padding:2px 7px; font-size:0.64rem; font-weight:800; cursor:pointer; white-space:nowrap;">🎬 Acoplar video 44s</button>` : ''}
+                </div>
+            `
+            : '';
+
+        const videoYaEnviadoUi = Boolean(st.contextoNodos?.videoExplicativoYaEnviado || st.razonamientoIa?.contexto_nodos_detectado?.video_explicativo_ya_enviado);
+        const sugerirVideoUi = Boolean(
+            esAgenteNodosUi
+            && !videoYaEnviadoUi
+            && (st.contextoNodos?.sugerirVideoExplicativoNodos || st.razonamientoIa?.contexto_nodos_detectado?.sugerir_video_explicativo_nodos)
+        );
+        const motivoVideoUi = String(
+            st.contextoNodos?.motivoSugerenciaVideoNodos
+            || st.razonamientoIa?.contexto_nodos_detectado?.motivo_sugerencia_video_nodos
+            || 'Recurso recomendado para explicar el modelo en 44 s.'
+        );
+        const bannerSugerenciaVideoNodosHtml = sugerirVideoUi
+            ? `
+                <div id="wa-copilot-nodos-video-banner" style="background:#f0fdf4; border:1px solid #86efac; border-left:3px solid #16a34a; border-radius:7px; padding:5px 8px; font-size:0.68rem; color:#14532d; line-height:1.3; display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+                    <span style="min-width:0; flex:1;">🎬 <strong>${escaparHtml(motivoVideoUi)}</strong></span>
+                    <span style="display:inline-flex; gap:4px; flex-shrink:0;">
+                        <button type="button" onclick="window.abrirModalPreviewVideoTiendaOnlineWa()" style="background:#ffffff; color:#166534; border:1px solid #86efac; border-radius:5px; padding:2px 6px; font-size:0.63rem; font-weight:800; cursor:pointer; white-space:nowrap;">👁️ Ver</button>
+                        <button type="button" onclick="window.acoplarVideoTiendaOnlineAlCompositorWa(true)" style="background:#16a34a; color:#ffffff; border:none; border-radius:5px; padding:2px 7px; font-size:0.63rem; font-weight:800; cursor:pointer; white-space:nowrap;">🎬 +Acoplar</button>
+                    </span>
                 </div>
             `
             : '';
@@ -11064,6 +11159,7 @@
 
                 ${chipConvivenciaNodosHtml}
                 ${avisoPedidoListaNodosHtml}
+                ${bannerSugerenciaVideoNodosHtml}
                 ${chipTratoHtml}
                 ${esAgenteNodosUi ? '' : bloqueGuardrailRolHtml}
                 ${alertaErrHtml}
@@ -11147,6 +11243,7 @@
             if (op.burbuja2) extraBadges.push(`<span style="background:#e0f2fe; color:#0369a1; border-radius:999px; padding:0.5px 6px; font-size:0.62rem; font-weight:800;">+2️⃣</span>`);
             if (op.sugerirAdjuntarPdf) extraBadges.push(`<span style="background:#fef3c7; color:#92400e; border-radius:999px; padding:0.5px 6px; font-size:0.62rem; font-weight:800;">+PDF</span>`);
             if (op.sugerirAdjuntarPdfCc) extraBadges.push(`<span style="background:#faf5ff; color:#6d28d9; border-radius:999px; padding:0.5px 6px; font-size:0.62rem; font-weight:800;">+CC PDF</span>`);
+            if (op.sugerirAdjuntarVideoNodos) extraBadges.push(`<span style="background:#dcfce7; color:#166534; border-radius:999px; padding:0.5px 6px; font-size:0.62rem; font-weight:800;">+🎬 Video 44s</span>`);
             const previewB2 = op.burbuja2
                 ? `<div class="wa-option-card-b2" title="${escaparHtml(op.burbuja2)}">2️⃣ ${escaparHtml(String(op.burbuja2).replace(/\s+/g, ' ').slice(0, 88))}</div>`
                 : '';
@@ -11176,6 +11273,7 @@
         st.tipoBurbuja2Activa = op.tipoBurbuja2 || 'VACIA';
         st.sugerirAdjuntarPdfIa = Boolean(op.sugerirAdjuntarPdf);
         st.sugerirAdjuntarPdfCcIa = Boolean(op.sugerirAdjuntarPdfCc);
+        st.adjuntarVideoTiendaOnline = Boolean(op.sugerirAdjuntarVideoNodos);
         st._ultimoPuenteAutoInsertado = '';
 
         if (Array.isArray(op.codigosSeleccionados) && st.idsSeleccionados) {
@@ -11214,6 +11312,8 @@
 
         if (chkPdf) chkPdf.checked = Boolean(op.sugerirAdjuntarPdf);
         if (chkPdfCc) chkPdfCc.checked = Boolean(op.sugerirAdjuntarPdfCc);
+        const chkVideoNodoSel = document.getElementById('wa-asist-com-chk-video-nodo');
+        if (chkVideoNodoSel) chkVideoNodoSel.checked = Boolean(op.sugerirAdjuntarVideoNodos);
 
         resetearProgresoEnvioAsistenteWa(st);
         sincronizarCoherenciaEntreBurbujasWa();
@@ -11646,7 +11746,10 @@
                 const slugSafe = escaparHtml(nd.slug || 'paraiso');
                 const perfSafe = escaparHtml(nd.perfil_operativo || 'VECINOS');
                 return `<button type="button" class="wa-ctx-action-btn" onclick="window.insertarDemoTiendaNodoEnBurbuja2Wa('${perfSafe}', '${slugSafe}')">${icon} +${escaparHtml(nd.nombre_marca || slugSafe)}</button>`;
-            }).join('') + (st.chatId ? `<button type="button" class="wa-ctx-action-btn" onclick="window.abrirModalConfigModoNodoChatWa(${st.chatId})">✏️ Etapa</button>` : '');
+            }).join('')
+                + `<button type="button" class="wa-ctx-action-btn" style="background:#f0fdf4; border-color:#86efac; color:#166534;" onclick="window.acoplarVideoTiendaOnlineAlCompositorWa(true)">🎬 +Video (44s)</button>`
+                + `<button type="button" class="wa-ctx-action-btn" onclick="window.abrirModalPreviewVideoTiendaOnlineWa()" title="Previsualizar video explicativo (44s)">👁️</button>`
+                + (st.chatId ? `<button type="button" class="wa-ctx-action-btn" onclick="window.abrirModalConfigModoNodoChatWa(${st.chatId})">✏️ Etapa</button>` : '');
         } else if (agenteCol3Act === 'COBRANZA_COMPROBANTES' || agenteCol3Act === 'CUENTA_CORRIENTE') {
             accionesContextualesHtml = `
                 <button type="button" class="wa-ctx-action-btn" onclick="window.insertarDatosBancariosAsistenteWa()">🏦 +Banco</button>
@@ -11806,6 +11909,14 @@
                             </label>
                             <button type="button" onclick="window.open('/api/crm/whatsapp/instructivo-ensobrado-pdf', '_blank')" style="background:#ffffff; color:#0f766e; border:1px solid #99f6e4; padding: 2.5px 6px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; cursor: pointer;" title="Previsualizar Recomendaciones_Ensobrado_LAMDA.pdf">👁️</button>
                         </div>
+                    </div>
+
+                    <div style="display: flex; align-items: center; gap: 5px; margin-top: 2px;">
+                        <label style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-weight: 800; font-size: 0.68rem; color: #166534; background: #f0fdf4; border: 1px solid #86efac; padding: 3px 8px; border-radius: 6px; flex: 1; min-width: 0;">
+                            <input type="checkbox" id="wa-asist-com-chk-video-nodo" ${st.adjuntarVideoTiendaOnline ? 'checked' : ''} onchange="window.acoplarVideoTiendaOnlineAlCompositorWa(this.checked);">
+                            <span>🎬 Adjuntar Video Tienda Online (44s)</span>
+                        </label>
+                        <button type="button" onclick="window.abrirModalPreviewVideoTiendaOnlineWa()" style="background:#ffffff; color:#166534; border:1px solid #86efac; padding: 3px 7px; border-radius: 6px; font-size: 0.68rem; font-weight: 800; cursor: pointer;" title="Previsualizar Video Explicativo (44s)">👁️</button>
                     </div>
 
                     <details class="wa-copilot-test-details">
@@ -16442,16 +16553,17 @@
         const telefonoPrueba = String(telInput?.value || '5492216615746').replace(/\D/g, '');
         const chkPdf = document.getElementById('wa-asist-com-chk-pdf')?.checked;
         const chkPdfCc = document.getElementById('wa-asist-com-chk-pdf-cc')?.checked;
+        const chkVideoNodo = Boolean(document.getElementById('wa-asist-com-chk-video-nodo')?.checked);
         const cuentaIdCc = st.resultadoMesa?.ag3?.cuentaId || st.rayosX?.cuenta_corriente?.cuenta_id || null;
         const statusEl = document.getElementById('wa-asist-com-status');
         const btnTest = document.getElementById('btn-wa-asist-com-test');
 
-        if (!texto1 && !chkPdf && !chkPdfCc) {
+        if (!texto1 && !chkPdf && !chkPdfCc && !chkVideoNodo) {
             if (statusEl) {
                 statusEl.style.display = 'block';
                 statusEl.style.background = '#fef2f2';
                 statusEl.style.color = '#991b1b';
-                statusEl.textContent = '⚠️ Escribí un mensaje o tildá el envío de PDF para probar.';
+                statusEl.textContent = '⚠️ Escribí un mensaje o tildá un adjunto (PDF o Video) para probar.';
             }
             return;
         }
@@ -16466,11 +16578,28 @@
             statusEl.style.background = '#eff6ff';
             statusEl.style.borderColor = '#93c5fd';
             statusEl.style.color = '#1e3a8a';
-            statusEl.innerHTML = `⏳ Enviando prueba en ${cantBurbujas} ${cantBurbujas === 1 ? 'mensaje' : 'mensajes separados'}${chkPdfCc ? ' + PDF Resumen de Cuenta' : ''} al WhatsApp <strong>${escaparHtml(telefonoPrueba)}</strong>...`;
+            statusEl.innerHTML = `⏳ Enviando prueba en ${cantBurbujas} ${cantBurbujas === 1 ? 'mensaje' : 'mensajes separados'}${chkVideoNodo ? ' + Video 44s' : ''}${chkPdfCc ? ' + PDF Resumen de Cuenta' : ''} al WhatsApp <strong>${escaparHtml(telefonoPrueba)}</strong>...`;
         }
 
         try {
             const prefijoPrueba = `🧪 *[PRUEBA INTERNA — Destino real: ${st.nombreCliente}]*\n\n`;
+            let texto1ConsumidoPorVideo = false;
+            if (chkVideoNodo) {
+                const respVid = await fetch('/api/crm/whatsapp/enviar-video-tienda-online', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        telefono: telefonoPrueba,
+                        esPrueba: true,
+                        mensajeTexto: !chkPdf ? (texto1 ? (prefijoPrueba + texto1) : prefijoPrueba.trim()) : '🧪 [PRUEBA INTERNA] Video Tienda Online (44s)'
+                    })
+                });
+                const dataVid = await respVid.json().catch(() => ({}));
+                if (!respVid.ok || !dataVid.success) {
+                    throw new Error(dataVid.error || 'No se pudo enviar el video explicativo en la prueba.');
+                }
+                if (!chkPdf) texto1ConsumidoPorVideo = true;
+            }
             if (chkPdf) {
                 const alcPdf = document.getElementById('wa-asist-com-sel-alcance-pdf')?.value || st.alcancePdfAdjunto || 'LISTA_COMPLETA';
                 st.alcancePdfAdjunto = alcPdf;
@@ -16508,7 +16637,7 @@
                         })
                     });
                 }
-            } else if (texto1) {
+            } else if (texto1 && !texto1ConsumidoPorVideo) {
                 const listaMensajes = [prefijoPrueba + texto1];
                 if (texto2) listaMensajes.push(texto2);
                 if (texto3) listaMensajes.push(texto3);
@@ -16523,6 +16652,18 @@
                 const data = await res.json();
                 if (!res.ok || !data.success) {
                     throw new Error(data.error || 'No se pudo enviar el mensaje de prueba.');
+                }
+            } else if (texto1ConsumidoPorVideo) {
+                const extrasVid = [texto2, texto3].filter(Boolean);
+                if (extrasVid.length > 0) {
+                    await fetch('/api/crm/seguimientos/enviar-prueba-directa', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            telefono_prueba: telefonoPrueba,
+                            mensajes: extrasVid
+                        })
+                    });
                 }
             }
 
@@ -16653,12 +16794,13 @@
         const chkPdf = document.getElementById('wa-asist-com-chk-pdf')?.checked;
         const chkPdfCc = document.getElementById('wa-asist-com-chk-pdf-cc')?.checked;
         const chkPdfEnsobrado = document.getElementById('wa-asist-com-chk-pdf-ensobrado')?.checked;
+        const chkVideoNodo = Boolean(document.getElementById('wa-asist-com-chk-video-nodo')?.checked);
         const cuentaIdCc = st.resultadoMesa?.ag3?.cuentaId || st.rayosX?.cuenta_corriente?.cuenta_id || null;
         const statusEl = document.getElementById('wa-asist-com-status');
         const btnReal = document.getElementById('btn-wa-asist-com-enviar-real');
         const btnB1 = document.getElementById('btn-wa-asist-com-enviar-b1');
 
-        if (!texto1 && !texto2 && !texto3 && !chkPdf && !chkPdfCc && !chkPdfEnsobrado) return;
+        if (!texto1 && !texto2 && !texto3 && !chkPdf && !chkPdfCc && !chkPdfEnsobrado && !chkVideoNodo) return;
 
         if (btnReal) {
             btnReal.disabled = true;
@@ -16752,12 +16894,64 @@
                 if (texto1) prog.b1 = 'ENVIADA';
                 huboAlgunEnvioPrevio = true;
                 actualizarUiEstadoEnvioBurbujasWa(st);
-            } else if (!chkPdf && texto1 && prog.b1 !== 'ENVIADA') {
+            } else if (chkVideoNodo && prog.videoNodo !== 'ENVIADA') {
+                piezaActual = 'videoNodo';
+                const telDestVid = String(st.telefonoCliente || '').replace(/\D/g, '');
+                if (!telDestVid && !st.chatId) {
+                    throw new Error('Falta teléfono válido para enviar el video explicativo.');
+                }
+                const respVid = await fetch('/api/crm/whatsapp/enviar-video-tienda-online', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        chatId: st.chatId || undefined,
+                        telefono: telDestVid || undefined,
+                        mensajeTexto: prog.b1 !== 'ENVIADA' ? texto1 : ''
+                    })
+                });
+                const dataVid = await respVid.json().catch(() => ({}));
+                if (!respVid.ok || !dataVid.success) {
+                    throw new Error(dataVid.error || 'No se pudo enviar el video explicativo por WhatsApp.');
+                }
+                prog.videoNodo = 'ENVIADA';
+                if (texto1) prog.b1 = 'ENVIADA';
+                huboAlgunEnvioPrevio = true;
+                if (st.contextoNodos) {
+                    st.contextoNodos.videoExplicativoYaEnviado = true;
+                    st.contextoNodos.sugerirVideoExplicativoNodos = false;
+                }
+                actualizarUiEstadoEnvioBurbujasWa(st);
+            } else if (!chkPdf && !chkVideoNodo && texto1 && prog.b1 !== 'ENVIADA') {
                 piezaActual = 'b1';
                 await enviarTextoUnico(texto1, true);
                 prog.b1 = 'ENVIADA';
                 huboAlgunEnvioPrevio = true;
                 actualizarUiEstadoEnvioBurbujasWa(st);
+            }
+
+            if (chkVideoNodo && chkPdf && prog.videoNodo !== 'ENVIADA') {
+                piezaActual = 'videoNodo';
+                const telDestVid = String(st.telefonoCliente || '').replace(/\D/g, '');
+                if (huboAlgunEnvioPrevio) await new Promise(r => setTimeout(r, 850));
+                const respVid = await fetch('/api/crm/whatsapp/enviar-video-tienda-online', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        chatId: st.chatId || undefined,
+                        telefono: telDestVid || undefined,
+                        mensajeTexto: ''
+                    })
+                });
+                const dataVid = await respVid.json().catch(() => ({}));
+                if (!respVid.ok || !dataVid.success) {
+                    throw new Error(dataVid.error || 'No se pudo enviar el video explicativo por WhatsApp.');
+                }
+                prog.videoNodo = 'ENVIADA';
+                huboAlgunEnvioPrevio = true;
+                if (st.contextoNodos) {
+                    st.contextoNodos.videoExplicativoYaEnviado = true;
+                    st.contextoNodos.sugerirVideoExplicativoNodos = false;
+                }
             }
 
             if (chkPdfCc && cuentaIdCc && prog.pdfCc !== 'ENVIADA') {
@@ -16847,6 +17041,9 @@
             }
 
             st._opcionAcopladaAlChat = false;
+            st.adjuntarVideoTiendaOnline = false;
+            const chkVidClear = document.getElementById('wa-asist-com-chk-video-nodo');
+            if (chkVidClear) chkVidClear.checked = false;
             resetearProgresoEnvioAsistenteWa(st);
             window.renderizarCapsulasCompositorUnificadoWa?.();
 
@@ -16878,6 +17075,7 @@
             if (piezaActual) prog[piezaActual] = 'ERROR';
             const etiquetasPieza = {
                 pdfLista: 'PDF Lista de Precios',
+                videoNodo: 'Video Tienda Online (44s)',
                 b1: 'Burbuja 1',
                 pdfCc: 'PDF Cuenta Corriente',
                 pdfEnsobrado: 'PDF Instructivo Ensobrado',

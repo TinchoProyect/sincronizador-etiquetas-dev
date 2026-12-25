@@ -198,10 +198,15 @@ app.use((req, res, next) => {
         }
         if ((req.path || '').startsWith('/web-assets/')) {
             const assetsRoot = path.resolve(PAGINA_PUBLICA_DIST, 'web-assets');
+            const srcAssetsRoot = path.resolve(__dirname, '../../pagina-publica-web/assets');
             const rel = req.path.slice('/web-assets/'.length);
             const targetFile = path.resolve(assetsRoot, rel);
             if (targetFile.startsWith(assetsRoot + path.sep) && fsPublico.existsSync(targetFile) && fsPublico.statSync(targetFile).isFile()) {
                 return res.sendFile(targetFile);
+            }
+            const fallbackFile = path.resolve(srcAssetsRoot, rel);
+            if (fallbackFile.startsWith(srcAssetsRoot + path.sep) && fsPublico.existsSync(fallbackFile) && fsPublico.statSync(fallbackFile).isFile()) {
+                return res.sendFile(fallbackFile);
             }
             return res.status(404).end();
         }

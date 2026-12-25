@@ -854,7 +854,8 @@
                 tipoBurbuja2: op.tipo_burbuja2_determinista || 'VACIA',
                 codigosSeleccionados: Array.isArray(op.codigos_articulos_seleccionados) ? op.codigos_articulos_seleccionados : [],
                 sugerirAdjuntarPdf: Boolean(op.sugerir_adjuntar_pdf),
-                sugerirAdjuntarPdfCc: Boolean(op.sugerir_adjuntar_pdf_cc)
+                sugerirAdjuntarPdfCc: Boolean(op.sugerir_adjuntar_pdf_cc),
+                sugerirAdjuntarVideoNodos: Boolean(op.sugerir_adjuntar_video_nodos)
             }));
             st.opcionesRespuestaIa = opcionesResueltas;
             const idxSel = (Number.isInteger(st.opcionRespuestaActivaIdx) && st.opcionRespuestaActivaIdx >= 0 && st.opcionRespuestaActivaIdx < opcionesResueltas.length)
@@ -920,6 +921,7 @@
             infoDuraLinkSeguimientoOrden,
             sugerirAdjuntarPdf,
             sugerirAdjuntarPdfCc,
+            sugerirAdjuntarVideoNodos: Boolean(raz?.sugerir_adjuntar_video_nodos || st?.contextoNodos?.sugerirVideoExplicativoNodos),
             habilitarGestionFactura
         };
 

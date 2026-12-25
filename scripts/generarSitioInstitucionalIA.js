@@ -525,6 +525,10 @@ Sitemap: ${SITE_URL}/sitemap.xml
   Cache-Control: public, max-age=604800
   Content-Type: image/png
 
+/web-assets/emprender-explicativo.mp4
+  Cache-Control: public, max-age=604800
+  Content-Type: video/mp4
+
 /web-assets/*
   Cache-Control: public, max-age=86400
 `;

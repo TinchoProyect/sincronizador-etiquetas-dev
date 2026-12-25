@@ -228,7 +228,7 @@ function construirBloqueConocimientoModeloNodos(nodosReferencia = null) {
         'CONOCIMIENTO REAL — TIENDA ONLINE PROPIA CON RESPALDO LAMDA (https://lamdaser.com/emprender):',
         '1. LENGUAJE OBLIGATORIO HACIA AFUERA: Hablá siempre de "tu propia tienda online con tu marca" y "nuestro respaldo operativo". PROHIBIDO usar jerga interna como "Nodo", "Nodos", "Proyecto de Nodos", "tienda de Nodo" o "Panel de Gestor".',
         '2. QUÉ DECIDE Y GOBIERNA EL EMPRENDEDOR / COMERCIO: Su marca, logo y estilo; sus márgenes de ganancia sobre el costo base; si ofrece retiro en su domicilio/local, reparto a domicilio o ambos; y sus propios días y horarios de entrega.',
-        '3. QUÉ ABSORBE LAMDA DESDE ATRÁS: Plataforma web lista ($0 costo de alta y $0 abono mensual fijo), $0 inversión inicial en stock, mercadería fraccionada y rotulada con su marca, entrega semanal ya armada por cliente, herramienta digital de hoja de ruta de entregas, cobros online ordenados y liquidaciones claras de su ganancia.',
+        '3. QUÉ ABSORBE LAMDA DESDE ATRÁS: Plataforma web lista ($0 costo de alta y $0 abono mensual fijo), $0 inversión inicial en stock, pedidos ya fraccionados y separados por cliente, entrega semanal ordenada para retiro o reparto, cobros online ordenados y liquidaciones claras de su ganancia.',
         '4. COMPRA SIMPLE PARA SUS CLIENTES: El comprador entra desde el celular, arma el carrito y confirma con sus datos y modalidad de entrega, sin contraseñas ni registros largos.',
         '5. PÁGINA CON EJEMPLOS Y SIMULADOR: https://lamdaser.com/emprender (tiene vistas reales y un simulador interactivo de ganancia).',
         '6. PRÓXIMO PASO SIMPLE: Si le interesa probar cómo se ve y funciona por dentro antes de lanzar, podemos habilitarle una *Tienda en Modo Prueba* para que entre desde el celular y pruebe configurar precios y horarios (aunque todavía no tenga el nombre definitivo).',
@@ -368,6 +368,50 @@ function detectarPedidoListaPreciosEnNodosWa(mensajesRecientes = []) {
 }
 
 /**
+ * Detecta en el historial si ya se envió antes un video explicativo de Tienda Online (memoria anti-repetición).
+ */
+function yaSeEnvioVideoExplicativoNodosEnHilo(mensajes = []) {
+    const arr = Array.isArray(mensajes) ? mensajes : [];
+    for (const m of arr) {
+        if (!m || !m.from_me) continue;
+        const orig = String(m.origen_envio || '').trim().toLowerCase();
+        const tipo = String(m.tipo_mensaje || '').trim().toLowerCase();
+        const fn = String(m.media_filename || '');
+        const body = String(m.cuerpo || '');
+        if (orig === 'lamda_video' || tipo === 'video') return true;
+        if (/(tienda_online_lamda|emprender[-_]explicativo|lamda_tienda_online_propia_explicativo)/i.test(`${fn} ${body}`)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Detecta en la última ráfaga entrante del interlocutor si consulta cómo funciona el modelo de Tienda Online.
+ */
+function detectarConsultaFuncionamientoModeloNodosWa(mensajesRecientes = []) {
+    const arr = Array.isArray(mensajesRecientes) ? mensajesRecientes : [];
+    if (arr.length === 0) return false;
+
+    const rafagaEntrante = [];
+    for (let i = arr.length - 1; i >= 0; i--) {
+        const m = arr[i];
+        if (!m) continue;
+        if (m.from_me) break;
+        rafagaEntrante.unshift(m);
+        if (rafagaEntrante.length >= 4) break;
+    }
+    if (rafagaEntrante.length === 0) return false;
+
+    const txtRafaga = normalizarTextoNodos(
+        rafagaEntrante.map(m => `${m.cuerpo || ''} ${m.media_filename || ''}`).join(' ')
+    );
+    if (!txtRafaga) return false;
+
+    return /\b(como\s+funciona|como\s+trabajan|como\s+es\s+(?:el\s+sistema|el\s+modelo|la\s+modalidad|la\s+operatoria|esto|eso|lo\s+de\s+la\s+tienda|la\s+tienda|la\s+propuesta)|de\s+que\s+se\s+trata|me\s+contas\s+como|contame\s+como|explicame|estoy\s+(?:un\s+poco\s+|medio\s+)?perdid[oa]|no\s+termino\s+de\s+entender|no\s+entiendo\s+bien|quiero\s+saber\s+como\s+(?:es|funciona|trabajan)|quiero\s+conocer\s+mas)\b/i.test(txtRafaga);
+}
+
+/**
  * Detector determinista del contexto de Captación de Nodos y reuniones pendientes en un hilo.
  */
 function detectarContextoHiloNodosWa({
@@ -379,7 +423,8 @@ function detectarContextoHiloNodosWa({
     clienteNombre = '',
     contactoNombre = '',
     bunkerClienteId = null,
-    subgrupoWeb = ''
+    subgrupoWeb = '',
+    videoExplicativoYaEnviadoDb = false
 } = {}) {
     const arr = Array.isArray(mensajesRecientes) ? mensajesRecientes : [];
     const ventana = arr.slice(-14);
@@ -490,6 +535,13 @@ function detectarContextoHiloNodosWa({
         esFrenteNodos && detectarPedidoListaPreciosEnNodosWa(ventana)
     );
 
+    const videoExplicativoYaEnviado = Boolean(
+        videoExplicativoYaEnviadoDb || yaSeEnvioVideoExplicativoNodosEnHilo(arr)
+    );
+    const pideExplicacionFuncionamiento = Boolean(
+        esFrenteNodos && detectarConsultaFuncionamientoModeloNodosWa(ventana)
+    );
+
     let etapaInferida = String(nodoJson.etapa || '').trim().toUpperCase();
     if (!ETAPAS_CAPTACION_VALIDAS.has(etapaInferida)) {
         if (senalReunionAgendada) {
@@ -502,6 +554,28 @@ function detectarContextoHiloNodosWa({
             etapaInferida = 'EN_EVALUACION';
         } else {
             etapaInferida = 'INVITACION_INICIAL';
+        }
+    }
+
+    const cantSalientesHilo = arr.filter(m => m && m.from_me).length;
+    const esPrimerContactoTiendaOnline = Boolean(
+        esFrenteNodos && !senalPropuestaPdf && etapaInferida === 'INVITACION_INICIAL' && cantSalientesHilo <= 1
+    );
+    const sugerirVideoExplicativoNodos = Boolean(
+        esFrenteNodos && !videoExplicativoYaEnviado && (
+            pideListaPreciosEnNodos
+            || pideExplicacionFuncionamiento
+            || esPrimerContactoTiendaOnline
+        )
+    );
+    let motivoSugerenciaVideoNodos = '';
+    if (sugerirVideoExplicativoNodos) {
+        if (pideListaPreciosEnNodos) {
+            motivoSugerenciaVideoNodos = 'Pidió lista de precios: el video (44 s) aclara sin fricción que no compra stock ni maneja listas';
+        } else if (pideExplicacionFuncionamiento) {
+            motivoSugerenciaVideoNodos = 'Consultó cómo funciona: el video (44 s) muestra tienda y panel en el celular';
+        } else if (esPrimerContactoTiendaOnline) {
+            motivoSugerenciaVideoNodos = 'Primer contacto Tienda Online: ideal acompañar con el video explicativo (44 s)';
         }
     }
 
@@ -529,6 +603,11 @@ function detectarContextoHiloNodosWa({
         perfilInferido: perfilInferido || (bunkerClienteId ? 'LOCALES' : 'VECINOS'),
         pideVerEjemplo,
         pideListaPreciosEnNodos,
+        pideExplicacionFuncionamiento,
+        esPrimerContactoTiendaOnline,
+        videoExplicativoYaEnviado,
+        sugerirVideoExplicativoNodos,
+        motivoSugerenciaVideoNodos,
         senalPropuestaPdf,
         senalReunionPendiente,
         senalMayoristaEntrante,
@@ -552,5 +631,7 @@ module.exports = {
     esTextoSenalNodosParaCategoria,
     detectarSenalMayoristaEntranteReciente,
     detectarPedidoListaPreciosEnNodosWa,
+    yaSeEnvioVideoExplicativoNodosEnHilo,
+    detectarConsultaFuncionamientoModeloNodosWa,
     detectarContextoHiloNodosWa
 };

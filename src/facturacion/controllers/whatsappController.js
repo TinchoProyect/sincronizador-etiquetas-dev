@@ -559,7 +559,7 @@ const enviarVideo = async (req, res) => {
     try {
         const fs = require('fs');
         const path = require('path');
-        const { destinatarios, filePath, filename, mensajeTexto } = req.body || {};
+        const { destinatarios, filePath, filename, mensajeTexto, permitirManualCrm } = req.body || {};
 
         const destinatariosStr = Array.isArray(destinatarios)
             ? destinatarios.map(n => String(n || '').trim()).filter(Boolean).join(', ')
@@ -576,6 +576,7 @@ const enviarVideo = async (req, res) => {
         const resolvedPath = filePath ? path.resolve(String(filePath)) : '';
         const allowedRoots = [
             path.resolve(process.cwd(), 'data', 'nodos-fotos'),
+            path.resolve(__dirname, '..', '..', '..', 'pagina-publica-web', 'assets'),
             process.env.NODOS_MEDIA_DIR ? path.resolve(process.env.NODOS_MEDIA_DIR) : null,
             process.env.NODOS_MEDIA_DIR_LAB ? path.resolve(process.env.NODOS_MEDIA_DIR_LAB) : null,
             process.platform !== 'win32' ? '/opt/lamda/nodos-fotos' : null
@@ -594,7 +595,8 @@ const enviarVideo = async (req, res) => {
             destinatariosStr,
             resolvedPath,
             String(filename || path.basename(resolvedPath)).trim(),
-            String(mensajeTexto || '').trim()
+            String(mensajeTexto || '').trim(),
+            { permitirManualCrm: Boolean(permitirManualCrm) }
         );
 
         const fallidos = envios.filter(e => !e.success);

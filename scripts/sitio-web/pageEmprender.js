@@ -20,7 +20,7 @@ const { renderLayoutWeb } = require('./layoutBase');
 
 function generarPaginaEmprender(muestraProductos = []) {
     const title = 'Abrí tu Tienda Online de Alimentos Saludables | LAMDA';
-    const description = 'Lanzá tu tienda online con tu marca, tus precios y tus horarios. $0 alta, $0 abono y $0 stock inicial: LAMDA fracciona, rotula y te entrega los pedidos.';
+    const description = 'Lanzá tu tienda online con tu marca, tus precios y tus horarios. $0 alta, $0 abono y $0 stock inicial: LAMDA prepara los pedidos ya fraccionados y separados por cliente.';
 
     const faqs = [
         {
@@ -67,6 +67,18 @@ function generarPaginaEmprender(muestraProductos = []) {
                 }))
             },
             {
+                '@type': 'VideoObject',
+                '@id': `${SITE_URL}/emprender#video`,
+                name: 'Cómo funciona tu propia tienda online con LAMDA (45 segundos)',
+                description: 'Video breve explicando cómo abrir tu tienda online de alimentos saludables sin listas de precios ni stock inicial: costos vivos integrados, márgenes configurables, combos y pedidos ya fraccionados y separados por cliente.',
+                thumbnailUrl: [`${SITE_URL}/web-assets/emprender-video-poster.webp`],
+                contentUrl: `${SITE_URL}/web-assets/emprender-explicativo.mp4`,
+                uploadDate: '2026-12-25',
+                duration: 'PT45S',
+                inLanguage: 'es-AR',
+                publisher: { '@id': `${SITE_URL}/#organization` }
+            },
+            {
                 '@type': 'BreadcrumbList',
                 itemListElement: [
                     { '@type': 'ListItem', position: 1, name: 'Inicio', item: `${SITE_URL}/` },
@@ -104,6 +116,7 @@ function generarPaginaEmprender(muestraProductos = []) {
                     </p>
                     <div class="cta-row">
                         <button type="button" class="btn btn-sage" onclick="window.LAMDAWeb.abrirWhatsappPerfil('emprender','hero_emprender')">💬 Quiero probar mi tienda</button>
+                        <a href="#video-explicativo" class="btn btn-outline">▶ Ver cómo funciona (45 s)</a>
                         <a href="#simulador-ganancias" class="btn btn-outline">Calcular mi ganancia ↓</a>
                     </div>
                 </div>
@@ -120,6 +133,54 @@ function generarPaginaEmprender(muestraProductos = []) {
                     <div class="zero-box">
                         <div class="zv">$0 Stock inicial</div>
                         <div class="zl">Sin inmovilizar mercadería antes de vender</div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section id="video-explicativo" class="band band-cream">
+            <div class="container">
+                <div class="emprender-video-stage">
+                    <div class="video-phone-col">
+                        <div class="phone-frame video-phone-frame">
+                            <div class="phone-notch"></div>
+                            <div class="phone-screen">
+                                <video id="emprenderVideoExplicativo" controls playsinline preload="metadata" poster="/web-assets/emprender-video-poster.webp" aria-label="Video explicativo de 45 segundos sobre cómo funciona tu propia tienda online con LAMDA">
+                                    <source src="/web-assets/emprender-explicativo.mp4" type="video/mp4">
+                                    Tu navegador no puede reproducir el video.
+                                </video>
+                            </div>
+                        </div>
+                        <div class="phone-caption">
+                            <strong>🔊 0:45 · Con audio y subtítulos</strong><br>
+                            Podés mirarlo con o sin sonido desde el celular.
+                        </div>
+                    </div>
+
+                    <div class="video-copy-col">
+                        <div class="kicker-pill sage" style="margin-bottom:8px;">En menos de un minuto</div>
+                        <h2>Entendelo en 44 segundos: sin listas de precios ni compra de stock</h2>
+                        <p class="video-lead">
+                            Antes de bajar al simulador, mirá en pantallas reales cómo funciona tu panel: los costos vivos ya vienen actualizados por LAMDA, así que tu único foco es elegir cuánto querés ganar, armar combos si querés y atender a tus clientes.
+                        </p>
+                        <ul class="video-points-list">
+                            <li>
+                                <span class="role-dot sage">✓</span>
+                                <span><strong>Olvidate de planillas y PDFs:</strong> ajustás tu porcentaje o ganancia en pesos y ves al instante cuánto te queda limpio.</span>
+                            </li>
+                            <li>
+                                <span class="role-dot sage">✓</span>
+                                <span><strong>Pedidos ya fraccionados y separados por cliente:</strong> elegís retiro en tu lugar, reparto en tu zona o las dos opciones.</span>
+                            </li>
+                            <li>
+                                <span class="role-dot sage">✓</span>
+                                <span><strong>Probá antes de lanzar:</strong> te habilitamos una tienda en Modo Prueba aunque todavía no tengas nombre definitivo.</span>
+                            </li>
+                        </ul>
+                        <div class="cta-row" style="margin-top:20px;">
+                            <a href="#simulador-ganancias" class="btn btn-sage">Probar simulador de ganancia ↓</a>
+                            <button type="button" class="btn btn-outline" onclick="window.LAMDAWeb.abrirWhatsappPerfil('emprender','video_emprender')">💬 Pedir tienda en Modo Prueba</button>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -184,7 +245,7 @@ function generarPaginaEmprender(muestraProductos = []) {
                                 </li>
                                 <li>
                                     <span class="role-dot">✓</span>
-                                    <span><strong>Fraccionado y rotulado con tu marca:</strong> envasamos cada producto en planta y te lo entregamos prolijo con tu identidad.</span>
+                                    <span><strong>Pedidos ya fraccionados:</strong> preparamos cada artículo en planta con calidad controlada, sin que tengas que envasar ni manipular mercadería.</span>
                                 </li>
                                 <li>
                                     <span class="role-dot">✓</span>
@@ -192,7 +253,7 @@ function generarPaginaEmprender(muestraProductos = []) {
                                 </li>
                                 <li>
                                     <span class="role-dot">✓</span>
-                                    <span><strong>Herramienta de reparto y cobros online:</strong> te damos la hoja de ruta digital, cobramos los pagos online y te liquidamos tu ganancia limpia.</span>
+                                    <span><strong>Entregas ordenadas y cobros online:</strong> organizás tus entregas desde el celular, cobramos los pagos online y te liquidamos tu ganancia limpia.</span>
                                 </li>
                             </ul>
                         </div>
@@ -224,10 +285,10 @@ function generarPaginaEmprender(muestraProductos = []) {
                     <article class="cap-card">
                         <div class="cap-head">
                             <span class="cap-num">2</span>
-                            <span>Clientes y hoja de ruta</span>
+                            <span>Clientes y orden de entregas</span>
                         </div>
                         <div class="cap-img-wrap">
-                            <img src="/web-assets/emprender-ruta.webp" alt="Pantalla real de hoja de ruta con paradas y GPS en La Plata" loading="eager">
+                            <img src="/web-assets/emprender-ruta.webp" alt="Pantalla real de organización de entregas con paradas y GPS en La Plata" loading="eager">
                         </div>
                         <div class="cap-foot">Ejemplo con <strong>calles de La Plata</strong>, GPS y estado de cada pago en un vistazo.</div>
                     </article>

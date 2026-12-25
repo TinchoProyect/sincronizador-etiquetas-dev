@@ -1070,7 +1070,7 @@ function construirPromptEspecialistaWa({
                 : [
                     'ESPECIALISTA ACTIVO: 📥 ENTRANTE · TIENDA PROPIA / EMPRENDEDORES (Respuesta).',
                     '- Contestá puntual lo que preguntó (sin recitar todo el modelo de golpe).',
-                    '- Diferenciá simple lo que maneja la persona (su marca, márgenes y entregas/retiros) de lo que absorbe LAMDA ($0 alta/abono, $0 stock inicial, fraccionado con su marca y pedidos armados por cliente).',
+                    '- Diferenciá simple lo que maneja la persona (su marca, márgenes y entregas/retiros) de lo que absorbe LAMDA ($0 alta/abono, $0 stock inicial, pedidos ya fraccionados y separados por cliente).',
                     '- En "opciones_respuesta" armá 2 opciones:',
                     '  * Opción 1 (recomendada=true · etiqueta_corta="Ping-pong corto"): Respuesta puntual de 1-2 líneas + pregunta corta u ofrecimiento de Tienda en Modo Prueba, con tipo_burbuja2_determinista="VACIA".',
                     '  * Opción 2 (recomendada=false · etiqueta_corta="Con tienda ejemplo"): Respuesta breve activando tipo_burbuja2_determinista="LINK_DEMO_NODO" ("VECINOS" o "LOCALES") sin pegar la URL en burbuja1_dialogo.',
@@ -1538,6 +1538,10 @@ async function razonarAsistenciaHibridaClienteWa({
                 evidencias_hilo: Array.isArray(detNodos?.evidencias) ? detNodos.evidencias : [],
                 interlocutor_pidio_ver_ejemplo: Boolean(detNodos?.pideVerEjemplo),
                 interlocutor_pidio_lista_precios_suelta: Boolean(detNodos?.pideListaPreciosEnNodos),
+                pide_explicacion_funcionamiento: Boolean(detNodos?.pideExplicacionFuncionamiento),
+                video_explicativo_ya_enviado: Boolean(detNodos?.videoExplicativoYaEnviado),
+                sugerir_video_explicativo_nodos: Boolean(detNodos?.sugerirVideoExplicativoNodos),
+                motivo_sugerencia_video_nodos: detNodos?.motivoSugerenciaVideoNodos || '',
                 ya_es_gestor_de_nodo: nodoExistenteContacto ? {
                     nombre_marca: nodoExistenteContacto.nombre_marca,
                     slug: nodoExistenteContacto.slug,
@@ -1870,7 +1874,8 @@ async function razonarAsistenciaHibridaClienteWa({
             burbuja3_cierre: optB3,
             codigos_articulos_seleccionados: optCods,
             sugerir_adjuntar_pdf: optSugPdf,
-            sugerir_adjuntar_pdf_cc: optSugPdfCc
+            sugerir_adjuntar_pdf_cc: optSugPdfCc,
+            sugerir_adjuntar_video_nodos: Boolean(esAgenteNodos && detNodos?.sugerirVideoExplicativoNodos && idxOpt === 0)
         };
     };
 
@@ -1964,6 +1969,7 @@ async function razonarAsistenciaHibridaClienteWa({
         codigos_articulos_pdf_sugeridos: codsPdf,
         sugerir_adjuntar_pdf: sugerirPdfFinal,
         sugerir_adjuntar_pdf_cc: sugerirPdfCcFinal,
+        sugerir_adjuntar_video_nodos: Boolean(esAgenteNodos && detNodos?.sugerirVideoExplicativoNodos),
         habilitar_gestion_factura: habilitarGestionFacturaFinal,
         conceptos_excluidos: Array.isArray(parsed.conceptos_excluidos)
             ? parsed.conceptos_excluidos.map(c => String(c || '').trim().toLowerCase()).filter(Boolean)
@@ -1983,6 +1989,10 @@ async function razonarAsistenciaHibridaClienteWa({
             perfil_inferido: detNodos.perfilInferido,
             motivo_deteccion: detNodos.motivoDeteccion,
             pide_lista_precios_en_nodos: Boolean(detNodos.pideListaPreciosEnNodos),
+            pide_explicacion_funcionamiento: Boolean(detNodos.pideExplicacionFuncionamiento),
+            video_explicativo_ya_enviado: Boolean(detNodos.videoExplicativoYaEnviado),
+            sugerir_video_explicativo_nodos: Boolean(detNodos.sugerirVideoExplicativoNodos),
+            motivo_sugerencia_video_nodos: detNodos.motivoSugerenciaVideoNodos || '',
             cede_a_mayorista_por_ultimo_entrante: Boolean(detNodos.cedeAMayoristaPorUltimoEntrante)
         } : null
     };

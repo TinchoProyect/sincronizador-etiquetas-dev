@@ -973,6 +973,70 @@ table.lamda-table tbody tr:hover {
   height: auto;
 }
 
+.phone-screen video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 9 / 16;
+  background: #0f172a;
+}
+
+#video-explicativo {
+  scroll-margin-top: 78px;
+}
+
+.emprender-video-stage {
+  display: grid;
+  grid-template-columns: 300px 1fr;
+  gap: 40px;
+  align-items: center;
+}
+
+.video-phone-frame {
+  max-width: 300px;
+}
+
+.video-copy-col h2 {
+  font-size: clamp(1.55rem, 2.7vw, 2.15rem);
+  line-height: 1.18;
+  letter-spacing: -0.02em;
+  color: var(--lamda-ink);
+  margin: 0 0 12px;
+}
+
+.video-lead {
+  font-size: 1.02rem;
+  line-height: 1.58;
+  color: var(--lamda-muted);
+  margin: 0 0 18px;
+  max-width: 590px;
+}
+
+.video-points-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.video-points-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 0.96rem;
+  line-height: 1.48;
+  color: #334155;
+}
+
+.video-points-list .role-dot.sage {
+  background: #4a6b53;
+  color: #ffffff;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
 .phone-caption {
   margin-top: 10px;
   padding: 9px 12px;
@@ -1921,6 +1985,8 @@ details.faq-item p {
   .brand-sub { display: none; }
   .hero-grid { grid-template-columns: 1fr; gap: 26px; }
   .emprender-stage { grid-template-columns: 1fr; gap: 24px; }
+  .emprender-video-stage { grid-template-columns: 1fr; gap: 24px; text-align: left; }
+  .video-phone-frame { max-width: 280px; }
   .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
