@@ -501,8 +501,23 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
     };
 
     const { portal_token_activo: _pta, portal_token_id: _ptid, ...prodPublico } = prod;
+    const cfgDepRes = await db.query(
+        `SELECT deposito_lamda_direccion, deposito_lamda_lat, deposito_lamda_lng,
+                deposito_lamda_horario_recepcion, deposito_lamda_referencia_acceso
+         FROM public.pool_configuracion WHERE id = 1 LIMIT 1`
+    ).catch(() => ({ rows: [] }));
+    const cfgDep = cfgDepRes.rows[0] || {};
+    const depositoLamda = {
+        direccion: cfgDep.deposito_lamda_direccion || 'Av. 19 N° 406, La Plata, Buenos Aires',
+        lat: cfgDep.deposito_lamda_lat !== undefined && cfgDep.deposito_lamda_lat !== null ? Number(cfgDep.deposito_lamda_lat) : -34.9185940,
+        lng: cfgDep.deposito_lamda_lng !== undefined && cfgDep.deposito_lamda_lng !== null ? Number(cfgDep.deposito_lamda_lng) : -57.9717865,
+        horario_recepcion: cfgDep.deposito_lamda_horario_recepcion || 'Lunes a Viernes de 08:00 a 15:00 hs',
+        referencia_acceso: cfgDep.deposito_lamda_referencia_acceso || 'Depósito central LAMDA · Av. 19 entre 40 y 41 (descarga directa en portón)'
+    };
+
     return {
         productor: prodPublico,
+        deposito_lamda: depositoLamda,
         vidriera,
         vidriera_media: vidrieraMedia,
         focus_campana_id: focusCampanaId ? Number(focusCampanaId) : null,
@@ -571,6 +586,9 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
     const visCampana = visValidas.has(visRaw) ? visRaw : 'GENERAL';
     const notasTransp = data.notas_transporte_productor ? String(data.notas_transporte_productor).trim().slice(0, 500) : null;
 
+    const atProdAntPct = Math.min(35, Math.max(0, round2(Number(data.atencion_prod_anticipado_pct || 0))));
+    const atProdVolNorm = PoolOla1.normalizarAtencionProdVolumen(data.atencion_prod_volumen_json || []);
+
     return ejecutarTransaccion(async (client) => {
         const ins = await client.query(
             `INSERT INTO public.pool_campanas (
@@ -583,11 +601,12 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
                 permite_ampliacion_cupo, nivel_confianza_cobro, regla_activacion_sena,
                 alicuota_iva_producto, pagador_flete, comision_tipo, comision_valor, comision_minima_por_caja,
                 precio_productor_neto_caja, precio_prod_anticipado_neto, precio_prod_sena_neto, precio_prod_arribo_neto,
+                atencion_prod_anticipado_pct, atencion_prod_volumen_json,
                 modo_contratacion_logistica, notas_transporte_productor, visibilidad_campana
              ) VALUES (
                 $1,$2,$3,'EN_COTIZACION_FLETE',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
                 $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,'PRODUCTOR','PORCENTAJE',$29,$30,
-                $31,$32,$33,$34,$35,$36,$37
+                $31,$32,$33,$34,$35,$36::jsonb,$37,$38,$39
              ) RETURNING *`,
             [
                 codigo,
@@ -624,6 +643,8 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
                 pAntIn,
                 pSenaIn,
                 pArriboIn,
+                atProdAntPct,
+                JSON.stringify(atProdVolNorm),
                 modoLog,
                 notasTransp,
                 visCampana
@@ -1646,6 +1667,13 @@ async function editarPropuestaLoteProductor(db, { campanaId, productorId, data =
             ? (String(data.notas_transporte_productor || '').trim().slice(0, 500) || null)
             : c.notas_transporte_productor;
 
+        const atProdAntPct = data.atencion_prod_anticipado_pct !== undefined
+            ? Math.min(35, Math.max(0, round2(Number(data.atencion_prod_anticipado_pct || 0))))
+            : Number(c.atencion_prod_anticipado_pct || 0);
+        const atProdVolNorm = data.atencion_prod_volumen_json !== undefined
+            ? PoolOla1.normalizarAtencionProdVolumen(data.atencion_prod_volumen_json)
+            : (Array.isArray(c.atencion_prod_volumen_json) ? c.atencion_prod_volumen_json : []);
+
         const upd = await client.query(
             `UPDATE public.pool_campanas
              SET titulo_comercial = $2,
@@ -1669,6 +1697,8 @@ async function editarPropuestaLoteProductor(db, { campanaId, productorId, data =
                  regla_activacion_sena = $19,
                  modo_contratacion_logistica = $20,
                  notas_transporte_productor = $21,
+                 atencion_prod_anticipado_pct = $22,
+                 atencion_prod_volumen_json = $23::jsonb,
                  conformidad_lote_productor_at = NULL,
                  updated_at = NOW()
              WHERE id = $1
@@ -1694,7 +1724,9 @@ async function editarPropuestaLoteProductor(db, { campanaId, productorId, data =
                 data.porcentaje_sena !== undefined ? Number(data.porcentaje_sena) : null,
                 reglaSena,
                 modoLog,
-                notasTransp
+                notasTransp,
+                atProdAntPct,
+                JSON.stringify(atProdVolNorm)
             ]
         );
 

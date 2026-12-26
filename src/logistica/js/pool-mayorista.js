@@ -19,7 +19,14 @@ let busquedaInteres = '';
 let tabAutoSeleccionadaAlInicio = false;
 let tramosDraft = [];
 let escalaVolumenDraft = [];
+let escalaComisionLamdaDraft = [];
+let atencionProdVolDraft = [];
 let simOla1Timer = null;
+const ESCALA_COMISION_SUGERIDA = [
+    { min_cajas: 1, max_cajas: 2, comision_pct: 10 },
+    { min_cajas: 3, max_cajas: 5, comision_pct: 8 },
+    { min_cajas: 6, max_cajas: null, comision_pct: 6 }
+];
 const labTokensCache = new Map(); // `${campId}:${rol}` -> { token, cotizacion_id }
 
 const fmtArs = (n) => {
@@ -834,6 +841,16 @@ function renderTabPublicacion() {
 
     tramosDraft = (detalleActual.flete_tramos || []).map(t => ({ ...t }));
     escalaVolumenDraft = Array.isArray(c.escala_volumen_json) ? c.escala_volumen_json.map(x => ({ ...x })) : [];
+    const escDefCfg = Array.isArray(configModoPool?.escala_comision_lamda_default) && configModoPool.escala_comision_lamda_default.length > 0
+        ? configModoPool.escala_comision_lamda_default
+        : ESCALA_COMISION_SUGERIDA;
+    escalaComisionLamdaDraft = Array.isArray(c.escala_comision_lamda_json) && c.escala_comision_lamda_json.length > 0
+        ? c.escala_comision_lamda_json.map(x => ({ ...x }))
+        : escDefCfg.map(x => ({ ...x }));
+    atencionProdVolDraft = Array.isArray(c.atencion_prod_volumen_json)
+        ? c.atencion_prod_volumen_json.map(x => ({ ...x }))
+        : [];
+    const usaEscalaLamdaInit = c.usar_escala_comision_lamda === true || (!c.snapshot_congelado_at && !(Array.isArray(c.escala_volumen_json) && c.escala_volumen_json.length > 0));
     const visBadge = c.visibilidad_campana === 'ENSAYO_PRIVADO'
         ? '<span class="pm-badge pm-badge-danger">🔒 ENSAYO PRIVADO</span>'
         : (c.visibilidad_campana === 'SOLO_PILOTO'
@@ -996,20 +1013,45 @@ function renderTabPublicacion() {
                             <label><input type="checkbox" id="o1-hab-arr" ${c.habilitar_escalon_arribo !== false ? 'checked' : ''} ${(!paso2Ok || congelada) ? 'disabled' : ''}> Pago al Arribo</label>
                         </div>
                     </div>
+                    <div class="pm-field" style="grid-column:1 / -1; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:8px;">
+                        <label style="color:#065f46;">🤝 Bolsillo 1 · Atenciones voluntarias del Productor (solo sobre su neto)</label>
+                        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
+                            <span style="font-size:0.74rem; color:#166534;">Atención pago 100% anticipado (% neto):</span>
+                            <input type="number" min="0" max="35" step="0.5" id="o1-prod-ant-pct" class="pm-input" style="width:90px; padding:4px 6px;" value="${Number(c.atencion_prod_anticipado_pct || 0)}" ${(!paso2Ok || congelada) ? 'disabled' : ''} oninput="agendarSimulacionOla1()">
+                            ${(!congelada && paso2Ok) ? `<button type="button" class="pm-btn pm-btn-sm" onclick="agregarAtencionProdVolDraft()">+ Atención vol. productor</button>` : ''}
+                        </div>
+                        <div id="o1-prod-vol-editor"></div>
+                    </div>
+
+                    <div class="pm-field" style="grid-column:1 / -1; background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:8px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+                            <label style="color:#1e3a8a; margin:0; cursor:pointer;">
+                                <input type="checkbox" id="o1-usar-escala-lamda" ${usaEscalaLamdaInit ? 'checked' : ''} ${(!paso2Ok || congelada) ? 'disabled' : ''} onchange="renderEscalaComisionLamdaEditor(${!paso2Ok || congelada}); agendarSimulacionOla1();">
+                                ⚖️ Bolsillo 2 · Escala de Gestión LAMDA por Volumen (no afecta el neto del productor)
+                            </label>
+                            ${(!congelada && paso2Ok) ? `
+                                <div style="display:flex; gap:4px;">
+                                    <button type="button" class="pm-btn pm-btn-sm" onclick="restaurarEscalaLamdaSugerida()">Restaurar 10% / 8% / 6%</button>
+                                    <button type="button" class="pm-btn pm-btn-sm" onclick="agregarEscalaComisionLamdaDraft()">+ Tramo</button>
+                                </div>` : ''}
+                        </div>
+                        <div id="o1-escala-lamda-editor"></div>
+                    </div>
+
                     <div class="pm-field" style="grid-column:1 / -1; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:8px;">
-                        <label style="color:#4c1d95;">🚀 Beneficios de Preventa ("Butacas") y Escala por Volumen</label>
+                        <label style="color:#4c1d95;">🚀 Preventa ("Primeras cajas") y Descuento Global Legacy</label>
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:6px;">
                             <div>
                                 <span style="font-size:0.72rem; color:var(--muted);">Primeras X cajas con preventa</span>
                                 <input type="number" min="0" id="o1-prev-cupo" class="pm-input" value="${Number(c.preventa_primeras_cajas_cupo || 0)}" ${(!paso2Ok || congelada) ? 'disabled' : ''}>
                             </div>
                             <div>
-                                <span style="font-size:0.72rem; color:var(--muted);">% Dto. preventa primeras cajas</span>
+                                <span style="font-size:0.72rem; color:var(--muted);">% Dto. preventa (absorbido por gestión LAMDA)</span>
                                 <input type="number" min="0" max="40" step="0.5" id="o1-prev-dto" class="pm-input" value="${Number(c.preventa_primeras_cajas_descuento_pct || 0)}" ${(!paso2Ok || congelada) ? 'disabled' : ''}>
                             </div>
                         </div>
                         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                            <span style="font-size:0.72rem; font-weight:700; color:#475569;">Escala por volumen (ej. 3+ cajas → 3% dto)</span>
+                            <span style="font-size:0.72rem; font-weight:700; color:#475569;">Escala legacy opcional (solo si Bolsillo 2 está desactivado)</span>
                             ${(!congelada && paso2Ok) ? `<button type="button" class="pm-btn pm-btn-sm" onclick="agregarEscalaVolumenDraft()">+ Tramo vol.</button>` : ''}
                         </div>
                         <div id="o1-escala-vol-editor"></div>
@@ -1043,6 +1085,8 @@ function renderTabPublicacion() {
 
     renderTramosFleteEditor(congelada);
     renderEscalaVolumenEditor(!paso2Ok || congelada);
+    renderAtencionProdVolEditor(!paso2Ok || congelada);
+    renderEscalaComisionLamdaEditor(!paso2Ok || congelada);
     ejecutarSimulacionOla1();
 }
 
@@ -1178,6 +1222,70 @@ function agregarEscalaVolumenDraft() {
     renderEscalaVolumenEditor(false);
 }
 
+function renderAtencionProdVolEditor(disabled) {
+    const el = document.getElementById('o1-prod-vol-editor');
+    if (!el) return;
+    if (atencionProdVolDraft.length === 0) {
+        el.innerHTML = `<div style="font-size:0.73rem; color:#166534;">Sin bonificación por volumen del productor (su neto se mantiene fijo).</div>`;
+        return;
+    }
+    el.innerHTML = atencionProdVolDraft.map((r, i) => `
+        <div style="display:flex; gap:6px; align-items:center; margin-bottom:4px; font-size:0.74rem;">
+            <span>Desde</span>
+            <input type="number" min="2" class="pm-input" style="width:70px; padding:3px 6px;" value="${Number(r.min_cajas || 6)}" ${disabled ? 'disabled' : ''} oninput="atencionProdVolDraft[${i}].min_cajas=Number(this.value||2); agendarSimulacionOla1();">
+            <span>cajas →</span>
+            <input type="number" min="0.5" max="35" step="0.5" class="pm-input" style="width:70px; padding:3px 6px;" value="${Number(r.descuento_neto_pct || 2)}" ${disabled ? 'disabled' : ''} oninput="atencionProdVolDraft[${i}].descuento_neto_pct=Number(this.value||0); agendarSimulacionOla1();">
+            <span>% sobre neto productor</span>
+            ${!disabled ? `<button type="button" class="pm-btn pm-btn-sm pm-btn-danger" style="padding:2px 6px;" onclick="atencionProdVolDraft.splice(${i},1); renderAtencionProdVolEditor(false); agendarSimulacionOla1();">✕</button>` : ''}
+        </div>
+    `).join('');
+}
+
+function agregarAtencionProdVolDraft() {
+    const nextMin = atencionProdVolDraft.length > 0 ? Math.max(...atencionProdVolDraft.map(x => Number(x.min_cajas || 2))) + 4 : 6;
+    atencionProdVolDraft.push({ min_cajas: nextMin, descuento_neto_pct: 2 });
+    renderAtencionProdVolEditor(false);
+    agendarSimulacionOla1();
+}
+
+function renderEscalaComisionLamdaEditor(disabled) {
+    const el = document.getElementById('o1-escala-lamda-editor');
+    if (!el) return;
+    const active = Boolean(document.getElementById('o1-usar-escala-lamda')?.checked);
+    if (!active) {
+        el.innerHTML = `<div style="font-size:0.73rem; color:#475569;">Usando comisión plana única del campo "Comisión LAMDA".</div>`;
+        return;
+    }
+    el.innerHTML = escalaComisionLamdaDraft.map((r, i) => `
+        <div style="display:flex; gap:6px; align-items:center; margin-bottom:4px; font-size:0.74rem; flex-wrap:wrap;">
+            <span>De</span>
+            <input type="number" min="1" class="pm-input" style="width:60px; padding:3px 5px;" value="${Number(r.min_cajas || 1)}" ${disabled ? 'disabled' : ''} oninput="escalaComisionLamdaDraft[${i}].min_cajas=Number(this.value||1); agendarSimulacionOla1();">
+            <span>a</span>
+            <input type="number" min="1" placeholder="∞" class="pm-input" style="width:60px; padding:3px 5px;" value="${r.max_cajas !== null && r.max_cajas !== undefined ? Number(r.max_cajas) : ''}" ${disabled ? 'disabled' : ''} oninput="escalaComisionLamdaDraft[${i}].max_cajas=this.value?Number(this.value):null; agendarSimulacionOla1();">
+            <span>cj → Gestión LAMDA</span>
+            <input type="number" min="0" max="40" step="0.5" class="pm-input" style="width:68px; padding:3px 5px; font-weight:700;" value="${Number(r.comision_pct ?? 8)}" ${disabled ? 'disabled' : ''} oninput="escalaComisionLamdaDraft[${i}].comision_pct=Number(this.value||0); agendarSimulacionOla1();">
+            <span>%</span>
+            ${!disabled && escalaComisionLamdaDraft.length > 1 ? `<button type="button" class="pm-btn pm-btn-sm pm-btn-danger" style="padding:2px 6px;" onclick="escalaComisionLamdaDraft.splice(${i},1); renderEscalaComisionLamdaEditor(false); agendarSimulacionOla1();">✕</button>` : ''}
+        </div>
+    `).join('');
+}
+
+function agregarEscalaComisionLamdaDraft() {
+    const last = escalaComisionLamdaDraft[escalaComisionLamdaDraft.length - 1];
+    const nextMin = last ? (Number(last.max_cajas || last.min_cajas) + 2) : 1;
+    escalaComisionLamdaDraft.push({ min_cajas: nextMin, max_cajas: null, comision_pct: 5 });
+    renderEscalaComisionLamdaEditor(false);
+    agendarSimulacionOla1();
+}
+
+function restaurarEscalaLamdaSugerida() {
+    escalaComisionLamdaDraft = ESCALA_COMISION_SUGERIDA.map(x => ({ ...x }));
+    const chk = document.getElementById('o1-usar-escala-lamda');
+    if (chk) chk.checked = true;
+    renderEscalaComisionLamdaEditor(false);
+    agendarSimulacionOla1();
+}
+
 function agendarSimulacionOla1() {
     if (simOla1Timer) clearTimeout(simOla1Timer);
     simOla1Timer = setTimeout(() => ejecutarSimulacionOla1(), 220);
@@ -1202,7 +1310,11 @@ async function ejecutarSimulacionOla1() {
                 comision_minima_por_caja: Number(document.getElementById('o1-com-min')?.value || 0),
                 cupo_base_prorrateo_cajas: Number(document.getElementById('o1-cupo-min')?.value || 10),
                 modo_facturacion_pool: document.getElementById('o1-modo-fiscal')?.value || 'MODO_A_FACTURA_UNICA_PRODUCTOR',
-                flete_total_neto: Number(document.getElementById('pp-flete-neto-hidden')?.value || 0)
+                flete_total_neto: Number(document.getElementById('pp-flete-neto-hidden')?.value || 0),
+                usar_escala_comision_lamda: Boolean(document.getElementById('o1-usar-escala-lamda')?.checked),
+                escala_comision_lamda_json: escalaComisionLamdaDraft,
+                atencion_prod_anticipado_pct: Number(document.getElementById('o1-prod-ant-pct')?.value || 0),
+                atencion_prod_volumen_json: atencionProdVolDraft
             })
         });
         const d = res.data;
@@ -1212,6 +1324,14 @@ async function ejecutarSimulacionOla1() {
         const modoTxt = d.modo_facturacion_pool === 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA'
             ? `Modo B Desdoblada → Factura Prod: ${fmtArs(esSena.factura_productor_final_caja)} (${d.alicuota_iva_producto}% IVA) + Factura LAMDA: ${fmtArs(esSena.factura_lamda_comprador_final_caja)} (21% IVA)`
             : `Modo A Factura Única → Productor factura 100%: ${fmtArs(esSena.factura_productor_final_caja)}`;
+        const tramosHtml = Array.isArray(d.tabla_precios_por_tramo) && d.tabla_precios_por_tramo.length > 0
+            ? `<div style="margin-top:6px; border-top:1px solid rgba(255,255,255,0.2); padding-top:5px; font-size:0.72rem;">
+                <strong>Precios consolidados por cantidad (Seña · Neto Productor protegido):</strong>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:3px;">
+                    ${d.tabla_precios_por_tramo.map(t => `<span style="background:rgba(255,255,255,0.12); padding:3px 7px; border-radius:6px;">${esc(t.label)}: <strong>${fmtArs(t.cliente_final_caja_sena)}</strong> (LAMDA ${t.comision_lamda_pct}%${t.descuento_prod_neto_pct > 0 ? ` · Prod -${t.descuento_prod_neto_pct}%` : ''})</span>`).join('')}
+                </div>
+               </div>`
+            : '';
         box.innerHTML = `
             <div style="font-size:0.74rem; opacity:0.86; margin-bottom:4px;">
                 Flete prorrateado: ${fmtArs(esSena.flete_neto_caja)} neto + ${fmtArs(esSena.flete_iva_caja)} IVA · Comisión LAMDA: ${fmtArs(esSena.comision_neta_caja)} neto + ${fmtArs(esSena.comision_iva_caja)} IVA
@@ -1226,6 +1346,7 @@ async function ejecutarSimulacionOla1() {
                 ${esc(modoTxt)}
                 ${Number(d.diferencial_fiscal_iva_caja) > 0 ? ` · 🛡️ Diferencial IVA 10,5%/21% protegido: +${fmtArs(d.diferencial_fiscal_iva_caja)}/caja` : ''}
             </div>
+            ${tramosHtml}
         `;
     } catch (err) {
         box.innerHTML = `<div style="font-size:0.78rem; color:#fca5a5;">${esc(err.message)}</div>`;
@@ -1256,6 +1377,10 @@ async function guardarEconomiaOla1Submit(e) {
                 preventa_primeras_cajas_cupo: Number(document.getElementById('o1-prev-cupo').value || 0),
                 preventa_primeras_cajas_descuento_pct: Number(document.getElementById('o1-prev-dto').value || 0),
                 escala_volumen_json: escalaVolumenDraft,
+                usar_escala_comision_lamda: Boolean(document.getElementById('o1-usar-escala-lamda')?.checked),
+                escala_comision_lamda_json: escalaComisionLamdaDraft,
+                atencion_prod_anticipado_pct: Number(document.getElementById('o1-prod-ant-pct')?.value || 0),
+                atencion_prod_volumen_json: atencionProdVolDraft,
                 flete_total_neto: Number(document.getElementById('pp-flete-neto-hidden').value || 0)
             })
         });
@@ -3341,6 +3466,81 @@ async function abrirModalVidrieraProductor(productorId) {
     }
 }
 
+async function abrirModalConfigOperativaPool() {
+    const dep = configModoPool?.deposito_lamda || {
+        direccion: 'Av. 19 N° 406, La Plata, Buenos Aires',
+        lat: -34.9185940,
+        lng: -57.9717865,
+        horario_recepcion: 'Lunes a Viernes de 08:00 a 15:00 hs',
+        referencia_acceso: 'Depósito central LAMDA · Av. 19 entre 40 y 41 (descarga directa en portón)'
+    };
+    const escDef = Array.isArray(configModoPool?.escala_comision_lamda_default) && configModoPool.escala_comision_lamda_default.length > 0
+        ? configModoPool.escala_comision_lamda_default
+        : ESCALA_COMISION_SUGERIDA;
+
+    const r = await Swal.fire({
+        title: '⚙️ Depósito LAMDA y Escala Default',
+        width: 560,
+        html: `
+            <div style="text-align:left; font-size:0.82rem; display:flex; flex-direction:column; gap:8px;">
+                <label style="font-weight:700;">Dirección oficial de descarga LAMDA
+                    <input id="cfgop-dir" class="swal2-input" style="width:100%; margin:4px 0 0; font-size:0.85rem;" value="${esc(dep.direccion)}">
+                </label>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                    <label style="font-weight:700;">Latitud
+                        <input id="cfgop-lat" type="number" step="0.000001" class="swal2-input" style="width:100%; margin:4px 0 0; font-size:0.85rem;" value="${dep.lat}">
+                    </label>
+                    <label style="font-weight:700;">Longitud
+                        <input id="cfgop-lng" type="number" step="0.000001" class="swal2-input" style="width:100%; margin:4px 0 0; font-size:0.85rem;" value="${dep.lng}">
+                    </label>
+                </div>
+                <label style="font-weight:700;">Franja horaria habitual de recepción
+                    <input id="cfgop-hor" class="swal2-input" style="width:100%; margin:4px 0 0; font-size:0.85rem;" value="${esc(dep.horario_recepcion)}">
+                </label>
+                <label style="font-weight:700;">Referencia de acceso
+                    <input id="cfgop-ref" class="swal2-input" style="width:100%; margin:4px 0 0; font-size:0.85rem;" value="${esc(dep.referencia_acceso || '')}">
+                </label>
+                <label style="font-weight:700;">Escala predeterminada de Gestión LAMDA (JSON)
+                    <textarea id="cfgop-escala" rows="3" class="swal2-textarea" style="width:100%; margin:4px 0 0; font-family:monospace; font-size:0.78rem;">${esc(JSON.stringify(escDef))}</textarea>
+                </label>
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: 'Guardar configuración',
+        cancelButtonText: 'Cancelar',
+        preConfirm: () => {
+            let parsedEscala = null;
+            try {
+                parsedEscala = JSON.parse(document.getElementById('cfgop-escala').value || '[]');
+            } catch (_) {
+                Swal.showValidationMessage('JSON inválido en escala de gestión LAMDA.');
+                return false;
+            }
+            return {
+                deposito_lamda_direccion: document.getElementById('cfgop-dir').value,
+                deposito_lamda_lat: document.getElementById('cfgop-lat').value,
+                deposito_lamda_lng: document.getElementById('cfgop-lng').value,
+                deposito_lamda_horario_recepcion: document.getElementById('cfgop-hor').value,
+                deposito_lamda_referencia_acceso: document.getElementById('cfgop-ref').value,
+                escala_comision_lamda_default: parsedEscala
+            };
+        }
+    });
+    if (!r.isConfirmed || !r.value) return;
+    try {
+        const res = await apiPool('/configuracion-operativa', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(r.value)
+        });
+        configModoPool = res.data;
+        Swal.fire({ icon: 'success', title: 'Configuración guardada', timer: 1500, showConfirmButton: false });
+        renderTermometroInteres();
+    } catch (err) {
+        Swal.fire('Error', err.message, 'error');
+    }
+}
+
 async function cambiarModoOperacionPool(nuevoModo) {
     const modoNorm = String(nuevoModo || '').toUpperCase();
     if (!['PROXIMAMENTE', 'PILOTO_CONTROLADO', 'ACTIVO'].includes(modoNorm)) return;
@@ -3552,6 +3752,7 @@ function renderTabTermometroInteres() {
                 <button type="button" class="pm-btn pm-btn-sm ${modoCfg === 'PROXIMAMENTE' ? 'pm-btn-warn' : ''}" onclick="cambiarModoOperacionPool('PROXIMAMENTE')">🟡 Próximamente</button>
                 <button type="button" class="pm-btn pm-btn-sm ${modoCfg === 'PILOTO_CONTROLADO' ? 'pm-btn-piloto' : ''}" onclick="cambiarModoOperacionPool('PILOTO_CONTROLADO')">🟣 Piloto Controlado</button>
                 <button type="button" class="pm-btn pm-btn-sm ${modoCfg === 'ACTIVO' ? 'pm-btn-ok' : ''}" onclick="cambiarModoOperacionPool('ACTIVO')">🟢 Activo General</button>
+                <button type="button" class="pm-btn pm-btn-sm" onclick="abrirModalConfigOperativaPool()">⚙️ Depósito y Escala</button>
             </div>
         </div>
     `;

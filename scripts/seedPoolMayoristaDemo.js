@@ -187,6 +187,50 @@ async function run() {
             await client.query(`DELETE FROM public.pool_tokens_acceso WHERE rol = 'PRODUCTOR_PORTAL'`);
             await client.query(`DELETE FROM public.pool_archivos WHERE campana_id IS NULL AND productor_id IS NOT NULL AND nombre_original IN ('planta-helnuts-demo.webp')`);
             await client.query(`DELETE FROM public.bunker_prospectos WHERE origen_contacto = 'POOL_MAYORISTA'`);
+
+            // Barrido limpio de productores sintéticos residuales dejados por suites E2E
+            const testProdsRes = await client.query(
+                `SELECT id FROM public.pool_productores
+                 WHERE COALESCE(es_prueba_automatizada, FALSE) = TRUE
+                    OR UPPER(COALESCE(codigo, '')) ~ '^(P-OLA2-|PROD-V2TEST-|PROD-O3-|PROD-ESP-|PROD-OLA1TEST|PROD-OLA4-|TEST-)'`
+            );
+            const testProdIds = testProdsRes.rows.map(r => Number(r.id));
+            if (testProdIds.length > 0) {
+                const testCampsRes = await client.query(`SELECT id FROM public.pool_campanas WHERE productor_id = ANY($1::bigint[])`, [testProdIds]);
+                const testCampIds = testCampsRes.rows.map(r => Number(r.id));
+                const testCompsRes = await client.query(`SELECT id FROM public.pool_flete_compulsas WHERE productor_id = ANY($1::bigint[])`, [testProdIds]);
+                const testCompIds = testCompsRes.rows.map(r => Number(r.id));
+                if (testCampIds.length > 0) {
+                    await client.query(`DELETE FROM public.pool_flete_tramos WHERE campana_id = ANY($1::bigint[])`, [testCampIds]);
+                    await client.query(`DELETE FROM public.pool_remanente_derivaciones WHERE campana_id = ANY($1::bigint[])`, [testCampIds]);
+                    await client.query(`DELETE FROM public.pool_consulta_respuestas WHERE campana_id = ANY($1::bigint[])`, [testCampIds]);
+                    await client.query(`DELETE FROM public.pool_consultas WHERE campana_id = ANY($1::bigint[])`, [testCampIds]);
+                    await client.query(`DELETE FROM public.pool_orden_pagos WHERE campana_id = ANY($1::bigint[])`, [testCampIds]);
+                    await client.query(`DELETE FROM public.pool_campana_cupos WHERE campana_id = ANY($1::bigint[])`, [testCampIds]);
+                    await client.query(`DELETE FROM public.pool_tokens_acceso WHERE campana_id = ANY($1::bigint[])`, [testCampIds]);
+                    await client.query(`DELETE FROM public.pool_eventos_auditoria WHERE campana_id = ANY($1::bigint[])`, [testCampIds]);
+                    await client.query(`DELETE FROM public.pool_cajas_rotulos WHERE campana_id = ANY($1::bigint[])`, [testCampIds]);
+                    await client.query(`DELETE FROM public.pool_ordenes WHERE campana_id = ANY($1::bigint[])`, [testCampIds]);
+                    await client.query(`DELETE FROM public.pool_envios_troncales WHERE campana_id = ANY($1::bigint[])`, [testCampIds]);
+                    await client.query(`DELETE FROM public.pool_liquidaciones WHERE campana_id = ANY($1::bigint[])`, [testCampIds]);
+                    await client.query(`DELETE FROM public.pool_archivos WHERE campana_id = ANY($1::bigint[])`, [testCampIds]);
+                    await client.query(`UPDATE public.pool_campanas SET cotizacion_flete_aprobada_id = NULL, compulsa_flete_activa_id = NULL WHERE id = ANY($1::bigint[])`, [testCampIds]);
+                }
+                if (testCompIds.length > 0) {
+                    await client.query(`DELETE FROM public.pool_eventos_auditoria WHERE compulsa_id = ANY($1::bigint[])`, [testCompIds]);
+                    await client.query(`DELETE FROM public.pool_tokens_acceso WHERE compulsa_id = ANY($1::bigint[])`, [testCompIds]);
+                    await client.query(`UPDATE public.pool_flete_compulsas SET cotizacion_tramo1_id = NULL, cotizacion_tramo2_id = NULL WHERE id = ANY($1::bigint[])`, [testCompIds]);
+                    await client.query(`DELETE FROM public.pool_flete_cotizaciones WHERE compulsa_id = ANY($1::bigint[])`, [testCompIds]);
+                    await client.query(`DELETE FROM public.pool_flete_compulsas WHERE id = ANY($1::bigint[])`, [testCompIds]);
+                }
+                if (testCampIds.length > 0) {
+                    await client.query(`DELETE FROM public.pool_flete_cotizaciones WHERE campana_id = ANY($1::bigint[])`, [testCampIds]);
+                    await client.query(`DELETE FROM public.pool_campanas WHERE id = ANY($1::bigint[])`, [testCampIds]);
+                }
+                await client.query(`DELETE FROM public.pool_tokens_acceso WHERE productor_id = ANY($1::bigint[])`, [testProdIds]);
+                await client.query(`DELETE FROM public.pool_archivos WHERE productor_id = ANY($1::bigint[])`, [testProdIds]);
+                await client.query(`DELETE FROM public.pool_productores WHERE id = ANY($1::bigint[])`, [testProdIds]);
+            }
             await client.query('COMMIT');
         }
 
@@ -206,7 +250,11 @@ async function run() {
             banco_nombre: 'Banco de Entre Ríos',
             cbu: '3860001003000012345678',
             alias_bancario: 'HELNUTS.JAHN.PECAN',
-            titular_cuenta: 'JAHN S.A.S.'
+            titular_cuenta: 'JAHN S.A.S.',
+            planta_lat: -33.0094,
+            planta_lng: -58.5172,
+            planta_referencia_acceso: "Planta Peladora Helnut's · Acceso camión chasis/acoplado con autoelevador",
+            planta_horario_retiro_default: 'Lunes a Viernes de 07:30 a 15:30 hs'
         });
         await PoolV2.actualizarAcuerdoMarcoProductor(client, helnuts.id, {
             nivel_confianza_cobro: 'NIVEL_2_INMEDIATO',

@@ -25,6 +25,8 @@ import {
 import Swal from 'sweetalert2';
 import { fetchPoolPublic, formatArs, resolvePoolMediaUrl } from '../utils/poolApi';
 import PoolMapaPalletSelector from '../components/PoolMapaPalletSelector';
+import PoolMediaCaptureBar from '../components/PoolMediaCaptureBar';
+import PoolMapaRutaCompulsa from '../components/PoolMapaRutaCompulsa';
 
 const PASOS_VIAJE = [
   { num: 1, corto: 'Condiciones' },
@@ -159,6 +161,9 @@ function crearFormVacio(prod = {}) {
     precio_productor_neto_caja: '',
     alicuota_iva_producto: '10.5',
     porcentaje_sena: String(Number(prod.porcentaje_sena_default || 50)),
+    atencion_prod_anticipado_pct: '',
+    atencion_prod_vol_min: '',
+    atencion_prod_vol_pct: '',
     usar_escalones_avanzados: false,
     precio_prod_anticipado_neto: '',
     precio_prod_sena_neto: '',
@@ -193,10 +198,22 @@ export default function PoolProductorPublico({ path }) {
   const [propMediaQueue, setPropMediaQueue] = useState([]);
 
   // Subida de archivos y compulsa directa sobre un lote en Etapa 1
-  const [viajeMediaCat, setViajeMediaCat] = useState('FOTO_LOTE');
-  const [viajeMediaFile, setViajeMediaFile] = useState(null);
+  const [subiendoMediaViaje, setSubiendoMediaViaje] = useState(false);
+  const [subiendoMediaVidriera, setSubiendoMediaVidriera] = useState(false);
   const [transpSeleccionados, setTranspSeleccionados] = useState([]);
+  const [transpHabitualNombre, setTranspHabitualNombre] = useState('');
+  const [transpHabitualContacto, setTranspHabitualContacto] = useState('');
+  const [transpHabitualesExtras, setTranspHabitualesExtras] = useState([]);
   const [compulsaLinks, setCompulsaLinks] = useState([]);
+  const [compRetiroForm, setCompRetiroForm] = useState({
+    origen_direccion: '',
+    origen_lat: null,
+    origen_lng: null,
+    origen_referencia_acceso: '',
+    ventana_retiro_desde: '',
+    ventana_retiro_hasta: '',
+    ventana_retiro_horario: 'Lunes a Viernes de 08:00 a 16:00 hs'
+  });
 
   // Consultas
   const [replyDrafts, setReplyDrafts] = useState({});
@@ -214,10 +231,13 @@ export default function PoolProductorPublico({ path }) {
     certificaciones_badges: '',
     video_institucional_url: '',
     sitio_web_instagram: '',
-    anos_trayectoria: ''
+    anos_trayectoria: '',
+    direccion_planta: '',
+    planta_lat: null,
+    planta_lng: null,
+    planta_referencia_acceso: '',
+    planta_horario_retiro_default: 'Lunes a Viernes de 08:00 a 16:00 hs'
   });
-  const [vidMediaCat, setVidMediaCat] = useState('FOTO_PLANTA_PRODUCTOR');
-  const [vidMediaFile, setVidMediaFile] = useState(null);
   const [facturasPorOrden, setFacturasPorOrden] = useState({});
 
   const cargar = async () => {
@@ -236,8 +256,22 @@ export default function PoolProductorPublico({ path }) {
         certificaciones_badges: Array.isArray(vp.certificaciones_badges) ? vp.certificaciones_badges.join(', ') : '',
         video_institucional_url: vp.video_institucional_url || '',
         sitio_web_instagram: vp.sitio_web_instagram || '',
-        anos_trayectoria: vp.anos_trayectoria ? String(vp.anos_trayectoria) : ''
+        anos_trayectoria: vp.anos_trayectoria ? String(vp.anos_trayectoria) : '',
+        direccion_planta: d.productor?.direccion_planta || '',
+        planta_lat: d.productor?.planta_lat !== null && d.productor?.planta_lat !== undefined ? Number(d.productor.planta_lat) : null,
+        planta_lng: d.productor?.planta_lng !== null && d.productor?.planta_lng !== undefined ? Number(d.productor.planta_lng) : null,
+        planta_referencia_acceso: d.productor?.planta_referencia_acceso || '',
+        planta_horario_retiro_default: d.productor?.planta_horario_retiro_default || 'Lunes a Viernes de 08:00 a 16:00 hs'
       });
+      setCompRetiroForm((prev) => ({
+        origen_direccion: prev.origen_direccion || [d.productor?.direccion_planta, d.productor?.localidad, d.productor?.provincia].filter(Boolean).join(', '),
+        origen_lat: prev.origen_lat ?? (d.productor?.planta_lat !== null && d.productor?.planta_lat !== undefined ? Number(d.productor.planta_lat) : null),
+        origen_lng: prev.origen_lng ?? (d.productor?.planta_lng !== null && d.productor?.planta_lng !== undefined ? Number(d.productor.planta_lng) : null),
+        origen_referencia_acceso: prev.origen_referencia_acceso || d.productor?.planta_referencia_acceso || '',
+        ventana_retiro_desde: prev.ventana_retiro_desde || new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10),
+        ventana_retiro_hasta: prev.ventana_retiro_hasta || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+        ventana_retiro_horario: prev.ventana_retiro_horario || d.productor?.planta_horario_retiro_default || 'Lunes a Viernes de 08:00 a 16:00 hs'
+      }));
       const viajesLista = d.viajes || [];
       if (viajesLista.length > 0) {
         const focusId = d.focus_campana_id || viajesLista[0].id;
@@ -260,6 +294,13 @@ export default function PoolProductorPublico({ path }) {
   }, [token]);
 
   const prod = portal?.productor || {};
+  const depositoLamda = portal?.deposito_lamda || {
+    direccion: 'Av. 19 N° 406, La Plata, Buenos Aires',
+    lat: -34.9185940,
+    lng: -57.9717865,
+    horario_recepcion: 'Lunes a Viernes de 08:00 a 15:00 hs',
+    referencia_acceso: 'Depósito central LAMDA · Av. 19 entre 40 y 41 (descarga directa en portón)'
+  };
   const vidriera = portal?.vidriera || {};
   const vidrieraMedia = portal?.vidriera_media || [];
   const transportistas = portal?.transportistas || [];
@@ -322,6 +363,13 @@ export default function PoolProductorPublico({ path }) {
       precio_productor_neto_caja: pBase > 0 ? String(pBase) : '',
       alicuota_iva_producto: String(v.alicuota_iva_producto ?? '10.5'),
       porcentaje_sena: String(Number(v.porcentaje_sena || 50)),
+      atencion_prod_anticipado_pct: Number(v.atencion_prod_anticipado_pct || 0) > 0 ? String(v.atencion_prod_anticipado_pct) : '',
+      atencion_prod_vol_min: Array.isArray(v.atencion_prod_volumen_json) && v.atencion_prod_volumen_json[0]?.min_cajas
+        ? String(v.atencion_prod_volumen_json[0].min_cajas)
+        : '',
+      atencion_prod_vol_pct: Array.isArray(v.atencion_prod_volumen_json) && v.atencion_prod_volumen_json[0]?.descuento_neto_pct
+        ? String(v.atencion_prod_volumen_json[0].descuento_neto_pct)
+        : '',
       usar_escalones_avanzados: tieneEscalonesDiff,
       precio_prod_anticipado_neto: pAnt > 0 ? String(pAnt) : '',
       precio_prod_sena_neto: pSena > 0 ? String(pSena) : '',
@@ -344,6 +392,13 @@ export default function PoolProductorPublico({ path }) {
       return;
     }
 
+    const atAntPct = Math.min(35, Math.max(0, Number(propForm.atencion_prod_anticipado_pct || 0)));
+    const atVolMin = parseInt(propForm.atencion_prod_vol_min || 0, 10);
+    const atVolPct = Math.min(35, Math.max(0, Number(propForm.atencion_prod_vol_pct || 0)));
+    const atVolArr = (atVolMin >= 2 && atVolPct > 0)
+      ? [{ min_cajas: atVolMin, descuento_neto_pct: atVolPct }]
+      : [];
+
     const payload = {
       accion: editCampanaId ? 'EDITAR_PROPUESTA_LOTE' : 'CREAR_VIAJE',
       ...(editCampanaId ? { campana_id: editCampanaId } : {}),
@@ -360,13 +415,15 @@ export default function PoolProductorPublico({ path }) {
       precio_productor_neto_caja: pUnico,
       precio_prod_anticipado_neto: propForm.usar_escalones_avanzados && Number(propForm.precio_prod_anticipado_neto) > 0
         ? Number(propForm.precio_prod_anticipado_neto)
-        : pUnico,
+        : (atAntPct > 0 ? Math.round(pUnico * (1 - atAntPct / 100) * 100) / 100 : pUnico),
       precio_prod_sena_neto: propForm.usar_escalones_avanzados && Number(propForm.precio_prod_sena_neto) > 0
         ? Number(propForm.precio_prod_sena_neto)
         : pUnico,
       precio_prod_arribo_neto: propForm.usar_escalones_avanzados && Number(propForm.precio_prod_arribo_neto) > 0
         ? Number(propForm.precio_prod_arribo_neto)
         : pUnico,
+      atencion_prod_anticipado_pct: atAntPct,
+      atencion_prod_volumen_json: atVolArr,
       alicuota_iva_producto: Number(propForm.alicuota_iva_producto),
       porcentaje_sena: Number(propForm.porcentaje_sena || 50),
       regla_activacion_sena: 'AL_COMPLETAR_CUPO',
@@ -475,11 +532,53 @@ export default function PoolProductorPublico({ path }) {
     }
   };
 
+  const agregarTransporteHabitual = () => {
+    const nombre = String(transpHabitualNombre || '').trim();
+    if (!nombre) return;
+    setTranspHabitualesExtras((prev) => [
+      ...prev,
+      {
+        nombre_transporte: nombre,
+        telefono_whatsapp: String(transpHabitualContacto || '').trim(),
+        crear_en_padron: true
+      }
+    ]);
+    setTranspHabitualNombre('');
+    setTranspHabitualContacto('');
+  };
+
+  const compartirLinkTransporte = async (inv) => {
+    const url = inv?.acceso_transporte?.url_portal || '';
+    const nom = inv?.cotizacion?.nombre_transporte_snapshot || 'Transporte';
+    const texto = `Hola ${nom}! Te compartimos el link con la ubicación exacta de retiro, ventana horaria y datos de la carga para enviarnos tu cotización y fechas de retiro/entrega:\n${url}`;
+    if (navigator?.share) {
+      try {
+        await navigator.share({ title: `Pedido de cotización · ${nom}`, text: texto, url });
+        return;
+      } catch (_) {}
+    }
+    try {
+      await navigator.clipboard?.writeText(texto);
+      Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Invitación copiada', timer: 1800, showConfirmButton: false });
+    } catch (_) {}
+  };
+
   const pedirPresupuestosTransporte = async () => {
     if (!viajeActivo) return;
-    const ids = transpSeleccionados.length > 0
-      ? transpSeleccionados.map(id => ({ transportista_id: Number(id) }))
-      : [{ nombre_transporte: viajeActivo.notas_transporte_productor || 'Transporte' }];
+    const lista = [
+      ...transpSeleccionados.map(id => ({ transportista_id: Number(id) })),
+      ...transpHabitualesExtras
+    ];
+    if (String(transpHabitualNombre || '').trim()) {
+      lista.push({
+        nombre_transporte: String(transpHabitualNombre).trim(),
+        telefono_whatsapp: String(transpHabitualContacto || '').trim(),
+        crear_en_padron: true
+      });
+    }
+    if (lista.length === 0) {
+      lista.push({ nombre_transporte: viajeActivo.notas_transporte_productor || 'Transporte habitual' });
+    }
     try {
       setSaving(true);
       const compRes = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
@@ -488,7 +587,14 @@ export default function PoolProductorPublico({ path }) {
         body: JSON.stringify({
           accion: 'ABRIR_COMPULSA_FLETE',
           campana_id: viajeActivo.id,
-          modo_contratacion_logistica: 'CONTRATA_PRODUCTOR_CON_COMPULSA'
+          modo_contratacion_logistica: 'CONTRATA_PRODUCTOR_CON_COMPULSA',
+          origen_direccion: compRetiroForm.origen_direccion,
+          origen_lat: compRetiroForm.origen_lat,
+          origen_lng: compRetiroForm.origen_lng,
+          origen_referencia_acceso: compRetiroForm.origen_referencia_acceso,
+          ventana_retiro_desde: compRetiroForm.ventana_retiro_desde || null,
+          ventana_retiro_hasta: compRetiroForm.ventana_retiro_hasta || null,
+          ventana_retiro_horario: compRetiroForm.ventana_retiro_horario || null
         })
       });
       const compId = compRes.data?.compulsa?.id;
@@ -498,11 +604,14 @@ export default function PoolProductorPublico({ path }) {
         body: JSON.stringify({
           accion: 'INVITAR_TRANSPORTES_COMPULSA',
           compulsa_id: compId,
-          transportistas: ids,
+          transportistas: lista,
           tramo_cotizado: 'RUTA_COMPLETA'
         })
       });
       setCompulsaLinks(invRes.data?.invitaciones || []);
+      setTranspHabitualNombre('');
+      setTranspHabitualContacto('');
+      setTranspHabitualesExtras([]);
       await cargar();
     } catch (err) {
       Swal.fire('Error', err.message, 'error');
@@ -534,25 +643,24 @@ export default function PoolProductorPublico({ path }) {
     }
   };
 
-  const subirMediaViaje = async () => {
-    if (!viajeActivo || !viajeMediaFile) return;
+  const subirMediaViajeDirecto = async (file, categoria) => {
+    if (!viajeActivo || !file) return;
     try {
-      setSaving(true);
+      setSubiendoMediaViaje(true);
       const fd = new FormData();
-      fd.append('archivo', viajeMediaFile);
-      fd.append('categoria', viajeMediaCat);
+      fd.append('archivo', file);
+      fd.append('categoria', categoria || 'FOTO_LOTE');
       fd.append('campana_id', String(viajeActivo.id));
       await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/fotos`, {
         method: 'POST',
         body: fd
       });
-      setViajeMediaFile(null);
       await cargar();
-      Swal.fire({ icon: 'success', title: 'Archivo subido', timer: 1400, showConfirmButton: false });
+      Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Archivo agregado al lote', timer: 1600, showConfirmButton: false });
     } catch (err) {
       Swal.fire('Error al subir archivo', err.message, 'error');
     } finally {
-      setSaving(false);
+      setSubiendoMediaViaje(false);
     }
   };
 
@@ -791,22 +899,21 @@ export default function PoolProductorPublico({ path }) {
     }
   };
 
-  const subirMediaVidriera = async () => {
-    if (!vidMediaFile) return;
+  const subirMediaVidrieraDirecto = async (file, categoria) => {
+    if (!file) return;
     try {
-      setSaving(true);
+      setSubiendoMediaVidriera(true);
       const fd = new FormData();
-      fd.append('archivo', vidMediaFile);
-      fd.append('categoria', vidMediaCat);
+      fd.append('archivo', file);
+      fd.append('categoria', categoria || 'FOTO_PLANTA_PRODUCTOR');
       fd.append('es_vidriera_productor', '1');
       await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/fotos`, { method: 'POST', body: fd });
-      setVidMediaFile(null);
       await cargar();
-      Swal.fire({ icon: 'success', title: 'Archivo agregado a tu planta', timer: 1600, showConfirmButton: false });
+      Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Archivo agregado a tu planta', timer: 1600, showConfirmButton: false });
     } catch (err) {
       Swal.fire('Error subiendo archivo', err.message, 'error');
     } finally {
-      setSaving(false);
+      setSubiendoMediaVidriera(false);
     }
   };
 
@@ -1235,30 +1342,66 @@ export default function PoolProductorPublico({ path }) {
                   <input value={vidForm.sitio_web_instagram} onChange={(e) => setVidForm(p => ({ ...p, sitio_web_instagram: e.target.value }))} className="pmprod-input" placeholder="@marca" />
                 </label>
               </div>
+
+              <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '0.65rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                <div style={{ fontWeight: 800, fontSize: '0.84rem', color: '#065f46' }}>📍 Ubicación exacta de retiro (se precarga en tus lotes)</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.45rem' }}>
+                  <label style={{ fontSize: '0.72rem', fontWeight: 700 }}>Dirección de la planta
+                    <input value={vidForm.direccion_planta} onChange={(e) => setVidForm(p => ({ ...p, direccion_planta: e.target.value }))} className="pmprod-input" placeholder="Ej: Ruta 14 Km 58 / Urquiza 2892" />
+                  </label>
+                  <label style={{ fontSize: '0.72rem', fontWeight: 700 }}>Franja horaria habitual de carga
+                    <input value={vidForm.planta_horario_retiro_default} onChange={(e) => setVidForm(p => ({ ...p, planta_horario_retiro_default: e.target.value }))} className="pmprod-input" placeholder="Ej: Lun a Vie 08:00 a 16:00 hs" />
+                  </label>
+                </div>
+                <label style={{ fontSize: '0.72rem', fontWeight: 700 }}>Referencia de acceso (opcional)
+                  <input value={vidForm.planta_referencia_acceso} onChange={(e) => setVidForm(p => ({ ...p, planta_referencia_acceso: e.target.value }))} className="pmprod-input" placeholder="Ej: Portón verde · Acceso camión chasis y acoplado · Autoelevador" />
+                </label>
+                <PoolMapaRutaCompulsa
+                  mode="picker"
+                  height={200}
+                  origenDireccion={vidForm.direccion_planta}
+                  origenLocalidad={prod.localidad}
+                  origenProvincia={prod.provincia}
+                  origenLat={vidForm.planta_lat}
+                  origenLng={vidForm.planta_lng}
+                  origenHorario={vidForm.planta_horario_retiro_default}
+                  origenReferencia={vidForm.planta_referencia_acceso}
+                  onChangeOrigen={({ lat, lng }) => setVidForm(p => ({ ...p, planta_lat: lat, planta_lng: lng }))}
+                  destinoDireccion={depositoLamda.direccion}
+                  destinoLat={depositoLamda.lat}
+                  destinoLng={depositoLamda.lng}
+                  destinoHorario={depositoLamda.horario_recepcion}
+                  destinoReferencia={depositoLamda.referencia_acceso}
+                />
+              </div>
+
               <button type="submit" disabled={saving} className="pmprod-btn pmprod-btn-primary">
-                Guardar presentación
+                Guardar presentación y ubicación
               </button>
             </form>
 
             <div className="pmprod-card">
               <div style={{ fontWeight: 800, fontSize: '0.88rem' }}>Fotos, videos y certificados ({vidrieraMedia.length})</div>
-              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                <select value={vidMediaCat} onChange={(e) => setVidMediaCat(e.target.value)} className="pmprod-select" style={{ width: 'auto' }}>
-                  <option value="FOTO_PLANTA_PRODUCTOR">Foto de planta</option>
-                  <option value="VIDEO_PLANTA_PRODUCTOR">Video de planta</option>
-                  <option value="CERTIFICADO_PRODUCTOR">Certificado (PDF/imagen)</option>
-                  <option value="LOGO_PRODUCTOR">Logo</option>
-                </select>
-                <input type="file" accept="image/*,video/*,application/pdf" onChange={(e) => setVidMediaFile(e.target.files?.[0] || null)} style={{ fontSize: '0.78rem', flex: 1 }} />
-                <button type="button" disabled={saving || !vidMediaFile} onClick={subirMediaVidriera} className="pmprod-btn pmprod-btn-dark">
-                  Subir
-                </button>
-              </div>
+              <PoolMediaCaptureBar
+                scope="VIDRIERA"
+                uploading={subiendoMediaVidriera}
+                onCaptureFile={subirMediaVidrieraDirecto}
+                hint="Sacá fotos o video corto de tu planta directo con la cámara, o adjuntá tus certificados RNE / RNPA / Sin TACC en PDF."
+              />
               {vidrieraMedia.length > 0 && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
-                  {vidrieraMedia.map(m => (
-                    <a key={m.archivo_uid} href={resolvePoolMediaUrl(m.url_publica)} target="_blank" rel="noreferrer" className="pmprod-pill" style={{ textDecoration: 'none', color: '#0f172a' }}>
-                      {m.nombre_original}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginTop: '0.25rem' }}>
+                  {vidrieraMedia.map((m) => (
+                    <a
+                      key={m.archivo_uid}
+                      href={resolvePoolMediaUrl(m.url_publica)}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ textDecoration: 'none', color: '#0f172a', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.25rem 0.5rem', background: '#f8fafc', fontSize: '0.73rem' }}
+                    >
+                      {String(m.mime_type || '').startsWith('image/') && (
+                        <img src={resolvePoolMediaUrl(m.url_publica)} alt="" style={{ width: '28px', height: '28px', objectFit: 'cover', borderRadius: '5px' }} />
+                      )}
+                      <span>{m.nombre_original}</span>
                     </a>
                   ))}
                 </div>
@@ -1417,47 +1560,123 @@ export default function PoolProductorPublico({ path }) {
 
                 {renderBloqueCondiciones()}
 
-                {/* Gestión opcional de compulsa de transporte (solo si el productor eligió pedir presupuestos) */}
+                {/* Gestión opcional de compulsa de transporte (con pin exacto, ventana y transporte habitual) */}
                 {!congelado && viajeActivo.modo_contratacion_logistica === 'CONTRATA_PRODUCTOR_CON_COMPULSA' && (
-                  <div className="pmprod-card">
-                    <div style={{ fontWeight: 800, fontSize: '0.88rem' }}>🚛 Pedir presupuestos a transportes</div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', fontSize: '0.8rem' }}>
-                      {transportistas.map((t) => {
-                        const checked = transpSeleccionados.includes(Number(t.id));
-                        return (
-                          <label key={t.id} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => {
-                                const idNum = Number(t.id);
-                                setTranspSeleccionados(prev => e.target.checked ? [...prev, idNum] : prev.filter(x => x !== idNum));
-                              }}
-                            />
-                            <span>{t.nombre_comercial}</span>
-                          </label>
-                        );
-                      })}
+                  <div className="pmprod-card" style={{ gap: '0.65rem' }}>
+                    <div>
+                      <div style={{ fontWeight: 800, fontSize: '0.9rem' }}>🚛 Pedir presupuestos a tu expreso y comparar opciones</div>
+                      <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
+                        Indicá el punto exacto y ventana de retiro. Cada transporte que reciba el link verá los dos pines y te cotizará tarifa, fecha de retiro y fecha de entrega.
+                      </div>
                     </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.45rem' }}>
+                      <label style={{ fontSize: '0.71rem', fontWeight: 700 }}>Dirección de retiro
+                        <input value={compRetiroForm.origen_direccion} onChange={(e) => setCompRetiroForm(p => ({ ...p, origen_direccion: e.target.value }))} className="pmprod-input" placeholder="Dirección exacta de carga" />
+                      </label>
+                      <label style={{ fontSize: '0.71rem', fontWeight: 700 }}>Retiro desde
+                        <input type="date" value={compRetiroForm.ventana_retiro_desde} onChange={(e) => setCompRetiroForm(p => ({ ...p, ventana_retiro_desde: e.target.value }))} className="pmprod-input" />
+                      </label>
+                      <label style={{ fontSize: '0.71rem', fontWeight: 700 }}>Hasta
+                        <input type="date" value={compRetiroForm.ventana_retiro_hasta} onChange={(e) => setCompRetiroForm(p => ({ ...p, ventana_retiro_hasta: e.target.value }))} className="pmprod-input" />
+                      </label>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.45rem' }}>
+                      <label style={{ fontSize: '0.71rem', fontWeight: 700 }}>Horario de carga disponible
+                        <input value={compRetiroForm.ventana_retiro_horario} onChange={(e) => setCompRetiroForm(p => ({ ...p, ventana_retiro_horario: e.target.value }))} className="pmprod-input" placeholder="Ej: Lun a Vie 08:00 a 16:00 hs" />
+                      </label>
+                      <label style={{ fontSize: '0.71rem', fontWeight: 700 }}>Referencia de acceso (opcional)
+                        <input value={compRetiroForm.origen_referencia_acceso} onChange={(e) => setCompRetiroForm(p => ({ ...p, origen_referencia_acceso: e.target.value }))} className="pmprod-input" placeholder="Ej: Autoelevador / portón lateral" />
+                      </label>
+                    </div>
+
+                    <PoolMapaRutaCompulsa
+                      mode="picker"
+                      height={195}
+                      origenDireccion={compRetiroForm.origen_direccion}
+                      origenLocalidad={prod.localidad}
+                      origenProvincia={prod.provincia}
+                      origenLat={compRetiroForm.origen_lat}
+                      origenLng={compRetiroForm.origen_lng}
+                      origenHorario={compRetiroForm.ventana_retiro_horario}
+                      origenReferencia={compRetiroForm.origen_referencia_acceso}
+                      onChangeOrigen={({ lat, lng }) => setCompRetiroForm(p => ({ ...p, origen_lat: lat, origen_lng: lng }))}
+                      destinoDireccion={depositoLamda.direccion}
+                      destinoLat={depositoLamda.lat}
+                      destinoLng={depositoLamda.lng}
+                      destinoHorario={depositoLamda.horario_recepcion}
+                      destinoReferencia={depositoLamda.referencia_acceso}
+                    />
+
+                    <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                      <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#334155' }}>+ Sumar tu transporte habitual u otro expreso</div>
+                      <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                        <input value={transpHabitualNombre} onChange={(e) => setTranspHabitualNombre(e.target.value)} placeholder="Nombre (ej: Transporte Mostto)" className="pmprod-input" style={{ flex: '1 1 160px' }} />
+                        <input value={transpHabitualContacto} onChange={(e) => setTranspHabitualContacto(e.target.value)} placeholder="WhatsApp / teléfono (opcional)" className="pmprod-input" style={{ flex: '1 1 140px' }} />
+                        <button type="button" onClick={agregarTransporteHabitual} className="pmprod-btn" style={{ padding: '0.42rem 0.7rem', fontSize: '0.75rem' }}>
+                          <Plus size={13} /> Sumar
+                        </button>
+                      </div>
+                      {transpHabitualesExtras.length > 0 && (
+                        <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                          {transpHabitualesExtras.map((ex, i) => (
+                            <span key={i} className="pmprod-pill" style={{ background: '#e0f2fe', color: '#0369a1', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                              {ex.nombre_transporte}
+                              <button type="button" onClick={() => setTranspHabitualesExtras(prev => prev.filter((_, idx) => idx !== i))} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, color: '#0369a1' }}>×</button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', fontSize: '0.79rem', marginTop: '2px' }}>
+                        {transportistas.map((t) => {
+                          const checked = transpSeleccionados.includes(Number(t.id));
+                          return (
+                            <label key={t.id} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const idNum = Number(t.id);
+                                  setTranspSeleccionados(prev => e.target.checked ? [...prev, idNum] : prev.filter(x => x !== idNum));
+                                }}
+                              />
+                              <span>{t.nombre_comercial}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                       <button type="button" disabled={saving} onClick={pedirPresupuestosTransporte} className="pmprod-btn pmprod-btn-dark">
-                        Generar link para cotizar flete
+                        📨 Generar solicitudes de cotización
                       </button>
                     </div>
                     {compulsaLinks.map((inv, idx) => (
-                      <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.4rem 0.6rem', fontSize: '0.74rem' }}>
+                      <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.4rem 0.6rem', fontSize: '0.74rem', flexWrap: 'wrap' }}>
                         <strong>{inv.cotizacion?.nombre_transporte_snapshot}:</strong>
-                        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'monospace' }}>{inv.acceso_transporte?.url_portal}</span>
+                        <span style={{ flex: 1, minWidth: '120px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'monospace' }}>{inv.acceso_transporte?.url_portal}</span>
                         <button type="button" onClick={() => navigator.clipboard?.writeText(inv.acceso_transporte?.url_portal || '')} className="pmprod-btn" style={{ padding: '0.2rem 0.45rem', fontSize: '0.7rem' }}>
                           <Copy size={11} /> Copiar
+                        </button>
+                        <button type="button" onClick={() => compartirLinkTransporte(inv)} className="pmprod-btn pmprod-btn-primary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.7rem' }}>
+                          📲 Compartir
                         </button>
                       </div>
                     ))}
                     {(viajeActivo.compulsa_flete?.opciones_comparadas || []).map((op) => (
-                      <div key={op.id_opcion} style={{ border: op.es_adjudicada ? '2px solid #059669' : '1px solid #cbd5e1', borderRadius: '8px', padding: '0.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', fontSize: '0.78rem' }}>
+                      <div key={op.id_opcion} style={{ border: op.es_adjudicada ? '2px solid #059669' : '1px solid #cbd5e1', borderRadius: '8px', padding: '0.55rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', fontSize: '0.78rem' }}>
                         <div>
                           <strong>{op.label}</strong>
-                          <div style={{ color: '#64748b', fontSize: '0.72rem' }}>{op.plazo_total_dias || '-'}d · {formatArs(op.costo_neto_por_caja)}/cj neto</div>
+                          <div style={{ color: '#334155', fontSize: '0.73rem', marginTop: '2px' }}>
+                            <strong>{formatArs(op.costo_neto_por_caja)}/cj neto</strong>
+                            {op.fecha_retiro_comprometida && ` · 📅 Retira: ${fmtFechaCorta(op.fecha_retiro_comprometida)}`}
+                            {op.fecha_entrega_estimada && ` · 🏁 Entrega est.: ${fmtFechaCorta(op.fecha_entrega_estimada)}`}
+                            {!op.fecha_retiro_comprometida && op.plazo_total_dias ? ` · ${op.plazo_total_dias}d` : ''}
+                          </div>
+                          {op.cumple_ventana_retiro === false && (
+                            <div style={{ fontSize: '0.7rem', color: '#b45309', fontWeight: 700 }}>⚠️ Fecha de retiro fuera de la ventana pedida</div>
+                          )}
                         </div>
                         {!op.es_adjudicada && (
                           <button type="button" disabled={saving} onClick={() => elegirOfertaCompulsaProductor(viajeActivo.compulsa_flete.compulsa.id, op)} className="pmprod-btn pmprod-btn-primary" style={{ padding: '0.32rem 0.65rem', fontSize: '0.74rem' }}>
@@ -1477,23 +1696,25 @@ export default function PoolProductorPublico({ path }) {
                   <div style={{ fontSize: '0.76rem', color: '#64748b' }}>
                     Sumar al menos 1 foto real ayuda a cerrar reservas más rápido (es obligatoria antes de abrirlo a comercios).
                   </div>
-                  <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                    <select value={viajeMediaCat} onChange={(e) => setViajeMediaCat(e.target.value)} className="pmprod-select" style={{ width: 'auto' }}>
-                      <option value="FOTO_LOTE">Foto del lote</option>
-                      <option value="VIDEO_PRODUCTO">Video del producto</option>
-                      <option value="AUDIO_PRODUCTOR">Audio breve</option>
-                      <option value="CERTIFICADO_LOTE">Certificado PDF</option>
-                    </select>
-                    <input type="file" accept="image/*,video/*,audio/*,application/pdf" onChange={(e) => setViajeMediaFile(e.target.files?.[0] || null)} style={{ fontSize: '0.78rem', flex: 1 }} />
-                    <button type="button" disabled={saving || !viajeMediaFile} onClick={subirMediaViaje} className="pmprod-btn pmprod-btn-primary">
-                      Subir
-                    </button>
-                  </div>
+                  <PoolMediaCaptureBar
+                    scope="LOTE"
+                    uploading={subiendoMediaViaje}
+                    onCaptureFile={subirMediaViajeDirecto}
+                  />
                   {(viajeActivo.archivos || []).length > 0 && (
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
                       {viajeActivo.archivos.map((a) => (
-                        <a key={a.archivo_uid} href={resolvePoolMediaUrl(a.url_publica)} target="_blank" rel="noreferrer" className="pmprod-pill" style={{ textDecoration: 'none', color: '#0f172a' }}>
-                          {a.nombre_original}
+                        <a
+                          key={a.archivo_uid}
+                          href={resolvePoolMediaUrl(a.url_publica)}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ textDecoration: 'none', color: '#0f172a', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.25rem 0.5rem', background: '#f8fafc', fontSize: '0.73rem' }}
+                        >
+                          {String(a.mime_type || '').startsWith('image/') && (
+                            <img src={resolvePoolMediaUrl(a.url_publica)} alt="" style={{ width: '28px', height: '28px', objectFit: 'cover', borderRadius: '5px' }} />
+                          )}
+                          <span>{a.nombre_original}</span>
                         </a>
                       ))}
                     </div>
@@ -1781,19 +2002,21 @@ export default function PoolProductorPublico({ path }) {
 
                 <div>
                   <label className="pmprod-lbl">Fotos o video real del lote (opcional ahora)</label>
-                  <input
-                    type="file"
-                    accept="image/*,video/*"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (!f) return;
-                      setPropMediaQueue(prev => [...prev, { file: f, categoria: f.type.startsWith('video/') ? 'VIDEO_PRODUCTO' : 'FOTO_LOTE' }]);
+                  <PoolMediaCaptureBar
+                    scope="LOTE"
+                    allowPdf={false}
+                    onCaptureFile={(file, categoria) => {
+                      setPropMediaQueue(prev => [...prev, { file, categoria }]);
                     }}
-                    style={{ fontSize: '0.78rem', width: '100%' }}
                   />
                   {propMediaQueue.length > 0 && (
-                    <div style={{ fontSize: '0.74rem', color: '#047857', marginTop: '3px', fontWeight: 700 }}>
-                      {propMediaQueue.length} archivo(s) listo(s) para subir
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '6px' }}>
+                      {propMediaQueue.map((item, idx) => (
+                        <span key={idx} className="pmprod-pill" style={{ background: '#ecfdf5', color: '#065f46', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                          {item.file.name}
+                          <button type="button" onClick={() => setPropMediaQueue(prev => prev.filter((_, i) => i !== idx))} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, color: '#065f46' }}>×</button>
+                        </span>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -1852,28 +2075,61 @@ export default function PoolProductorPublico({ path }) {
                   )}
                 </div>
 
-                <details style={{ border: '1px solid #e2e8f0', borderRadius: '8px', background: '#fff', padding: '0.45rem 0.65rem' }}>
+                <details style={{ border: '1px solid #e2e8f0', borderRadius: '8px', background: '#fff', padding: '0.55rem 0.65rem' }}>
                   <summary style={{ fontSize: '0.76rem', fontWeight: 700, cursor: 'pointer', color: '#475569' }}>
-                    ⚙️ Opcional avanzado: diferenciar precio por pago contado o al arribo
+                    ⚙️ Opcional: ofrecer una atención comercial sobre mi neto
                   </summary>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.45rem', marginTop: '0.55rem' }}>
-                    <label style={{ fontSize: '0.7rem', fontWeight: 700 }}>
-                      <input
-                        type="checkbox"
-                        checked={propForm.usar_escalones_avanzados}
-                        onChange={(e) => setPropForm(p => ({
-                          ...p,
-                          usar_escalones_avanzados: e.target.checked,
-                          precio_prod_anticipado_neto: p.precio_productor_neto_caja,
-                          precio_prod_sena_neto: p.precio_productor_neto_caja,
-                          precio_prod_arribo_neto: p.precio_productor_neto_caja
-                        }))}
-                        style={{ marginRight: '4px' }}
-                      />
-                      Activar
-                    </label>
-                    <input disabled={!propForm.usar_escalones_avanzados} type="number" placeholder="Contado $" value={propForm.precio_prod_anticipado_neto} onChange={(e) => setPropForm(p => ({ ...p, precio_prod_anticipado_neto: e.target.value }))} className="pmprod-input" style={{ padding: '0.35rem 0.5rem', fontSize: '0.76rem' }} />
-                    <input disabled={!propForm.usar_escalones_avanzados} type="number" placeholder="Al arribo $" value={propForm.precio_prod_arribo_neto} onChange={(e) => setPropForm(p => ({ ...p, precio_prod_arribo_neto: e.target.value }))} className="pmprod-input" style={{ padding: '0.35rem 0.5rem', fontSize: '0.76rem' }} />
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', marginTop: '0.55rem', fontSize: '0.75rem' }}>
+                    <div style={{ color: '#64748b', lineHeight: 1.35 }}>
+                      Totalmente opcional. Solo afecta tu neto si vos decidís premiar el pago anticipado o la compra en cantidad.
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '0.3rem' }}>
+                      <label style={{ fontSize: '0.72rem', fontWeight: 700 }}>Atención por pago 100% anticipado antes de salir (% sobre mi neto)</label>
+                      <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                        <input
+                          type="number"
+                          min="0"
+                          max="35"
+                          step="0.5"
+                          placeholder="Ej: 3"
+                          value={propForm.atencion_prod_anticipado_pct}
+                          onChange={(e) => setPropForm(p => ({ ...p, atencion_prod_anticipado_pct: e.target.value }))}
+                          className="pmprod-input"
+                          style={{ maxWidth: '110px', padding: '0.35rem 0.5rem' }}
+                        />
+                        {propNetoCaja > 0 && Number(propForm.atencion_prod_anticipado_pct || 0) > 0 && (
+                          <span style={{ fontSize: '0.73rem', color: '#047857', fontWeight: 700 }}>
+                            Te quedarían {fmtArsEntero(propNetoCaja * (1 - Number(propForm.atencion_prod_anticipado_pct) / 100))} + IVA / caja
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem' }}>
+                      <label style={{ fontSize: '0.71rem', fontWeight: 700 }}>Atención por volumen: desde (cajas)
+                        <input
+                          type="number"
+                          min="2"
+                          placeholder="Ej: 6"
+                          value={propForm.atencion_prod_vol_min}
+                          onChange={(e) => setPropForm(p => ({ ...p, atencion_prod_vol_min: e.target.value }))}
+                          className="pmprod-input"
+                          style={{ padding: '0.35rem 0.5rem' }}
+                        />
+                      </label>
+                      <label style={{ fontSize: '0.71rem', fontWeight: 700 }}>% mejora sobre mi neto
+                        <input
+                          type="number"
+                          min="0"
+                          max="35"
+                          step="0.5"
+                          placeholder="Ej: 2.5"
+                          value={propForm.atencion_prod_vol_pct}
+                          onChange={(e) => setPropForm(p => ({ ...p, atencion_prod_vol_pct: e.target.value }))}
+                          className="pmprod-input"
+                          style={{ padding: '0.35rem 0.5rem' }}
+                        />
+                      </label>
+                    </div>
                   </div>
                 </details>
               </div>

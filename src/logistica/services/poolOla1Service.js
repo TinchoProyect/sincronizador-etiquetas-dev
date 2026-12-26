@@ -91,6 +91,13 @@ async function actualizarVidrieraProductor(db, productorId, payload = {}, actor 
             ? payload.certificaciones_badges.split(',').map(x => x.trim()).filter(Boolean).slice(0, 12)
             : null);
 
+    const plantaLat = payload.planta_lat !== undefined && payload.planta_lat !== null && payload.planta_lat !== ''
+        ? Number(payload.planta_lat)
+        : null;
+    const plantaLng = payload.planta_lng !== undefined && payload.planta_lng !== null && payload.planta_lng !== ''
+        ? Number(payload.planta_lng)
+        : null;
+
     const res = await db.query(
         `UPDATE public.pool_productores
          SET descripcion_institucional = CASE WHEN $2::boolean THEN $3 ELSE descripcion_institucional END,
@@ -109,6 +116,10 @@ async function actualizarVidrieraProductor(db, productorId, payload = {}, actor 
              cbu = COALESCE(NULLIF($22, ''), cbu),
              alias_bancario = COALESCE(NULLIF($23, ''), alias_bancario),
              titular_cuenta = COALESCE(NULLIF($24, ''), titular_cuenta),
+             planta_lat = CASE WHEN $25::boolean THEN $26::numeric ELSE planta_lat END,
+             planta_lng = CASE WHEN $27::boolean THEN $28::numeric ELSE planta_lng END,
+             planta_referencia_acceso = CASE WHEN $29::boolean THEN $30 ELSE planta_referencia_acceso END,
+             planta_horario_retiro_default = CASE WHEN $31::boolean THEN COALESCE(NULLIF($32, ''), planta_horario_retiro_default) ELSE planta_horario_retiro_default END,
              updated_at = NOW()
          WHERE id = $1
          RETURNING *`,
@@ -138,7 +149,15 @@ async function actualizarVidrieraProductor(db, productorId, payload = {}, actor 
             payload.banco_nombre ? String(payload.banco_nombre).trim() : '',
             payload.cbu ? String(payload.cbu).replace(/\s+/g, '') : '',
             payload.alias_bancario ? String(payload.alias_bancario).trim() : '',
-            payload.titular_cuenta ? String(payload.titular_cuenta).trim() : ''
+            payload.titular_cuenta ? String(payload.titular_cuenta).trim() : '',
+            payload.planta_lat !== undefined,
+            Number.isFinite(plantaLat) ? plantaLat : null,
+            payload.planta_lng !== undefined,
+            Number.isFinite(plantaLng) ? plantaLng : null,
+            payload.planta_referencia_acceso !== undefined,
+            payload.planta_referencia_acceso !== undefined ? String(payload.planta_referencia_acceso || '').trim() || null : null,
+            payload.planta_horario_retiro_default !== undefined,
+            payload.planta_horario_retiro_default !== undefined ? String(payload.planta_horario_retiro_default || '').trim() || null : null
         ]
     );
     if (res.rowCount === 0) throw crearErrorHttp(404, 'Productor no encontrado.');
@@ -475,6 +494,12 @@ async function guardarTramosFleteCampana(db, campanaId, tramosInput = [], usuari
 // 3. MOTOR ECONÓMICO Y FISCAL DUAL (MODO A / MODO B + IVA 10,5% vs 21%)
 // ============================================================================
 
+const ESCALA_COMISION_LAMDA_DEFAULT = [
+    { min_cajas: 1, max_cajas: 2, comision_pct: 10 },
+    { min_cajas: 3, max_cajas: 5, comision_pct: 8 },
+    { min_cajas: 6, max_cajas: null, comision_pct: 6 }
+];
+
 function normalizarEscalaVolumen(raw = []) {
     let arr = raw;
     if (typeof raw === 'string') {
@@ -490,12 +515,74 @@ function normalizarEscalaVolumen(raw = []) {
         .sort((a, b) => a.min_cajas - b.min_cajas);
 }
 
+function normalizarEscalaComisionLamda(raw = []) {
+    let arr = raw;
+    if (typeof raw === 'string') {
+        try { arr = JSON.parse(raw); } catch { arr = []; }
+    }
+    if (!Array.isArray(arr)) return [];
+    return arr
+        .map(item => ({
+            min_cajas: Math.max(1, parseInt(item?.min_cajas, 10) || 1),
+            max_cajas: item?.max_cajas !== null && item?.max_cajas !== undefined && item?.max_cajas !== ''
+                ? Math.max(1, parseInt(item.max_cajas, 10) || 1)
+                : null,
+            comision_pct: round2(Math.min(40, Math.max(0, Number(item?.comision_pct ?? item?.valor ?? 0))))
+        }))
+        .sort((a, b) => a.min_cajas - b.min_cajas);
+}
+
+function resolverComisionPctParaCantidad(escalaComision, qty, fallbackPct = 8) {
+    const norm = normalizarEscalaComisionLamda(escalaComision);
+    if (norm.length === 0) return Number(fallbackPct || 0);
+    const q = Math.max(1, parseInt(qty, 10) || 1);
+    let elegida = norm[0].comision_pct;
+    for (const tr of norm) {
+        const cumpleMin = q >= tr.min_cajas;
+        const cumpleMax = tr.max_cajas === null || q <= tr.max_cajas;
+        if (cumpleMin && cumpleMax) return tr.comision_pct;
+        if (cumpleMin) elegida = tr.comision_pct;
+    }
+    return elegida;
+}
+
+function normalizarAtencionProdVolumen(raw = []) {
+    let arr = raw;
+    if (typeof raw === 'string') {
+        try { arr = JSON.parse(raw); } catch { arr = []; }
+    }
+    if (!Array.isArray(arr)) return [];
+    return arr
+        .map(item => ({
+            min_cajas: parseInt(item?.min_cajas, 10) || 0,
+            descuento_neto_pct: round2(Math.min(35, Math.max(0, Number(item?.descuento_neto_pct ?? item?.descuento_pct ?? 0))))
+        }))
+        .filter(item => item.min_cajas >= 2 && item.descuento_neto_pct > 0)
+        .sort((a, b) => a.min_cajas - b.min_cajas);
+}
+
+function resolverDescuentoNetoProductorVolumen(atencionVol, qty) {
+    const norm = normalizarAtencionProdVolumen(atencionVol);
+    if (norm.length === 0) return 0;
+    const q = Math.max(1, parseInt(qty, 10) || 1);
+    let pct = 0;
+    for (const tr of norm) {
+        if (q >= tr.min_cajas) pct = tr.descuento_neto_pct;
+    }
+    return pct;
+}
+
+function labelTramoCajas(minC, maxC) {
+    if (maxC === null || maxC === undefined) return `${minC}+ cajas`;
+    if (Number(minC) === Number(maxC)) return `${minC} caja${Number(minC) === 1 ? '' : 's'}`;
+    return `${minC} a ${maxC} cajas`;
+}
+
 /**
  * Calcula la estructura económica completa de Ola 1 con separación exacta de IVA
- * producto (ej. 10,5%) vs IVA logística/comisión (21%), garantizando:
- * - Cara al comprador: 1 único total consolidado puesto en La Plata.
- * - Modo A (Factura Única Productor): cubre exactamente el IVA real del flete y comisión sin erosionar el neto.
- * - Modo B (Desdoblada): productor factura mercadería (IVA producto) + LAMDA factura logística/servicio (IVA 21%).
+ * producto (ej. 10,5%) vs IVA logística/comisión (21%) y soporte de "Dos Bolsillos":
+ * - Bolsillo Productor (opcional): atención por pago 100% anticipado + atención por volumen sobre su propio neto.
+ * - Bolsillo LAMDA (opcional): escala de gestión LAMDA por volumen (ej. 1-2 cj 10%, 3-5 cj 8%, 6+ cj 6%).
  */
 function calcularEstructuraEconomicaOla1({
     precioProdAnticipadoNeto,
@@ -514,29 +601,50 @@ function calcularEstructuraEconomicaOla1({
     modoFacturacion = 'MODO_A_FACTURA_UNICA_PRODUCTOR',
     habilitarAnticipado = true,
     habilitarSena = true,
-    habilitarArribo = true
+    habilitarArribo = true,
+    usarEscalaComisionLamda = false,
+    escalaComisionLamda = [],
+    atencionProdAnticipadoPct = 0,
+    atencionProdVolumen = []
 }) {
     const pesoKg = Number(pesoNetoCajaKg || 0);
     const cupo = Math.max(1, parseInt(cupoBaseProrrateoCajas, 10) || 1);
     const ivaProdPct = Number(alicuotaIvaProducto);
-    const comPct = Number(comisionPorcentaje || 0);
+    const comPctBase = Number(comisionPorcentaje || 0);
     const comMin = Number(comisionMinimaPorCaja || 0);
     const modoNorm = modoFacturacion === 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA'
         ? 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA'
         : 'MODO_A_FACTURA_UNICA_PRODUCTOR';
 
-    const pAnt = Number(precioProdAnticipadoNeto || 0);
-    if (pAnt <= 0) throw crearErrorHttp(400, 'El precio neto del productor (escalón base) debe ser mayor a 0.');
+    const atAntPct = Math.min(35, Math.max(0, round2(Number(atencionProdAnticipadoPct || 0))));
+    const atProdVolNorm = normalizarAtencionProdVolumen(atencionProdVolumen);
+    const escalaComNorm = normalizarEscalaComisionLamda(escalaComisionLamda);
+    const usarEscala = Boolean(usarEscalaComisionLamda) && escalaComNorm.length > 0;
+    const comPct = usarEscala ? resolverComisionPctParaCantidad(escalaComNorm, 1, comPctBase) : comPctBase;
+
+    const pBaseIn = Number(precioProdAnticipadoNeto || 0);
+    if (pBaseIn <= 0) throw crearErrorHttp(400, 'El precio neto del productor (escalón base) debe ser mayor a 0.');
     if (pesoKg <= 0) throw crearErrorHttp(400, 'El peso neto por caja en kg debe ser mayor a 0.');
     if (![0, 10.5, 21].includes(ivaProdPct)) throw crearErrorHttp(400, 'La alícuota de IVA del producto debe ser 0%, 10,5% o 21%.');
     if (comPct < 0 || comMin < 0) throw crearErrorHttp(400, 'La comisión no puede ser negativa.');
 
-    const pSena = precioProdSenaNeto && Number(precioProdSenaNeto) > 0
-        ? round2(Number(precioProdSenaNeto))
-        : round2(pAnt * (1 + Number(recargoSenaPorcentaje) / 100));
-    const pArribo = precioProdArriboNeto && Number(precioProdArriboNeto) > 0
-        ? round2(Number(precioProdArriboNeto))
-        : round2(pAnt * (1 + Number(recargoArriboPorcentaje) / 100));
+    let pAnt, pSena, pArribo;
+    if (atAntPct > 0 && !(precioProdSenaNeto && Number(precioProdSenaNeto) > 0)) {
+        // Dos Bolsillos: el productor declara su neto estándar (Seña) y una atención % sobre su neto si pagan 100% anticipado
+        pSena = round2(pBaseIn);
+        pAnt = round2(pSena * (1 - atAntPct / 100));
+        pArribo = precioProdArriboNeto && Number(precioProdArriboNeto) > 0
+            ? round2(Number(precioProdArriboNeto))
+            : round2(pSena * (1 + Number(recargoArriboPorcentaje) / 200));
+    } else {
+        pAnt = round2(pBaseIn);
+        pSena = precioProdSenaNeto && Number(precioProdSenaNeto) > 0
+            ? round2(Number(precioProdSenaNeto))
+            : round2(pAnt * (1 + Number(recargoSenaPorcentaje) / 100));
+        pArribo = precioProdArriboNeto && Number(precioProdArriboNeto) > 0
+            ? round2(Number(precioProdArriboNeto))
+            : round2(pAnt * (1 + Number(recargoArriboPorcentaje) / 100));
+    }
 
     if (pSena < pAnt) throw crearErrorHttp(400, 'El escalón con Seña no puede ser menor al escalón Pago Anticipado.');
     if (pArribo < pSena) throw crearErrorHttp(400, 'El escalón Pago al Arribo no puede ser menor al escalón Reserva con Seña.');
@@ -562,20 +670,18 @@ function calcularEstructuraEconomicaOla1({
     const fleteIvaCaja = round2(resumenTramos.iva_total / cupo);
     const fleteFinalCaja = round2(fleteNetoCaja + fleteIvaCaja);
 
-    const calcEscalon = (prodNetoCaja) => {
+    const calcEscalon = (prodNetoCaja, comPctOverride = comPct) => {
         const prodIvaCaja = round2(prodNetoCaja * (ivaProdPct / 100));
         const prodFinalCaja = round2(prodNetoCaja + prodIvaCaja);
 
-        const comPctCalc = round2((prodNetoCaja * comPct) / 100);
+        const comPctCalc = round2((prodNetoCaja * comPctOverride) / 100);
         const comNetaCaja = round2(Math.max(comPctCalc, comMin));
         const comIvaCaja = round2(comNetaCaja * 0.21);
         const comFinalCaja = round2(comNetaCaja + comIvaCaja);
 
-        // Precio final consolidado exacto puesto en La Plata (suma de componentes con su IVA real)
         const clienteFinalCaja = round2(prodFinalCaja + fleteFinalCaja + comFinalCaja);
         const clienteFinalKg = round2(clienteFinalCaja / pesoKg);
 
-        // Comparativa contra fórmula ingenua (todo al IVA producto) -> diferencial fiscal protegido
         const ingenuaFinalCaja = round2((prodNetoCaja + fleteNetoCaja + comNetaCaja) * (1 + ivaProdPct / 100));
         const diferencialFiscalIvaCaja = round2(clienteFinalCaja - ingenuaFinalCaja);
 
@@ -589,9 +695,8 @@ function calcularEstructuraEconomicaOla1({
             factProdFinal = prodFinalCaja;
             factLamdaNeto = round2(fleteNetoCaja + comNetaCaja);
             factLamdaIva = round2(fleteIvaCaja + comIvaCaja);
-            factLamdaFinal = round2(clienteFinalCaja - factProdFinal); // ajuste centavos exacto
+            factLamdaFinal = round2(clienteFinalCaja - factProdFinal);
         } else {
-            // MODO_A_FACTURA_UNICA_PRODUCTOR
             factProdFinal = clienteFinalCaja;
             factProdNeto = round2(clienteFinalCaja / (1 + ivaProdPct / 100));
             factProdIva = round2(factProdFinal - factProdNeto);
@@ -607,6 +712,7 @@ function calcularEstructuraEconomicaOla1({
             flete_neto_caja: fleteNetoCaja,
             flete_iva_caja: fleteIvaCaja,
             flete_final_caja: fleteFinalCaja,
+            comision_pct_aplicada: comPctOverride,
             comision_neta_caja: comNetaCaja,
             comision_iva_caja: comIvaCaja,
             comision_final_caja: comFinalCaja,
@@ -626,9 +732,51 @@ function calcularEstructuraEconomicaOla1({
         };
     };
 
-    const escAnt = calcEscalon(pAnt);
-    const escSena = calcEscalon(pSena);
-    const escArr = calcEscalon(pArribo);
+    const escAnt = calcEscalon(pAnt, comPct);
+    const escSena = calcEscalon(pSena, comPct);
+    const escArr = calcEscalon(pArribo, comPct);
+
+    // Tabla de precios consolidados por tramo (uniendo ambos bolsillos sin mezclarlos)
+    const tablaPreciosPorTramo = [];
+    if (usarEscala || atProdVolNorm.length > 0) {
+        const cortesMin = new Set([1]);
+        if (usarEscala) escalaComNorm.forEach(t => cortesMin.add(t.min_cajas));
+        atProdVolNorm.forEach(t => cortesMin.add(t.min_cajas));
+        const ordenCortes = Array.from(cortesMin).sort((a, b) => a - b);
+
+        for (let i = 0; i < ordenCortes.length; i++) {
+            const minC = ordenCortes[i];
+            const maxC = i < ordenCortes.length - 1 ? ordenCortes[i + 1] - 1 : null;
+            const cPctTr = usarEscala ? resolverComisionPctParaCantidad(escalaComNorm, minC, comPct) : comPct;
+            const dProdPct = resolverDescuentoNetoProductorVolumen(atProdVolNorm, minC);
+            const pAntTr = round2(pAnt * (1 - dProdPct / 100));
+            const pSenaTr = round2(pSena * (1 - dProdPct / 100));
+            const pArrTr = round2(pArribo * (1 - dProdPct / 100));
+            const calcAntTr = calcEscalon(pAntTr, cPctTr);
+            const calcSenaTr = calcEscalon(pSenaTr, cPctTr);
+            const calcArrTr = calcEscalon(pArrTr, cPctTr);
+            const ahorroVsBase = Math.max(0, round2(escSena.cliente_final_caja - calcSenaTr.cliente_final_caja));
+            const ahorroPct = escSena.cliente_final_caja > 0
+                ? round2((ahorroVsBase / escSena.cliente_final_caja) * 100)
+                : 0;
+
+            tablaPreciosPorTramo.push({
+                min_cajas: minC,
+                max_cajas: maxC,
+                label: labelTramoCajas(minC, maxC),
+                comision_lamda_pct: cPctTr,
+                descuento_prod_neto_pct: dProdPct,
+                productor_neto_caja_sena: pSenaTr,
+                cliente_final_caja_anticipado: calcAntTr.cliente_final_caja,
+                cliente_final_caja_sena: calcSenaTr.cliente_final_caja,
+                cliente_final_caja_arribo: calcArrTr.cliente_final_caja,
+                ahorro_vs_1_caja_sena: ahorroVsBase,
+                ahorro_pct_sena: ahorroPct,
+                factura_productor_final_caja: calcSenaTr.factura_productor_final_caja,
+                factura_lamda_comprador_final_caja: calcSenaTr.factura_lamda_comprador_final_caja
+            });
+        }
+    }
 
     return {
         modo_facturacion_pool: modoNorm,
@@ -637,6 +785,10 @@ function calcularEstructuraEconomicaOla1({
         cupo_base_prorrateo_cajas: cupo,
         comision_porcentaje: comPct,
         comision_minima_por_caja: comMin,
+        usar_escala_comision_lamda: usarEscala,
+        escala_comision_lamda_json: usarEscala ? escalaComNorm : [],
+        atencion_prod_anticipado_pct: atAntPct,
+        atencion_prod_volumen_json: atProdVolNorm,
         habilitar_escalon_anticipo: Boolean(habilitarAnticipado),
         habilitar_escalon_sena: Boolean(habilitarSena),
         habilitar_escalon_arribo: Boolean(habilitarArribo),
@@ -645,13 +797,18 @@ function calcularEstructuraEconomicaOla1({
         diferencial_fiscal_iva_caja: escSena.diferencial_fiscal_iva_caja,
         escalon_anticipado: escAnt,
         escalon_sena: escSena,
-        escalon_arribo: escArr
+        escalon_arribo: escArr,
+        tabla_precios_por_tramo: tablaPreciosPorTramo
     };
 }
 
 /**
  * Calcula los beneficios dinámicos (preventa primeras cajas + escala volumen)
  * y el desglose fiscal exacto (Modo A o Modo B) para una reserva concreta.
+ * Soporta ambos modos:
+ *  - Motor "Dos Bolsillos" (usar_escala_comision_lamda o atenciones del productor activas):
+ *    la escala de gestión LAMDA jamás erosiona el neto del productor.
+ *  - Compatibilidad Legacy (cuando no se activan Dos Bolsillos).
  */
 function calcularPrecioOrdenConBeneficios(camp, {
     modalidadPago = 'RESERVA_CON_SENA',
@@ -661,6 +818,11 @@ function calcularPrecioOrdenConBeneficios(camp, {
     const qty = Math.max(1, parseInt(cantidadCajas, 10) || 1);
     const prevCajas = Math.max(0, parseInt(cajasReservadasAntesDeEstaOrden, 10) || 0);
     const modNorm = String(modalidadPago || 'RESERVA_CON_SENA').toUpperCase();
+
+    const usarEscalaLamda = Boolean(camp.usar_escala_comision_lamda) && normalizarEscalaComisionLamda(camp.escala_comision_lamda_json).length > 0;
+    const atProdVolNorm = normalizarAtencionProdVolumen(camp.atencion_prod_volumen_json);
+    const atProdAntPct = Number(camp.atencion_prod_anticipado_pct || 0);
+    const usaDosBolsillos = usarEscalaLamda || atProdVolNorm.length > 0 || atProdAntPct > 0;
 
     let pUnitFinalBase = Number(camp.precio_plano_final_caja || 0);
     let pUnitNetoBase = Number(camp.precio_plano_neto_caja || 0);
@@ -684,8 +846,15 @@ function calcularPrecioOrdenConBeneficios(camp, {
         comCaja = Number(camp.comision_arribo_neta_caja || camp.comision_neta_por_caja || 0);
     }
 
-    const totalBaseFinal = round2(qty * pUnitFinalBase);
-    const totalBaseNeto = round2(qty * pUnitNetoBase);
+    const modoFact = camp.modo_facturacion_pool === 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA'
+        ? 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA'
+        : 'MODO_A_FACTURA_UNICA_PRODUCTOR';
+    const ivaProdPct = Number(camp.alicuota_iva_producto ?? 21);
+    const dfJson = (camp.desglose_fiscal_json && typeof camp.desglose_fiscal_json === 'object') ? camp.desglose_fiscal_json : {};
+    const escKey = modNorm === 'PAGO_ANTICIPADO_TOTAL'
+        ? 'escalon_anticipado'
+        : (modNorm === 'RESERVA_CON_SENA' ? 'escalon_sena' : 'escalon_arribo');
+    const escInfo = dfJson[escKey] || null;
 
     // 1. Preventa primeras cajas ("Butacas de lanzamiento")
     const cupoPrev = Math.max(0, parseInt(camp.preventa_primeras_cajas_cupo || 0, 10));
@@ -693,14 +862,114 @@ function calcularPrecioOrdenConBeneficios(camp, {
     const dispPrev = Math.max(0, cupoPrev - prevCajas);
     const cajasConPrev = (cupoPrev > 0 && dtoPrevPct > 0) ? Math.min(qty, dispPrev) : 0;
 
-    // 2. Escala por volumen dentro del lote
+    if (usaDosBolsillos) {
+        // BOLSILLO 1: Productor (100% independiente de la comisión LAMDA)
+        const prodNetoBaseMod = Number(
+            modNorm === 'PAGO_ANTICIPADO_TOTAL'
+                ? (camp.precio_prod_anticipado_neto || camp.precio_productor_neto_caja || escInfo?.productor_neto_caja || 0)
+                : (modNorm === 'RESERVA_CON_SENA'
+                    ? (camp.precio_prod_sena_neto || camp.precio_productor_neto_caja || escInfo?.productor_neto_caja || 0)
+                    : (camp.precio_prod_arribo_neto || camp.precio_productor_neto_caja || escInfo?.productor_neto_caja || 0))
+        );
+        const dtoProdVolPct = resolverDescuentoNetoProductorVolumen(atProdVolNorm, qty);
+        const prodNetoCaja = round2(prodNetoBaseMod * (1 - dtoProdVolPct / 100));
+        const prodIvaCaja = round2(prodNetoCaja * (ivaProdPct / 100));
+        const prodFinalCaja = round2(prodNetoCaja + prodIvaCaja);
+
+        // BOLSILLO 2: Flete fijo por caja + Comisión LAMDA según tramo de cantidad
+        const fleteNetoCaja = escInfo ? Number(escInfo.flete_neto_caja || 0) : Number(camp.flete_prorrateado_por_caja || 0);
+        const fleteIvaCaja = escInfo ? Number(escInfo.flete_iva_caja || round2(fleteNetoCaja * 0.21)) : round2(fleteNetoCaja * 0.21);
+
+        const comPctQty = usarEscalaLamda
+            ? resolverComisionPctParaCantidad(camp.escala_comision_lamda_json, qty, Number(camp.comision_valor || 8))
+            : Number(camp.comision_valor || 8);
+        const comMinCaja = Number(camp.comision_minima_por_caja || 0);
+        const comNetaCajaQty = round2(Math.max(round2((prodNetoCaja * comPctQty) / 100), comMinCaja));
+
+        let ahorroPrevNetoCom = 0;
+        if (cajasConPrev > 0 && dtoPrevPct > 0) {
+            const ahorroPrevFinalDeseado = round2((cajasConPrev * pUnitFinalBase) * (dtoPrevPct / 100));
+            const maxComNetoOrden = round2(qty * comNetaCajaQty);
+            if (camp.preventa_absorbe_comision_lamda !== false) {
+                ahorroPrevNetoCom = Math.min(maxComNetoOrden, round2(ahorroPrevFinalDeseado / 1.21));
+            }
+        }
+        const comNetaOrdTotal = round2(Math.max(0, qty * comNetaCajaQty - ahorroPrevNetoCom));
+        const comIvaOrdTotal = round2(comNetaOrdTotal * 0.21);
+        const comNetaCajaEfectiva = round2(comNetaOrdTotal / qty);
+
+        const prodNetoOrd = round2(qty * prodNetoCaja);
+        const prodIvaOrd = round2(qty * prodIvaCaja);
+        const prodFinalOrd = round2(prodNetoOrd + prodIvaOrd);
+
+        const lamdaNetoOrd = round2(qty * fleteNetoCaja + comNetaOrdTotal);
+        const lamdaIvaOrd = round2(qty * fleteIvaCaja + comIvaOrdTotal);
+        const lamdaFinalOrd = round2(lamdaNetoOrd + lamdaIvaOrd);
+
+        const totalFinal = round2(prodFinalOrd + lamdaFinalOrd);
+        const totalBaseAncla = round2(qty * pUnitFinalBase);
+        const ahorroTotal = Math.max(0, round2(totalBaseAncla - totalFinal));
+        const dtoVolPctEfectivo = totalBaseAncla > 0 ? round2((ahorroTotal / totalBaseAncla) * 100) : 0;
+        const pUnitFinalEfectivo = round2(totalFinal / qty);
+
+        let factProdNeto, factProdIva, factProdFinal, factLamdaNeto, factLamdaIva, factLamdaFinal;
+        if (modoFact === 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA') {
+            factProdNeto = prodNetoOrd;
+            factProdIva = prodIvaOrd;
+            factProdFinal = prodFinalOrd;
+            factLamdaNeto = lamdaNetoOrd;
+            factLamdaIva = lamdaIvaOrd;
+            factLamdaFinal = lamdaFinalOrd;
+        } else {
+            factProdFinal = totalFinal;
+            factProdNeto = round2(totalFinal / (1 + ivaProdPct / 100));
+            factProdIva = round2(factProdFinal - factProdNeto);
+            factLamdaNeto = 0;
+            factLamdaIva = 0;
+            factLamdaFinal = 0;
+        }
+
+        const totalNeto = modoFact === 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA'
+            ? round2(prodNetoOrd + lamdaNetoOrd)
+            : factProdNeto;
+        const pUnitNetoEfectivo = round2(totalNeto / qty);
+
+        return {
+            escalon_precio_nombre: escalonNombre,
+            cantidad_cajas: qty,
+            precio_base_unitario_neto: pUnitNetoBase,
+            precio_base_unitario_final: pUnitFinalBase,
+            precio_unitario_neto: pUnitNetoEfectivo,
+            precio_unitario_final: pUnitFinalEfectivo,
+            total_neto: totalNeto,
+            total_final: totalFinal,
+            comision_pct_lamda_aplicada: comPctQty,
+            comision_neta_lamda_caja: comNetaCajaEfectiva,
+            descuento_productor_neto_pct: dtoProdVolPct,
+            cajas_con_beneficio_preventa: cajasConPrev,
+            descuento_preventa_pct: cajasConPrev > 0 ? dtoPrevPct : 0,
+            descuento_volumen_pct: dtoVolPctEfectivo,
+            ahorro_beneficios_total: ahorroTotal,
+            modo_facturacion_aplicado: modoFact,
+            monto_facturable_productor_neto: factProdNeto,
+            monto_facturable_productor_iva: factProdIva,
+            monto_facturable_productor_final: factProdFinal,
+            monto_facturable_lamda_neto: factLamdaNeto,
+            monto_facturable_lamda_iva: factLamdaIva,
+            monto_facturable_lamda_final: factLamdaFinal
+        };
+    }
+
+    // RAMA LEGACY (100% compatible con suites Ola 1 existentes)
+    const totalBaseFinal = round2(qty * pUnitFinalBase);
+    const totalBaseNeto = round2(qty * pUnitNetoBase);
+
     const escala = normalizarEscalaVolumen(camp.escala_volumen_json);
     let dtoVolPct = 0;
     for (const tr of escala) {
         if (qty >= tr.min_cajas) dtoVolPct = tr.descuento_pct;
     }
 
-    // Cálculo de ahorro sobre el total final consolidado (tope de descuento efectivo combinado 40%)
     const montoPrevAhorro = cajasConPrev > 0 ? round2((cajasConPrev * pUnitFinalBase) * (dtoPrevPct / 100)) : 0;
     const subtotalPostPrev = round2(totalBaseFinal - montoPrevAhorro);
     const montoVolAhorro = dtoVolPct > 0 ? round2(subtotalPostPrev * (dtoVolPct / 100)) : 0;
@@ -714,21 +983,8 @@ function calcularPrecioOrdenConBeneficios(camp, {
     const totalNeto = round2(totalBaseNeto * factorDto);
     const pUnitNetoEfectivo = round2(totalNeto / qty);
 
-    const modoFact = camp.modo_facturacion_pool === 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA'
-        ? 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA'
-        : 'MODO_A_FACTURA_UNICA_PRODUCTOR';
-    const ivaProdPct = Number(camp.alicuota_iva_producto ?? 21);
-
     let factProdNeto, factProdIva, factProdFinal, factLamdaNeto, factLamdaIva, factLamdaFinal;
-    const dfJson = (camp.desglose_fiscal_json && typeof camp.desglose_fiscal_json === 'object') ? camp.desglose_fiscal_json : {};
-    const escKey = modNorm === 'PAGO_ANTICIPADO_TOTAL'
-        ? 'escalon_anticipado'
-        : (modNorm === 'RESERVA_CON_SENA' ? 'escalon_sena' : 'escalon_arribo');
-    const escInfo = dfJson[escKey] || null;
-
     if (modoFact === 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA' && escInfo && Number(escInfo.factura_productor_final_caja) > 0) {
-        // El descuento de preventa/volumen se aplica proporcionalmente sobre el componente del productor
-        // (y si supera el flete+comisión, nunca baja el costo duro logístico)
         const baseLamdaFinal = round2(qty * Number(escInfo.factura_lamda_comprador_final_caja || 0));
         const baseLamdaNeto = round2(qty * Number(escInfo.factura_lamda_comprador_neto_caja || 0));
         factLamdaFinal = Math.min(totalFinal, baseLamdaFinal);
@@ -824,6 +1080,19 @@ async function guardarConfiguracionEconomicaOla1(db, campanaId, payload = {}, us
             throw crearErrorHttp(400, 'Debés habilitar al menos un escalón de pago.');
         }
 
+        const usarEscalaComIn = payload.usar_escala_comision_lamda !== undefined
+            ? Boolean(payload.usar_escala_comision_lamda)
+            : Boolean(camp.usar_escala_comision_lamda);
+        const escalaComIn = payload.escala_comision_lamda_json !== undefined
+            ? payload.escala_comision_lamda_json
+            : camp.escala_comision_lamda_json;
+        const atProdAntIn = payload.atencion_prod_anticipado_pct !== undefined
+            ? Number(payload.atencion_prod_anticipado_pct || 0)
+            : Number(camp.atencion_prod_anticipado_pct || 0);
+        const atProdVolIn = payload.atencion_prod_volumen_json !== undefined
+            ? payload.atencion_prod_volumen_json
+            : camp.atencion_prod_volumen_json;
+
         const calc = calcularEstructuraEconomicaOla1({
             precioProdAnticipadoNeto: payload.precio_prod_anticipado_neto ?? payload.precio_productor_neto_caja ?? camp.precio_prod_anticipado_neto ?? camp.precio_productor_neto_caja,
             precioProdSenaNeto: payload.precio_prod_sena_neto !== undefined && payload.precio_prod_sena_neto !== '' ? Number(payload.precio_prod_sena_neto) : camp.precio_prod_sena_neto,
@@ -841,7 +1110,11 @@ async function guardarConfiguracionEconomicaOla1(db, campanaId, payload = {}, us
             modoFacturacion: modoFact,
             habilitarAnticipado: habAnt,
             habilitarSena: habSena,
-            habilitarArribo: habArr
+            habilitarArribo: habArr,
+            usarEscalaComisionLamda: usarEscalaComIn,
+            escalaComisionLamda: escalaComIn,
+            atencionProdAnticipadoPct: atProdAntIn,
+            atencionProdVolumen: atProdVolIn
         });
 
         const pctSena = Math.min(95, Math.max(5, Number(payload.porcentaje_sena ?? camp.porcentaje_sena ?? 50)));
@@ -899,6 +1172,10 @@ async function guardarConfiguracionEconomicaOla1(db, campanaId, payload = {}, us
                  preventa_primeras_cajas_cupo = $42,
                  preventa_primeras_cajas_descuento_pct = $43,
                  escala_volumen_json = $44::jsonb,
+                 atencion_prod_anticipado_pct = $48,
+                 atencion_prod_volumen_json = $49::jsonb,
+                 usar_escala_comision_lamda = $50,
+                 escala_comision_lamda_json = $51::jsonb,
                  estado = CASE WHEN estado IN ('BORRADOR','EN_CARGA_PRODUCTOR','EN_COTIZACION_FLETE') THEN 'EN_REVISION_LAMDA' ELSE estado END,
                  fecha_corte_efectiva = COALESCE($45, fecha_corte_efectiva),
                  fecha_llegada_estimada = COALESCE($46, fecha_llegada_estimada),
@@ -953,7 +1230,11 @@ async function guardarConfiguracionEconomicaOla1(db, campanaId, payload = {}, us
                 JSON.stringify(escalaVol),
                 payload.fecha_corte_efectiva ? new Date(payload.fecha_corte_efectiva) : null,
                 payload.fecha_llegada_estimada ? new Date(payload.fecha_llegada_estimada) : null,
-                payload.fecha_salida_comprometida ? new Date(payload.fecha_salida_comprometida) : null
+                payload.fecha_salida_comprometida ? new Date(payload.fecha_salida_comprometida) : null,
+                calc.atencion_prod_anticipado_pct,
+                JSON.stringify(calc.atencion_prod_volumen_json),
+                calc.usar_escala_comision_lamda,
+                JSON.stringify(calc.escala_comision_lamda_json)
             ]
         );
 
@@ -1900,6 +2181,11 @@ module.exports = {
     resumirTramosFlete,
     guardarTramosFleteCampana,
     normalizarEscalaVolumen,
+    ESCALA_COMISION_LAMDA_DEFAULT,
+    normalizarEscalaComisionLamda,
+    resolverComisionPctParaCantidad,
+    normalizarAtencionProdVolumen,
+    resolverDescuentoNetoProductorVolumen,
     calcularEstructuraEconomicaOla1,
     calcularPrecioOrdenConBeneficios,
     guardarConfiguracionEconomicaOla1,

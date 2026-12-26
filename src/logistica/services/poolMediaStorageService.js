@@ -11,9 +11,9 @@ const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
 
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
-const MAX_VIDEO_BYTES = 35 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 65 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 12 * 1024 * 1024;
 const MAX_DIM_PX = 1600;
 
@@ -183,10 +183,10 @@ async function guardarArchivoPool({
         throw crearErrorHttp(400, 'El PDF supera el máximo permitido de 10 MB.');
     }
     if (detected.kind === 'image' && rawBuf.length > MAX_IMAGE_BYTES) {
-        throw crearErrorHttp(400, 'La imagen supera el máximo permitido de 8 MB.');
+        throw crearErrorHttp(400, 'La imagen supera el máximo permitido de 20 MB.');
     }
     if (detected.kind === 'video' && rawBuf.length > MAX_VIDEO_BYTES) {
-        throw crearErrorHttp(400, 'El video supera el máximo permitido de 35 MB.');
+        throw crearErrorHttp(400, 'El video supera el máximo permitido de 65 MB.');
     }
     if (detected.kind === 'audio' && rawBuf.length > MAX_AUDIO_BYTES) {
         throw crearErrorHttp(400, 'El audio supera el máximo permitido de 12 MB.');

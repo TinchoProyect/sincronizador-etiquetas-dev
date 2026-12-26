@@ -115,19 +115,90 @@ async function asegurarTablasModoInteres(db) {
     return promesaEsquema;
 }
 
+const ESCALA_COMISION_LAMDA_DEFAULT = [
+    { min_cajas: 1, max_cajas: 2, comision_pct: 10 },
+    { min_cajas: 3, max_cajas: 5, comision_pct: 8 },
+    { min_cajas: 6, max_cajas: null, comision_pct: 6 }
+];
+
 function formatearConfig(row) {
     const modo = MODOS_VALIDOS.has(row?.modo_operacion) ? row.modo_operacion : 'PROXIMAMENTE';
+    let escalaDef = row?.escala_comision_lamda_default_json;
+    if (typeof escalaDef === 'string') {
+        try { escalaDef = JSON.parse(escalaDef); } catch { escalaDef = ESCALA_COMISION_LAMDA_DEFAULT; }
+    }
+    if (!Array.isArray(escalaDef) || escalaDef.length === 0) {
+        escalaDef = ESCALA_COMISION_LAMDA_DEFAULT;
+    }
     return {
         modo_operacion: modo,
         es_proximamente: modo === 'PROXIMAMENTE',
         es_piloto_controlado: modo === 'PILOTO_CONTROLADO',
         es_activo_general: modo === 'ACTIVO',
         es_laboratorio: esModoLaboratorioPool(),
+        deposito_lamda: {
+            direccion: row?.deposito_lamda_direccion || 'Av. 19 N° 406, La Plata, Buenos Aires',
+            lat: row?.deposito_lamda_lat !== undefined && row?.deposito_lamda_lat !== null ? Number(row.deposito_lamda_lat) : -34.9185940,
+            lng: row?.deposito_lamda_lng !== undefined && row?.deposito_lamda_lng !== null ? Number(row.deposito_lamda_lng) : -57.9717865,
+            horario_recepcion: row?.deposito_lamda_horario_recepcion || 'Lunes a Viernes de 08:00 a 15:00 hs',
+            referencia_acceso: row?.deposito_lamda_referencia_acceso || 'Depósito central LAMDA · Av. 19 entre 40 y 41 (descarga directa en portón)'
+        },
+        escala_comision_lamda_default: escalaDef,
         updated_at: row?.updated_at || null,
         updated_by_usuario_id: row?.updated_by_usuario_id ? Number(row.updated_by_usuario_id) : null,
         updated_by_nombre: row?.updated_by_nombre || 'Sistema LAMDA',
         nota_cambio: row?.nota_cambio || null
     };
+}
+
+async function actualizarConfiguracionOperativaPool(db, payload = {}, actor = {}) {
+    await asegurarTablasModoInteres(db);
+    const PoolOla1 = require('./poolOla1Service');
+    const dir = payload.deposito_lamda_direccion !== undefined ? String(payload.deposito_lamda_direccion || '').trim() : null;
+    const lat = payload.deposito_lamda_lat !== undefined && payload.deposito_lamda_lat !== '' && payload.deposito_lamda_lat !== null
+        ? Number(payload.deposito_lamda_lat)
+        : null;
+    const lng = payload.deposito_lamda_lng !== undefined && payload.deposito_lamda_lng !== '' && payload.deposito_lamda_lng !== null
+        ? Number(payload.deposito_lamda_lng)
+        : null;
+    const horario = payload.deposito_lamda_horario_recepcion !== undefined ? String(payload.deposito_lamda_horario_recepcion || '').trim() : null;
+    const ref = payload.deposito_lamda_referencia_acceso !== undefined ? String(payload.deposito_lamda_referencia_acceso || '').trim() : null;
+
+    let escalaJson = null;
+    if (payload.escala_comision_lamda_default_json !== undefined || payload.escala_comision_lamda_default !== undefined) {
+        const rawEsc = payload.escala_comision_lamda_default_json ?? payload.escala_comision_lamda_default;
+        const norm = PoolOla1.normalizarEscalaComisionLamda(rawEsc);
+        if (norm.length === 0) {
+            throw crearErrorHttp(400, 'Indicá al menos un tramo válido para la escala de gestión LAMDA.');
+        }
+        escalaJson = JSON.stringify(norm);
+    }
+
+    const res = await db.query(
+        `UPDATE public.pool_configuracion
+         SET deposito_lamda_direccion = COALESCE(NULLIF($1, ''), deposito_lamda_direccion),
+             deposito_lamda_lat = COALESCE($2, deposito_lamda_lat),
+             deposito_lamda_lng = COALESCE($3, deposito_lamda_lng),
+             deposito_lamda_horario_recepcion = COALESCE(NULLIF($4, ''), deposito_lamda_horario_recepcion),
+             deposito_lamda_referencia_acceso = COALESCE(NULLIF($5, ''), deposito_lamda_referencia_acceso),
+             escala_comision_lamda_default_json = COALESCE($6::jsonb, escala_comision_lamda_default_json),
+             updated_at = NOW(),
+             updated_by_usuario_id = $7,
+             updated_by_nombre = $8
+         WHERE id = 1
+         RETURNING *`,
+        [
+            dir,
+            Number.isFinite(lat) ? lat : null,
+            Number.isFinite(lng) ? lng : null,
+            horario,
+            ref,
+            escalaJson,
+            actor?.id ? Number(actor.id) : null,
+            String(actor?.usuario || 'Operador LAMDA').slice(0, 140)
+        ]
+    );
+    return formatearConfig(res.rows[0]);
 }
 
 async function esClientePilotoHabilitado(db, bunkerClienteId) {
@@ -499,9 +570,11 @@ async function obtenerTermometroInteres(db, { filtro = 'TODOS', busqueda = '' } 
 module.exports = {
     MODOS_VALIDOS,
     VOTOS_VALIDOS,
+    ESCALA_COMISION_LAMDA_DEFAULT,
     asegurarTablasModoInteres,
     obtenerConfiguracionModoPool,
     actualizarModoOperacionPool,
+    actualizarConfiguracionOperativaPool,
     esClientePilotoHabilitado,
     resolverAccesoModuloParaClienteB2B,
     toggleClientePilotoPool,

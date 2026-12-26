@@ -48,9 +48,18 @@ export default function PoolMapaPalletSelector({
     const preventaDto = Number(
       campana?.preventa?.descuento_pct ?? campana?.preventa_primeras_cajas_descuento_pct ?? 0
     );
-    const escalaVolumen = normalizarEscalaVolumenLocal(
+    let escalaVolumen = normalizarEscalaVolumenLocal(
       campana?.escala_volumen ?? campana?.escala_volumen_json ?? []
     );
+    if (escalaVolumen.length === 0 && Array.isArray(campana?.precios_por_cantidad)) {
+      escalaVolumen = campana.precios_por_cantidad
+        .map((t) => ({
+          min_cajas: parseInt(t?.min_cajas, 10) || 0,
+          descuento_pct: Number(t?.ahorro_pct || 0)
+        }))
+        .filter((t) => t.min_cajas >= 2 && t.descuento_pct > 0)
+        .sort((a, b) => a.min_cajas - b.min_cajas);
+    }
     const pesoCajaKg = Number(campana?.peso_neto_caja_kg || 10);
     const qtySel = Math.max(1, Number(cantidadSeleccionada || 1));
     const maxSel = Math.max(1, Number(maxSeleccionable || Math.max(1, totalSlots - ocupadasAjenas)));

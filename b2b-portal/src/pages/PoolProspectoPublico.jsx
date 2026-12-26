@@ -319,7 +319,7 @@ export default function PoolProspectoPublico({ path }) {
     ? Math.max(1, Number(c.disponibles_hasta_maximo))
     : 99;
   const escSel = (c.escalones || []).find(e => e.key === modalidadPago) || { titulo: 'Modalidad', final_caja: c.precio_plano?.final_caja || 0 };
-  const est = calcularEstimadoBeneficiosPublico(c, cantidadCajas, escSel.final_caja || c.precio_plano?.final_caja || 0);
+  const est = calcularEstimadoBeneficiosPublico(c, cantidadCajas, escSel.final_caja || c.precio_plano?.final_caja || 0, modalidadPago);
   const fechaArribo = c.fecha_llegada_estimada
     ? new Date(c.fecha_llegada_estimada).toLocaleDateString('es-AR', { day: '2-digit', month: 'short' })
     : 'A confirmar';

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Loader2, Truck, Package, CheckCircle2, AlertTriangle, ShieldCheck, MapPin, ArrowRight } from 'lucide-react';
+import { Loader2, Truck, Package, CheckCircle2, AlertTriangle, ShieldCheck, MapPin, ArrowRight, Calendar } from 'lucide-react';
 import { fetchPoolPublic, formatArs } from '../utils/poolApi';
+import PoolMapaRutaCompulsa from '../components/PoolMapaRutaCompulsa';
 
 export default function PoolTransportePublico({ path }) {
   const rawPath = path || window.location.pathname || window.location.hash || '';
@@ -25,6 +26,9 @@ export default function PoolTransportePublico({ path }) {
   const [seguroMontoNeto, setSeguroMontoNeto] = useState('');
   const [facturaANombreDe, setFacturaANombreDe] = useState('PRODUCTOR');
   const [plazoDias, setPlazoDias] = useState('2');
+  const [fechaRetiroComp, setFechaRetiroComp] = useState('');
+  const [horarioRetiroEst, setHorarioRetiroEst] = useState('');
+  const [fechaEntregaEst, setFechaEntregaEst] = useState('');
   const [frecuenciaSalidas, setFrecuenciaSalidas] = useState('');
   const [observaciones, setObservaciones] = useState('');
 
@@ -56,6 +60,10 @@ export default function PoolTransportePublico({ path }) {
         if (Number(cot.seguro_monto_neto || 0) > 0) setSeguroMontoNeto(String(cot.seguro_monto_neto));
         setFacturaANombreDe(cot.factura_a_nombre_de || 'PRODUCTOR');
         if (cot.plazo_transito_dias) setPlazoDias(String(cot.plazo_transito_dias));
+        if (cot.fecha_retiro_comprometida) setFechaRetiroComp(String(cot.fecha_retiro_comprometida).slice(0, 10));
+        else if (dt?.ventana_retiro_desde) setFechaRetiroComp(String(dt.ventana_retiro_desde).slice(0, 10));
+        setHorarioRetiroEst(cot.horario_retiro_estimado || '');
+        if (cot.fecha_entrega_estimada) setFechaEntregaEst(String(cot.fecha_entrega_estimada).slice(0, 10));
         setFrecuenciaSalidas(cot.frecuencia_salidas_texto || '');
         setObservaciones(cot.observaciones_transporte || '');
       }
@@ -120,6 +128,9 @@ export default function PoolTransportePublico({ path }) {
           contratante_pagador: facturaANombreDe === 'LAMDA' ? 'LAMDA_CON_RECUPERO' : 'PRODUCTOR',
           factura_a_nombre_de: facturaANombreDe,
           plazo_transito_dias: Number(plazoDias || 0),
+          fecha_retiro_comprometida: fechaRetiroComp || null,
+          horario_retiro_estimado: horarioRetiroEst || '',
+          fecha_entrega_estimada: fechaEntregaEst || null,
           frecuencia_salidas_texto: frecuenciaSalidas,
           observaciones
         })
@@ -261,9 +272,33 @@ export default function PoolTransportePublico({ path }) {
             {valorDeclarado > 0 && <><span>·</span><span>Valor decl.: <strong>{formatArs(valorDeclarado)}</strong></span></>}
           </div>
           <details style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px' }}>
-            <summary style={{ cursor: 'pointer', fontWeight: 700, color: '#475569' }}>ⓘ Condiciones de estiba</summary>
+            <summary style={{ cursor: 'pointer', fontWeight: 700, color: '#475569' }}>ⓘ Condiciones de estiba y referencias</summary>
             <div style={{ marginTop: '4px' }}>{cotizacion.condiciones_estiba}</div>
           </details>
+
+          {(despacho_tecnico.ventana_retiro_desde || despacho_tecnico.ventana_retiro_hasta || despacho_tecnico.ventana_retiro_horario) && (
+            <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '8px', padding: '0.45rem 0.65rem', fontSize: '0.75rem', color: '#14532d' }}>
+              <strong>📅 Ventana pedida de retiro:</strong>{' '}
+              {despacho_tecnico.ventana_retiro_desde ? String(despacho_tecnico.ventana_retiro_desde).slice(0, 10) : 'A coordinar'}
+              {despacho_tecnico.ventana_retiro_hasta ? ` al ${String(despacho_tecnico.ventana_retiro_hasta).slice(0, 10)}` : ''}
+              {despacho_tecnico.ventana_retiro_horario ? ` · ${despacho_tecnico.ventana_retiro_horario}` : ''}
+            </div>
+          )}
+
+          <PoolMapaRutaCompulsa
+            mode="readonly-route"
+            height={195}
+            origenDireccion={cotizacion.origen_direccion}
+            origenLat={despacho_tecnico.origen_lat}
+            origenLng={despacho_tecnico.origen_lng}
+            origenHorario={despacho_tecnico.ventana_retiro_horario}
+            origenReferencia={despacho_tecnico.origen_referencia_acceso}
+            destinoDireccion={cotizacion.destino_direccion}
+            destinoLat={despacho_tecnico.destino_lat}
+            destinoLng={despacho_tecnico.destino_lng}
+            destinoHorario={despacho_tecnico.destino_horario_recepcion}
+            destinoReferencia={despacho_tecnico.destino_referencia_acceso}
+          />
         </div>
 
         {/* Formulario anti-sorpresas */}
@@ -388,6 +423,38 @@ export default function PoolTransportePublico({ path }) {
                   Tránsito est. (días)
                   <input type="number" min="0" disabled={cerradaSinElegir} value={plazoDias} onChange={(e) => setPlazoDias(e.target.value)} className="pmprod-input" style={{ marginTop: '2px' }} />
                 </label>
+              </div>
+
+              <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '0.65rem', display: 'grid', gap: '0.45rem' }}>
+                <div style={{ fontSize: '0.75rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <Calendar size={14} style={{ color: '#0284c7' }} /> 4. Compromiso de fechas
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem' }}>
+                  <label style={{ fontSize: '0.72rem', fontWeight: 700, color: '#334155' }}>
+                    Fecha concreta de retiro *
+                    <input type="date" required disabled={cerradaSinElegir} value={fechaRetiroComp} onChange={(e) => setFechaRetiroComp(e.target.value)} className="pmprod-input" style={{ marginTop: '2px' }} />
+                  </label>
+                  <label style={{ fontSize: '0.72rem', fontWeight: 700, color: '#334155' }}>
+                    Fecha est. entrega destino *
+                    <input type="date" required disabled={cerradaSinElegir} min={fechaRetiroComp || undefined} value={fechaEntregaEst} onChange={(e) => setFechaEntregaEst(e.target.value)} className="pmprod-input" style={{ marginTop: '2px' }} />
+                  </label>
+                </div>
+                <input
+                  type="text"
+                  disabled={cerradaSinElegir}
+                  value={horarioRetiroEst}
+                  onChange={(e) => setHorarioRetiroEst(e.target.value)}
+                  placeholder="Franja horaria estimada de retiro (ej: Mañana de 9:00 a 12:00 hs)"
+                  className="pmprod-input"
+                />
+                {fechaRetiroComp && (
+                  (despacho_tecnico.ventana_retiro_desde && fechaRetiroComp < String(despacho_tecnico.ventana_retiro_desde).slice(0, 10)) ||
+                  (despacho_tecnico.ventana_retiro_hasta && fechaRetiroComp > String(despacho_tecnico.ventana_retiro_hasta).slice(0, 10))
+                ) && (
+                  <div style={{ fontSize: '0.72rem', color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '8px', padding: '0.4rem 0.55rem' }}>
+                    ⚠️ Esta fecha queda fuera de la ventana pedida por el productor. Igual podés enviarla indicando el motivo en aclaraciones.
+                  </div>
+                )}
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '0.45rem' }}>

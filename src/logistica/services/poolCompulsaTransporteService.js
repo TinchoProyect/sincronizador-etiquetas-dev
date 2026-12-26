@@ -234,6 +234,12 @@ function construirAlertasCotizacion(cot) {
             texto: `Seguro adicional incluido en neto (+$${Number(cot.seguro_monto_neto).toLocaleString('es-AR')})`
         });
     }
+    if (cot.cumple_ventana_retiro === false && cot.fecha_retiro_comprometida) {
+        alertas.push({
+            nivel: 'warn',
+            texto: `Retira el ${String(cot.fecha_retiro_comprometida).slice(0, 10)} (fuera de ventana solicitada)`
+        });
+    }
     return alertas;
 }
 
@@ -292,9 +298,28 @@ async function crearOAbrirCompulsaFlete(db, payload = {}, actor = {}) {
         let camp = null;
         let prod = null;
 
+        const cfgRes = await client.query(
+            `SELECT deposito_lamda_direccion, deposito_lamda_lat, deposito_lamda_lng,
+                    deposito_lamda_horario_recepcion, deposito_lamda_referencia_acceso
+             FROM public.pool_configuracion WHERE id = 1 LIMIT 1`
+        ).catch(() => ({ rows: [] }));
+        const cfgDep = cfgRes.rows[0] || {};
+        const depDirDefault = cfgDep.deposito_lamda_direccion || 'Av. 19 N° 406, La Plata, Buenos Aires';
+        const depLatDefault = cfgDep.deposito_lamda_lat !== undefined && cfgDep.deposito_lamda_lat !== null ? Number(cfgDep.deposito_lamda_lat) : -34.9185940;
+        const depLngDefault = cfgDep.deposito_lamda_lng !== undefined && cfgDep.deposito_lamda_lng !== null ? Number(cfgDep.deposito_lamda_lng) : -57.9717865;
+        const depHorDefault = cfgDep.deposito_lamda_horario_recepcion || 'Lunes a Viernes de 08:00 a 15:00 hs';
+        const depRefDefault = cfgDep.deposito_lamda_referencia_acceso || 'Depósito central LAMDA · Av. 19 entre 40 y 41 (descarga directa en portón)';
+
+        const parseCoord = (v) => {
+            if (v === undefined || v === null || v === '') return null;
+            const n = Number(v);
+            return Number.isFinite(n) ? n : null;
+        };
+
         if (campanaId) {
             const cRes = await client.query(
-                `SELECT c.*, p.id AS prod_id, p.nombre_marca, p.provincia, p.localidad, p.direccion_planta
+                `SELECT c.*, p.id AS prod_id, p.nombre_marca, p.provincia, p.localidad, p.direccion_planta,
+                        p.planta_lat, p.planta_lng, p.planta_referencia_acceso, p.planta_horario_retiro_default
                  FROM public.pool_campanas c
                  INNER JOIN public.pool_productores p ON p.id = c.productor_id
                  WHERE c.id = $1 LIMIT 1`,
@@ -307,7 +332,11 @@ async function crearOAbrirCompulsaFlete(db, payload = {}, actor = {}) {
                 nombre_marca: camp.nombre_marca,
                 provincia: camp.provincia,
                 localidad: camp.localidad,
-                direccion_planta: camp.direccion_planta
+                direccion_planta: camp.direccion_planta,
+                planta_lat: camp.planta_lat,
+                planta_lng: camp.planta_lng,
+                planta_referencia_acceso: camp.planta_referencia_acceso,
+                planta_horario_retiro_default: camp.planta_horario_retiro_default
             };
 
             if (reutilizar) {
@@ -325,6 +354,10 @@ async function crearOAbrirCompulsaFlete(db, payload = {}, actor = {}) {
                     const valDecl = payload.valor_declarado_mercaderia !== undefined
                         ? Math.max(0, round2(Number(payload.valor_declarado_mercaderia)))
                         : Number(ex.valor_declarado_mercaderia || 0);
+                    const oLatUpd = parseCoord(payload.origen_lat) ?? parseCoord(ex.origen_lat) ?? parseCoord(prod.planta_lat);
+                    const oLngUpd = parseCoord(payload.origen_lng) ?? parseCoord(ex.origen_lng) ?? parseCoord(prod.planta_lng);
+                    const dLatUpd = parseCoord(payload.destino_lat) ?? parseCoord(ex.destino_lat) ?? depLatDefault;
+                    const dLngUpd = parseCoord(payload.destino_lng) ?? parseCoord(ex.destino_lng) ?? depLngDefault;
 
                     const upd = await client.query(
                         `UPDATE public.pool_flete_compulsas
@@ -335,8 +368,19 @@ async function crearOAbrirCompulsaFlete(db, payload = {}, actor = {}) {
                              valor_declarado_mercaderia = $6,
                              modalidad_origen_preferida = $7,
                              cabecera_intermedia_sugerida = COALESCE(NULLIF($8,''), cabecera_intermedia_sugerida),
+                             origen_direccion = COALESCE(NULLIF($12,''), origen_direccion),
+                             origen_lat = COALESCE($13, origen_lat),
+                             origen_lng = COALESCE($14, origen_lng),
+                             origen_referencia_acceso = COALESCE(NULLIF($15,''), origen_referencia_acceso),
+                             ventana_retiro_desde = COALESCE($16, ventana_retiro_desde),
+                             ventana_retiro_hasta = COALESCE($17, ventana_retiro_hasta),
+                             ventana_retiro_horario = COALESCE(NULLIF($18,''), ventana_retiro_horario),
                              destino_direccion = COALESCE(NULLIF($9,''), destino_direccion),
-                             fecha_retiro_estimada = COALESCE($10, fecha_retiro_estimada),
+                             destino_lat = COALESCE($19, destino_lat),
+                             destino_lng = COALESCE($20, destino_lng),
+                             destino_horario_recepcion = COALESCE(NULLIF($21,''), destino_horario_recepcion),
+                             destino_referencia_acceso = COALESCE(NULLIF($22,''), destino_referencia_acceso),
+                             fecha_retiro_estimada = COALESCE($10, $16, fecha_retiro_estimada),
                              notas_operativas = COALESCE($11, notas_operativas),
                              updated_at = NOW()
                          WHERE id = $1 RETURNING *`,
@@ -351,9 +395,31 @@ async function crearOAbrirCompulsaFlete(db, payload = {}, actor = {}) {
                             String(payload.cabecera_intermedia_sugerida || '').trim(),
                             String(payload.destino_direccion || '').trim(),
                             payload.fecha_retiro_estimada || null,
-                            payload.notas_operativas !== undefined ? (String(payload.notas_operativas || '').trim() || null) : null
+                            payload.notas_operativas !== undefined ? (String(payload.notas_operativas || '').trim() || null) : null,
+                            String(payload.origen_direccion || '').trim(),
+                            oLatUpd,
+                            oLngUpd,
+                            String(payload.origen_referencia_acceso || '').trim(),
+                            payload.ventana_retiro_desde || null,
+                            payload.ventana_retiro_hasta || null,
+                            String(payload.ventana_retiro_horario || '').trim(),
+                            dLatUpd,
+                            dLngUpd,
+                            String(payload.destino_horario_recepcion || '').trim(),
+                            String(payload.destino_referencia_acceso || '').trim()
                         ]
                     );
+                    if (oLatUpd !== null && oLngUpd !== null && (!prod.planta_lat || !prod.planta_lng)) {
+                        await client.query(
+                            `UPDATE public.pool_productores
+                             SET planta_lat = $2, planta_lng = $3,
+                                 planta_referencia_acceso = COALESCE(NULLIF($4,''), planta_referencia_acceso),
+                                 planta_horario_retiro_default = COALESCE(NULLIF($5,''), planta_horario_retiro_default),
+                                 updated_at = NOW()
+                             WHERE id = $1`,
+                            [prod.id, oLatUpd, oLngUpd, String(payload.origen_referencia_acceso || '').trim(), String(payload.ventana_retiro_horario || '').trim()]
+                        );
+                    }
                     await client.query(
                         `UPDATE public.pool_campanas
                          SET compulsa_flete_activa_id = $2,
@@ -405,10 +471,18 @@ async function crearOAbrirCompulsaFlete(db, payload = {}, actor = {}) {
             camp?.origen_texto ||
             'Planta del Productor'
         ).trim();
+        const origenLat = parseCoord(payload.origen_lat) ?? parseCoord(prod.planta_lat);
+        const origenLng = parseCoord(payload.origen_lng) ?? parseCoord(prod.planta_lng);
+        const origenRef = String(payload.origen_referencia_acceso || prod.planta_referencia_acceso || '').trim() || null;
+        const ventDesde = payload.ventana_retiro_desde || payload.fecha_retiro_estimada || null;
+        const ventHasta = payload.ventana_retiro_hasta || null;
+        const ventHorario = String(payload.ventana_retiro_horario || prod.planta_horario_retiro_default || 'Lunes a Viernes de 08:00 a 16:00 hs').trim();
 
-        const destinoDir = String(
-            payload.destino_direccion || 'Depósito LAMDA La Plata, Buenos Aires'
-        ).trim();
+        const destinoDir = String(payload.destino_direccion || depDirDefault).trim();
+        const destinoLat = parseCoord(payload.destino_lat) ?? depLatDefault;
+        const destinoLng = parseCoord(payload.destino_lng) ?? depLngDefault;
+        const destinoHorario = String(payload.destino_horario_recepcion || depHorDefault).trim();
+        const destinoRef = String(payload.destino_referencia_acceso || depRefDefault).trim();
 
         const prodDesc = String(
             payload.producto_descripcion || camp?.producto_nombre || 'Carga Mayorista Alimentaria'
@@ -427,7 +501,10 @@ async function crearOAbrirCompulsaFlete(db, payload = {}, actor = {}) {
                 titulo_compulsa, producto_descripcion, tipo_envase, cajas_estimadas, peso_bruto_caja_kg,
                 kilos_totales_estimados, pallets_estimados, volumen_m3_estimado, valor_declarado_mercaderia,
                 condiciones_estiba, origen_provincia, origen_localidad, origen_direccion,
-                modalidad_origen_preferida, cabecera_intermedia_sugerida, destino_direccion,
+                origen_lat, origen_lng, origen_referencia_acceso,
+                ventana_retiro_desde, ventana_retiro_hasta, ventana_retiro_horario,
+                modalidad_origen_preferida, cabecera_intermedia_sugerida,
+                destino_direccion, destino_lat, destino_lng, destino_horario_recepcion, destino_referencia_acceso,
                 fecha_retiro_estimada, fecha_limite_ofertas, notas_operativas, estado, creada_por_actor
             ) VALUES (
                 $1,$2,$3,$4,$5,$6,
@@ -435,7 +512,10 @@ async function crearOAbrirCompulsaFlete(db, payload = {}, actor = {}) {
                 $12,$13,$14,$15,
                 $16,$17,$18,$19,
                 $20,$21,$22,
-                $23,$24,$25,'ABIERTA',$26
+                $23,$24,$25,
+                $26,$27,
+                $28,$29,$30,$31,$32,
+                $33,$34,$35,'ABIERTA',$36
             ) RETURNING *`,
             [
                 codigo,
@@ -457,16 +537,38 @@ async function crearOAbrirCompulsaFlete(db, payload = {}, actor = {}) {
                 payload.origen_provincia || prod.provincia || null,
                 payload.origen_localidad || prod.localidad || null,
                 origenDir,
+                origenLat,
+                origenLng,
+                origenRef,
+                ventDesde,
+                ventHasta,
+                ventHorario,
                 modOrigenPref,
                 String(payload.cabecera_intermedia_sugerida || 'Villa Soldati / CABA').trim(),
                 destinoDir,
-                payload.fecha_retiro_estimada || null,
+                destinoLat,
+                destinoLng,
+                destinoHorario,
+                destinoRef,
+                payload.fecha_retiro_estimada || ventDesde || null,
                 payload.fecha_limite_ofertas ? new Date(payload.fecha_limite_ofertas) : new Date(Date.now() + 5 * 86400000),
                 payload.notas_operativas ? String(payload.notas_operativas).trim() : null,
                 actorCrea
             ]
         );
         const comp = ins.rows[0];
+
+        if (origenLat !== null && origenLng !== null && (!prod.planta_lat || !prod.planta_lng)) {
+            await client.query(
+                `UPDATE public.pool_productores
+                 SET planta_lat = $2, planta_lng = $3,
+                     planta_referencia_acceso = COALESCE(NULLIF($4,''), planta_referencia_acceso),
+                     planta_horario_retiro_default = COALESCE(NULLIF($5,''), planta_horario_retiro_default),
+                     updated_at = NOW()
+                 WHERE id = $1`,
+                [prod.id, origenLat, origenLng, origenRef || '', ventHorario]
+            );
+        }
 
         if (camp) {
             await client.query(
@@ -656,7 +758,8 @@ async function invitarTransportistasCompulsa(db, compulsaId, {
 async function registrarOfertaEnCompulsa(db, cotizacionId, payload = {}, actor = {}) {
     return ejecutarTransaccion(async (client) => {
         const cotRes = await client.query(
-            `SELECT fc.*, comp.valor_declarado_mercaderia, comp.cabecera_intermedia_sugerida
+            `SELECT fc.*, comp.valor_declarado_mercaderia, comp.cabecera_intermedia_sugerida,
+                    comp.ventana_retiro_desde, comp.ventana_retiro_hasta
              FROM public.pool_flete_cotizaciones fc
              LEFT JOIN public.pool_flete_compulsas comp ON comp.id = fc.compulsa_id
              WHERE fc.id = $1
@@ -722,9 +825,37 @@ async function registrarOfertaEnCompulsa(db, cotizacionId, payload = {}, actor =
             'PRODUCTOR'
         );
 
-        const plazoDias = payload.plazo_transito_dias !== undefined && payload.plazo_transito_dias !== ''
+        const ymd = (v) => {
+            if (!v) return null;
+            const s = v instanceof Date ? v.toISOString() : String(v);
+            const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+            return m ? m[1] : null;
+        };
+        const fechaRetiroComp = ymd(payload.fecha_retiro_comprometida) || ymd(cot.fecha_retiro_comprometida);
+        const fechaEntregaEst = ymd(payload.fecha_entrega_estimada) || ymd(cot.fecha_entrega_estimada);
+        const horarioRetiroEst = payload.horario_retiro_estimado !== undefined
+            ? (String(payload.horario_retiro_estimado || '').trim().slice(0, 120) || null)
+            : (cot.horario_retiro_estimado || null);
+
+        if (fechaRetiroComp && fechaEntregaEst && fechaEntregaEst < fechaRetiroComp) {
+            throw crearErrorHttp(400, 'La fecha estimada de entrega no puede ser anterior a la fecha de retiro.');
+        }
+
+        let plazoDias = payload.plazo_transito_dias !== undefined && payload.plazo_transito_dias !== ''
             ? Math.max(0, parseInt(payload.plazo_transito_dias, 10) || 0)
             : cot.plazo_transito_dias;
+        if (fechaRetiroComp && fechaEntregaEst && (plazoDias === null || plazoDias === undefined || Number(plazoDias) === 0)) {
+            const d1 = new Date(`${fechaRetiroComp}T00:00:00Z`).getTime();
+            const d2 = new Date(`${fechaEntregaEst}T00:00:00Z`).getTime();
+            plazoDias = Math.max(0, Math.round((d2 - d1) / 86400000));
+        }
+
+        let cumpleVentana = true;
+        const vDesde = ymd(cot.ventana_retiro_desde);
+        const vHasta = ymd(cot.ventana_retiro_hasta);
+        if (fechaRetiroComp && ((vDesde && fechaRetiroComp < vDesde) || (vHasta && fechaRetiroComp > vHasta))) {
+            cumpleVentana = false;
+        }
 
         const upd = await client.query(
             `UPDATE public.pool_flete_cotizaciones
@@ -750,6 +881,10 @@ async function registrarOfertaEnCompulsa(db, cotizacionId, payload = {}, actor =
                  validez_hasta = COALESCE($20, NOW() + INTERVAL '7 days'),
                  observaciones_transporte = $21,
                  nota_asistida = COALESCE($22, nota_asistida),
+                 fecha_retiro_comprometida = $23::date,
+                 horario_retiro_estimado = $24,
+                 fecha_entrega_estimada = $25::date,
+                 cumple_ventana_retiro = $26,
                  cotizada_at = NOW(),
                  updated_at = NOW()
              WHERE id = $1
@@ -776,7 +911,11 @@ async function registrarOfertaEnCompulsa(db, cotizacionId, payload = {}, actor =
                 payload.frecuencia_salidas_texto ? String(payload.frecuencia_salidas_texto).trim().slice(0, 120) : cot.frecuencia_salidas_texto,
                 payload.validez_hasta ? new Date(payload.validez_hasta) : null,
                 payload.observaciones !== undefined ? (String(payload.observaciones || '').trim() || null) : cot.observaciones_transporte,
-                payload.nota_asistida ? String(payload.nota_asistida).trim() : null
+                payload.nota_asistida ? String(payload.nota_asistida).trim() : null,
+                fechaRetiroComp,
+                horarioRetiroEst,
+                fechaEntregaEst,
+                cumpleVentana
             ]
         );
 
@@ -961,6 +1100,10 @@ async function obtenerDetalleCompulsaComparativa(db, compulsaId) {
             total_final: round2(d.monto_total),
             costo_neto_por_caja: round2(d.monto_neto / cajasRef),
             plazo_total_dias: Number(d.plazo_transito_dias || 0),
+            fecha_retiro_comprometida: d.fecha_retiro_comprometida || null,
+            horario_retiro_estimado: d.horario_retiro_estimado || null,
+            fecha_entrega_estimada: d.fecha_entrega_estimada || null,
+            cumple_ventana_retiro: d.cumple_ventana_retiro !== false,
             score_confiabilidad: d.confiabilidad.score_100,
             alertas: d.alertas_operativas,
             es_adjudicada: d.estado === 'APROBADA'
@@ -991,6 +1134,10 @@ async function obtenerDetalleCompulsaComparativa(db, compulsaId) {
                 total_final: totalFin,
                 costo_neto_por_caja: round2(netoTot / cajasRef),
                 plazo_total_dias: Number(t1.plazo_transito_dias || 0) + Number(t2.plazo_transito_dias || 0),
+                fecha_retiro_comprometida: t1.fecha_retiro_comprometida || null,
+                horario_retiro_estimado: t1.horario_retiro_estimado || null,
+                fecha_entrega_estimada: t2.fecha_entrega_estimada || t1.fecha_entrega_estimada || null,
+                cumple_ventana_retiro: t1.cumple_ventana_retiro !== false,
                 score_confiabilidad: scoreComb,
                 alertas: alertasComb,
                 es_adjudicada: t1.estado === 'APROBADA' && t2.estado === 'APROBADA'

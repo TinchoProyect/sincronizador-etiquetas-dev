@@ -254,8 +254,19 @@ async function evaluarVencimientoCorteSiAplica(db, campanaId) {
     return c;
 }
 
-async function listarProductores(db) {
-    const res = await db.query(`SELECT * FROM public.pool_productores WHERE activo = TRUE ORDER BY id DESC`);
+const REGEX_CODIGO_PRUEBA_AUTO = /^(P-OLA2-|PROD-V2TEST-|PROD-O3-|PROD-ESP-|PROD-OLA1TEST|PROD-OLA4-|TEST-)/i;
+
+async function listarProductores(db, { incluirPruebas = false } = {}) {
+    const res = await db.query(
+        `SELECT * FROM public.pool_productores
+         WHERE activo = TRUE
+           AND ($1::boolean = TRUE OR (
+               COALESCE(es_prueba_automatizada, FALSE) = FALSE
+               AND UPPER(COALESCE(codigo, '')) !~ '^(P-OLA2-|PROD-V2TEST-|PROD-O3-|PROD-ESP-|PROD-OLA1TEST|PROD-OLA4-|TEST-)'
+           ))
+         ORDER BY id DESC`,
+        [Boolean(incluirPruebas)]
+    );
     return res.rows;
 }
 
@@ -266,12 +277,18 @@ async function crearProductor(db, data = {}) {
         throw crearErrorHttp(400, 'Razón social y nombre de marca son obligatorios.');
     }
     const codigo = String(data.codigo || `PROD-${cuit.slice(-4)}`).trim().toUpperCase();
+    const esPruebaAuto = Boolean(
+        data.es_prueba_automatizada === true
+        || REGEX_CODIGO_PRUEBA_AUTO.test(codigo)
+        || /^Test Ola/i.test(String(data.nombre_marca || ''))
+    );
     const res = await db.query(
         `INSERT INTO public.pool_productores (
             codigo, razon_social, nombre_marca, cuit, condicion_iva, provincia, localidad,
             direccion_planta, contacto_nombre, telefono_whatsapp, email,
-            banco_nombre, cbu, alias_bancario, titular_cuenta, bunker_cliente_facturacion_id
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+            banco_nombre, cbu, alias_bancario, titular_cuenta, bunker_cliente_facturacion_id,
+            es_prueba_automatizada, planta_lat, planta_lng, planta_referencia_acceso, planta_horario_retiro_default
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
         ON CONFLICT (cuit) DO UPDATE SET
             razon_social = EXCLUDED.razon_social,
             nombre_marca = EXCLUDED.nombre_marca,
@@ -286,6 +303,11 @@ async function crearProductor(db, data = {}) {
             cbu = COALESCE(NULLIF(EXCLUDED.cbu, ''), pool_productores.cbu),
             alias_bancario = COALESCE(NULLIF(EXCLUDED.alias_bancario, ''), pool_productores.alias_bancario),
             titular_cuenta = COALESCE(NULLIF(EXCLUDED.titular_cuenta, ''), pool_productores.titular_cuenta),
+            es_prueba_automatizada = EXCLUDED.es_prueba_automatizada,
+            planta_lat = COALESCE(EXCLUDED.planta_lat, pool_productores.planta_lat),
+            planta_lng = COALESCE(EXCLUDED.planta_lng, pool_productores.planta_lng),
+            planta_referencia_acceso = COALESCE(NULLIF(EXCLUDED.planta_referencia_acceso, ''), pool_productores.planta_referencia_acceso),
+            planta_horario_retiro_default = COALESCE(NULLIF(EXCLUDED.planta_horario_retiro_default, ''), pool_productores.planta_horario_retiro_default),
             updated_at = NOW()
         RETURNING *`,
         [
@@ -304,7 +326,12 @@ async function crearProductor(db, data = {}) {
             data.cbu ? String(data.cbu).replace(/\s+/g, '') : null,
             data.alias_bancario ? String(data.alias_bancario).trim() : null,
             data.titular_cuenta ? String(data.titular_cuenta).trim() : null,
-            data.bunker_cliente_facturacion_id ? Number(data.bunker_cliente_facturacion_id) : null
+            data.bunker_cliente_facturacion_id ? Number(data.bunker_cliente_facturacion_id) : null,
+            esPruebaAuto,
+            data.planta_lat !== undefined && data.planta_lat !== null && data.planta_lat !== '' ? Number(data.planta_lat) : null,
+            data.planta_lng !== undefined && data.planta_lng !== null && data.planta_lng !== '' ? Number(data.planta_lng) : null,
+            data.planta_referencia_acceso ? String(data.planta_referencia_acceso).trim() : null,
+            data.planta_horario_retiro_default ? String(data.planta_horario_retiro_default).trim() : 'Lunes a Viernes de 08:00 a 16:00 hs'
         ]
     );
     return res.rows[0];
@@ -2808,7 +2835,9 @@ async function calcularYGuardarLiquidacion(db, campanaId, {
             const cant = Number(r.cantidad_cajas || 0);
             const cuar = Number(r.cajas_cuarentena_qc || 0);
             const liqOrd = Math.max(0, cant - cuar);
-            const comBox = Number(r.comision_neta_lamda_caja || camp.comision_neta_por_caja || 0);
+            const comBox = (r.comision_neta_lamda_caja !== null && r.comision_neta_lamda_caja !== undefined)
+                ? Number(r.comision_neta_lamda_caja)
+                : Number(camp.comision_neta_por_caja || 0);
             const comOrd = round2(liqOrd * comBox);
             const mod = r.modalidad_pago || 'PAGO_ANTICIPADO_TOTAL';
 
@@ -3003,6 +3032,18 @@ function sanitizarCampanaParaComprador(row, mediaItems = []) {
             activa: preventaCupo > 0 && preventaDtoPct > 0 && preventaDisponibles > 0
         },
         escala_volumen: escalaVolumen,
+        precios_por_cantidad: Array.isArray(dfJson.tabla_precios_por_tramo)
+            ? dfJson.tabla_precios_por_tramo.map(t => ({
+                min_cajas: Number(t.min_cajas || 1),
+                max_cajas: t.max_cajas !== null && t.max_cajas !== undefined ? Number(t.max_cajas) : null,
+                label: t.label || `${t.min_cajas}+ cajas`,
+                final_caja_anticipado: Number(t.cliente_final_caja_anticipado || 0),
+                final_caja_sena: Number(t.cliente_final_caja_sena || 0),
+                final_caja_arribo: Number(t.cliente_final_caja_arribo || 0),
+                ahorro_vs_1_caja: Number(t.ahorro_vs_1_caja_sena || 0),
+                ahorro_pct: Number(t.ahorro_pct_sena || 0)
+            }))
+            : [],
         desglose_fiscal_publico: {
             modo: modoFacturacion,
             alicuota_iva_producto: Number(row.alicuota_iva_producto ?? 21),

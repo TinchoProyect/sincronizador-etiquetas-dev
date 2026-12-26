@@ -60,8 +60,8 @@ async function fetchJson(url, opts = {}) {
         // Asegurar entorno limpio temporal de productor y 3 transportistas
         const uniq = Date.now().toString().slice(-6);
         const prodRes = await pool.query(
-            `INSERT INTO public.pool_productores (codigo, razon_social, nombre_marca, cuit, provincia, localidad, direccion_planta, alias_bancario)
-             VALUES ($1, 'Test Ola2 SA', 'Test Ola2 Pecán', $2, 'Entre Ríos', 'Gualeguaychú', 'Parque Ind. Gualeguaychú', 'TEST.OLA2.MP')
+            `INSERT INTO public.pool_productores (codigo, razon_social, nombre_marca, cuit, provincia, localidad, direccion_planta, alias_bancario, es_prueba_automatizada)
+             VALUES ($1, 'Test Ola2 SA', 'Test Ola2 Pecán', $2, 'Entre Ríos', 'Gualeguaychú', 'Parque Ind. Gualeguaychú', 'TEST.OLA2.MP', TRUE)
              RETURNING *`,
             [`P-OLA2-${uniq}`, `3077${uniq}9`]
         );
@@ -337,17 +337,44 @@ async function fetchJson(url, opts = {}) {
 
         console.log('\n🎉 SUITE OLA 2 COMPULSA TRANSPORTE: C1..C5 PASS (5/5)');
     } finally {
-        for (const id of cleanup.compulsaIds) {
-            await pool.query(`DELETE FROM public.pool_flete_compulsas WHERE id = $1`, [id]).catch(() => {});
-        }
-        for (const id of cleanup.campanaIds) {
-            await pool.query(`DELETE FROM public.pool_campanas WHERE id = $1`, [id]).catch(() => {});
-        }
-        for (const id of cleanup.productorIds) {
-            await pool.query(`DELETE FROM public.pool_productores WHERE id = $1`, [id]).catch(() => {});
-        }
-        for (const id of cleanup.transportistaIds) {
-            await pool.query(`DELETE FROM public.pool_transportistas WHERE id = $1`, [id]).catch(() => {});
+        const clientClean = await pool.connect().catch(() => null);
+        if (clientClean) {
+            try {
+                await clientClean.query('BEGIN');
+                await clientClean.query(`SET LOCAL lamda.pool_demo_reset = 'etiquetas_pruebas'`);
+                if (cleanup.campanaIds.length > 0) {
+                    await clientClean.query(`DELETE FROM public.pool_flete_tramos WHERE campana_id = ANY($1::bigint[])`, [cleanup.campanaIds]);
+                    await clientClean.query(`DELETE FROM public.pool_eventos_auditoria WHERE campana_id = ANY($1::bigint[])`, [cleanup.campanaIds]);
+                    await clientClean.query(`DELETE FROM public.pool_tokens_acceso WHERE campana_id = ANY($1::bigint[])`, [cleanup.campanaIds]);
+                    await clientClean.query(`UPDATE public.pool_campanas SET cotizacion_flete_aprobada_id = NULL, compulsa_flete_activa_id = NULL WHERE id = ANY($1::bigint[])`, [cleanup.campanaIds]);
+                    await clientClean.query(`DELETE FROM public.pool_campana_cupos WHERE campana_id = ANY($1::bigint[])`, [cleanup.campanaIds]);
+                }
+                if (cleanup.compulsaIds.length > 0) {
+                    await clientClean.query(`DELETE FROM public.pool_eventos_auditoria WHERE compulsa_id = ANY($1::bigint[])`, [cleanup.compulsaIds]);
+                    await clientClean.query(`DELETE FROM public.pool_tokens_acceso WHERE compulsa_id = ANY($1::bigint[])`, [cleanup.compulsaIds]);
+                    await clientClean.query(`UPDATE public.pool_flete_compulsas SET cotizacion_tramo1_id = NULL, cotizacion_tramo2_id = NULL WHERE id = ANY($1::bigint[])`, [cleanup.compulsaIds]);
+                    await clientClean.query(`DELETE FROM public.pool_flete_cotizaciones WHERE compulsa_id = ANY($1::bigint[])`, [cleanup.compulsaIds]);
+                    await clientClean.query(`DELETE FROM public.pool_flete_compulsas WHERE id = ANY($1::bigint[])`, [cleanup.compulsaIds]);
+                }
+                if (cleanup.campanaIds.length > 0) {
+                    await clientClean.query(`DELETE FROM public.pool_flete_cotizaciones WHERE campana_id = ANY($1::bigint[])`, [cleanup.campanaIds]);
+                    await clientClean.query(`DELETE FROM public.pool_campanas WHERE id = ANY($1::bigint[])`, [cleanup.campanaIds]);
+                }
+                if (cleanup.productorIds.length > 0) {
+                    await clientClean.query(`DELETE FROM public.pool_tokens_acceso WHERE productor_id = ANY($1::bigint[])`, [cleanup.productorIds]);
+                    await clientClean.query(`DELETE FROM public.pool_flete_compulsas WHERE productor_id = ANY($1::bigint[])`, [cleanup.productorIds]);
+                    await clientClean.query(`DELETE FROM public.pool_productores WHERE id = ANY($1::bigint[])`, [cleanup.productorIds]);
+                }
+                if (cleanup.transportistaIds.length > 0) {
+                    await clientClean.query(`DELETE FROM public.pool_transportistas WHERE id = ANY($1::bigint[])`, [cleanup.transportistaIds]);
+                }
+                await clientClean.query('COMMIT');
+            } catch (cleanErr) {
+                await clientClean.query('ROLLBACK').catch(() => {});
+                console.warn('⚠️ Cleanup parcial Ola2:', cleanErr.message);
+            } finally {
+                clientClean.release();
+            }
         }
         await pool.end();
     }

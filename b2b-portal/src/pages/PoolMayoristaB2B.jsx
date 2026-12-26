@@ -814,7 +814,7 @@ export default function PoolMayoristaB2B({ profile, poolModoOperacion = null, on
         const tieneVidriera = Boolean(modalCampana.vidriera_productor && (modalCampana.vidriera_productor.descripcion_institucional || modalCampana.vidriera_productor.rne_numero || (modalCampana.vidriera_productor.certificaciones_badges || []).length > 0));
         const cuitMostrado = cuitInput || clienteB2B?.cuit || '';
         const escSelModal = (modalCampana.escalones || []).find(e => e.key === modalidadElegida) || { final_caja: modalCampana.precio_plano?.final_caja || 0 };
-        const estModal = calcularEstimadoBeneficiosPublico(modalCampana, cantidadCajas, escSelModal.final_caja);
+        const estModal = calcularEstimadoBeneficiosPublico(modalCampana, cantidadCajas, escSelModal.final_caja, modalidadElegida);
 
         return (
           <div className="pmv2-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) { setModalCampana(null); setOrdenEditando(null); } }}>

@@ -63,7 +63,7 @@ const uploadTempDisk = multer({
             cb(null, `lamda_pool_pub_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`);
         }
     }),
-    limits: { fileSize: 35 * 1024 * 1024, files: 1 }
+    limits: { fileSize: 65 * 1024 * 1024, files: 1 }
 });
 
 const middlewareUpload = uploadTempDisk.single('archivo');
@@ -108,6 +108,16 @@ exports.obtenerVistaTransporte = async (req, res) => {
                     comp.cabecera_intermedia_sugerida,
                     comp.modalidad_origen_preferida,
                     comp.fecha_retiro_estimada,
+                    comp.origen_lat,
+                    comp.origen_lng,
+                    comp.origen_referencia_acceso,
+                    comp.ventana_retiro_desde,
+                    comp.ventana_retiro_hasta,
+                    comp.ventana_retiro_horario,
+                    comp.destino_lat,
+                    comp.destino_lng,
+                    comp.destino_horario_recepcion,
+                    comp.destino_referencia_acceso,
                     comp.producto_descripcion AS compulsa_producto_descripcion,
                     comp.tipo_envase AS compulsa_tipo_envase,
                     comp.peso_bruto_caja_kg AS compulsa_peso_bruto_caja_kg,
@@ -116,7 +126,10 @@ exports.obtenerVistaTransporte = async (req, res) => {
                     c.codigo AS campana_codigo, c.estado AS campana_estado, c.producto_nombre,
                     c.tipo_envase, c.peso_neto_caja_kg, c.peso_bruto_caja_kg, c.dimensiones_caja_cm,
                     c.cupo_minimo_cajas, c.cupo_maximo_cajas, c.cajas_reservadas_activas,
-                    p.nombre_marca AS productor_marca, p.localidad AS origen_localidad, p.provincia AS origen_provincia
+                    p.nombre_marca AS productor_marca, p.localidad AS origen_localidad, p.provincia AS origen_provincia,
+                    p.planta_lat AS prod_planta_lat, p.planta_lng AS prod_planta_lng,
+                    p.planta_referencia_acceso AS prod_planta_referencia_acceso,
+                    p.planta_horario_retiro_default AS prod_planta_horario_retiro_default
              FROM public.pool_flete_cotizaciones fc
              LEFT JOIN public.pool_flete_compulsas comp ON comp.id = fc.compulsa_id
              LEFT JOIN public.pool_campanas c ON c.id = COALESCE(fc.campana_id, comp.campana_id)
@@ -178,6 +191,10 @@ exports.obtenerVistaTransporte = async (req, res) => {
                     contratante_pagador: cot.contratante_pagador || 'PRODUCTOR',
                     factura_a_nombre_de: cot.factura_a_nombre_de || 'PRODUCTOR',
                     plazo_transito_dias: cot.plazo_transito_dias,
+                    fecha_retiro_comprometida: cot.fecha_retiro_comprometida || null,
+                    horario_retiro_estimado: cot.horario_retiro_estimado || '',
+                    fecha_entrega_estimada: cot.fecha_entrega_estimada || null,
+                    cumple_ventana_retiro: cot.cumple_ventana_retiro !== false,
                     frecuencia_salidas_texto: cot.frecuencia_salidas_texto || '',
                     validez_hasta: cot.validez_hasta,
                     observaciones_transporte: cot.observaciones_transporte,
@@ -197,6 +214,16 @@ exports.obtenerVistaTransporte = async (req, res) => {
                     modalidad_origen_preferida: cot.modalidad_origen_preferida || 'INDISTINTO',
                     cabecera_intermedia_sugerida: cot.cabecera_intermedia_sugerida || 'Villa Soldati / CABA',
                     fecha_retiro_estimada: cot.fecha_retiro_estimada || null,
+                    origen_lat: cot.origen_lat !== null && cot.origen_lat !== undefined ? Number(cot.origen_lat) : (cot.prod_planta_lat !== null && cot.prod_planta_lat !== undefined ? Number(cot.prod_planta_lat) : null),
+                    origen_lng: cot.origen_lng !== null && cot.origen_lng !== undefined ? Number(cot.origen_lng) : (cot.prod_planta_lng !== null && cot.prod_planta_lng !== undefined ? Number(cot.prod_planta_lng) : null),
+                    origen_referencia_acceso: cot.origen_referencia_acceso || cot.prod_planta_referencia_acceso || '',
+                    ventana_retiro_desde: cot.ventana_retiro_desde || null,
+                    ventana_retiro_hasta: cot.ventana_retiro_hasta || null,
+                    ventana_retiro_horario: cot.ventana_retiro_horario || cot.prod_planta_horario_retiro_default || 'Lunes a Viernes de 08:00 a 16:00 hs',
+                    destino_lat: cot.destino_lat !== null && cot.destino_lat !== undefined ? Number(cot.destino_lat) : -34.9185940,
+                    destino_lng: cot.destino_lng !== null && cot.destino_lng !== undefined ? Number(cot.destino_lng) : -57.9717865,
+                    destino_horario_recepcion: cot.destino_horario_recepcion || 'Lunes a Viernes de 08:00 a 15:00 hs',
+                    destino_referencia_acceso: cot.destino_referencia_acceso || 'Depósito central LAMDA · Av. 19 entre 40 y 41',
                     productor_marca: cot.productor_marca || 'Productor',
                     origen_localidad: cot.origen_localidad || cot.compulsa_origen_localidad || null,
                     origen_provincia: cot.origen_provincia || cot.compulsa_origen_provincia || null
@@ -229,6 +256,9 @@ exports.enviarCotizacionTransporte = async (req, res) => {
             contratante_pagador: b.contratante_pagador,
             factura_a_nombre_de: b.factura_a_nombre_de,
             plazo_transito_dias: b.plazo_transito_dias,
+            fecha_retiro_comprometida: b.fecha_retiro_comprometida || null,
+            horario_retiro_estimado: b.horario_retiro_estimado || '',
+            fecha_entrega_estimada: b.fecha_entrega_estimada || null,
             frecuencia_salidas_texto: b.frecuencia_salidas_texto,
             validez_hasta: b.validez_hasta,
             observaciones: b.observaciones
@@ -1506,8 +1536,15 @@ exports.lookupCuitProspecto = async (req, res) => {
 exports.geocodificarProspecto = async (req, res) => {
     try {
         const dir = String(req.query.q || '').trim();
-        if (dir.length < 5) return res.status(400).json({ success: false, error: 'Dirección muy corta.' });
-        const geo = await geocodificarDireccionArgentina(dir, { partido: 'La Plata' }).catch(() => null);
+        if (dir.length < 4) return res.status(400).json({ success: false, error: 'Dirección muy corta.' });
+        const nacional = String(req.query.nacional || '') === '1' || Boolean(req.query.provincia) || Boolean(req.query.localidad);
+        const opts = nacional
+            ? {
+                provincia: req.query.provincia ? String(req.query.provincia).trim() : undefined,
+                localidad: req.query.localidad ? String(req.query.localidad).trim() : undefined
+            }
+            : { partido: 'La Plata' };
+        const geo = await geocodificarDireccionArgentina(dir, opts).catch(() => null);
         return res.json({ success: true, data: geo });
     } catch (err) {
         return handleError(res, err);

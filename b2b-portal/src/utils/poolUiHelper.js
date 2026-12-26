@@ -208,13 +208,43 @@ export function resolverEstadoOrdenComercial(orden) {
   }
 }
 
-export function calcularEstimadoBeneficiosPublico(campana, cantidadCajas, precioUnitFinalBase) {
+export function calcularEstimadoBeneficiosPublico(campana, cantidadCajas, precioUnitFinalBase, modalidadPago = 'RESERVA_CON_SENA') {
   const qty = Math.max(1, parseInt(cantidadCajas || 1, 10));
   const baseTotal = Math.round((qty * Number(precioUnitFinalBase || 0) + Number.EPSILON) * 100) / 100;
   const prev = campana?.preventa || {};
   const dispPrev = Number(prev.cajas_disponibles || 0);
   const dtoPrevPct = Number(prev.descuento_pct || 0);
   const cajasPrev = (dispPrev > 0 && dtoPrevPct > 0) ? Math.min(qty, dispPrev) : 0;
+
+  // Si la campaña usa el motor de Dos Bolsillos, reflejar exactamente el precio por tramo proyectado
+  const tramos = Array.isArray(campana?.precios_por_cantidad) ? campana.precios_por_cantidad : [];
+  if (tramos.length > 0) {
+    let tramoSel = tramos[0];
+    for (const tr of tramos) {
+      const okMin = qty >= Number(tr.min_cajas || 1);
+      const okMax = tr.max_cajas === null || tr.max_cajas === undefined || qty <= Number(tr.max_cajas);
+      if (okMin && okMax) { tramoSel = tr; break; }
+      if (okMin) tramoSel = tr;
+    }
+    const modKey = String(modalidadPago || 'RESERVA_CON_SENA').toUpperCase();
+    const pUnitTramo = modKey === 'PAGO_ANTICIPADO_TOTAL'
+      ? Number(tramoSel.final_caja_anticipado || precioUnitFinalBase || 0)
+      : (modKey === 'RESERVA_PAGO_AL_ARRIBO'
+        ? Number(tramoSel.final_caja_arribo || precioUnitFinalBase || 0)
+        : Number(tramoSel.final_caja_sena || precioUnitFinalBase || 0));
+    const subTramo = Math.round((qty * pUnitTramo + Number.EPSILON) * 100) / 100;
+    const ahorroPrev = cajasPrev > 0 ? Math.round((cajasPrev * Number(precioUnitFinalBase || 0) * (dtoPrevPct / 100) + Number.EPSILON) * 100) / 100 : 0;
+    const totalFinal = Math.max(0, Math.round((subTramo - ahorroPrev + Number.EPSILON) * 100) / 100);
+    return {
+      baseTotal,
+      totalFinal,
+      ahorro: Math.max(0, Math.round((baseTotal - totalFinal + Number.EPSILON) * 100) / 100),
+      cajasPrev,
+      dtoPrevPct: cajasPrev > 0 ? dtoPrevPct : 0,
+      dtoVolPct: Number(tramoSel.ahorro_pct || 0),
+      tramoLabel: tramoSel.label || ''
+    };
+  }
 
   const escala = Array.isArray(campana?.escala_volumen) ? campana.escala_volumen : [];
   let dtoVolPct = 0;

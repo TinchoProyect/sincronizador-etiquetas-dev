@@ -7,6 +7,7 @@ const ctrl = require('../controllers/poolMayoristaController');
 // Maestros y auxiliares
 router.get('/configuracion', ctrl.obtenerConfiguracionModo);
 router.put('/configuracion/modo', ctrl.actualizarConfiguracionModo);
+router.put('/configuracion-operativa', ctrl.actualizarConfiguracionOperativa);
 router.get('/termometro-interes', ctrl.obtenerTermometroInteres);
 router.get('/clientes-piloto', ctrl.listarClientesPiloto);
 router.post('/clientes-piloto/toggle', ctrl.toggleClientePiloto);

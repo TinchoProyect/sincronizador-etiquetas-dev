@@ -70,9 +70,10 @@ function handleError(res, err, contexto = 'POOL-ADMIN') {
 // Maestros: Productores, Transportistas, ARCA A5, Clientes Búnker
 // ---------------------------------------------------------------------------
 
-exports.listarProductores = async (_req, res) => {
+exports.listarProductores = async (req, res) => {
     try {
-        const data = await PoolSvc.listarProductores(pool);
+        const incluirPruebas = String(req.query?.incluir_pruebas || '') === '1';
+        const data = await PoolSvc.listarProductores(pool, { incluirPruebas });
         return res.json({ success: true, data });
     } catch (err) {
         return handleError(res, err);
@@ -309,6 +310,15 @@ exports.actualizarConfiguracionModo = async (req, res) => {
         return res.json({ success: true, data });
     } catch (err) {
         return handleError(res, err, 'POOL-MODO-PUT');
+    }
+};
+
+exports.actualizarConfiguracionOperativa = async (req, res) => {
+    try {
+        const data = await PoolModo.actualizarConfiguracionOperativaPool(pool, req.body || {}, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-CONFIG-OP-PUT');
     }
 };
 
@@ -549,7 +559,11 @@ exports.simularEconomiaOla1 = async (req, res) => {
             modoFacturacion: b.modo_facturacion_pool || 'MODO_A_FACTURA_UNICA_PRODUCTOR',
             habilitarAnticipado: b.habilitar_escalon_anticipo !== false,
             habilitarSena: b.habilitar_escalon_sena !== false,
-            habilitarArribo: b.habilitar_escalon_arribo !== false
+            habilitarArribo: b.habilitar_escalon_arribo !== false,
+            usarEscalaComisionLamda: Boolean(b.usar_escala_comision_lamda),
+            escalaComisionLamda: b.escala_comision_lamda_json,
+            atencionProdAnticipadoPct: b.atencion_prod_anticipado_pct ?? 0,
+            atencionProdVolumen: b.atencion_prod_volumen_json
         });
         return res.json({ success: true, data });
     } catch (err) {
