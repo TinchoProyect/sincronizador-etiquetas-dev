@@ -172,6 +172,15 @@ app.use((req, res, next) => {
 
     if (req.method === 'GET' || req.method === 'HEAD') {
         const cleanPath = (req.path || '/').replace(/\/+$/, '') || '/';
+        const qIdx = (req.originalUrl || req.url || '').indexOf('?');
+        const qs = qIdx !== -1 ? (req.originalUrl || req.url).slice(qIdx) : '';
+        const esLabWeb = String(process.env.DB_NAME || '').trim().toLowerCase() === 'etiquetas_pruebas'
+            || String(process.env.LAMDA_MODO_LABORATORIO || process.env.MODO_LABORATORIO || '').trim().toLowerCase() === 'true';
+
+        if (cleanPath === '/mayorista') {
+            const dest = (host === 'lamdaser.com' || host === 'www.lamdaser.com') ? '/' : '/institucional.html';
+            return res.redirect(301, dest + qs);
+        }
         if (cleanPath === META_VERIFICATION_PATH) {
             res.setHeader('Content-Type', 'text/html; charset=utf-8');
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -196,6 +205,16 @@ app.use((req, res, next) => {
             registrarAccesoServidorSitio(req, cleanPath);
             return res.sendFile(rutasMultipagina[cleanPath]);
         }
+        if (esLabWeb && cleanPath === '/productores') {
+            const { generarPaginaProductores } = require('../../scripts/sitio-web/pageProductores');
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            return res.status(200).send(generarPaginaProductores());
+        }
+        if (esLabWeb && cleanPath === '/institucional.html' && !fsPublico.existsSync(path.join(PAGINA_PUBLICA_DIST, 'web-assets', 'lamda-web.css'))) {
+            const { generarPaginaMayorista } = require('../../scripts/sitio-web/pageMayorista');
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            return res.status(200).send(generarPaginaMayorista([], []));
+        }
         if ((req.path || '').startsWith('/web-assets/')) {
             const assetsRoot = path.resolve(PAGINA_PUBLICA_DIST, 'web-assets');
             const srcAssetsRoot = path.resolve(__dirname, '../../pagina-publica-web/assets');
@@ -203,6 +222,16 @@ app.use((req, res, next) => {
             const targetFile = path.resolve(assetsRoot, rel);
             if (targetFile.startsWith(assetsRoot + path.sep) && fsPublico.existsSync(targetFile) && fsPublico.statSync(targetFile).isFile()) {
                 return res.sendFile(targetFile);
+            }
+            if (esLabWeb && rel === 'lamda-web.css') {
+                const { generarCssWeb } = require('../../scripts/sitio-web/assetsWeb');
+                res.setHeader('Content-Type', 'text/css; charset=utf-8');
+                return res.status(200).send(generarCssWeb());
+            }
+            if (esLabWeb && rel === 'lamda-web-core.js') {
+                const { generarJsCoreWeb } = require('../../scripts/sitio-web/assetsWeb');
+                res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+                return res.status(200).send(generarJsCoreWeb());
             }
             const fallbackFile = path.resolve(srcAssetsRoot, rel);
             if (fallbackFile.startsWith(srcAssetsRoot + path.sep) && fsPublico.existsSync(fallbackFile) && fsPublico.statSync(fallbackFile).isFile()) {

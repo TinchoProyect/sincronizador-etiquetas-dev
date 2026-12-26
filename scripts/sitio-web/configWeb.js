@@ -16,7 +16,7 @@ const WA_PLANTILLAS = {
     mayorista: 'Hola LAMDA! Te escribo desde lamdaser.com por abastecimiento MAYORISTA (comercio / gastronomía / producción). Mi nombre y localidad son: ',
     emprender: 'Hola LAMDA! Vi en lamdaser.com/emprender cómo abrir mi propia tienda online de alimentos saludables y quiero conocer más. Mi nombre y zona son: ',
     minorista: 'Hola LAMDA! Te escribo desde lamdaser.com/comprar por una compra MINORISTA (consumo personal / pequeño emprendimiento). Estoy en la zona de: ',
-    productores: 'Hola LAMDA! Te escribo desde lamdaser.com/productores como PRODUCTOR / PROVEEDOR para conversar sobre distribución directa o rondas de Pool Mayorista en Gran La Plata. Mi nombre y producto son: '
+    productores: 'Hola LAMDA! Te escribo desde lamdaser.com/productores como PRODUCTOR / PROVEEDOR para evaluar un lote piloto en el Pool Mayorista o abastecimiento directo al nodo La Plata. Mi nombre, establecimiento y producto son: '
 };
 
 const NAV_ITEMS = [

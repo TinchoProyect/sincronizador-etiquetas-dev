@@ -653,6 +653,21 @@ h1.hero-title {
   color: #cbd5e1;
 }
 
+.convivencia-pool-card {
+  margin-top: 16px;
+}
+
+.convivencia-pool-card .clean-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  border-color: var(--hairline-strong);
+}
+
+.convivencia-pool-card .clean-card p strong {
+  color: var(--lamda-ink);
+}
+
 /* ==================== CROSS-LINKS (PORTADA) ==================== */
 .door-card {
   display: flex;
@@ -1528,6 +1543,220 @@ table.earnings-table td.gain {
 
 .browser-screen img { display: block; width: 100%; height: auto; }
 
+/* Panel 2D nativo del lote piloto en /productores */
+.pool-2d-panel {
+  background: #ffffff;
+  border: 1px solid var(--hairline-strong);
+  border-top: 4px solid var(--lamda-plum);
+  border-radius: 16px;
+  padding: 18px 20px;
+  box-shadow: 0 20px 44px rgba(15, 23, 42, 0.09);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pool-2d-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.pool-2d-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.2px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: var(--lamda-ink);
+  min-width: 0;
+}
+
+.pool-2d-title svg {
+  color: var(--lamda-plum);
+  flex-shrink: 0;
+}
+
+.pool-2d-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.pool-2d-dot-ok {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #059669;
+  flex-shrink: 0;
+}
+
+.pool-2d-meta {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.pool-2d-meta strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--lamda-ink);
+  line-height: 1.25;
+}
+
+.pool-2d-meta span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--lamda-steel);
+  margin-top: 2px;
+}
+
+.pool-2d-count {
+  font-size: 18px;
+  font-weight: 900;
+  color: var(--lamda-plum-dark);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pool-2d-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  min-width: 0;
+}
+
+.pool-2d-box {
+  border-radius: 8px;
+  padding: 7px 4px;
+  text-align: center;
+  line-height: 1.15;
+  min-width: 0;
+  border: 1px solid transparent;
+}
+
+.pool-2d-box .p2d-num {
+  display: block;
+  font-size: 12px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.pool-2d-box .p2d-tag {
+  display: block;
+  font-size: 9.5px;
+  font-weight: 700;
+  margin-top: 2px;
+  letter-spacing: 0.01em;
+}
+
+.pool-2d-box.is-paid {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+  color: #065f46;
+}
+
+.pool-2d-box.is-cutoff {
+  box-shadow: inset 0 0 0 1.5px #047857;
+}
+
+.pool-2d-box.is-reserved {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1e40af;
+}
+
+.pool-2d-box.is-free {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+  border-style: dashed;
+  color: #64748b;
+}
+
+.pool-2d-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 11px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+  font-size: 11.2px;
+  font-weight: 600;
+  color: var(--lamda-steel);
+}
+
+.pool-2d-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.p2d-sw {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  display: inline-block;
+  border: 1px solid transparent;
+}
+
+.p2d-sw.is-paid { background: #a7f3d0; border-color: #059669; }
+.p2d-sw.is-reserved { background: #bfdbfe; border-color: #2563eb; }
+.p2d-sw.is-free { background: #f8fafc; border-color: #94a3b8; border-style: dashed; }
+
+.pool-2d-steps {
+  margin-top: 11px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-stone);
+  border: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pool-2d-step {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  gap: 8px;
+  align-items: start;
+  font-size: 11.8px;
+  color: var(--lamda-charcoal);
+  line-height: 1.35;
+}
+
+.pool-2d-step strong { color: var(--lamda-ink); }
+
+.p2d-step-n {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--lamda-dark);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+
 .flow-arrow-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2146,6 +2375,10 @@ details.faq-item p {
   .wa-fab { right: 14px; bottom: 14px; padding: 11px 15px; font-size: 13px; }
   table.earnings-table { font-size: 12.8px; }
   table.earnings-table thead th, table.earnings-table tbody td { padding: 10px 8px; }
+  .pool-2d-panel { padding: 14px; }
+  .pool-2d-grid { gap: 4px; }
+  .pool-2d-box { padding: 6px 2px; }
+  .pool-2d-box .p2d-tag { font-size: 8.8px; }
 }
 
 @media (max-width: 400px) {
@@ -2169,6 +2402,7 @@ function generarJsCoreWeb() {
     canal: 'whatsapp',
     canalOtp: 'whatsapp',
     perfil: 'mayorista',
+    submotivo: '',
     origen: '',
     articuloRef: '',
     openedAt: 0,
@@ -2237,7 +2471,18 @@ function generarJsCoreWeb() {
       opt_mayorista: 'Compra Mayorista / Comercio (B2B)',
       opt_emprender: 'Abrir mi propia tienda online',
       opt_minorista: 'Compra Minorista / Consumo Personal',
-      opt_productores: 'Productor de Origen / Pool Mayorista'
+      opt_productores: 'Productor de Origen / Pool Mayorista',
+      prod_subtitle: 'Contanos qué elaboran en origen y coordinamos una charla breve.',
+      prod_lbl_nombre: 'Tu nombre y establecimiento / marca *',
+      prod_ph_nombre: 'Ej: Bruno · Planta Nuez Pecán (Entre Ríos)',
+      prod_ph_email: 'Ej: ventas@tuplanta.com.ar',
+      prod_lbl_msg: 'Producto, origen y escala de lote *',
+      prod_ph_msg: 'Contanos qué producto elaboran, localidad de planta, formato de caja/bulto cerrado y volumen estimado para un lote piloto...',
+      pool_inv_subtitle: 'Pedí acceso prioritario a las próximas rondas de lotes directos puestos en La Plata.',
+      pool_inv_lbl_nombre: 'Tu nombre y comercio *',
+      pool_inv_ph_nombre: 'Ej: Dietética / Heladería (Razón social o fantasía)',
+      pool_inv_ref: 'Solicitud de invitación · Pool Mayorista (Lotes Directos de Origen)',
+      pool_inv_msg_tpl: 'Tengo comercio o producción en [localidad] y quiero recibir invitación para las próximas rondas de lotes directos (Pool Mayorista).'
     },
     zh: {
       title: '联系 LAMDA',
@@ -2295,7 +2540,18 @@ function generarJsCoreWeb() {
       opt_mayorista: '批发采购 / 店铺供应 (B2B)',
       opt_emprender: '开设专属线上门店',
       opt_minorista: '个人零售采购',
-      opt_productores: '源头生产者 / 联合拼单 (Pool)'
+      opt_productores: '源头生产者 / 联合拼单 (Pool)',
+      prod_subtitle: '请介绍您的源头产品与工厂情况，我们安排简短沟通。',
+      prod_lbl_nombre: '您的姓名与工厂/品牌 *',
+      prod_ph_nombre: '例如：工厂名称（所在省份）',
+      prod_ph_email: '例如：ventas@tuplanta.com.ar',
+      prod_lbl_msg: '产品、产地与批次规模 *',
+      prod_ph_msg: '请简述产品类型、工厂所在地、原箱包装规格及首批试点箱数...',
+      pool_inv_subtitle: '申请优先受邀参与下一批源头直发拉普拉塔拼单。',
+      pool_inv_lbl_nombre: '您的姓名与店铺名称 *',
+      pool_inv_ph_nombre: '例如：健康食品店 / 超市 / 餐饮名称',
+      pool_inv_ref: '申请邀请 · Pool 联合拼单（源头工厂直发批次）',
+      pool_inv_msg_tpl: '我的店铺/生产地点位于 [城市]，希望申请下一批源头直发联合拼单 (Pool Mayorista) 的优先邀请。'
     }
   };
 
@@ -2515,6 +2771,45 @@ function generarJsCoreWeb() {
         if (opt.value === 'productores') opt.textContent = dict.opt_productores;
       });
     }
+    aplicarContextoPerfilModal();
+  }
+
+  function aplicarContextoPerfilModal() {
+    var dict = dictModalActual();
+    var sel = document.getElementById('contactoPerfilSelect');
+    var perfilAct = (sel && sel.value) || _CONTACTO_STATE.perfil || 'mayorista';
+    var esProd = perfilAct === 'productores';
+    var esPoolInv = perfilAct === 'mayorista' && _CONTACTO_STATE.submotivo === 'pool_invitacion_mayorista';
+    var setTxt = function(id, txt) { var el = document.getElementById(id); if (el) el.textContent = txt; };
+    var setPh = function(id, txt) { var el = document.getElementById(id); if (el) el.placeholder = txt; };
+    var artBox = document.getElementById('contactoArtRefBox');
+
+    if (esProd) {
+      setTxt('contactoModalSubtitle', dict.prod_subtitle);
+      setTxt('lblContactoNombre', dict.prod_lbl_nombre);
+      setPh('contactoNombre', dict.prod_ph_nombre);
+      setPh('contactoEmail', dict.prod_ph_email);
+      setTxt('lblContactoMensaje', dict.prod_lbl_msg);
+      setPh('contactoMensaje', dict.prod_ph_msg);
+    } else if (esPoolInv) {
+      setTxt('contactoModalSubtitle', dict.pool_inv_subtitle);
+      setTxt('lblContactoNombre', dict.pool_inv_lbl_nombre);
+      setPh('contactoNombre', dict.pool_inv_ph_nombre);
+      setPh('contactoEmail', dict.ph_email);
+      setTxt('lblContactoMensaje', dict.lbl_msg);
+      setPh('contactoMensaje', dict.ph_msg);
+      if (artBox && _CONTACTO_STATE.articuloRef) {
+        artBox.textContent = '📦 ' + _CONTACTO_STATE.articuloRef;
+        artBox.style.display = '';
+      }
+    } else {
+      setTxt('contactoModalSubtitle', dict.subtitle);
+      setTxt('lblContactoNombre', dict.lbl_nombre);
+      setPh('contactoNombre', dict.ph_nombre);
+      setPh('contactoEmail', dict.ph_email);
+      setTxt('lblContactoMensaje', dict.lbl_msg);
+      setPh('contactoMensaje', dict.ph_msg);
+    }
   }
 
   function mostrarVistaModalContacto(vista) {
@@ -2560,6 +2855,7 @@ function generarJsCoreWeb() {
     var perfil = WA_PLANTILLAS[opts.perfil] ? opts.perfil : (WA_PLANTILLAS[obtenerPageId()] ? obtenerPageId() : 'mayorista');
     var canal = opts.canal === 'email' ? 'email' : 'whatsapp';
     _CONTACTO_STATE.perfil = perfil;
+    _CONTACTO_STATE.submotivo = opts.submotivo || '';
     _CONTACTO_STATE.origen = opts.origen || obtenerPageId();
     _CONTACTO_STATE.articuloRef = opts.articuloRef || '';
     _CONTACTO_STATE.openedAt = Date.now();
@@ -2921,6 +3217,22 @@ function generarJsCoreWeb() {
     });
   }
 
+  function abrirModalInvitacionPoolMayorista(origen) {
+    var dict = dictModalActual();
+    registrarTelemetriaSitio('clic_invitacion_pool_mayorista', {
+      termino_busqueda: origen || 'home_convivencia_pool',
+      detalle: 'Solicitud invitación Pool Mayorista desde ' + obtenerPagePath()
+    });
+    abrirModalContacto({
+      canal: 'whatsapp',
+      perfil: 'mayorista',
+      submotivo: 'pool_invitacion_mayorista',
+      origen: origen || 'home_convivencia_pool',
+      articuloRef: dict.pool_inv_ref,
+      mensajeInicial: dict.pool_inv_msg_tpl
+    });
+  }
+
   function registrarClicPortalB2B(origen) {
     registrarTelemetriaSitio('clic_portal_b2b', {
       termino_busqueda: origen || obtenerPageId(),
@@ -3134,6 +3446,7 @@ function generarJsCoreWeb() {
     cerrarModalVideoEmprender: cerrarModalVideoEmprender,
     pedirPruebaDesdeVideoEmprender: pedirPruebaDesdeVideoEmprender,
     abrirModalContacto: abrirModalContacto,
+    abrirModalInvitacionPoolMayorista: abrirModalInvitacionPoolMayorista,
     cerrarModalContacto: cerrarModalContacto,
     cambiarCanalContacto: cambiarCanalContacto,
     copiarEmailContacto: copiarEmailContacto,
@@ -3170,6 +3483,20 @@ function generarJsCoreWeb() {
     initSimuladorMargen();
 
     // Máscara inteligente de celular argentino (+54 9)
+    var selPerfil = document.getElementById('contactoPerfilSelect');
+    if (selPerfil) {
+      selPerfil.addEventListener('change', function() {
+        _CONTACTO_STATE.perfil = selPerfil.value || 'mayorista';
+        if (_CONTACTO_STATE.submotivo === 'pool_invitacion_mayorista' && selPerfil.value !== 'mayorista') {
+          _CONTACTO_STATE.submotivo = '';
+          _CONTACTO_STATE.articuloRef = '';
+          var artBox = document.getElementById('contactoArtRefBox');
+          if (artBox) { artBox.textContent = ''; artBox.style.display = 'none'; }
+        }
+        aplicarContextoPerfilModal();
+      });
+    }
+
     var telInput = document.getElementById('contactoTelefono');
     if (telInput) {
       var aplicarMascaraTel = function() {

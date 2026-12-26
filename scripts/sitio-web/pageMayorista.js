@@ -161,6 +161,22 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
                         <button type="button" class="btn btn-ghost-light" onclick="window.LAMDAWeb.abrirWhatsappPerfil('mayorista','portal_strip_alta')" data-i18n="portal_alta">Pedir alta mayorista</button>
                     </div>
                 </div>
+
+                <div class="convivencia-pool-card">
+                    <div class="grid-2">
+                        <div class="clean-card top-dark">
+                            <div class="card-tag steel" data-i18n="conv_m1_tag">Modalidad 01 · Entrega inmediata</div>
+                            <h3 data-i18n="conv_m1_title">Catálogo Habitual desde Stock LAMDA</h3>
+                            <p data-i18n="conv_m1_desc">Reposición semanal inmediata de bultos cerrados, fraccionados puros, mixes, tostados, barritas y granolas desde nuestro depósito en La Plata.</p>
+                        </div>
+                        <div class="clean-card top-plum">
+                            <div class="card-tag" data-i18n="conv_m2_tag">Modalidad 02 · Cupos por invitación</div>
+                            <h3 data-i18n="conv_m2_title">Pool Mayorista · Lotes Directos de Origen</h3>
+                            <p data-i18n="conv_m2_desc">Partidas cerradas directo de planta productora con <strong>un único precio final consolidado puesto en La Plata</strong> (flete, seguro e impuestos claros desde el inicio), beneficios por primeras cajas o volumen y recepción controlada. Hoy opera en etapa controlada por invitación prioritaria para comercios registrados.</p>
+                            <button type="button" class="btn btn-outline btn-sm" style="margin-top:12px;" onclick="window.LAMDAWeb.abrirModalInvitacionPoolMayorista('home_convivencia_pool')" data-i18n="pool_inv_cta">Solicitar invitación a próximas rondas →</button>
+                        </div>
+                    </div>
+                </div>
             </div>
         </section>
 
@@ -270,6 +286,10 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
                         <summary data-i18n="faq3_q">¿Qué pasa si quiero comprar para mi casa y no para un comercio?</summary>
                         <p data-i18n="faq3_a">Para consumo personal o pequeños elaboradores podés ingresar a nuestra sección «Comprar online» (/comprar), donde reunimos las tiendas activas para pedir fraccionado desde el celular.</p>
                     </details>
+                    <details class="faq-item">
+                        <summary data-i18n="faq4_q">¿Cómo funciona el Pool Mayorista de lotes directos de origen y cómo participo?</summary>
+                        <p data-i18n="faq4_a">Convive con el catálogo diario de entrega inmediata: cuando abrimos una partida directa de productor, ves un único precio final puesto en La Plata (sin sorpresas de flete en destino), con beneficios por primeras cajas o volumen y control físico al arribar a depósito. Actualmente opera en etapa piloto por cupos e invitación prioritaria para comercios con CUIT.</p>
+                    </details>
                 </div>
             </div>
         </section>
@@ -301,7 +321,7 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
                         <div>
                             <div class="card-tag" data-i18n="d3_tag">Origen y volumen</div>
                             <h3 data-i18n="d3_title">¿Sos productor del interior?</h3>
-                            <p data-i18n="d3_desc">Distribución directa y rondas de Pool Mayorista en Gran La Plata en un único viaje consolidado.</p>
+                            <p data-i18n="d3_desc">Lotes piloto con señas auditadas antes de despachar, logística multi-tramo y nodo receptor en La Plata.</p>
                         </div>
                         <span class="door-link" data-i18n="d3_cta">Ir a Productores y Pool →</span>
                     </a>
@@ -375,6 +395,13 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
                 portal_desc: "Ingresá al Portal B2B para consultar tu lista asignada, armar pedidos y ver tu cuenta corriente en tiempo real.",
                 portal_btn: "Ingresar a portal.lamdaser.com ↗",
                 portal_alta: "Pedir alta mayorista",
+                conv_m1_tag: "Modalidad 01 · Entrega inmediata",
+                conv_m1_title: "Catálogo Habitual desde Stock LAMDA",
+                conv_m1_desc: "Reposición semanal inmediata de bultos cerrados, fraccionados puros, mixes, tostados, barritas y granolas desde nuestro depósito en La Plata.",
+                conv_m2_tag: "Modalidad 02 · Cupos por invitación",
+                conv_m2_title: "Pool Mayorista · Lotes Directos de Origen",
+                conv_m2_desc: "Partidas cerradas directo de planta productora con <strong>un único precio final consolidado puesto en La Plata</strong> (flete, seguro e impuestos claros desde el inicio), beneficios por primeras cajas o volumen y recepción controlada. Hoy opera en etapa controlada por invitación prioritaria para comercios registrados.",
+                pool_inv_cta: "Solicitar invitación a próximas rondas →",
                 sec_flujos_kicker: "02 • Depósito y elaboración propia",
                 sec_flujos_title: "6 flujos de mercadería y producción",
                 sec_flujos_desc: "Infraestructura física, sala de fraccionamiento y líneas de elaboración que se adaptan tanto a la góndola como al insumo industrial.",
@@ -402,10 +429,12 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
                 faq2_a: "Sí. Abastecemos dietéticas, autoservicios y supermercados, así como heladerías, panaderías, pastelerías y elaboradores gastronómicos que necesitan materias primas en bulto cerrado o fraccionado.",
                 faq3_q: "¿Qué pasa si quiero comprar para mi casa y no para un comercio?",
                 faq3_a: "Para consumo personal o pequeños elaboradores podés ingresar a nuestra sección «Comprar online» (/comprar), donde reunimos las tiendas activas para pedir fraccionado desde el celular.",
+                faq4_q: "¿Cómo funciona el Pool Mayorista de lotes directos de origen y cómo participo?",
+                faq4_a: "Convive con el catálogo diario de entrega inmediata: cuando abrimos una partida directa de productor, ves un único precio final puesto en La Plata (sin sorpresas de flete en destino), con beneficios por primeras cajas o volumen y control físico al arribar a depósito. Actualmente opera en etapa piloto por cupos e invitación prioritaria para comercios con CUIT.",
                 sec_doors_kicker: "¿Buscabas otro camino en LAMDA?", sec_doors_title: "Cada perfil tiene su propio espacio",
                 d1_tag: "Consumo personal", d1_title: "¿Comprás para tu casa?", d1_desc: "Pedí frutos secos, mixes y cereales fraccionados directo en las tiendas online activas de tu zona.", d1_cta: "Ir a Comprar online →",
                 d2_tag: "Emprendedores", d2_title: "¿Querés tu propia tienda online?", d2_desc: "Con tu marca, tus márgenes y tus horarios. $0 alta, $0 abono y $0 stock inicial con respaldo LAMDA.", d2_cta: "Ver Tu propia tienda →",
-                d3_tag: "Origen y volumen", d3_title: "¿Sos productor del interior?", d3_desc: "Distribución directa y rondas de Pool Mayorista en Gran La Plata en un único viaje consolidado.", d3_cta: "Ir a Productores y Pool →",
+                d3_tag: "Origen y volumen", d3_title: "¿Sos productor del interior?", d3_desc: "Lotes piloto con señas auditadas antes de despachar, logística multi-tramo y nodo receptor en La Plata.", d3_cta: "Ir a Productores y Pool →",
                 cat_modal_title: "Consultar artículo",
                 cat_modal_may_t: "🏪 Consultar cotización mayorista (B2B)",
                 cat_modal_may_d: "Abre el formulario con el código y nombre del artículo precargados.",
@@ -440,6 +469,13 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
                 portal_desc: "登录专属 B2B 门户，随时查询专属报价单、自助下单与核对往来账目。",
                 portal_btn: "登录 portal.lamdaser.com ↗",
                 portal_alta: "申请开通批发账号",
+                conv_m1_tag: "方式 01 · 现货即时配送",
+                conv_m1_title: "LAMDA 常规库存目录",
+                conv_m1_desc: "拉普拉塔仓库常备原包装大件、纯单品分装、混合坚果、烘焙熟制、能量棒与麦片，支持每周快速补货。",
+                conv_m2_tag: "方式 02 · 定向邀请名额",
+                conv_m2_title: "联合拼单 (Pool) · 源头工厂直发批次",
+                conv_m2_desc: "精选源头工厂原箱直供，<strong>从一开始即显示送达拉普拉塔的单一打包最终价</strong>（运费、保险与税费透明无隐藏费用），早鸟名额与大宗采购享阶梯优惠，到仓质检。目前处于试点阶段，面向已登记商户优先邀请开放。",
+                pool_inv_cta: "申请下一批拼单邀请 →",
                 sec_flujos_kicker: "02 • 自有仓库与生产体系",
                 sec_flujos_title: "6 大商品生产与供应流程",
                 sec_flujos_desc: "拥有仓库、分装车间及多条加工产线，兼顾货架零售与生产原料需求。",
@@ -467,10 +503,12 @@ function generarPaginaMayorista(articulos = [], rubros = []) {
                 faq2_a: "是的，既服务华人超市、健康食品店，也供应冰淇淋店、面包房与餐饮加工企业。",
                 faq3_q: "如果是家庭个人购买怎么办？",
                 faq3_a: "请前往「在线零售购买」页面 (/comprar)，直接选择活跃合作门店下单小包装商品。",
+                faq4_q: "联合拼单（Pool）源头直发批次如何运作及申请参与？",
+                faq4_a: "它与日常现货目录并行：开启源头工厂直发批次时，您将看到送达拉普拉塔的单一透明最终价（无到站隐藏运费），早鸟及多箱预订享优惠，并经仓库到货质检。目前为试点阶段，仅按名额面向具备 CUIT 的商户优先邀请开放。",
                 sec_doors_kicker: "需要其他 LAMDA 服务？", sec_doors_title: "不同需求专属页面",
                 d1_tag: "个人零售", d1_title: "为家庭或自己购买？", d1_desc: "前往活跃合作线上门店直接下单小包装坚果与谷物。", d1_cta: "前往在线购买 →",
                 d2_tag: "创业开店", d2_title: "想拥有自己的线上门店？", d2_desc: "独立品牌、自主定价、零库存启动，LAMDA 负责分装与后台物流。", d2_cta: "了解开店方案 →",
-                d3_tag: "源头厂家", d3_title: "外地生产者或工厂？", d3_desc: "直供拉普拉塔市场或通过联合拼单 (Pool) 一次集中发货。", d3_cta: "了解厂家合作 →",
+                d3_tag: "源头厂家", d3_title: "外地生产者或工厂？", d3_desc: "支持小批试点，发货前预审定金，多段干线物流统筹与拉普拉塔仓库控货接收。", d3_cta: "了解厂家合作 →",
                 cat_modal_title: "咨询该商品",
                 cat_modal_may_t: "🏪 批发报价咨询 (B2B)",
                 cat_modal_may_d: "自动预填商品编号与名称打开联系表单。",

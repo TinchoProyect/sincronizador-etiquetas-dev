@@ -131,6 +131,9 @@ export default {
   async fetch(request) {
     const url = new URL(request.url);
     const p = url.pathname;
+    if (p === '/mayorista' || p === '/mayorista/') {
+      return Response.redirect(`${url.origin}/${url.search}`, 301);
+    }
     if (p === '/q6l4hs6buyz1jjfrirf264udnv4ahr.html') {
       return new Response('q6l4hs6buyz1jjfrirf264udnv4ahr', {
         status: 200,

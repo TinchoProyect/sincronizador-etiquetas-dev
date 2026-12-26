@@ -286,15 +286,15 @@ function generarLlmsTxt(articulos, rubros, nodosActivos = []) {
 > **Arquitectura pública de ${SITE_URL}:** 4 pantallas dedicadas según la intención de cada visitante.
 
 ## URLs Oficiales del Sitio
-- **Abastecimiento Mayorista B2B (ES / 中文):** ${SITE_URL}/
+- **Abastecimiento Mayorista B2B (ES / 中文):** ${SITE_URL}/ (alias 301: ${SITE_URL}/mayorista)
   - Para dietéticas, supermercados, autoservicios, heladerías, panaderías y gastronomía en La Plata y región.
-  - Catálogo público de ${articulos.length} presentaciones y acceso al Portal B2B (${PORTAL_B2B_URL}).
+  - Conviven el catálogo habitual con entrega inmediata (${articulos.length} presentaciones) y el Pool Mayorista de lotes directos de origen con precio único consolidado puesto en La Plata (actualmente por cupos e invitación prioritaria para comercios registrados). Acceso Portal B2B: ${PORTAL_B2B_URL}.
 - **Comprar Online (Consumo personal y pequeños elaboradores):** ${SITE_URL}/comprar
   - Directorio en vivo de tiendas online activas para compras fraccionadas con entrega a domicilio o retiro.
 - **Tu Propia Tienda Online (Emprendedores y marcas propias):** ${SITE_URL}/emprender
   - Plataforma llave en mano con $0 alta, $0 abono mensual y $0 stock inicial: el emprendedor define su marca, márgenes y horarios; LAMDA fracciona, rotula, arma los pedidos semanales y liquida la ganancia limpia.
 - **Productores de Origen y Pool Mayorista:** ${SITE_URL}/productores
-  - Canal B2B para partideros de Mendoza/Cuyo, aceite de oliva, plantas de pecán del Litoral, manisleras de Córdoba, legumbreros y elaboradores regionales: abastecimiento directo y rondas de compra conjunta sobre ${PORTAL_B2B_URL}.
+  - Canal B2B para plantas peladoras de pecán del Litoral, partideros de Cuyo, aceiteras, apicultores, manisleras de Córdoba, legumbreros y elaboradores en origen: lotes piloto acotados (ej. 10–15 cajas) y abastecimiento regular al nodo La Plata, con vidriera institucional propia (planta, RNE/RNPA, Sin TACC), señas bancarias pre-auditadas antes de despachar, compulsa logística multi-tramo (incluyendo empalme desde cabeceras en CABA) y liberación controlada contra saldo 100% conciliado.
 
 ## Datos Oficiales de Contacto
 - **Titular / Razón Comercial:** SERRANO MARTIN IGNACIO — **LAMDA**
