@@ -158,10 +158,17 @@ exports.actualizarAcuerdoMarco = async (req, res) => {
 
 exports.generarTokenPortalProductor = async (req, res) => {
     try {
-        const baseUrl = `${req.protocol}://${req.get('host')}`;
+        const portLog = Number(process.env.LOGISTICA_PORT || process.env.PORT_LOGISTICA || 3005);
+        const rawBase = String(req.body?.base_url || '').trim();
+        const hostSinPuerto = String(req.hostname || 'localhost').trim() || 'localhost';
+        const labFallbackBase = `${req.protocol}://${hostSinPuerto}:${portLog}`;
+        const baseUrl = esModoLaboratorioPool()
+            ? (/^https?:\/\/[a-z0-9.:-]+$/i.test(rawBase) ? rawBase.replace(/\/+$/, '') : labFallbackBase)
+            : '';
         const data = await PoolV2.emitirPortalProductorToken(pool, req.params.productorId, {
-            baseUrlOverride: esModoLaboratorioPool() ? baseUrl : '',
+            baseUrlOverride: baseUrl,
             expiresDays: req.body?.expires_days ? parseInt(req.body.expires_days, 10) : 180,
+            regenerar: Boolean(req.body?.regenerar),
             usuario: getActorUsuario(req)
         });
         return res.status(201).json({ success: true, data });
@@ -897,7 +904,7 @@ exports.revocarToken = async (req, res) => {
 
 exports.despacharOmnicanal = async (req, res) => {
     try {
-        const campId = Number(req.params.id);
+        const campId = Number(req.params.id || req.body?.campana_id || 0) || null;
         const usuario = getActorUsuario(req);
         const {
             canales = {},
@@ -996,15 +1003,17 @@ exports.despacharOmnicanal = async (req, res) => {
             }
         }
 
-        await PoolSvc.registrarEventoAuditoria(pool, {
-            campanaId: campId,
-            actorTipo: 'LAMDA_ADMIN',
-            actorId: usuario.id,
-            actorNombre: usuario.usuario,
-            tipoEvento: 'COMUNICACION_OMNICANAL_ENVIADA',
-            entidadAfectada: 'COMUNICACION',
-            payload: { contexto_actor, resultados }
-        });
+        if (campId) {
+            await PoolSvc.registrarEventoAuditoria(pool, {
+                campanaId: campId,
+                actorTipo: 'LAMDA_ADMIN',
+                actorId: usuario.id,
+                actorNombre: usuario.usuario,
+                tipoEvento: 'COMUNICACION_OMNICANAL_ENVIADA',
+                entidadAfectada: 'COMUNICACION',
+                payload: { contexto_actor, resultados }
+            });
+        }
 
         return res.json({ success: true, resultados });
     } catch (err) {
@@ -1480,10 +1489,17 @@ exports.actualizarAcuerdoMarco = async (req, res) => {
 
 exports.generarTokenPortalProductor = async (req, res) => {
     try {
-        const baseUrl = `${req.protocol}://${req.get('host')}`;
+        const portLog = Number(process.env.LOGISTICA_PORT || process.env.PORT_LOGISTICA || 3005);
+        const rawBase = String(req.body?.base_url || '').trim();
+        const hostSinPuerto = String(req.hostname || 'localhost').trim() || 'localhost';
+        const labFallbackBase = `${req.protocol}://${hostSinPuerto}:${portLog}`;
+        const baseUrl = esModoLaboratorioPool()
+            ? (/^https?:\/\/[a-z0-9.:-]+$/i.test(rawBase) ? rawBase.replace(/\/+$/, '') : labFallbackBase)
+            : '';
         const data = await PoolV2.emitirPortalProductorToken(pool, req.params.productorId, {
-            baseUrlOverride: esModoLaboratorioPool() ? baseUrl : '',
+            baseUrlOverride: baseUrl,
             expiresDays: req.body?.expires_days ? parseInt(req.body.expires_days, 10) : 180,
+            regenerar: Boolean(req.body?.regenerar),
             usuario: getActorUsuario(req)
         });
         return res.status(201).json({ success: true, data });

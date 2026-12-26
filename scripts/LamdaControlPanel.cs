@@ -49,6 +49,7 @@ namespace LamdaControlCenter
         private bool isCheckingPorts = false;
         private int startWorkerRunning = 0;
         private bool pendingManualOpenBrowser = false;
+        private bool pendingOpenPoolBrowser = false;
         private bool browserOpenedForCurrentRun = false;
         private DateTime startSequenceTimestamp = DateTime.MinValue;
 
@@ -67,6 +68,7 @@ namespace LamdaControlCenter
         private Label lblGitCommit;
         private ToolTip mainToolTip;
         private Button btnRestoreDb;
+        private Button btnOpenPool;
         private Button btnOpenMobile;
         private Button btnQrMobile;
         private RichTextBox logBox;
@@ -438,21 +440,29 @@ namespace LamdaControlCenter
             lblGitCommit.Font = new Font("Consolas", 8.5f, FontStyle.Bold);
             lblGitCommit.ForeColor = Color.FromArgb(125, 211, 252);
             lblGitCommit.Location = new Point(0, 9);
-            lblGitCommit.Size = new Size(286, 20);
+            lblGitCommit.Size = new Size(230, 20);
             lblGitCommit.AutoEllipsis = true;
             toolsRow.Controls.Add(lblGitCommit);
 
-            btnRestoreDb = CreateSmallToolButton("🗄️ Restaurar Base Pruebas", 292, 2, 168);
+            btnRestoreDb = CreateSmallToolButton("🗄️ Restaurar Base", 234, 2, 136);
             btnRestoreDb.Click += (s, e) => RunRestoreDatabaseAsync();
             mainToolTip.SetToolTip(btnRestoreDb, "Restaura la base PostgreSQL local 'etiquetas_pruebas' trayendo la última foto real de Producción.");
             toolsRow.Controls.Add(btnRestoreDb);
 
-            btnOpenMobile = CreateSmallToolButton("📱 Abrir /mobile", 466, 2, 114);
+            btnOpenPool = CreateSmallToolButton("🤝 Pool", 376, 2, 96);
+            btnOpenPool.BackColor = Color.FromArgb(6, 95, 70);
+            btnOpenPool.ForeColor = Color.FromArgb(236, 253, 245);
+            btnOpenPool.FlatAppearance.BorderColor = Color.FromArgb(52, 211, 153);
+            btnOpenPool.Click += (s, e) => OpenPoolDemoTab();
+            mainToolTip.SetToolTip(btnOpenPool, "Abre directo el Modo Espejo / Demo en Vivo del Pool Mayorista (http://localhost:3000/?open_espejo_pool=1) ideal para mostrar el Portal del Productor.");
+            toolsRow.Controls.Add(btnOpenPool);
+
+            btnOpenMobile = CreateSmallToolButton("📱 /mobile", 478, 2, 108);
             btnOpenMobile.Click += (s, e) => OpenMobileTab();
             mainToolTip.SetToolTip(btnOpenMobile, "Abre la App Móvil Operativa en http://localhost:3005/mobile/home.html");
             toolsRow.Controls.Add(btnOpenMobile);
 
-            btnQrMobile = CreateSmallToolButton("📲 QR Wi-Fi", 586, 2, 120);
+            btnQrMobile = CreateSmallToolButton("📲 QR Wi-Fi", 592, 2, 114);
             btnQrMobile.BackColor = Color.FromArgb(88, 28, 135); // Purple #581c87
             btnQrMobile.ForeColor = Color.FromArgb(243, 232, 255);
             btnQrMobile.FlatAppearance.BorderColor = Color.FromArgb(168, 85, 247);
@@ -722,7 +732,13 @@ namespace LamdaControlCenter
                     isStartingSequence = false;
                     AppendLog("✅ ¡Los 5 servicios del Modo Laboratorio están ACTIVOS y listos!");
                 }
-                if (pendingManualOpenBrowser)
+                if (pendingOpenPoolBrowser)
+                {
+                    pendingOpenPoolBrowser = false;
+                    browserOpenedForCurrentRun = true;
+                    OpenPoolDemoTab();
+                }
+                else if (pendingManualOpenBrowser)
                 {
                     pendingManualOpenBrowser = false;
                     browserOpenedForCurrentRun = true;
@@ -738,7 +754,13 @@ namespace LamdaControlCenter
             if (isStartingSequence && (DateTime.Now - startSequenceTimestamp).TotalSeconds > 28)
             {
                 isStartingSequence = false;
-                if (pendingManualOpenBrowser && IsGenuineLabServiceListening(3000, 350))
+                if (pendingOpenPoolBrowser && IsGenuineLabServiceListening(3000, 350))
+                {
+                    pendingOpenPoolBrowser = false;
+                    browserOpenedForCurrentRun = true;
+                    OpenPoolDemoTab();
+                }
+                else if (pendingManualOpenBrowser && IsGenuineLabServiceListening(3000, 350))
                 {
                     pendingManualOpenBrowser = false;
                     browserOpenedForCurrentRun = true;
@@ -1290,6 +1312,36 @@ namespace LamdaControlCenter
             catch (Exception ex)
             {
                 AppendLog("Error al abrir navegador: " + ex.Message);
+            }
+        }
+
+        private void OpenPoolDemoTab()
+        {
+            bool port3000Up = IsGenuineLabServiceListening(3000, 400);
+            bool port3005Up = IsGenuineLabServiceListening(3005, 400);
+            if (!port3000Up || !port3005Up)
+            {
+                pendingOpenPoolBrowser = true;
+                AppendLog("⏳ Encendiendo servicios para abrir Modo Espejo / Demo del Pool Mayorista...");
+                StartAllServices();
+                return;
+            }
+            pendingOpenPoolBrowser = false;
+            string url = "http://localhost:3000/?open_espejo_pool=1";
+            IntPtr existingWindow = FindExistingLamdaBrowserWindow();
+            AppendLog("🤝 Abriendo Modo Espejo / Demo en Vivo del Pool Mayorista...");
+            try
+            {
+                LaunchInIsolatedBrowser(url, existingWindow == IntPtr.Zero);
+                if (existingWindow != IntPtr.Zero)
+                {
+                    if (IsIconic(existingWindow)) ShowWindow(existingWindow, 9);
+                    SetForegroundWindow(existingWindow);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog("Error al abrir Modo Espejo Pool: " + ex.Message);
             }
         }
 

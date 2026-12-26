@@ -10,6 +10,7 @@ let labNetworkInfo = null;
 let labHostSeleccionado = 'localhost';
 let labModoPortalSeleccionado = 'AUTO'; // '5173' | '3005' | 'AUTO'
 let labClienteCodigoSeleccionado = '';
+let labProductorIdSeleccionado = null;
 let alertasMonitoreoGlobal = [];
 let configModoPool = null;
 let termometroInteresData = null;
@@ -171,6 +172,13 @@ function inicializarEstadoRedLab() {
     } else if (clis.length > 0) {
         labClienteCodigoSeleccionado = clis[0].codigo_bunker_cliente;
     }
+    const savedProd = localStorage.getItem('pm_lab_prod_id');
+    if (savedProd && productoresList.some(p => Number(p.id) === Number(savedProd))) {
+        labProductorIdSeleccionado = Number(savedProd);
+    } else {
+        const helnuts = productoresList.find(p => String(p.codigo || '').toUpperCase() === 'PROD-HELNUTS');
+        labProductorIdSeleccionado = helnuts ? Number(helnuts.id) : (productoresList[0] ? Number(productoresList[0].id) : null);
+    }
 }
 
 function obtenerBasePortalPc() {
@@ -245,6 +253,72 @@ function onLabClienteChange(val) {
     localStorage.setItem('pm_lab_cliente_sel', val);
 }
 
+function onLabProductorChange(val) {
+    labProductorIdSeleccionado = val ? Number(val) : null;
+    if (labProductorIdSeleccionado) {
+        localStorage.setItem('pm_lab_prod_id', String(labProductorIdSeleccionado));
+    }
+}
+
+async function copiarLinkPortalProductor(productorId) {
+    const pid = Number(productorId || labProductorIdSeleccionado || detalleActual?.campana?.productor_id || 0);
+    if (!pid) return Swal.fire('Seleccioná un productor', '', 'info');
+    try {
+        const res = await apiPool(`/productores/${pid}/portal-token`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ base_url: obtenerBasePortalPc(), regenerar: false })
+        });
+        const url = res.data?.token?.url_portal;
+        if (!url) throw new Error('No se pudo obtener el enlace del productor.');
+        if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(url);
+        }
+        Swal.fire({
+            icon: 'success',
+            title: res.data?.token?.reutilizado ? 'Link estable copiado' : 'Link copiado',
+            text: url,
+            timer: 2200,
+            showConfirmButton: false
+        });
+    } catch (err) {
+        Swal.fire('Error', err.message, 'error');
+    }
+}
+
+async function regenerarTokenProductorPrompt(productorId) {
+    const p = productoresList.find(x => Number(x.id) === Number(productorId));
+    const conf = await Swal.fire({
+        title: `🔄 ¿Regenerar link de ${p?.nombre_marca || 'Productor'}?`,
+        text: 'El enlace anterior dejará de funcionar inmediatamente y se generará uno nuevo.',
+        icon: 'warning',
+        showCancelButton: true,
+        confirmButtonText: 'Sí, regenerar',
+        confirmButtonColor: '#be123c'
+    });
+    if (!conf.isConfirmed) return;
+    try {
+        const res = await apiPool(`/productores/${productorId}/portal-token`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                base_url: (labNetworkInfo && labNetworkInfo.es_laboratorio) ? obtenerBasePortalPc() : '',
+                regenerar: true
+            })
+        });
+        labTokensCache.delete(`PROD:${productorId}`);
+        const url = res.data?.token?.url_portal;
+        await Swal.fire({
+            icon: 'success',
+            title: 'Nuevo enlace generado',
+            text: url || 'Listo',
+            confirmButtonText: 'OK'
+        });
+    } catch (err) {
+        Swal.fire('Error', err.message, 'error');
+    }
+}
+
 function renderBarraLabActores() {
     const bar = document.getElementById('pm-lab-actor-bar');
     if (!bar) return;
@@ -291,6 +365,24 @@ function renderBarraLabActores() {
                 </select>
             </div>
         </div>
+        <div class="pm-lab-bar-row" style="margin-bottom:6px;">
+            <div class="pm-lab-bar-group">
+                <label style="font-size:0.76rem; font-weight:700; color:#065f46;">Productor:</label>
+                <select id="lab-productor-select" class="pm-select" style="width:auto; max-width:240px; padding:5px 8px; font-size:0.8rem;" onchange="onLabProductorChange(this.value)" ${productoresList.length === 0 ? 'disabled' : ''}>
+                    ${productoresList.length === 0
+                        ? '<option value="">Sin productores</option>'
+                        : productoresList.map(p => `<option value="${p.id}" ${Number(p.id) === Number(labProductorIdSeleccionado) ? 'selected' : ''}>${esc(p.nombre_marca || p.razon_social)}${p.localidad ? ` · ${esc(p.localidad)}` : ''}</option>`).join('')}
+                </select>
+                <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" ${productoresList.length === 0 ? 'disabled' : ''} onclick="enviarOabrirAccesoProductor(labProductorIdSeleccionado, false)">🏭 Abrir Portal</button>
+                <button type="button" class="pm-btn pm-btn-sm" ${productoresList.length === 0 ? 'disabled' : ''} onclick="copiarLinkPortalProductor(labProductorIdSeleccionado)">📋 Copiar Link</button>
+                <button type="button" class="pm-btn pm-btn-sm" ${productoresList.length === 0 ? 'disabled' : ''} onclick="enviarOabrirAccesoProductor(labProductorIdSeleccionado, true)">📲 Compartir</button>
+                <button type="button" class="pm-btn pm-btn-sm pm-btn-danger" ${productoresList.length === 0 ? 'disabled' : ''} onclick="resetearProductorEstadoCeroLabPrompt(labProductorIdSeleccionado)" title="Elimina campañas de prueba del productor en etiquetas_pruebas preservando su Vidriera y link de portal">🧹 Estado Cero</button>
+            </div>
+            <div class="pm-lab-bar-group">
+                <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaPreviaCelularPc('PRODUCTOR_PORTAL')" title="Previsualizar en esta PC con ancho móvil (390×844)">📱 Vista Celular (390×844)</button>
+                <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" ${hayCampana ? '' : 'disabled'} onclick="abrirModalQrCelularLab()">📱 QR Celular (LAN / Tailscale)</button>
+            </div>
+        </div>
         <div class="pm-lab-bar-row">
             <div class="pm-lab-bar-group">
                 <label style="font-size:0.76rem; font-weight:700; color:#334155;">Cliente B2B:</label>
@@ -300,13 +392,7 @@ function renderBarraLabActores() {
                 <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" onclick="abrirVistaComoActor('CLIENTE_B2B')">🏪 Ver como Cliente B2B</button>
                 <button type="button" class="pm-btn pm-btn-sm pm-btn-warn" onclick="abrirVistaComoActor('CLIENTE_B2B_PROXIMAMENTE')" title="Previsualiza la pantalla Próximamente y permite votar con el cliente seleccionado">🟡 Preview "Próximamente"</button>
                 <button type="button" class="pm-btn pm-btn-sm" ${hayCampana ? '' : 'disabled'} onclick="abrirVistaComoActor('PROSPECTO_INVITACION')">🆕 Ver como Prospecto</button>
-                <button type="button" class="pm-btn pm-btn-sm" ${hayCampana ? '' : 'disabled'} onclick="abrirVistaComoActor('PRODUCTOR_PORTAL')">🏭 Ver Portal Productor</button>
                 <button type="button" class="pm-btn pm-btn-sm" ${hayCampana ? '' : 'disabled'} onclick="abrirVistaComoActor('TRANSPORTE_COTIZACION')">🚛 Ver como Transporte</button>
-            </div>
-            <div class="pm-lab-bar-group">
-                <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaPreviaCelularPc('CLIENTE_B2B')" title="Previsualizar en esta PC con ancho móvil">📱 Vista Celular (390×844)</button>
-                <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" ${hayCampana ? '' : 'disabled'} onclick="abrirModalQrCelularLab()">📱 QR Celular (LAN / Tailscale)</button>
-                <button type="button" class="pm-btn pm-btn-sm pm-btn-danger" onclick="resetearProductorEstadoCeroLabPrompt(${hayCampana ? detalleActual.campana.productor_id : 'null'})" title="Elimina campañas de prueba del productor en etiquetas_pruebas preservando su Vidriera y link de portal">🧹 Estado Cero Productor</button>
             </div>
         </div>
     `;
@@ -340,26 +426,28 @@ async function obtenerUrlActorLab(rol, opciones = {}) {
     if (rol === 'CLIENTE_B2B_PROXIMAMENTE') {
         return construirUrlClienteB2bLab({ ...opts, previewProximamente: true });
     }
-    const c = detalleActual?.campana;
-    if (!c) throw new Error('Seleccioná una campaña para abrir esta vista.');
     const base = opts.destino === 'QR'
         ? obtenerBasePortalQr(opts.hostOverride)
         : obtenerBasePortalPc();
 
     if (rol === 'PRODUCTOR_PORTAL') {
-        const cacheKeyProd = `PROD:${c.productor_id}`;
+        const prodId = Number(opts.productorIdOverride || labProductorIdSeleccionado || detalleActual?.campana?.productor_id || productoresList[0]?.id || 0);
+        if (!prodId) throw new Error('Seleccioná un productor para abrir su portal.');
+        const cacheKeyProd = `PROD:${prodId}`;
         let cachedProd = labTokensCache.get(cacheKeyProd);
         if (!cachedProd) {
-            const res = await apiPool(`/productores/${c.productor_id}/portal-token`, {
+            const res = await apiPool(`/productores/${prodId}/portal-token`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({})
+                body: JSON.stringify({ base_url: base, regenerar: false })
             });
             cachedProd = { token: res.data.token.token };
             labTokensCache.set(cacheKeyProd, cachedProd);
         }
         return `${base}/pool/productor/${cachedProd.token}`;
     }
+    const c = detalleActual?.campana;
+    if (!c) throw new Error('Seleccioná una campaña para abrir esta vista.');
 
     const cacheKey = `${c.id}:${rol}`;
     let cached = labTokensCache.get(cacheKey);
@@ -414,13 +502,16 @@ async function abrirVistaPreviaCelularPc(rolInicial = 'CLIENTE_B2B') {
             <div class="pm-lab-bar-group">
                 <strong style="color:#fff; font-size:0.88rem;">📱 Vista Previa Celular (390×844)</strong>
                 <select id="pm-phone-rol" class="pm-select" style="width:auto; padding:5px 8px; font-size:0.8rem;">
+                    <option value="PRODUCTOR_PORTAL">🏭 Productor</option>
                     <option value="CLIENTE_B2B">🏪 Cliente B2B logueado</option>
                     <option value="CLIENTE_B2B_PROXIMAMENTE">🟡 Cliente B2B · Preview "Próximamente"</option>
                     ${hayCampana ? `
                         <option value="PROSPECTO_INVITACION">🆕 Comercio Prospecto</option>
-                        <option value="PRODUCTOR_PORTAL">🏭 Productor</option>
                         <option value="TRANSPORTE_COTIZACION">🚛 Transporte</option>
                     ` : ''}
+                </select>
+                <select id="pm-phone-prod" class="pm-select" style="width:auto; max-width:230px; padding:5px 8px; font-size:0.8rem;">
+                    ${productoresList.map(p => `<option value="${p.id}" ${Number(p.id) === Number(labProductorIdSeleccionado) ? 'selected' : ''}>${esc(p.nombre_marca || p.razon_social)}</option>`).join('')}
                 </select>
                 <select id="pm-phone-cli" class="pm-select" style="width:auto; max-width:230px; padding:5px 8px; font-size:0.8rem;">
                     ${clis.map(c => `<option value="${esc(c.codigo_bunker_cliente)}" ${c.codigo_bunker_cliente === labClienteCodigoSeleccionado ? 'selected' : ''}>${esc(c.codigo_bunker_cliente)} · ${esc(c.razon_social || c.cliente_nombre)}</option>`).join('')}
@@ -442,10 +533,11 @@ async function abrirVistaPreviaCelularPc(rolInicial = 'CLIENTE_B2B') {
     document.body.appendChild(overlay);
 
     const selRol = document.getElementById('pm-phone-rol');
+    const selProd = document.getElementById('pm-phone-prod');
     const selCli = document.getElementById('pm-phone-cli');
     const iframe = document.getElementById('pm-phone-iframe');
     const bezel = document.getElementById('pm-phone-bezel');
-    selRol.value = rolInicial || 'CLIENTE_B2B';
+    selRol.value = rolInicial || 'PRODUCTOR_PORTAL';
 
     const ajustarEscala = () => {
         const altoDisp = Math.max(420, window.innerHeight - 92);
@@ -458,8 +550,9 @@ async function abrirVistaPreviaCelularPc(rolInicial = 'CLIENTE_B2B') {
     const cargarVista = async () => {
         const rol = selRol.value;
         selCli.style.display = (rol === 'CLIENTE_B2B' || rol === 'CLIENTE_B2B_PROXIMAMENTE') ? 'inline-block' : 'none';
+        selProd.style.display = rol === 'PRODUCTOR_PORTAL' ? 'inline-block' : 'none';
         try {
-            currentUrl = await obtenerUrlActorLab(rol, { destino: 'PC' });
+            currentUrl = await obtenerUrlActorLab(rol, { destino: 'PC', productorIdOverride: selProd.value });
             iframe.src = currentUrl;
         } catch (err) {
             Swal.fire('Error cargando vista celular', err.message, 'error');
@@ -486,6 +579,12 @@ async function abrirVistaPreviaCelularPc(rolInicial = 'CLIENTE_B2B') {
         if (currentUrl) window.open(currentUrl, '_blank', 'noopener');
     };
     selRol.onchange = cargarVista;
+    selProd.onchange = () => {
+        onLabProductorChange(selProd.value);
+        const barProdSel = document.getElementById('lab-productor-select');
+        if (barProdSel) barProdSel.value = selProd.value;
+        cargarVista();
+    };
     selCli.onchange = () => {
         onLabClienteChange(selCli.value);
         const barSel = document.getElementById('lab-cliente-select');
@@ -2282,10 +2381,10 @@ async function abrirModalOmnicanalPool({ titulo, urlEnlace, qrDataUrl, waDefault
     });
     if (!res.isConfirmed || !res.value) return;
     try {
-        const out = await apiPool(`/campanas/${campanaActivaId}/despachar-omnicanal`, {
+        const out = await apiPool('/despachar-omnicanal', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(res.value)
+            body: JSON.stringify({ ...res.value, campana_id: campanaActivaId || null })
         });
         const waOk = out.resultados?.whatsapp ? (out.resultados.whatsapp.success ? `WA OK${out.resultados.whatsapp.simulated ? ' (Simulado Lab)' : ''}` : `WA Error`) : '';
         const emOk = out.resultados?.email ? (out.resultados.email.success ? `Email OK${out.resultados.email.simulated ? ' (Simulado)' : ''}` : `Email Error`) : '';
@@ -2691,6 +2790,7 @@ async function abrirModalProductoresYAccesos() {
                         <button type="button" class="pm-btn pm-btn-sm" onclick="Swal.close(); abrirModalEditarAcuerdoProductor(${p.id});">⚙️ Acuerdo Marco</button>
                         <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" onclick="Swal.close(); enviarOabrirAccesoProductor(${p.id}, true);">📲 Enviar Acceso</button>
                         <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" onclick="enviarOabrirAccesoProductor(${p.id}, false);">👁️ Abrir Portal</button>
+                        <button type="button" class="pm-btn pm-btn-sm" onclick="Swal.close(); regenerarTokenProductorPrompt(${p.id});" title="Revoca el link anterior y genera uno nuevo">🔄 Regenerar Link</button>
                         ${labNetworkInfo?.es_laboratorio ? `<button type="button" class="pm-btn pm-btn-sm pm-btn-danger" onclick="Swal.close(); resetearProductorEstadoCeroLabPrompt(${p.id});">🧹 Estado Cero</button>` : ''}
                     </div>
                 </td>
@@ -2722,7 +2822,10 @@ async function enviarOabrirAccesoProductor(productorId, abrirModalEnvio = true) 
         const res = await apiPool(`/productores/${productorId}/portal-token`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({})
+            body: JSON.stringify({
+                base_url: (labNetworkInfo && labNetworkInfo.es_laboratorio) ? obtenerBasePortalPc() : '',
+                regenerar: false
+            })
         });
         const tok = res.data?.token;
         const p = res.data?.productor || productoresList.find(x => Number(x.id) === Number(productorId)) || {};

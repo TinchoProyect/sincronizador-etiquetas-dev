@@ -130,7 +130,7 @@ app.use('/api/presupuestos', createProxyMiddleware({
 // 🚚 [LOGISTICA] Configurar proxy para el módulo de logística
 console.log('🔍 [LOGISTICA] Configurando proxy para módulo de logística...');
 app.use('/api/logistica', createProxyMiddleware({
-  target: 'http://localhost:3005',
+  target: 'http://127.0.0.1:3005',
   changeOrigin: true,
   pathRewrite: (path, req) => {
     return '/api/logistica' + req.url; 

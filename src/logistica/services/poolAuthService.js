@@ -124,6 +124,18 @@ async function crearTokenAcceso(db, {
         ]
     );
 
+    const insRow = ins.rows[0];
+    if (rolNorm === 'PRODUCTOR_PORTAL' && productorId) {
+        await db.query(
+            `UPDATE public.pool_productores
+             SET portal_token_activo = $2,
+                 portal_token_id = $3,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [Number(productorId), rawToken, Number(insRow.id)]
+        );
+    }
+
     const urlPortal = construirUrlActorPool({ rol: rolNorm, rawToken, slug, baseUrlOverride });
     let qrDataUrl = null;
     try {
@@ -131,7 +143,7 @@ async function crearTokenAcceso(db, {
     } catch (_) {}
 
     return {
-        ...ins.rows[0],
+        ...insRow,
         token: rawToken,
         url_portal: urlPortal,
         qr_data_url: qrDataUrl

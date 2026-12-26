@@ -36,6 +36,7 @@ router.patch('/campanas/:id/ficha-asistida', ctrl.editarFichaAsistida);
 // Tokens y despacho omnicanal
 router.post('/campanas/:id/tokens', ctrl.generarTokenActor);
 router.post('/tokens/:tokenId/revocar', ctrl.revocarToken);
+router.post('/despachar-omnicanal', ctrl.despacharOmnicanal);
 router.post('/campanas/:id/despachar-omnicanal', ctrl.despacharOmnicanal);
 
 // Fletes, Multi-Tramo, Compulsa Ola 2, Precio Plano / Escalones V2 y Ola 1

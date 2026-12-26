@@ -8,9 +8,10 @@
  */
 
 const crypto = require('crypto');
+const QRCode = require('qrcode');
 const { pool, ejecutarTransaccion } = require('../config/database');
 const { normalizarTelefonoCanonicoAR } = require('./portalB2BAccesoService');
-const { crearTokenAcceso } = require('./poolAuthService');
+const { crearTokenAcceso, construirUrlActorPool, hashToken } = require('./poolAuthService');
 const PoolOla1 = require('./poolOla1Service');
 
 const round2 = (n) => {
@@ -230,10 +231,65 @@ async function actualizarAcuerdoMarcoProductor(db, productorId, payload = {}, us
     return prod;
 }
 
-async function emitirPortalProductorToken(db, productorId, { baseUrlOverride = '', expiresDays = 180, usuario = {} } = {}) {
+async function emitirPortalProductorToken(db, productorId, { baseUrlOverride = '', expiresDays = 180, regenerar = false, usuario = {} } = {}) {
     const pRes = await db.query(`SELECT * FROM public.pool_productores WHERE id = $1 LIMIT 1`, [Number(productorId)]);
     if (pRes.rowCount === 0) throw crearErrorHttp(404, 'Productor no encontrado.');
     const prod = pRes.rows[0];
+    const { portal_token_activo: tokenGuardado, portal_token_id: tokenIdGuardado, ...prodPublico } = prod;
+
+    if (!regenerar && tokenGuardado) {
+        const tokRes = tokenIdGuardado
+            ? await db.query(
+                `SELECT id, token_prefix, rol, campana_id, compulsa_id, productor_id, cotizacion_id, orden_id, prospecto_id, bunker_cliente_id,
+                        destinatario_label, destinatario_contacto, activo, expires_at, created_at
+                 FROM public.pool_tokens_acceso
+                 WHERE id = $1 AND activo = TRUE AND revocado_at IS NULL
+                   AND (expires_at IS NULL OR expires_at > NOW())
+                 LIMIT 1`,
+                [Number(tokenIdGuardado)]
+            )
+            : await db.query(
+                `SELECT id, token_prefix, rol, campana_id, compulsa_id, productor_id, cotizacion_id, orden_id, prospecto_id, bunker_cliente_id,
+                        destinatario_label, destinatario_contacto, activo, expires_at, created_at
+                 FROM public.pool_tokens_acceso
+                 WHERE token_hash = $1 AND productor_id = $2 AND rol = 'PRODUCTOR_PORTAL'
+                   AND activo = TRUE AND revocado_at IS NULL
+                   AND (expires_at IS NULL OR expires_at > NOW())
+                 LIMIT 1`,
+                [hashToken(tokenGuardado), prod.id]
+            );
+
+        if (tokRes.rowCount > 0) {
+            const urlPortal = construirUrlActorPool({
+                rol: 'PRODUCTOR_PORTAL',
+                rawToken: tokenGuardado,
+                baseUrlOverride
+            });
+            let qrDataUrl = null;
+            try {
+                qrDataUrl = await QRCode.toDataURL(urlPortal, { margin: 1, width: 220 });
+            } catch (_) {}
+            return {
+                productor: prodPublico,
+                token: {
+                    ...tokRes.rows[0],
+                    token: tokenGuardado,
+                    url_portal: urlPortal,
+                    qr_data_url: qrDataUrl,
+                    reutilizado: true
+                }
+            };
+        }
+    }
+
+    if (regenerar) {
+        await db.query(
+            `UPDATE public.pool_tokens_acceso
+             SET activo = FALSE, revocado_at = NOW()
+             WHERE productor_id = $1 AND rol = 'PRODUCTOR_PORTAL' AND activo = TRUE`,
+            [prod.id]
+        );
+    }
 
     const tok = await crearTokenAcceso(db, {
         rol: 'PRODUCTOR_PORTAL',
@@ -245,7 +301,7 @@ async function emitirPortalProductorToken(db, productorId, { baseUrlOverride = '
         expiresDays,
         createdByUsuarioId: usuario?.id || null
     });
-    return { productor: prod, token: tok };
+    return { productor: prodPublico, token: { ...tok, reutilizado: false } };
 }
 
 /**
@@ -444,8 +500,9 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
         viajes_activos: viajes.filter(v => !['CERRADA_LIQUIDADA', 'CANCELADA_ADMINISTRATIVA', 'CANCELADA_SIN_CUPO'].includes(v.estado)).length
     };
 
+    const { portal_token_activo: _pta, portal_token_id: _ptid, ...prodPublico } = prod;
     return {
-        productor: prod,
+        productor: prodPublico,
         vidriera,
         vidriera_media: vidrieraMedia,
         focus_campana_id: focusCampanaId ? Number(focusCampanaId) : null,
