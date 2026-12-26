@@ -68,6 +68,7 @@ async function recargarTodo() {
         campanasList = rCamp.data || [];
         productoresList = rProd.data || [];
         transportistasList = rTr.data || [];
+        actualizarBadgeRadarTransportes();
         labNetworkInfo = rLabNet?.data || null;
         alertasMonitoreoGlobal = rAlertas?.data || [];
         configModoPool = rCfg?.data || null;
@@ -2833,15 +2834,28 @@ async function abrirModalNuevoTransporte() {
     const { value: form } = await Swal.fire({
         title: '🚛 Nuevo Transporte / Expreso',
         html: `
-            <input id="nt-nom" class="swal2-input" placeholder="Nombre comercial (ej: Transporte Mostto)">
+            <input id="nt-nom" class="swal2-input" placeholder="Nombre comercial (ej: MOSTTO Logística)">
             <input id="nt-wa" class="swal2-input" placeholder="WhatsApp">
-            <input id="nt-zonas" class="swal2-input" placeholder="Zonas de cobertura">
+            <input id="nt-fijo" class="swal2-input" placeholder="Teléfono fijo comercial (opcional)">
+            <input id="nt-zonas" class="swal2-input" placeholder="Zonas de cobertura (ej: Gualeguaychú ↔ La Plata)">
+            <input id="nt-web" class="swal2-input" placeholder="Sitio web oficial (opcional)">
+            <select id="nt-rol" class="swal2-select" style="width:84%;">
+                <option value="POR_CONFIRMAR">Ruta a confirmar</option>
+                <option value="DIRECTO_A_LA_PLATA">📍 Directo a La Plata</option>
+                <option value="TRONCAL_HASTA_CABECERA_CABA">🔀 Hasta cabecera CABA (requiere Tramo 2)</option>
+                <option value="ULTIMA_MILLA_CABA_LP">🔁 Última milla CABA → La Plata</option>
+                <option value="MULTIRUTA_NACIONAL">🌐 Multiruta nacional</option>
+            </select>
         `,
         showCancelButton: true,
         preConfirm: () => ({
             nombre_comercial: document.getElementById('nt-nom').value,
             telefono_whatsapp: document.getElementById('nt-wa').value,
-            zonas_cobertura: document.getElementById('nt-zonas').value
+            telefono_fijo_comercial: document.getElementById('nt-fijo').value,
+            zonas_cobertura: document.getElementById('nt-zonas').value,
+            sitio_web: document.getElementById('nt-web').value,
+            rol_ruta: document.getElementById('nt-rol').value,
+            llega_puerta_la_plata: ['DIRECTO_A_LA_PLATA', 'ULTIMA_MILLA_CABA_LP', 'MULTIRUTA_NACIONAL'].includes(document.getElementById('nt-rol').value)
         })
     });
     if (!form || !form.nombre_comercial) return;
@@ -2851,6 +2865,204 @@ async function abrirModalNuevoTransporte() {
     } catch (err) {
         Swal.fire('Error', err.message, 'error');
     }
+}
+
+function actualizarBadgeRadarTransportes() {
+    const btn = document.getElementById('btn-radar-transportes');
+    if (!btn) return;
+    const pend = (transportistasList || []).filter(t => t.tiene_aporte_pendiente).length;
+    btn.innerHTML = pend > 0
+        ? `🔎 Radar Transportes <span style="background:#f59e0b;color:#fff;border-radius:999px;padding:1px 6px;font-size:0.7rem;margin-left:3px;">${pend}</span>`
+        : '🔎 Radar Transportes';
+}
+
+function badgeRolRutaTorre(t) {
+    const r = String(t?.rol_ruta || '').toUpperCase();
+    if (r === 'DIRECTO_A_LA_PLATA') return `<span class="pm-badge pm-badge-ok">📍 Directo LP</span>`;
+    if (r === 'MULTIRUTA_NACIONAL') return `<span class="pm-badge pm-badge-info">🌐 Nacional → LP</span>`;
+    if (r === 'TRONCAL_HASTA_CABECERA_CABA') return `<span class="pm-badge" style="background:#fef3c7;color:#92400e;">🔀 Cabecera CABA</span>`;
+    if (r === 'ULTIMA_MILLA_CABA_LP') return `<span class="pm-badge" style="background:#ede9fe;color:#5b21b6;">🔁 CABA → LP</span>`;
+    return `<span class="pm-badge pm-badge-muted">Por confirmar</span>`;
+}
+
+async function abrirModalRadarTransportes(preset = {}) {
+    try {
+        const trRes = await apiPool('/transportistas');
+        transportistasList = trRes.data || [];
+        actualizarBadgeRadarTransportes();
+    } catch (_) {}
+
+    const pendientes = (transportistasList || []).filter(t => t.tiene_aporte_pendiente);
+    let ultimosCandidatos = [];
+
+    const renderHtml = () => {
+        const pendHtml = pendientes.length > 0 ? `
+            <div style="background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:8px 10px; margin-bottom:10px;">
+                <strong style="color:#92400e; display:block; margin-bottom:5px;">📩 Contactos aportados por productores pendientes de validar (${pendientes.length})</strong>
+                ${pendientes.map(t => {
+                    const ap = t.contacto_aportado_productor_json || {};
+                    return `
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; border-top:1px solid #fde68a; padding:5px 0; font-size:0.76rem;">
+                            <div>
+                                <strong>${esc(t.nombre_comercial)}</strong>
+                                <div style="color:#78350f;">
+                                    Oficial actual: WA ${esc(t.telefono_whatsapp || '-')} · Email ${esc(t.email || '-')}
+                                </div>
+                                <div style="color:#065f46; font-weight:700;">
+                                    Propuesto por ${esc(ap.productor_nombre || 'Productor')}: WA ${esc(ap.telefono_whatsapp || '-')} · Email ${esc(ap.email || '-')}
+                                </div>
+                            </div>
+                            <div style="display:flex; gap:5px;">
+                                <button type="button" class="pm-btn pm-btn-sm pm-btn-ok radar-val-btn" data-id="${t.id}" data-acc="APROBAR">✓ Validar</button>
+                                <button type="button" class="pm-btn pm-btn-sm radar-val-btn" data-id="${t.id}" data-acc="DESCARTAR">✕ Descartar</button>
+                            </div>
+                        </div>
+                    `;
+                }).join('')}
+            </div>
+        ` : '';
+
+        const padronRows = (transportistasList || []).map(t => `
+            <tr>
+                <td><strong>${esc(t.nombre_comercial)}</strong><div style="font-size:0.69rem;color:var(--muted);">${esc(t.corredor_codigo || '-')} · ${esc(t.origen_dato || 'MANUAL_LAMDA')}</div></td>
+                <td>${badgeRolRutaTorre(t)}</td>
+                <td style="font-size:0.72rem;">
+                    ${t.telefono_whatsapp ? `WA: ${esc(t.telefono_whatsapp)}` : ''}${t.telefono_fijo_comercial ? `<div>Fijo: ${esc(t.telefono_fijo_comercial)}</div>` : ''}${t.email ? `<div>${esc(t.email)}</div>` : ''}
+                    ${t.tiene_aporte_pendiente ? `<span class="pm-badge" style="background:#fef3c7;color:#92400e;">📩 Aporte productor</span>` : ''}
+                </td>
+                <td style="font-size:0.71rem;">${esc(t.deposito_origen_direccion || t.zonas_cobertura || '-')}</td>
+            </tr>
+        `).join('');
+
+        return `
+            <div style="text-align:left; font-size:0.8rem; max-height:72vh; overflow-y:auto; padding-right:4px;">
+                ${pendHtml}
+                <div style="background:#f0f9ff; border:1px solid #bae6fd; border-radius:8px; padding:9px; margin-bottom:10px;">
+                    <strong style="display:block; margin-bottom:6px;">🔎 Relevar expresos públicos por corredor (aprobación humana previa)</strong>
+                    <div style="display:grid; grid-template-columns:1fr 1fr 1.15fr auto; gap:6px; align-items:end;">
+                        <div>
+                            <label style="font-size:0.7rem;font-weight:700;">Localidad origen</label>
+                            <input id="rad-loc" class="pm-input" style="padding:5px 7px; font-size:0.78rem;" value="${esc(preset.localidad || 'Gualeguaychú')}" placeholder="Ej: Gualeguaychú">
+                        </div>
+                        <div>
+                            <label style="font-size:0.7rem;font-weight:700;">Provincia</label>
+                            <input id="rad-prov" class="pm-input" style="padding:5px 7px; font-size:0.78rem;" value="${esc(preset.provincia || 'Entre Ríos')}" placeholder="Ej: Entre Ríos">
+                        </div>
+                        <div>
+                            <label style="font-size:0.7rem;font-weight:700;">Alcance</label>
+                            <select id="rad-tipo" class="pm-select" style="padding:5px 7px; font-size:0.78rem;">
+                                <option value="CORREDOR_ORIGEN" ${preset.tipo_busqueda !== 'TRAMO_2_CABA_LP' ? 'selected' : ''}>Corredor Origen → CABA / LP</option>
+                                <option value="TRAMO_2_CABA_LP" ${preset.tipo_busqueda === 'TRAMO_2_CABA_LP' ? 'selected' : ''}>Tramo 2 (CTC Soldati / CABA → LP)</option>
+                            </select>
+                        </div>
+                        <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" id="rad-buscar-btn">🔎 Buscar</button>
+                    </div>
+                    <div id="rad-resultados" style="margin-top:8px;"></div>
+                </div>
+
+                <strong style="display:block; margin-bottom:4px;">Padrón Activo por Corredor (${transportistasList.length})</strong>
+                <div class="pm-table-wrap">
+                    <table class="pm-table" style="font-size:0.75rem;">
+                        <thead><tr><th>Transporte</th><th>Rol ruta</th><th>Contactos públicos</th><th>Depósito / Cobertura</th></tr></thead>
+                        <tbody>${padronRows || '<tr><td colspan="4" style="color:var(--muted);">Sin transportistas cargados.</td></tr>'}</tbody>
+                    </table>
+                </div>
+            </div>
+        `;
+    };
+
+    await Swal.fire({
+        title: '🔎 Radar y Directorio de Transportes',
+        width: 920,
+        html: renderHtml(),
+        confirmButtonText: 'Cerrar',
+        didOpen: () => {
+            document.querySelectorAll('.radar-val-btn').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    try {
+                        await apiPool(`/transportistas/${btn.dataset.id}/validar-aporte`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ accion: btn.dataset.acc })
+                        });
+                        await recargarTodo();
+                        await abrirModalRadarTransportes(preset);
+                    } catch (e) {
+                        Swal.showValidationMessage(e.message);
+                    }
+                });
+            });
+
+            document.getElementById('rad-buscar-btn')?.addEventListener('click', async () => {
+                const resDiv = document.getElementById('rad-resultados');
+                resDiv.innerHTML = `<div style="font-size:0.76rem;color:#0369a1;">⏳ Consultando Gemini Grounding + OpenStreetMap + respaldo regional...</div>`;
+                try {
+                    const r = await apiPool('/transportistas/radar-publico', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            localidad: document.getElementById('rad-loc').value,
+                            provincia: document.getElementById('rad-prov').value,
+                            tipo_busqueda: document.getElementById('rad-tipo').value
+                        })
+                    });
+                    ultimosCandidatos = r.data?.candidatos || [];
+                    const fc = r.data?.fuentes_consultadas || {};
+                    if (ultimosCandidatos.length === 0) {
+                        resDiv.innerHTML = `<div style="font-size:0.76rem;color:var(--muted);">No se encontraron nuevos candidatos públicos.</div>`;
+                        return;
+                    }
+                    resDiv.innerHTML = `
+                        <div style="font-size:0.7rem;color:#475569;margin-bottom:5px;">
+                            Fuentes: Gemini Grounding (${fc.gemini_grounding ? '✅' : esc(fc.gemini_motivo || 'off')}) · OSM (${fc.nominatim_count || 0}) · Curado (${fc.respaldo_count || 0})
+                        </div>
+                        <div style="display:flex;flex-direction:column;gap:4px;max-height:190px;overflow-y:auto;margin-bottom:6px;">
+                            ${ultimosCandidatos.map((c, idx) => `
+                                <label style="display:flex;align-items:flex-start;gap:7px;background:#fff;border:1px solid #cbd5e1;border-radius:7px;padding:6px 8px;cursor:pointer;font-size:0.74rem;">
+                                    <input type="checkbox" class="rad-cand-chk" value="${idx}" ${c.ya_existe ? '' : 'checked'}>
+                                    <div style="flex:1;">
+                                        <strong>${esc(c.nombre_comercial)}</strong>
+                                        ${c.ya_existe ? `<span class="pm-badge pm-badge-muted">Ya existe → Enriquecer vacíos</span>` : `<span class="pm-badge pm-badge-ok">Nuevo</span>`}
+                                        <span class="pm-badge pm-badge-info">${esc(c.fuente_radar || '')}</span>
+                                        <div style="color:#475569;font-size:0.7rem;">
+                                            ${esc(c.rol_ruta || '')}${c.deposito_origen_direccion ? ` · ${esc(c.deposito_origen_direccion)}` : ''}${c.telefono_fijo_comercial ? ` · Tel ${esc(c.telefono_fijo_comercial)}` : ''}${c.telefono_whatsapp ? ` · WA ${esc(c.telefono_whatsapp)}` : ''}
+                                        </div>
+                                    </div>
+                                </label>
+                            `).join('')}
+                        </div>
+                        <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" id="rad-inc-btn">✅ Incorporar seleccionados al padrón</button>
+                    `;
+                    document.getElementById('rad-inc-btn')?.addEventListener('click', async () => {
+                        const sel = Array.from(document.querySelectorAll('.rad-cand-chk:checked')).map(el => ultimosCandidatos[Number(el.value)]).filter(Boolean);
+                        if (sel.length === 0) return;
+                        try {
+                            const incR = await apiPool('/transportistas/incorporar-radar', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ candidatos: sel })
+                            });
+                            await recargarTodo();
+                            Swal.fire({
+                                icon: 'success',
+                                title: 'Padrón actualizado',
+                                text: `Incorporados: ${incR.data?.incorporados?.length || 0} · Enriquecidos: ${incR.data?.enriquecidos?.length || 0}`,
+                                timer: 2000,
+                                showConfirmButton: false
+                            });
+                            if (typeof preset.onAfterIncorporate === 'function') {
+                                await preset.onAfterIncorporate();
+                            }
+                        } catch (e) {
+                            Swal.showValidationMessage(e.message);
+                        }
+                    });
+                } catch (e) {
+                    resDiv.innerHTML = `<div style="color:#b91c1c;font-size:0.75rem;">${esc(e.message)}</div>`;
+                }
+            });
+        }
+    });
 }
 
 async function abrirModalNuevaCampana() {
@@ -4004,7 +4216,10 @@ async function abrirModalDetalleCompulsa(compulsaId, { refrescarCampana = true }
                     ${!bloqueada ? `
                     <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
                         <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:8px;">
-                            <strong style="display:block; margin-bottom:5px;">1. Invitar Transportistas (Links + Confiabilidad)</strong>
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:5px; margin-bottom:5px; flex-wrap:wrap;">
+                                <strong>1. Invitar Transportistas (Links + Confiabilidad)</strong>
+                                <button type="button" class="pm-btn pm-btn-sm" id="cmp-radar-ruta" style="font-size:0.7rem; padding:2px 6px;">🔎 Relevar expresos públicos de esta ruta</button>
+                            </div>
                             <div style="display:flex; flex-direction:column; gap:4px; max-height:110px; overflow-y:auto; margin-bottom:6px;">${checkboxesTransp || '<span style="color:var(--muted);">Agregá transportes desde "+ Transporte".</span>'}</div>
                             <div style="display:flex; gap:5px; align-items:center;">
                                 <select id="cmp-inv-tramo" class="pm-select" style="padding:4px 6px; font-size:0.75rem; flex:1;">
@@ -4084,6 +4299,16 @@ async function abrirModalDetalleCompulsa(compulsaId, { refrescarCampana = true }
             `,
             confirmButtonText: 'Cerrar',
             didOpen: () => {
+                document.getElementById('cmp-radar-ruta')?.addEventListener('click', () => {
+                    const necesitaT2 = (det.tramo1_sin_tramo2 || []).length > 0;
+                    abrirModalRadarTransportes({
+                        localidad: necesitaT2 ? 'Villa Soldati' : (comp.origen_localidad || ''),
+                        provincia: necesitaT2 ? 'CABA' : (comp.origen_provincia || ''),
+                        tipo_busqueda: necesitaT2 ? 'TRAMO_2_CABA_LP' : 'CORREDOR_ORIGEN',
+                        onAfterIncorporate: () => abrirModalDetalleCompulsa(comp.id, { refrescarCampana })
+                    });
+                });
+
                 document.getElementById('cmp-inv-send')?.addEventListener('click', async () => {
                     const ids = Array.from(document.querySelectorAll('.cmp-inv-chk:checked')).map(el => ({ transportista_id: Number(el.value) }));
                     if (ids.length === 0) {

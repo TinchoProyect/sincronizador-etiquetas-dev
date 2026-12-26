@@ -22,6 +22,7 @@ const PoolSvc = require('../services/poolMayoristaService');
 const PoolV2 = require('../services/poolMayoristaV2Service');
 const PoolOla1 = require('../services/poolOla1Service');
 const PoolCompulsa = require('../services/poolCompulsaTransporteService');
+const PoolRadar = require('../services/poolRadarTransportesService');
 const PoolBridge = require('../services/poolProveedoresBridgeService');
 const PoolLiqSvc = require('../services/poolLiquidacionService');
 const PoolModo = require('../services/poolModoService');
@@ -89,9 +90,10 @@ exports.crearProductor = async (req, res) => {
     }
 };
 
-exports.listarTransportistas = async (_req, res) => {
+exports.listarTransportistas = async (req, res) => {
     try {
-        const data = await PoolSvc.listarTransportistas(pool);
+        const incluirPruebas = String(req.query?.incluir_pruebas || '') === '1';
+        const data = await PoolSvc.listarTransportistas(pool, { incluirPruebas });
         return res.json({ success: true, data });
     } catch (err) {
         return handleError(res, err);
@@ -104,6 +106,45 @@ exports.crearTransportista = async (req, res) => {
         return res.status(201).json({ success: true, data });
     } catch (err) {
         return handleError(res, err);
+    }
+};
+
+exports.radarTransportesPublico = async (req, res) => {
+    try {
+        const b = req.body || {};
+        const data = await PoolRadar.relevarTransportesPublicosCorredor(pool, {
+            localidad: b.localidad || '',
+            provincia: b.provincia || '',
+            tipoBusqueda: b.tipo_busqueda || 'CORREDOR_ORIGEN',
+            destinoLocalidad: b.destino_localidad || 'La Plata',
+            usarIa: b.usar_ia !== false
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-RADAR-TRANSP');
+    }
+};
+
+exports.incorporarCandidatosRadar = async (req, res) => {
+    try {
+        const data = await PoolRadar.incorporarCandidatosRadarAlPadron(pool, {
+            candidatos: Array.isArray(req.body?.candidatos) ? req.body.candidatos : []
+        }, getActorUsuario(req));
+        return res.status(201).json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-RADAR-INC');
+    }
+};
+
+exports.validarAporteContactoTransporte = async (req, res) => {
+    try {
+        const data = await PoolRadar.resolverAporteContactoLamda(pool, req.params.transportistaId, {
+            accion: req.body?.accion || 'APROBAR',
+            notas: req.body?.notas || ''
+        }, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-RADAR-APORTE');
     }
 };
 

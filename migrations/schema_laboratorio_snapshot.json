@@ -32038,6 +32038,146 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "nombre_normalizado": {
+        "ordinal_position": 19,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 140,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "corredor_codigo": {
+        "ordinal_position": 20,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 60,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "provincias_origen": {
+        "ordinal_position": 21,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'[]'::jsonb"
+      },
+      "localidades_origen": {
+        "ordinal_position": 22,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'[]'::jsonb"
+      },
+      "rol_ruta": {
+        "ordinal_position": 23,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 40,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'POR_CONFIRMAR'::character varying"
+      },
+      "deposito_origen_direccion": {
+        "ordinal_position": 24,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "telefono_fijo_comercial": {
+        "ordinal_position": 25,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 120,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "sitio_web": {
+        "ordinal_position": 26,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 240,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "horario_publico": {
+        "ordinal_position": 27,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 240,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "fuente_publica_url": {
+        "ordinal_position": 28,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 320,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "origen_dato": {
+        "ordinal_position": 29,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 40,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'MANUAL_LAMDA'::character varying"
+      },
+      "contacto_aportado_productor_json": {
+        "ordinal_position": 30,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "tiene_aporte_pendiente": {
+        "ordinal_position": 31,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "es_prueba_automatizada": {
+        "ordinal_position": 32,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
       }
     },
     "pool_vistas_campana": {

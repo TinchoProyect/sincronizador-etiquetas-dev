@@ -21,6 +21,9 @@ router.post('/productores/:productorId/portal-token', ctrl.generarTokenPortalPro
 router.post('/productores/:productorId/reset-estado-cero-lab', ctrl.resetearProductorEstadoCeroLab);
 router.get('/transportistas', ctrl.listarTransportistas);
 router.post('/transportistas', ctrl.crearTransportista);
+router.post('/transportistas/radar-publico', ctrl.radarTransportesPublico);
+router.post('/transportistas/incorporar-radar', ctrl.incorporarCandidatosRadar);
+router.post('/transportistas/:transportistaId/validar-aporte', ctrl.validarAporteContactoTransporte);
 router.get('/arca-cuit/:cuit', ctrl.lookupArcaCuit);
 router.get('/clientes-bunker-resumen', ctrl.listarClientesBunkerResumen);
 router.get('/lab-network-info', ctrl.obtenerLabNetworkInfo);

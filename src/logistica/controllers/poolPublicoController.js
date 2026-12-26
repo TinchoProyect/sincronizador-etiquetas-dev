@@ -32,6 +32,7 @@ const PoolSvc = require('../services/poolMayoristaService');
 const PoolV2 = require('../services/poolMayoristaV2Service');
 const PoolOla1 = require('../services/poolOla1Service');
 const PoolCompulsa = require('../services/poolCompulsaTransporteService');
+const PoolRadar = require('../services/poolRadarTransportesService');
 const PoolModo = require('../services/poolModoService');
 
 async function resolverTokenProductor(rawToken) {
@@ -532,6 +533,19 @@ exports.guardarFichaProductor = async (req, res) => {
                 contratante_pagador: b.contratante_pagador || 'PRODUCTOR'
             }, { tipo: 'PRODUCTOR', id: productorId, nombre: tok.destinatario_label || 'Productor' });
             return res.status(201).json({ success: true, data });
+        }
+        if (accion === 'APORTAR_CONTACTO_TRANSPORTE') {
+            const data = await PoolRadar.registrarAporteContactoProductor(pool, {
+                transportistaId: b.transportista_id,
+                productorId,
+                productorNombre: tok.destinatario_label || 'Productor',
+                campanaId: b.campana_id ? Number(b.campana_id) : (focusCampanaId || null),
+                compulsaId: b.compulsa_id ? Number(b.compulsa_id) : null,
+                telefonoWhatsapp: b.telefono_whatsapp || '',
+                email: b.email || '',
+                nota: b.nota || ''
+            });
+            return res.json({ success: true, data });
         }
         if (accion === 'ADJUDICAR_COMPULSA_FLETE') {
             let compId = Number(b.compulsa_id || 0);

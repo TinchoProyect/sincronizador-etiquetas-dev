@@ -630,26 +630,122 @@ async function invitarTransportistasCompulsa(db, compulsaId, {
         const invitaciones = [];
         const actorSolicita = String(actor.tipo || '').toUpperCase() === 'PRODUCTOR' ? 'PRODUCTOR' : 'LAMDA_ADMIN';
 
+        const PoolRadar = require('./poolRadarTransportesService');
+        const aportesRegistrados = [];
+
         for (const item of transportistas) {
             let tId = item?.transportista_id ? Number(item.transportista_id) : (typeof item === 'number' || /^\d+$/.test(String(item)) ? Number(item) : null);
             let tNombre = String(item?.nombre_transporte || '').trim();
-            let tWa = String(item?.telefono_whatsapp || '').trim();
-            let tEmail = String(item?.email || '').trim();
+            const tWaInput = String(item?.contacto_aportado_whatsapp || item?.telefono_whatsapp || '').trim();
+            const tEmailInput = String(item?.contacto_aportado_email || item?.email || '').trim().toLowerCase();
+            let tWa = tWaInput;
+            let tEmail = tEmailInput;
+            let tExistente = null;
 
             if (tId) {
                 const tRes = await client.query(`SELECT * FROM public.pool_transportistas WHERE id = $1 LIMIT 1`, [tId]);
                 if (tRes.rowCount === 0) continue;
-                const t = tRes.rows[0];
-                tNombre = t.nombre_comercial;
-                tWa = tWa || t.telefono_whatsapp || '';
-                tEmail = tEmail || t.email || '';
-            } else if (tNombre && item?.crear_en_padron) {
-                const newT = await client.query(
-                    `INSERT INTO public.pool_transportistas (razon_social, nombre_comercial, telefono_whatsapp, email, activo)
-                     VALUES ($1,$1,$2,$3,TRUE) RETURNING *`,
-                    [tNombre, tWa || null, tEmail || null]
-                );
-                tId = Number(newT.rows[0].id);
+                tExistente = tRes.rows[0];
+            } else if (tNombre) {
+                // Anti-duplicados: reutilizar transporte existente por raíz normalizada
+                tExistente = await PoolRadar.buscarTransporteExistentePorNombre(client, tNombre);
+                if (tExistente) {
+                    tId = Number(tExistente.id);
+                } else if (item?.crear_en_padron) {
+                    const corrInf = PoolRadar.inferirCorredorCodigo(comp.origen_provincia || '', comp.origen_localidad || '');
+                    const provsInf = comp.origen_provincia ? [comp.origen_provincia] : [];
+                    const locsInf = comp.origen_localidad ? [comp.origen_localidad] : [];
+                    const root = PoolRadar.normalizarRaizNombreTransporte(tNombre);
+                    const telNorm = tWaInput ? PoolRadar.normalizarTelefonoSimple(tWaInput) : null;
+                    const newT = await client.query(
+                        `INSERT INTO public.pool_transportistas (
+                            razon_social, nombre_comercial, nombre_normalizado,
+                            corredor_codigo, provincias_origen, localidades_origen,
+                            telefono_whatsapp, email, origen_dato,
+                            contacto_aportado_productor_json, tiene_aporte_pendiente, activo, es_prueba_automatizada
+                         ) VALUES ($1,$1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$8,$9::jsonb,$10,TRUE,FALSE)
+                         RETURNING *`,
+                        [
+                            tNombre,
+                            root,
+                            corrInf,
+                            JSON.stringify(provsInf),
+                            JSON.stringify(locsInf),
+                            telNorm || null,
+                            tEmailInput || null,
+                            actorSolicita === 'PRODUCTOR' ? 'APORTADO_POR_PRODUCTOR' : 'MANUAL_LAMDA',
+                            actorSolicita === 'PRODUCTOR' ? JSON.stringify({
+                                telefono_whatsapp: telNorm || null,
+                                email: tEmailInput || null,
+                                productor_id: actor?.id ? Number(actor.id) : null,
+                                productor_nombre: actor?.nombre || 'Productor',
+                                aportado_at: new Date().toISOString()
+                            }) : null,
+                            actorSolicita === 'PRODUCTOR'
+                        ]
+                    );
+                    tId = Number(newT.rows[0].id);
+                    tExistente = newT.rows[0];
+                }
+            }
+
+            if (tExistente) {
+                tNombre = tExistente.nombre_comercial;
+                const telOficial = String(tExistente.telefono_whatsapp || '').trim();
+                const emailOficial = String(tExistente.email || '').trim().toLowerCase();
+                tWa = tWaInput || telOficial || '';
+                tEmail = tEmailInput || emailOficial || '';
+
+                // Si el productor aportó un WhatsApp o email nuevo/distinto sobre un transporte existente,
+                // se aplica de inmediato a ESTA invitación/compulsa y se guarda como aporte pendiente sin pisar el oficial.
+                if (actorSolicita === 'PRODUCTOR' && (
+                    (tWaInput && PoolRadar.normalizarTelefonoSimple(tWaInput) !== telOficial)
+                    || (tEmailInput && tEmailInput !== emailOficial)
+                )) {
+                    const apTel = tWaInput ? PoolRadar.normalizarTelefonoSimple(tWaInput) : '';
+                    const nuevoTelOf = (!telOficial && apTel) ? apTel : tExistente.telefono_whatsapp;
+                    const nuevoEmailOf = (!emailOficial && tEmailInput) ? tEmailInput : tExistente.email;
+                    const completoVacio = (!telOficial && Boolean(apTel)) || (!emailOficial && Boolean(tEmailInput));
+                    const aporteJson = {
+                        telefono_whatsapp: apTel || null,
+                        telefono_whatsapp_oficial_previo: telOficial || null,
+                        email: tEmailInput || null,
+                        email_oficial_previo: emailOficial || null,
+                        origen_dato_previo: tExistente.origen_dato || 'MANUAL_LAMDA',
+                        completo_campo_vacio: completoVacio,
+                        productor_id: actor?.id ? Number(actor.id) : null,
+                        productor_nombre: String(actor?.nombre || 'Productor').slice(0, 120),
+                        aportado_at: new Date().toISOString()
+                    };
+                    await client.query(
+                        `UPDATE public.pool_transportistas
+                         SET telefono_whatsapp = $2,
+                             email = $3,
+                             origen_dato = CASE WHEN $4 THEN 'APORTADO_POR_PRODUCTOR' ELSE origen_dato END,
+                             contacto_aportado_productor_json = $5::jsonb,
+                             tiene_aporte_pendiente = TRUE,
+                             updated_at = NOW()
+                         WHERE id = $1`,
+                        [
+                            tExistente.id,
+                            nuevoTelOf || null,
+                            nuevoEmailOf || null,
+                            Boolean(completoVacio),
+                            JSON.stringify(aporteJson)
+                        ]
+                    );
+                    await registrarEventoCompulsa(client, {
+                        campanaId: comp.campana_id || null,
+                        compulsaId: comp.id,
+                        actorTipo: 'PRODUCTOR',
+                        actorId: actor?.id || null,
+                        actorNombre: actor?.nombre || 'Productor',
+                        tipoEvento: 'CONTACTO_TRANSPORTE_APORTADO_PRODUCTOR',
+                        entidadAfectada: 'TRANSPORTE',
+                        payload: { transportista_id: tExistente.id, nombre_comercial: tNombre, telefono_aportado: apTel || null, email_aportado: tEmailInput || null, oficial_preservado: Boolean(telOficial && apTel && apTel !== telOficial) }
+                    });
+                    aportesRegistrados.push({ transportista_id: tExistente.id, nombre_comercial: tNombre, oficial_preservado: Boolean(telOficial && apTel && apTel !== telOficial) });
+                }
             }
             if (!tNombre) continue;
 
@@ -746,7 +842,7 @@ async function invitarTransportistasCompulsa(db, compulsaId, {
             payload: { cantidad: invitaciones.length, tramo_cotizado: tramoNorm, transportes: invitaciones.map(i => i.cotizacion.nombre_transporte_snapshot) }
         });
 
-        return { compulsa: comp, invitaciones };
+        return { compulsa: comp, invitaciones, aportes_registrados: aportesRegistrados };
     });
 }
 

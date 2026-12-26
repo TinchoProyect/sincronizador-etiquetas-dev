@@ -204,6 +204,11 @@ export default function PoolProductorPublico({ path }) {
   const [transpHabitualNombre, setTranspHabitualNombre] = useState('');
   const [transpHabitualContacto, setTranspHabitualContacto] = useState('');
   const [transpHabitualesExtras, setTranspHabitualesExtras] = useState([]);
+  const [transpInfoOpenId, setTranspInfoOpenId] = useState(null);
+  const [transpEditId, setTranspEditId] = useState(null);
+  const [transpEditWa, setTranspEditWa] = useState('');
+  const [transpEditEmail, setTranspEditEmail] = useState('');
+  const [transpContactoOverrides, setTranspContactoOverrides] = useState({});
   const [compulsaLinks, setCompulsaLinks] = useState([]);
   const [compRetiroForm, setCompRetiroForm] = useState({
     origen_direccion: '',
@@ -304,6 +309,49 @@ export default function PoolProductorPublico({ path }) {
   const vidriera = portal?.vidriera || {};
   const vidrieraMedia = portal?.vidriera_media || [];
   const transportistas = portal?.transportistas || [];
+  const transportistasCorredor = Array.isArray(portal?.transportistas_corredor)
+    ? portal.transportistas_corredor
+    : transportistas;
+  const transportistasOtros = Array.isArray(portal?.transportistas_otros)
+    ? portal.transportistas_otros
+    : [];
+
+  const normRaizTransp = (s) => String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\b(transporte|transportes|expreso|expresos|logistica|cargas|carga|envios|encomiendas|fletes|sucursal|suc|central|de|del|la|las|el|los|y|hijos|s\.?r\.?l\.?|s\.?a\.?s\.?|s\.?a\.?)\b/gi, ' ')
+    .replace(/[^a-z0-9]+/g, '');
+
+  const coincidenciaTranspExistente = (() => {
+    const qRoot = normRaizTransp(transpHabitualNombre);
+    if (!qRoot || qRoot.length < 3) return null;
+    for (const t of transportistas) {
+      const tRoot = String(t.nombre_normalizado || '').trim().toLowerCase() || normRaizTransp(t.nombre_comercial);
+      if (tRoot === qRoot) return t;
+      if (qRoot.length >= 4 && tRoot.length >= 4 && (tRoot.includes(qRoot) || qRoot.includes(tRoot))) return t;
+    }
+    return null;
+  })();
+
+  const badgeRolRutaTransp = (t) => {
+    const rol = String(t?.rol_ruta || '').toUpperCase();
+    if (rol === 'DIRECTO_A_LA_PLATA' || (t?.llega_puerta_la_plata && rol !== 'MULTIRUTA_NACIONAL' && rol !== 'ULTIMA_MILLA_CABA_LP')) {
+      return { txt: '📍 Llega a La Plata', bg: '#dcfce7', color: '#166534' };
+    }
+    if (rol === 'MULTIRUTA_NACIONAL') {
+      return { txt: '📍 Red Nacional → LP', bg: '#dbeafe', color: '#1e40af' };
+    }
+    if (rol === 'TRONCAL_HASTA_CABECERA_CABA') {
+      const cab = t?.direccion_cabecera_intermedia ? String(t.direccion_cabecera_intermedia).split('(')[0].trim() : 'CABA';
+      return { txt: `🔀 Hasta ${cab}`, bg: '#fef3c7', color: '#92400e' };
+    }
+    if (rol === 'ULTIMA_MILLA_CABA_LP') {
+      return { txt: '🔁 CABA → La Plata', bg: '#ede9fe', color: '#5b21b6' };
+    }
+    return { txt: 'Ruta a confirmar', bg: '#f1f5f9', color: '#475569' };
+  };
   const viajesTodos = portal?.viajes || [];
   const viajesActivos = viajesTodos.filter(v => String(v.estado || '').toUpperCase() !== 'CERRADA_LIQUIDADA');
   const viajesLiquidados = viajesTodos.filter(v => String(v.estado || '').toUpperCase() === 'CERRADA_LIQUIDADA');
@@ -535,6 +583,21 @@ export default function PoolProductorPublico({ path }) {
   const agregarTransporteHabitual = () => {
     const nombre = String(transpHabitualNombre || '').trim();
     if (!nombre) return;
+    if (coincidenciaTranspExistente) {
+      const idNum = Number(coincidenciaTranspExistente.id);
+      setTranspSeleccionados(prev => prev.includes(idNum) ? prev : [...prev, idNum]);
+      const waNew = String(transpHabitualContacto || '').trim();
+      if (waNew) {
+        setTranspContactoOverrides(prev => ({
+          ...prev,
+          [idNum]: { ...(prev[idNum] || {}), telefono_whatsapp: waNew }
+        }));
+        guardarAporteContactoTransporte(coincidenciaTranspExistente, { telefono_whatsapp: waNew });
+      }
+      setTranspHabitualNombre('');
+      setTranspHabitualContacto('');
+      return;
+    }
     setTranspHabitualesExtras((prev) => [
       ...prev,
       {
@@ -545,6 +608,51 @@ export default function PoolProductorPublico({ path }) {
     ]);
     setTranspHabitualNombre('');
     setTranspHabitualContacto('');
+  };
+
+  const guardarAporteContactoTransporte = async (t, overrideData = null) => {
+    const waVal = overrideData ? String(overrideData.telefono_whatsapp || '').trim() : String(transpEditWa || '').trim();
+    const emVal = overrideData ? String(overrideData.email || '').trim() : String(transpEditEmail || '').trim();
+    if (!waVal && !emVal) return;
+    const tId = Number(t.id);
+    // Aplicación inmediata en la compulsa actual del productor
+    setTranspContactoOverrides(prev => ({
+      ...prev,
+      [tId]: {
+        telefono_whatsapp: waVal || prev[tId]?.telefono_whatsapp || t.telefono_whatsapp || '',
+        email: emVal || prev[tId]?.email || t.email || ''
+      }
+    }));
+    setTranspSeleccionados(prev => prev.includes(tId) ? prev : [...prev, tId]);
+    try {
+      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accion: 'APORTAR_CONTACTO_TRANSPORTE',
+          transportista_id: tId,
+          campana_id: viajeActivo?.id || null,
+          compulsa_id: viajeActivo?.compulsa_flete?.compulsa?.id || null,
+          telefono_whatsapp: waVal,
+          email: emVal
+        })
+      });
+      if (!overrideData) {
+        setTranspEditId(null);
+        setTranspEditWa('');
+        setTranspEditEmail('');
+        Swal.fire({
+          toast: true,
+          position: 'top-end',
+          icon: 'success',
+          title: 'Contacto aplicado a tu pedido (LAMDA lo revisa para el padrón)',
+          timer: 2600,
+          showConfirmButton: false
+        });
+      }
+    } catch (err) {
+      if (!overrideData) Swal.fire('Error', err.message, 'error');
+    }
   };
 
   const compartirLinkTransporte = async (inv) => {
@@ -566,7 +674,14 @@ export default function PoolProductorPublico({ path }) {
   const pedirPresupuestosTransporte = async () => {
     if (!viajeActivo) return;
     const lista = [
-      ...transpSeleccionados.map(id => ({ transportista_id: Number(id) })),
+      ...transpSeleccionados.map(id => {
+        const ov = transpContactoOverrides[Number(id)] || {};
+        return {
+          transportista_id: Number(id),
+          ...(ov.telefono_whatsapp ? { contacto_aportado_whatsapp: ov.telefono_whatsapp } : {}),
+          ...(ov.email ? { contacto_aportado_email: ov.email } : {})
+        };
+      }),
       ...transpHabitualesExtras
     ];
     if (String(transpHabitualNombre || '').trim()) {
@@ -1608,42 +1723,173 @@ export default function PoolProductorPublico({ path }) {
                       destinoReferencia={depositoLamda.referencia_acceso}
                     />
 
-                    <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                      <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#334155' }}>+ Sumar tu transporte habitual u otro expreso</div>
-                      <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-                        <input value={transpHabitualNombre} onChange={(e) => setTranspHabitualNombre(e.target.value)} placeholder="Nombre (ej: Transporte Mostto)" className="pmprod-input" style={{ flex: '1 1 160px' }} />
-                        <input value={transpHabitualContacto} onChange={(e) => setTranspHabitualContacto(e.target.value)} placeholder="WhatsApp / teléfono (opcional)" className="pmprod-input" style={{ flex: '1 1 140px' }} />
-                        <button type="button" onClick={agregarTransporteHabitual} className="pmprod-btn" style={{ padding: '0.42rem 0.7rem', fontSize: '0.75rem' }}>
-                          <Plus size={13} /> Sumar
-                        </button>
+                    <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.35rem' }}>
+                        <span style={{ fontSize: '0.74rem', fontWeight: 800, color: '#334155' }}>
+                          Expresos de tu zona {prod.localidad || prod.provincia ? `(${[prod.localidad, prod.provincia].filter(Boolean).join(', ')})` : ''}
+                        </span>
+                        <span style={{ fontSize: '0.69rem', color: '#64748b' }}>
+                          {transportistasCorredor.length} disponibles
+                        </span>
                       </div>
-                      {transpHabitualesExtras.length > 0 && (
-                        <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                          {transpHabitualesExtras.map((ex, i) => (
-                            <span key={i} className="pmprod-pill" style={{ background: '#e0f2fe', color: '#0369a1', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                              {ex.nombre_transporte}
-                              <button type="button" onClick={() => setTranspHabitualesExtras(prev => prev.filter((_, idx) => idx !== i))} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, color: '#0369a1' }}>×</button>
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', fontSize: '0.79rem', marginTop: '2px' }}>
-                        {transportistas.map((t) => {
-                          const checked = transpSeleccionados.includes(Number(t.id));
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.38rem' }}>
+                        {transportistasCorredor.map((t) => {
+                          const tId = Number(t.id);
+                          const checked = transpSeleccionados.includes(tId);
+                          const badge = badgeRolRutaTransp(t);
+                          const infoOpen = transpInfoOpenId === tId;
+                          const editOpen = transpEditId === tId;
+                          const ov = transpContactoOverrides[tId] || {};
+                          const waVisible = ov.telefono_whatsapp || t.telefono_whatsapp || '';
+                          const emVisible = ov.email || t.email || '';
                           return (
-                            <label key={t.id} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) => {
-                                  const idNum = Number(t.id);
-                                  setTranspSeleccionados(prev => e.target.checked ? [...prev, idNum] : prev.filter(x => x !== idNum));
-                                }}
-                              />
-                              <span>{t.nombre_comercial}</span>
-                            </label>
+                            <div key={tId} style={{ border: checked ? '1.5px solid #047857' : '1px solid #cbd5e1', background: checked ? '#f0fdf4' : '#fff', borderRadius: '8px', padding: '0.42rem 0.55rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                                <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer', flex: '1 1 170px', minWidth: 0 }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => setTranspSeleccionados(prev => e.target.checked ? [...prev, tId] : prev.filter(x => x !== tId))}
+                                  />
+                                  <span style={{ fontWeight: 700, fontSize: '0.8rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {t.nombre_comercial}
+                                  </span>
+                                </label>
+                                <span style={{ fontSize: '0.68rem', fontWeight: 700, padding: '2px 7px', borderRadius: '999px', background: badge.bg, color: badge.color, whiteSpace: 'nowrap' }}>
+                                  {badge.txt}
+                                </span>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => { setTranspInfoOpenId(prev => prev === tId ? null : tId); setTranspEditId(null); }}
+                                    className="pmprod-btn"
+                                    style={{ padding: '0.18rem 0.45rem', fontSize: '0.69rem' }}
+                                  >
+                                    ⓘ Datos
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (editOpen) {
+                                        setTranspEditId(null);
+                                      } else {
+                                        setTranspEditId(tId);
+                                        setTranspInfoOpenId(null);
+                                        setTranspEditWa(waVisible);
+                                        setTranspEditEmail(emVisible);
+                                      }
+                                    }}
+                                    className="pmprod-btn"
+                                    style={{ padding: '0.18rem 0.45rem', fontSize: '0.69rem', borderColor: ov.telefono_whatsapp ? '#059669' : undefined }}
+                                  >
+                                    ✏️ {waVisible ? 'Contacto' : 'Sumar WA'}
+                                  </button>
+                                </div>
+                              </div>
+
+                              {infoOpen && (
+                                <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '0.35rem', fontSize: '0.73rem', color: '#334155', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.25rem 0.7rem' }}>
+                                  {t.deposito_origen_direccion && <div><strong>Depósito origen:</strong> {t.deposito_origen_direccion}</div>}
+                                  {t.direccion_cabecera_intermedia && <div><strong>Cabecera:</strong> {t.direccion_cabecera_intermedia}</div>}
+                                  {t.telefono_fijo_comercial && <div><strong>Tel. comercial:</strong> {t.telefono_fijo_comercial}</div>}
+                                  {waVisible && <div><strong>WhatsApp:</strong> {waVisible}{ov.telefono_whatsapp ? ' (aplicado a este pedido)' : ''}</div>}
+                                  {emVisible && <div><strong>Email:</strong> {emVisible}</div>}
+                                  {t.horario_publico && <div><strong>Horario:</strong> {t.horario_publico}</div>}
+                                  {t.frecuencia_habitual_texto && <div><strong>Frecuencia:</strong> {t.frecuencia_habitual_texto}</div>}
+                                  {t.sitio_web && /^https?:\/\//i.test(t.sitio_web) && (
+                                    <div><a href={t.sitio_web} target="_blank" rel="noreferrer" style={{ color: '#0369a1', fontWeight: 700 }}>🌐 Sitio web ↗</a></div>
+                                  )}
+                                </div>
+                              )}
+
+                              {editOpen && (
+                                <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '0.38rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                                  <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                    <input
+                                      value={transpEditWa}
+                                      onChange={(e) => setTranspEditWa(e.target.value)}
+                                      placeholder="WhatsApp (ej: 3446-123456)"
+                                      className="pmprod-input"
+                                      style={{ flex: '1 1 150px', fontSize: '0.75rem', padding: '0.32rem 0.5rem' }}
+                                    />
+                                    <input
+                                      value={transpEditEmail}
+                                      onChange={(e) => setTranspEditEmail(e.target.value)}
+                                      placeholder="Email (opcional)"
+                                      className="pmprod-input"
+                                      style={{ flex: '1 1 160px', fontSize: '0.75rem', padding: '0.32rem 0.5rem' }}
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => guardarAporteContactoTransporte(t)}
+                                      className="pmprod-btn pmprod-btn-primary"
+                                      style={{ padding: '0.3rem 0.6rem', fontSize: '0.72rem' }}
+                                    >
+                                      Usar ya
+                                    </button>
+                                  </div>
+                                  <div style={{ fontSize: '0.68rem', color: '#64748b' }}>
+                                    Se aplica de inmediato a tu pedido actual. No pisa el dato público hasta que LAMDA lo confirme.
+                                  </div>
+                                </div>
+                              )}
+                            </div>
                           );
                         })}
+                      </div>
+
+                      {transportistasOtros.length > 0 && (
+                        <details style={{ fontSize: '0.74rem', color: '#475569' }}>
+                          <summary style={{ cursor: 'pointer', fontWeight: 700, padding: '2px 0' }}>
+                            Ver otros expresos de otras zonas ({transportistasOtros.length})
+                          </summary>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '0.35rem' }}>
+                            {transportistasOtros.map((t) => {
+                              const tId = Number(t.id);
+                              const checked = transpSeleccionados.includes(tId);
+                              return (
+                                <label key={tId} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '0.25rem 0.5rem', cursor: 'pointer', background: '#fff' }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => setTranspSeleccionados(prev => e.target.checked ? [...prev, tId] : prev.filter(x => x !== tId))}
+                                  />
+                                  <span>{t.nombre_comercial}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </details>
+                      )}
+
+                      <div style={{ borderTop: '1px dashed #cbd5e1', paddingTop: '0.45rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                        <div style={{ fontSize: '0.73rem', fontWeight: 800, color: '#334155' }}>+ Sumar otro transporte que conozcas</div>
+                        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          <input value={transpHabitualNombre} onChange={(e) => setTranspHabitualNombre(e.target.value)} placeholder="Nombre del expreso" className="pmprod-input" style={{ flex: '1 1 160px' }} />
+                          <input value={transpHabitualContacto} onChange={(e) => setTranspHabitualContacto(e.target.value)} placeholder="WhatsApp / teléfono (opcional)" className="pmprod-input" style={{ flex: '1 1 140px' }} />
+                          <button type="button" onClick={agregarTransporteHabitual} className="pmprod-btn" style={{ padding: '0.42rem 0.7rem', fontSize: '0.75rem' }}>
+                            <Plus size={13} /> Sumar
+                          </button>
+                        </div>
+                        {coincidenciaTranspExistente && (
+                          <div style={{ fontSize: '0.72rem', background: '#fef3c7', border: '1px solid #fde68a', color: '#92400e', borderRadius: '7px', padding: '0.35rem 0.55rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem', flexWrap: 'wrap' }}>
+                            <span>Ya está en tu lista: <strong>{coincidenciaTranspExistente.nombre_comercial}</strong>. No hace falta duplicarlo.</span>
+                            <button type="button" onClick={agregarTransporteHabitual} className="pmprod-btn" style={{ padding: '0.18rem 0.5rem', fontSize: '0.7rem', background: '#fff' }}>
+                              Usar existente
+                            </button>
+                          </div>
+                        )}
+                        {transpHabitualesExtras.length > 0 && (
+                          <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                            {transpHabitualesExtras.map((ex, i) => (
+                              <span key={i} className="pmprod-pill" style={{ background: '#e0f2fe', color: '#0369a1', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                {ex.nombre_transporte}
+                                <button type="button" onClick={() => setTranspHabitualesExtras(prev => prev.filter((_, idx) => idx !== i))} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, color: '#0369a1' }}>×</button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
 

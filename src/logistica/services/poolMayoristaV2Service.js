@@ -326,10 +326,16 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
              ORDER BY CASE WHEN c.estado = 'CERRADA_LIQUIDADA' THEN 1 ELSE 0 END ASC, c.id DESC`,
             [prod.id]
         ),
-        db.query(`SELECT id, nombre_comercial, razon_social, telefono_whatsapp, email, zonas_cobertura,
+        db.query(`SELECT id, nombre_comercial, razon_social, nombre_normalizado,
+                         telefono_whatsapp, telefono_fijo_comercial, email, sitio_web,
+                         zonas_cobertura, corredor_codigo, provincias_origen, localidades_origen,
+                         rol_ruta, deposito_origen_direccion, horario_publico, fuente_publica_url,
+                         origen_dato, tiene_aporte_pendiente,
                          opera_retiro_planta_origen, opera_cabecera_intermedia, direccion_cabecera_intermedia,
                          llega_puerta_la_plata, frecuencia_habitual_texto, calificacion_base_operativa
-                  FROM public.pool_transportistas WHERE activo = TRUE ORDER BY nombre_comercial ASC`)
+                  FROM public.pool_transportistas
+                  WHERE activo = TRUE AND COALESCE(es_prueba_automatizada, FALSE) = FALSE
+                  ORDER BY nombre_comercial ASC`)
     ]);
 
     const campIds = campsRes.rows.map(c => Number(c.id));
@@ -424,11 +430,16 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
     }
 
     const PoolCompulsa = require('./poolCompulsaTransporteService');
+    const PoolRadar = require('./poolRadarTransportesService');
     const confMap = await PoolCompulsa.calcularConfiabilidadTransportistasMap(db, transpRes.rows.map(t => t.id)).catch(() => new Map());
     const transportistasEnriquecidos = transpRes.rows.map(t => ({
         ...t,
         confiabilidad: confMap.get(Number(t.id)) || null
     }));
+    const clasifTransp = PoolRadar.clasificarTransportistasPorCorredor(transportistasEnriquecidos, {
+        provincia: prod.provincia || '',
+        localidad: prod.localidad || ''
+    });
 
     const compulsasProd = await PoolCompulsa.listarCompulsas(db, { productorId: prod.id }).catch(() => []);
     const compulsaPorCampana = new Map();
@@ -521,7 +532,10 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
         vidriera,
         vidriera_media: vidrieraMedia,
         focus_campana_id: focusCampanaId ? Number(focusCampanaId) : null,
+        corredor_detectado: clasifTransp.corredor_detectado,
         transportistas: transportistasEnriquecidos,
+        transportistas_corredor: clasifTransp.sugeridos_corredor,
+        transportistas_otros: clasifTransp.otros_disponibles,
         compulsas_independientes: compulsasIndependientes,
         totales,
         viajes

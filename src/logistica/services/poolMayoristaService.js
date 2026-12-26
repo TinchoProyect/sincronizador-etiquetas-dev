@@ -337,8 +337,21 @@ async function crearProductor(db, data = {}) {
     return res.rows[0];
 }
 
-async function listarTransportistas(db) {
-    const res = await db.query(`SELECT * FROM public.pool_transportistas WHERE activo = TRUE ORDER BY id DESC`);
+async function listarTransportistas(db, { incluirPruebas = false } = {}) {
+    const wherePrueba = incluirPruebas ? '' : 'AND COALESCE(es_prueba_automatizada, FALSE) = FALSE';
+    const res = await db.query(
+        `SELECT * FROM public.pool_transportistas
+         WHERE activo = TRUE ${wherePrueba}
+         ORDER BY tiene_aporte_pendiente DESC,
+                  CASE rol_ruta
+                      WHEN 'DIRECTO_A_LA_PLATA' THEN 1
+                      WHEN 'MULTIRUTA_NACIONAL' THEN 2
+                      WHEN 'TRONCAL_HASTA_CABECERA_CABA' THEN 3
+                      WHEN 'ULTIMA_MILLA_CABA_LP' THEN 4
+                      ELSE 5
+                  END ASC,
+                  nombre_comercial ASC`
+    );
     const PoolCompulsa = require('./poolCompulsaTransporteService');
     const confMap = await PoolCompulsa.calcularConfiabilidadTransportistasMap(db, res.rows.map(r => r.id)).catch(() => new Map());
     return res.rows.map(r => ({
@@ -351,21 +364,88 @@ async function crearTransportista(db, data = {}) {
     if (!String(data.nombre_comercial || data.razon_social || '').trim()) {
         throw crearErrorHttp(400, 'El nombre del transporte es obligatorio.');
     }
+    const PoolRadar = require('./poolRadarTransportesService');
     const nombreCom = String(data.nombre_comercial || data.razon_social).trim();
     const razon = String(data.razon_social || nombreCom).trim();
+    const esPruebaAuto = Boolean(data.es_prueba_automatizada);
+    const root = PoolRadar.normalizarRaizNombreTransporte(nombreCom);
+
+    if (!esPruebaAuto && !data.permitir_duplicado) {
+        const dup = await PoolRadar.buscarTransporteExistentePorNombre(db, nombreCom);
+        if (dup) {
+            const telIn = data.telefono_whatsapp ? normalizarTelefonoCanonicoAR(data.telefono_whatsapp) || String(data.telefono_whatsapp).trim() : null;
+            const emailIn = data.email ? String(data.email).trim().toLowerCase() : null;
+            const upd = await db.query(
+                `UPDATE public.pool_transportistas
+                 SET telefono_whatsapp = COALESCE(NULLIF(telefono_whatsapp,''), $2),
+                     email = COALESCE(NULLIF(email,''), $3),
+                     zonas_cobertura = COALESCE(NULLIF(zonas_cobertura,''), $4),
+                     telefono_fijo_comercial = COALESCE(NULLIF(telefono_fijo_comercial,''), $5),
+                     sitio_web = COALESCE(NULLIF(sitio_web,''), $6),
+                     deposito_origen_direccion = COALESCE(NULLIF(deposito_origen_direccion,''), $7),
+                     updated_at = NOW()
+                 WHERE id = $1 RETURNING *`,
+                [
+                    dup.id,
+                    telIn,
+                    emailIn,
+                    data.zonas_cobertura ? String(data.zonas_cobertura).trim() : null,
+                    data.telefono_fijo_comercial ? String(data.telefono_fijo_comercial).trim() : null,
+                    data.sitio_web ? String(data.sitio_web).trim() : null,
+                    data.deposito_origen_direccion ? String(data.deposito_origen_direccion).trim() : null
+                ]
+            );
+            return upd.rows[0];
+        }
+    }
+
+    const rolRuta = PoolRadar.ROLES_RUTA_VALIDOS.has(String(data.rol_ruta || '').toUpperCase())
+        ? String(data.rol_ruta).toUpperCase()
+        : 'POR_CONFIRMAR';
+    const origenDato = PoolRadar.ORIGENES_DATO_VALIDOS.has(String(data.origen_dato || '').toUpperCase())
+        ? String(data.origen_dato).toUpperCase()
+        : 'MANUAL_LAMDA';
+    const provs = Array.isArray(data.provincias_origen) ? data.provincias_origen : [];
+    const locs = Array.isArray(data.localidades_origen) ? data.localidades_origen : [];
+    const corr = data.corredor_codigo
+        ? String(data.corredor_codigo).trim().toUpperCase()
+        : PoolRadar.inferirCorredorCodigo(provs[0] || '', locs[0] || data.zonas_cobertura || '');
+
     const res = await db.query(
         `INSERT INTO public.pool_transportistas (
-            razon_social, nombre_comercial, cuit, contacto_nombre, telefono_whatsapp, email, zonas_cobertura
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+            razon_social, nombre_comercial, nombre_normalizado, cuit, contacto_nombre,
+            telefono_whatsapp, telefono_fijo_comercial, email, sitio_web, fuente_publica_url,
+            zonas_cobertura, corredor_codigo, provincias_origen, localidades_origen, rol_ruta,
+            deposito_origen_direccion, horario_publico, frecuencia_habitual_texto,
+            opera_retiro_planta_origen, opera_cabecera_intermedia, direccion_cabecera_intermedia,
+            llega_puerta_la_plata, origen_dato, es_prueba_automatizada
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
         RETURNING *`,
         [
             razon,
             nombreCom,
+            root,
             data.cuit ? limpiarCuit(data.cuit) : null,
             data.contacto_nombre ? String(data.contacto_nombre).trim() : null,
             data.telefono_whatsapp ? normalizarTelefonoCanonicoAR(data.telefono_whatsapp) || String(data.telefono_whatsapp).trim() : null,
+            data.telefono_fijo_comercial ? String(data.telefono_fijo_comercial).trim() : null,
             data.email ? String(data.email).trim().toLowerCase() : null,
-            data.zonas_cobertura ? String(data.zonas_cobertura).trim() : null
+            data.sitio_web ? String(data.sitio_web).trim() : null,
+            data.fuente_publica_url ? String(data.fuente_publica_url).trim() : (data.sitio_web ? String(data.sitio_web).trim() : null),
+            data.zonas_cobertura ? String(data.zonas_cobertura).trim() : null,
+            corr,
+            JSON.stringify(provs),
+            JSON.stringify(locs),
+            rolRuta,
+            data.deposito_origen_direccion ? String(data.deposito_origen_direccion).trim() : null,
+            data.horario_publico ? String(data.horario_publico).trim() : null,
+            data.frecuencia_habitual_texto ? String(data.frecuencia_habitual_texto).trim() : null,
+            data.opera_retiro_planta_origen !== false,
+            Boolean(data.opera_cabecera_intermedia || data.direccion_cabecera_intermedia),
+            data.direccion_cabecera_intermedia ? String(data.direccion_cabecera_intermedia).trim() : null,
+            Boolean(data.llega_puerta_la_plata),
+            origenDato,
+            esPruebaAuto
         ]
     );
     return res.rows[0];

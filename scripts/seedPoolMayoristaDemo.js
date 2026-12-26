@@ -322,22 +322,132 @@ async function run() {
             rawTokenOverride: 'demo_fincavalle_portal_v2_2026'
         });
 
-        // 2. Transportistas
-        const upsertTransp = async (nombre, razon, cuit, tel, zonas) => {
-            const found = await client.query(`SELECT * FROM public.pool_transportistas WHERE nombre_comercial = $1 LIMIT 1`, [nombre]);
+        // 2. Transportistas (Ola 5: preserva padrón público real de Gualeguaychú sin pisar con .demo.ar ni teléfonos falsos)
+        const asegurarTranspReal = async (nombreNorm, fields) => {
+            const found = await client.query(
+                `SELECT * FROM public.pool_transportistas
+                 WHERE COALESCE(es_prueba_automatizada, FALSE) = FALSE
+                   AND (nombre_normalizado = $1 OR LOWER(nombre_comercial) LIKE $2)
+                 ORDER BY id ASC LIMIT 1`,
+                [nombreNorm, `%${nombreNorm}%`]
+            );
             if (found.rowCount > 0) return found.rows[0];
-            return PoolSvc.crearTransportista(client, {
-                nombre_comercial: nombre,
-                razon_social: razon,
-                cuit,
-                contacto_nombre: `Tráfico ${nombre}`,
-                telefono_whatsapp: tel,
-                email: `${nombre.toLowerCase().replace(/\s+/g, '.')}@transporte.demo.ar`,
-                zonas_cobertura: zonas
-            });
+            const ins = await client.query(
+                `INSERT INTO public.pool_transportistas (
+                    razon_social, nombre_comercial, nombre_normalizado, corredor_codigo,
+                    provincias_origen, localidades_origen, rol_ruta,
+                    opera_retiro_planta_origen, opera_cabecera_intermedia, direccion_cabecera_intermedia,
+                    llega_puerta_la_plata, deposito_origen_direccion, telefono_fijo_comercial,
+                    telefono_whatsapp, email, sitio_web, fuente_publica_url, horario_publico,
+                    frecuencia_habitual_texto, zonas_cobertura, origen_dato, calificacion_base_operativa, activo
+                ) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,TRUE)
+                RETURNING *`,
+                [
+                    fields.razon_social, fields.nombre_comercial, nombreNorm, fields.corredor_codigo,
+                    JSON.stringify(fields.provincias_origen || []), JSON.stringify(fields.localidades_origen || []),
+                    fields.rol_ruta || 'POR_CONFIRMAR', Boolean(fields.opera_retiro_planta_origen),
+                    Boolean(fields.opera_cabecera_intermedia), fields.direccion_cabecera_intermedia || null,
+                    Boolean(fields.llega_puerta_la_plata), fields.deposito_origen_direccion || null,
+                    fields.telefono_fijo_comercial || null, fields.telefono_whatsapp || null,
+                    fields.email || null, fields.sitio_web || null, fields.fuente_publica_url || fields.sitio_web || null,
+                    fields.horario_publico || null, fields.frecuencia_habitual_texto || null,
+                    fields.zonas_cobertura || null, fields.origen_dato || 'CURADO_PUBLICO',
+                    fields.calificacion_base_operativa || 4.5
+                ]
+            );
+            return ins.rows[0];
         };
-        const mostto = await upsertTransp('Transporte Mostto', 'Transporte Mostto S.R.L.', '30689123457', '5493446000002', 'Gualeguaychú ↔ La Plata');
-        const andes = await upsertTransp('Expreso Cuyo Sur', 'Expreso Cuyo Sur S.A.', '30709111223', '5492640000099', 'San Juan / Mendoza ↔ La Plata');
+
+        const mostto = await asegurarTranspReal('mostto', {
+            razon_social: 'Central de Cargas Mostto Hijos S.R.L.',
+            nombre_comercial: 'MOSTTO Logística y Transporte',
+            corredor_codigo: 'LITORAL_ENTRE_RIOS',
+            provincias_origen: ['Entre Ríos'],
+            localidades_origen: ['Gualeguaychú', 'Concepción del Uruguay', 'Paraná'],
+            rol_ruta: 'DIRECTO_A_LA_PLATA',
+            opera_retiro_planta_origen: true,
+            opera_cabecera_intermedia: true,
+            direccion_cabecera_intermedia: 'Centro Operativo CABA / GBA',
+            llega_puerta_la_plata: true,
+            deposito_origen_direccion: 'Parque Industrial Gualeguaychú (RN 14 Km 56, Parc. 10) y Bvd. Montana 1269',
+            telefono_fijo_comercial: '03446-427444 / 03446-423909',
+            telefono_whatsapp: null,
+            email: 'mosttogchu@transportemostto.com.ar',
+            sitio_web: 'https://mostto.ar',
+            horario_publico: 'Lun a Vie 08:00 a 12:00 y 16:00 a 20:00 hs',
+            frecuencia_habitual_texto: 'Salidas diarias Entre Ríos ↔ CABA / GBA',
+            zonas_cobertura: 'Gualeguaychú / Entre Ríos ↔ CABA / GBA / La Plata',
+            calificacion_base_operativa: 4.6
+        });
+        await asegurarTranspReal('bogdan', {
+            razon_social: 'Transportes Bogdan S.R.L.',
+            nombre_comercial: 'Transportes Bogdan (La Cordial)',
+            corredor_codigo: 'LITORAL_ENTRE_RIOS',
+            provincias_origen: ['Entre Ríos'],
+            localidades_origen: ['Gualeguaychú', 'Gualeguay'],
+            rol_ruta: 'TRONCAL_HASTA_CABECERA_CABA',
+            opera_retiro_planta_origen: true,
+            opera_cabecera_intermedia: true,
+            direccion_cabecera_intermedia: 'CTC Villa Soldati (Pergamino 3751, Nave B, Mód. 43, CABA)',
+            llega_puerta_la_plata: false,
+            deposito_origen_direccion: 'Bvd. Montana 1120, Gualeguaychú',
+            telefono_fijo_comercial: '03446-541270 / Central 03444-425847',
+            telefono_whatsapp: '5493444502244',
+            sitio_web: 'https://transportesbogdan.com.ar',
+            horario_publico: 'Gualeguaychú: Lun-Vie 08-12 y 16-19 hs · CTC Soldati: Lun-Vie 08-16 hs',
+            frecuencia_habitual_texto: 'Diaria Gualeguaychú → CTC Villa Soldati (CABA)',
+            zonas_cobertura: 'Gualeguaychú / Gualeguay ↔ CTC Villa Soldati (CABA)',
+            calificacion_base_operativa: 4.5
+        });
+        await asegurarTranspReal('cruzdelsur', {
+            razon_social: 'Transportes Cruz del Sur S.A.',
+            nombre_comercial: 'Transportes Cruz del Sur (Suc. Gualeguaychú)',
+            corredor_codigo: 'NACIONAL',
+            provincias_origen: ['Entre Ríos', 'Mendoza', 'San Juan', 'Córdoba', 'Río Negro', 'Neuquén'],
+            localidades_origen: ['Gualeguaychú'],
+            rol_ruta: 'MULTIRUTA_NACIONAL',
+            opera_retiro_planta_origen: true,
+            opera_cabecera_intermedia: true,
+            direccion_cabecera_intermedia: 'Centro Operativo Buenos Aires',
+            llega_puerta_la_plata: true,
+            deposito_origen_direccion: 'Bvd. Jurado 458, Gualeguaychú',
+            sitio_web: 'https://www.cruzdelsur.com',
+            frecuencia_habitual_texto: 'Cargas generales y pallets a Buenos Aires y La Plata',
+            zonas_cobertura: 'Red Nacional · Suc. Gualeguaychú ↔ Buenos Aires / La Plata',
+            calificacion_base_operativa: 4.55
+        });
+        await asegurarTranspReal('lm', {
+            razon_social: 'Expreso LM Logística',
+            nombre_comercial: 'Expreso LM',
+            corredor_codigo: 'LITORAL_ENTRE_RIOS',
+            provincias_origen: ['Entre Ríos'],
+            localidades_origen: ['Gualeguaychú'],
+            rol_ruta: 'TRONCAL_HASTA_CABECERA_CABA',
+            opera_retiro_planta_origen: true,
+            opera_cabecera_intermedia: true,
+            direccion_cabecera_intermedia: 'Cabecera CABA',
+            llega_puerta_la_plata: false,
+            deposito_origen_direccion: 'Gral. Artigas y Lisandro de la Torre, Gualeguaychú',
+            sitio_web: 'https://expresolm.com.ar',
+            frecuencia_habitual_texto: 'Cargas generales y pesadas Entre Ríos ↔ Buenos Aires',
+            zonas_cobertura: 'Gualeguaychú / Entre Ríos ↔ Cabecera CABA',
+            calificacion_base_operativa: 4.4
+        });
+        const andes = await asegurarTranspReal('cuyosur', {
+            razon_social: 'Expreso Cuyo Sur S.A.',
+            nombre_comercial: 'Expreso Cuyo Sur',
+            corredor_codigo: 'CUYO',
+            provincias_origen: ['San Juan', 'Mendoza'],
+            localidades_origen: ['Pocito', 'San Juan', 'Mendoza'],
+            rol_ruta: 'DIRECTO_A_LA_PLATA',
+            opera_retiro_planta_origen: true,
+            llega_puerta_la_plata: true,
+            zonas_cobertura: 'San Juan / Mendoza ↔ La Plata',
+            origen_dato: 'MANUAL_LAMDA',
+            calificacion_base_operativa: 4.5
+        });
+        // Limpiar eventuales transportistas sintéticos de pruebas E2E
+        await client.query(`DELETE FROM public.pool_transportistas WHERE COALESCE(es_prueba_automatizada, FALSE) = TRUE AND id NOT IN (SELECT transportista_id FROM public.pool_flete_cotizaciones WHERE transportista_id IS NOT NULL) AND id NOT IN (SELECT transportista_id FROM public.pool_envios_troncales WHERE transportista_id IS NOT NULL) AND id NOT IN (SELECT transportista_id FROM public.pool_flete_tramos WHERE transportista_id IS NOT NULL)`);
 
         // Clientes B2B reales de etiquetas_pruebas
         const cliRows = await client.query(
