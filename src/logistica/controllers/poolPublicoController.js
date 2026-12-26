@@ -378,6 +378,30 @@ exports.guardarFichaProductor = async (req, res) => {
             const data = await PoolV2.crearBorradorViajeProductor(pool, productorId, b);
             return res.status(201).json({ success: true, data });
         }
+        if (accion === 'EDITAR_PROPUESTA_LOTE') {
+            const campId = Number(b.campana_id || focusCampanaId);
+            await verificarViajePerteneceProductor(campId, productorId);
+            const data = await PoolV2.editarPropuestaLoteProductor(pool, {
+                campanaId: campId,
+                productorId,
+                data: b
+            }, tok.destinatario_label || 'Productor');
+            return res.json({ success: true, data });
+        }
+        if (accion === 'DESCARTAR_BORRADOR_PRODUCTOR') {
+            const campId = Number(b.campana_id || focusCampanaId);
+            await verificarViajePerteneceProductor(campId, productorId);
+            const data = await PoolV2.descartarBorradorOEnsayo(pool, {
+                campanaId: campId,
+                productorId,
+                motivo: b.motivo || 'Descartado por el productor desde su portal'
+            }, {
+                tipo: 'PRODUCTOR',
+                id: productorId,
+                nombre: tok.destinatario_label || 'Productor'
+            });
+            return res.json({ success: true, data });
+        }
         if (accion === 'SOLICITAR_FLETE') {
             const campId = Number(b.campana_id || focusCampanaId);
             await verificarViajePerteneceProductor(campId, productorId);

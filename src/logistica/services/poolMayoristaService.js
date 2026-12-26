@@ -414,7 +414,8 @@ async function crearCampana(db, data = {}, usuario = {}) {
     });
 }
 
-async function listarCampanasAdmin(db) {
+async function listarCampanasAdmin(db, opts = {}) {
+    const incluirDescartadas = Boolean(opts.incluirDescartadas);
     const res = await db.query(
         `SELECT c.*,
                 p.razon_social AS productor_razon_social,
@@ -438,7 +439,9 @@ async function listarCampanasAdmin(db) {
                  WHERE v.campana_id = c.id AND v.reservo = FALSE) AS interesados_sin_reservar
          FROM public.pool_campanas c
          INNER JOIN public.pool_productores p ON p.id = c.productor_id
-         ORDER BY c.id DESC`
+         WHERE ($1::boolean = TRUE OR c.descartada_en_ensayo_at IS NULL)
+         ORDER BY c.id DESC`,
+        [incluirDescartadas]
     );
     return res.rows;
 }
@@ -940,6 +943,26 @@ async function publicarYCongelarCampana(db, campanaId, usuario = {}) {
         if (!c.cuit || (!c.cbu && !c.alias_bancario)) {
             throw crearErrorHttp(400, 'El productor debe tener CUIT y CBU o Alias bancario cargados antes de publicar.');
         }
+        if (!c.cotizacion_flete_aprobada_id && c.modo_contratacion_logistica === 'ASUME_PRODUCTOR_PUESTO_LAMDA') {
+            const insCotPropia = await client.query(
+                `INSERT INTO public.pool_flete_cotizaciones (
+                    campana_id, nombre_transporte_snapshot, estado, origen_carga,
+                    origen_direccion, destino_direccion, cajas_estimadas, kilos_totales_estimados,
+                    monto_neto, alicuota_iva, monto_total, nota_asistida, cotizada_at, aprobada_at
+                 ) VALUES ($1,$2,'APROBADA','MANUAL_ASISTIDA_LAMDA',$3,'Depósito LAMDA La Plata, Buenos Aires',$4,$5,0,21,0,$6,NOW(),NOW())
+                 RETURNING id`,
+                [
+                    c.id,
+                    c.notas_transporte_productor ? String(c.notas_transporte_productor).slice(0, 120) : 'Entrega propia del productor',
+                    c.origen_texto || [c.localidad, c.provincia].filter(Boolean).join(', ') || 'Planta productor',
+                    Number(c.cupo_maximo_cajas || c.cupo_minimo_cajas || 10),
+                    round2(Number(c.cupo_maximo_cajas || c.cupo_minimo_cajas || 10) * Number(c.peso_bruto_caja_kg || c.peso_neto_caja_kg || 10)),
+                    'Entrega propia puesta en Depósito LAMDA La Plata'
+                ]
+            );
+            c.cotizacion_flete_aprobada_id = insCotPropia.rows[0].id;
+            await client.query(`UPDATE public.pool_campanas SET cotizacion_flete_aprobada_id = $2 WHERE id = $1`, [c.id, c.cotizacion_flete_aprobada_id]);
+        }
         if (!c.cotizacion_flete_aprobada_id) {
             throw crearErrorHttp(400, 'Debés aprobar una cotización de flete antes de publicar.');
         }
@@ -956,7 +979,7 @@ async function publicarYCongelarCampana(db, campanaId, usuario = {}) {
              ORDER BY created_at ASC`,
             [c.id]
         );
-        if (fotosRes.rowCount === 0) {
+        if (fotosRes.rowCount === 0 && String(c.visibilidad_campana || 'GENERAL') !== 'ENSAYO_PRIVADO') {
             throw crearErrorHttp(400, 'Cargá al menos 1 foto real del lote antes de publicar y congelar el snapshot.');
         }
 

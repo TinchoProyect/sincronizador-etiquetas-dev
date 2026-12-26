@@ -601,9 +601,10 @@ exports.autorizarDespachoGarantizado = async (req, res) => {
 // Campañas 360° y Snapshot
 // ---------------------------------------------------------------------------
 
-exports.listarCampanas = async (_req, res) => {
+exports.listarCampanas = async (req, res) => {
     try {
-        const data = await PoolSvc.listarCampanasAdmin(pool);
+        const incluirDescartadas = req.query.incluir_descartadas === '1' || req.query.incluir_descartadas === 'true';
+        const data = await PoolSvc.listarCampanasAdmin(pool, { incluirDescartadas });
         return res.json({ success: true, data });
     } catch (err) {
         return handleError(res, err);
@@ -1725,5 +1726,54 @@ exports.adjudicarCompulsa = async (req, res) => {
         return res.json({ success: true, data });
     } catch (err) {
         return handleError(res, err, 'POOL-COMPULSAS-ADJUDICAR');
+    }
+};
+
+exports.descartarBorradorOEnsayoAdmin = async (req, res) => {
+    try {
+        const u = getActorUsuario(req);
+        const data = await PoolV2.descartarBorradorOEnsayo(pool, {
+            campanaId: req.params.id,
+            motivo: req.body?.motivo || 'Descartado desde Torre de Control LAMDA'
+        }, {
+            tipo: 'LAMDA_ADMIN',
+            id: u.id,
+            nombre: u.usuario
+        });
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-DESCARTAR-ENSAYO');
+    }
+};
+
+exports.reabrirEnsayoCampana = async (req, res) => {
+    try {
+        const data = await PoolV2.reabrirCampanaEnsayoPrivado(pool, req.params.id, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-REABRIR-ENSAYO');
+    }
+};
+
+exports.cambiarVisibilidadCampana = async (req, res) => {
+    try {
+        const data = await PoolV2.cambiarVisibilidadCampanaCongelada(
+            pool,
+            req.params.id,
+            req.body?.visibilidad_campana,
+            getActorUsuario(req)
+        );
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-VISIBILIDAD');
+    }
+};
+
+exports.resetearProductorEstadoCeroLab = async (req, res) => {
+    try {
+        const data = await PoolV2.resetearProductorAEstadoCeroLab(pool, req.params.productorId, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-RESET-ESTADO-CERO-LAB');
     }
 };

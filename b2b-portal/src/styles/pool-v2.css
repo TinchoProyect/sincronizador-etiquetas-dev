@@ -779,7 +779,7 @@
   background: #ffffff;
   color: #0f172a;
   border-radius: 16px;
-  max-width: 520px;
+  max-width: 560px;
   width: 100%;
   max-height: 92dvh;
   overflow-y: auto;
@@ -788,6 +788,195 @@
   flex-direction: column;
   gap: 0.85rem;
   box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25);
+}
+
+/* --- Ola 3: Estado Cero, Stepper 5 pasos y Propuesta Productor --- */
+.pmprod-welcome-banner {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  padding: 1.15rem 1.2rem;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+.pmprod-zero-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.8rem;
+}
+
+.pmprod-zero-card {
+  height: 100%;
+  gap: 0.65rem;
+}
+
+.pmprod-zero-step {
+  font-size: 0.7rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #64748b;
+}
+
+.pmprod-garantia-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.6rem;
+  font-size: 0.78rem;
+  color: #14532d;
+}
+
+.pmprod-garantia-grid strong {
+  display: block;
+  margin-bottom: 2px;
+}
+
+.pmprod-garantia-grid span {
+  color: #166534;
+  line-height: 1.38;
+}
+
+.pmprod-ensayo-banner {
+  background: #f5f3ff;
+  border: 1px solid #c4b5fd;
+  color: #4c1d95;
+  border-radius: 12px;
+  padding: 0.55rem 0.85rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+}
+
+.pmprod-stepper {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.35rem;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 0.5rem 0.45rem;
+}
+
+.pmprod-step {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  text-align: center;
+  min-width: 0;
+  opacity: 0.52;
+}
+
+.pmprod-step.is-done,
+.pmprod-step.is-current {
+  opacity: 1;
+}
+
+.pmprod-step-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #475569;
+  font-size: 0.72rem;
+  font-weight: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pmprod-step.is-done .pmprod-step-dot {
+  background: #d1fae5;
+  color: #065f46;
+}
+
+.pmprod-step.is-current .pmprod-step-dot {
+  background: #047857;
+  color: #ffffff;
+  box-shadow: 0 0 0 3px #d1fae5;
+}
+
+.pmprod-step-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #475569;
+  line-height: 1.15;
+  word-break: break-word;
+}
+
+.pmprod-step.is-current .pmprod-step-label {
+  color: #064e3b;
+  font-weight: 800;
+}
+
+@media (max-width: 480px) {
+  .pmprod-stepper {
+    padding: 0.42rem 0.25rem;
+    gap: 0.2rem;
+  }
+  .pmprod-step-label {
+    font-size: 0.6rem;
+  }
+  .pmprod-step-dot {
+    width: 22px;
+    height: 22px;
+    font-size: 0.68rem;
+  }
+}
+
+.pmprod-prop-section {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 0.78rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.52rem;
+}
+
+.pmprod-prop-title {
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.pmprod-lbl {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #475569;
+  margin-bottom: 3px;
+}
+
+.pmprod-neto-box {
+  background: #ecfdf5;
+  border: 1px solid #6ee7b7;
+  border-radius: 10px;
+  padding: 0.65rem 0.75rem;
+  font-size: 0.8rem;
+  color: #064e3b;
+  line-height: 1.42;
+}
+
+.pmprod-log-option {
+  text-align: left;
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.pmprod-log-option.is-active {
+  border-color: #047857;
+  background: #ecfdf5;
+  color: #064e3b;
 }
 
 /* ============================================================================

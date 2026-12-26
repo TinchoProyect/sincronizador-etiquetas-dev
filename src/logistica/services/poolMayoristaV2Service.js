@@ -262,10 +262,12 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
                     (SELECT COUNT(*)::int FROM public.pool_consultas q
                      WHERE q.campana_id = c.id AND q.visible_publico = TRUE AND q.respondida_at IS NULL) AS consultas_sin_responder,
                     (SELECT COUNT(*)::int FROM public.pool_orden_pagos hp
-                     WHERE hp.campana_id = c.id AND hp.estado = 'COMPROBANTE_SUBIDO') AS pagos_por_validar
+                     WHERE hp.campana_id = c.id AND hp.estado IN ('COMPROBANTE_SUBIDO','PREAUDITADO_LAMDA')) AS pagos_por_validar
              FROM public.pool_campanas c
              WHERE c.productor_id = $1
-             ORDER BY c.id DESC`,
+               AND c.descartada_en_ensayo_at IS NULL
+               AND c.estado NOT IN ('CANCELADA_ADMINISTRATIVA', 'CANCELADA_SIN_CUPO')
+             ORDER BY CASE WHEN c.estado = 'CERRADA_LIQUIDADA' THEN 1 ELSE 0 END ASC, c.id DESC`,
             [prod.id]
         ),
         db.query(`SELECT id, nombre_comercial, razon_social, telefono_whatsapp, email, zonas_cobertura,
@@ -387,6 +389,26 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
         }
     }
 
+    const calcularEtapaProductor = (c) => {
+        const est = String(c.estado || '').toUpperCase();
+        const resv = Number(c.cajas_reservadas_activas || 0);
+        const minC = Math.max(1, Number(c.cupo_minimo_cajas || 1));
+        if (est === 'CERRADA_LIQUIDADA') return 5;
+        if (['EN_TRANSITO', 'CERRADA_PREVENTA_EN_TRANSITO', 'EN_TRANSITO_ORIGEN', 'EN_DEPOSITO_LAMDA', 'EN_REPARTO_LOCAL', 'FINALIZADA_PENDIENTE_LIQUIDACION'].includes(est)) {
+            return 4;
+        }
+        if (!c.snapshot_congelado_at) return 1;
+        if (String(c.visibilidad_campana || '') === 'ENSAYO_PRIVADO' && !c.conformidad_lote_productor_at && resv === 0) {
+            return 1;
+        }
+        if (Boolean(c.despacho_garantizado_autorizado_at)
+            || ['CUPO_ALCANZADO_ABIERTA', 'CONFIRMADA_EN_COBRO', 'CUPO_CONFIRMADO_INTEGRANDO_SENAS', 'LISTA_PARA_DESPACHO', 'DESPACHO_GARANTIZADO_AUTORIZADO'].includes(est)
+            || (minC > 1 && resv >= minC)) {
+            return 3;
+        }
+        return 2;
+    };
+
     const viajes = campsRes.rows.map((c) => {
         const cid = Number(c.id);
         const ordViaje = ordenes.filter(o => Number(o.campana_id) === cid).map(o => ({
@@ -400,6 +422,7 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
         }));
         return {
             ...c,
+            etapa_productor: calcularEtapaProductor(c),
             envio_troncal: envios.find(e => Number(e.campana_id) === cid) || null,
             flete_tramos: tramosFlete.filter(t => Number(t.campana_id) === cid),
             compulsa_flete: compulsaPorCampana.get(cid) || null,
@@ -471,6 +494,25 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
         ? reglaRaw
         : ((prod.nivel_confianza_cobro === 'NIVEL_2_INMEDIATO') ? 'INMEDIATA_NIVEL_2' : 'CONTRA_GUIA_TRANSPORTE');
     const cupoMin = parseInt(data.cupo_minimo_cajas, 10) || 1;
+    const precioUnico = data.precio_productor_neto_caja !== undefined && data.precio_productor_neto_caja !== '' && Number(data.precio_productor_neto_caja) > 0
+        ? round2(Number(data.precio_productor_neto_caja))
+        : null;
+    const pAntIn = data.precio_prod_anticipado_neto !== undefined && data.precio_prod_anticipado_neto !== '' && Number(data.precio_prod_anticipado_neto) > 0
+        ? round2(Number(data.precio_prod_anticipado_neto))
+        : precioUnico;
+    const pSenaIn = data.precio_prod_sena_neto !== undefined && data.precio_prod_sena_neto !== '' && Number(data.precio_prod_sena_neto) > 0
+        ? round2(Number(data.precio_prod_sena_neto))
+        : precioUnico;
+    const pArriboIn = data.precio_prod_arribo_neto !== undefined && data.precio_prod_arribo_neto !== '' && Number(data.precio_prod_arribo_neto) > 0
+        ? round2(Number(data.precio_prod_arribo_neto))
+        : precioUnico;
+    const modosLogValidos = new Set(['CONTRATA_LAMDA_INTEGRAL', 'CONTRATA_PRODUCTOR_CON_COMPULSA', 'ASUME_PRODUCTOR_PUESTO_LAMDA', 'COMBINADA_TRAMOS']);
+    const modoLogRaw = String(data.modo_contratacion_logistica || '').trim().toUpperCase();
+    const modoLog = modosLogValidos.has(modoLogRaw) ? modoLogRaw : 'CONTRATA_LAMDA_INTEGRAL';
+    const visValidas = new Set(['ENSAYO_PRIVADO', 'SOLO_PILOTO', 'GENERAL']);
+    const visRaw = String(data.visibilidad_campana || '').trim().toUpperCase();
+    const visCampana = visValidas.has(visRaw) ? visRaw : 'GENERAL';
+    const notasTransp = data.notas_transporte_productor ? String(data.notas_transporte_productor).trim().slice(0, 500) : null;
 
     return ejecutarTransaccion(async (client) => {
         const ins = await client.query(
@@ -482,10 +524,13 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
                 fecha_salida_comprometida, fecha_llegada_estimada, fecha_limite_pago_anticipado,
                 porcentaje_sena, plazo_horas_subir_comprobante, plazo_horas_pagar_saldo_arribo, plazo_horas_pago_al_arribo,
                 permite_ampliacion_cupo, nivel_confianza_cobro, regla_activacion_sena,
-                alicuota_iva_producto, pagador_flete, comision_tipo, comision_valor, comision_minima_por_caja
+                alicuota_iva_producto, pagador_flete, comision_tipo, comision_valor, comision_minima_por_caja,
+                precio_productor_neto_caja, precio_prod_anticipado_neto, precio_prod_sena_neto, precio_prod_arribo_neto,
+                modo_contratacion_logistica, notas_transporte_productor, visibilidad_campana
              ) VALUES (
                 $1,$2,$3,'EN_COTIZACION_FLETE',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
-                $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,'PRODUCTOR','PORCENTAJE',$29,$30
+                $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,'PRODUCTOR','PORCENTAJE',$29,$30,
+                $31,$32,$33,$34,$35,$36,$37
              ) RETURNING *`,
             [
                 codigo,
@@ -517,10 +562,38 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
                 reglaSena,
                 data.alicuota_iva_producto !== undefined ? Number(data.alicuota_iva_producto) : 21,
                 Number(prod.comision_default_porcentaje || 8),
-                Number(prod.comision_minima_por_caja || 0)
+                Number(prod.comision_minima_por_caja || 0),
+                precioUnico || pAntIn,
+                pAntIn,
+                pSenaIn,
+                pArriboIn,
+                modoLog,
+                notasTransp,
+                visCampana
             ]
         );
         const camp = ins.rows[0];
+
+        if (modoLog === 'ASUME_PRODUCTOR_PUESTO_LAMDA') {
+            const insCotPropia = await client.query(
+                `INSERT INTO public.pool_flete_cotizaciones (
+                    campana_id, nombre_transporte_snapshot, estado, origen_carga,
+                    origen_direccion, destino_direccion, cajas_estimadas, kilos_totales_estimados,
+                    monto_neto, alicuota_iva, monto_total, nota_asistida, cotizada_at, aprobada_at
+                 ) VALUES ($1,$2,'APROBADA','MANUAL_ASISTIDA_LAMDA',$3,'Depósito LAMDA La Plata, Buenos Aires',$4,$5,0,21,0,$6,NOW(),NOW())
+                 RETURNING id`,
+                [
+                    camp.id,
+                    notasTransp ? notasTransp.slice(0, 120) : 'Entrega propia del productor',
+                    camp.origen_texto || 'Planta productor',
+                    totalCajas,
+                    round2(totalCajas * Number(camp.peso_bruto_caja_kg || pesoNeto)),
+                    'Declarado por el productor: entrega puesto en Depósito LAMDA La Plata'
+                ]
+            );
+            await client.query(`UPDATE public.pool_campanas SET cotizacion_flete_aprobada_id = $2 WHERE id = $1`, [camp.id, insCotPropia.rows[0].id]);
+            camp.cotizacion_flete_aprobada_id = insCotPropia.rows[0].id;
+        }
 
         await client.query(
             `INSERT INTO public.pool_campana_cupos (campana_id, numero_tramo, cantidad_cajas, descripcion_tramo, agregado_por_actor)
@@ -535,7 +608,7 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
             tipoEvento: 'VIAJE_BORRADOR_AUTONOMO_CREADO',
             entidadAfectada: 'CAMPANA',
             estadoNuevo: 'EN_COTIZACION_FLETE',
-            payload: { codigo: camp.codigo, total_cajas: totalCajas, fecha_salida: fechaSalida }
+            payload: { codigo: camp.codigo, total_cajas: totalCajas, cupo_minimo_cajas: cupoMin, modo_logistica: modoLog, visibilidad: visCampana, fecha_salida: fechaSalida }
         });
 
         return camp;
@@ -1465,12 +1538,382 @@ async function moderarConsultaLamda(db, { consultaId, visiblePublico = true, mot
     return upd.rows[0];
 }
 
+// ============================================================================
+// OLA 3: UX PRODUCTOR ("DESDE LOS ZAPATOS DE BRUNO") + REAPERTURA / DESCARTE / ESTADO CERO LAB
+// ============================================================================
+
+async function editarPropuestaLoteProductor(db, { campanaId, productorId, data = {} }, actorNombre = 'Productor') {
+    return ejecutarTransaccion(async (client) => {
+        const cRes = await client.query(
+            `SELECT * FROM public.pool_campanas WHERE id = $1 AND productor_id = $2 FOR UPDATE`,
+            [Number(campanaId), Number(productorId)]
+        );
+        if (cRes.rowCount === 0) throw crearErrorHttp(404, 'Propuesta no encontrada para este productor.');
+        const c = cRes.rows[0];
+        if (c.snapshot_congelado_at) {
+            throw crearErrorHttp(409, 'Este lote ya fue cerrado para publicación. Pedile a LAMDA que lo reabra si está en Modo Prueba.');
+        }
+
+        const totalCajas = data.cupo_maximo_cajas ? (parseInt(data.cupo_maximo_cajas, 10) || Number(c.cupo_maximo_cajas || 10)) : Number(c.cupo_maximo_cajas || 10);
+        const cupoMin = data.cupo_minimo_cajas ? Math.min(totalCajas, Math.max(1, parseInt(data.cupo_minimo_cajas, 10) || 1)) : Math.min(totalCajas, Number(c.cupo_minimo_cajas || totalCajas));
+        const pesoNeto = data.peso_neto_caja_kg ? Number(data.peso_neto_caja_kg) : Number(c.peso_neto_caja_kg || 10);
+        const prodNom = data.producto_nombre !== undefined && String(data.producto_nombre).trim() ? String(data.producto_nombre).trim() : c.producto_nombre;
+        const titulo = data.titulo_comercial !== undefined && String(data.titulo_comercial).trim()
+            ? String(data.titulo_comercial).trim()
+            : c.titulo_comercial;
+
+        const precioUnico = data.precio_productor_neto_caja !== undefined && data.precio_productor_neto_caja !== '' && Number(data.precio_productor_neto_caja) > 0
+            ? round2(Number(data.precio_productor_neto_caja))
+            : (c.precio_productor_neto_caja ? Number(c.precio_productor_neto_caja) : null);
+        const pAnt = data.precio_prod_anticipado_neto !== undefined && data.precio_prod_anticipado_neto !== '' && Number(data.precio_prod_anticipado_neto) > 0
+            ? round2(Number(data.precio_prod_anticipado_neto))
+            : precioUnico;
+        const pSena = data.precio_prod_sena_neto !== undefined && data.precio_prod_sena_neto !== '' && Number(data.precio_prod_sena_neto) > 0
+            ? round2(Number(data.precio_prod_sena_neto))
+            : precioUnico;
+        const pArribo = data.precio_prod_arribo_neto !== undefined && data.precio_prod_arribo_neto !== '' && Number(data.precio_prod_arribo_neto) > 0
+            ? round2(Number(data.precio_prod_arribo_neto))
+            : precioUnico;
+
+        const modosVal = new Set(['CONTRATA_LAMDA_INTEGRAL', 'CONTRATA_PRODUCTOR_CON_COMPULSA', 'ASUME_PRODUCTOR_PUESTO_LAMDA', 'COMBINADA_TRAMOS']);
+        const modoLogRaw = String(data.modo_contratacion_logistica || '').trim().toUpperCase();
+        const modoLog = modosVal.has(modoLogRaw) ? modoLogRaw : (c.modo_contratacion_logistica || 'CONTRATA_LAMDA_INTEGRAL');
+
+        const reglasVal = new Set(['AL_COMPLETAR_CUPO', 'CONTRA_GUIA_TRANSPORTE', 'INMEDIATA_NIVEL_2']);
+        const reglaRaw = String(data.regla_activacion_sena || '').trim().toUpperCase();
+        const reglaSena = reglasVal.has(reglaRaw) ? reglaRaw : c.regla_activacion_sena;
+
+        const fechaSalida = data.fecha_salida_comprometida ? new Date(data.fecha_salida_comprometida) : c.fecha_salida_comprometida;
+        const fechaLlegada = data.fecha_llegada_estimada ? new Date(data.fecha_llegada_estimada) : c.fecha_llegada_estimada;
+        const notasTransp = data.notas_transporte_productor !== undefined
+            ? (String(data.notas_transporte_productor || '').trim().slice(0, 500) || null)
+            : c.notas_transporte_productor;
+
+        const upd = await client.query(
+            `UPDATE public.pool_campanas
+             SET titulo_comercial = $2,
+                 producto_nombre = $3,
+                 calibre_categoria = COALESCE($4, calibre_categoria),
+                 cosecha = COALESCE($5, cosecha),
+                 tipo_envase = COALESCE(NULLIF($6,''), tipo_envase),
+                 peso_neto_caja_kg = $7,
+                 peso_bruto_caja_kg = $8,
+                 cupo_minimo_cajas = $9,
+                 cupo_maximo_cajas = $10,
+                 fecha_salida_comprometida = $11,
+                 fecha_llegada_estimada = $12,
+                 fecha_corte_efectiva = COALESCE($12, fecha_corte_efectiva),
+                 precio_productor_neto_caja = $13,
+                 precio_prod_anticipado_neto = $14,
+                 precio_prod_sena_neto = $15,
+                 precio_prod_arribo_neto = $16,
+                 alicuota_iva_producto = COALESCE($17, alicuota_iva_producto),
+                 porcentaje_sena = COALESCE($18, porcentaje_sena),
+                 regla_activacion_sena = $19,
+                 modo_contratacion_logistica = $20,
+                 notas_transporte_productor = $21,
+                 conformidad_lote_productor_at = NULL,
+                 updated_at = NOW()
+             WHERE id = $1
+             RETURNING *`,
+            [
+                c.id,
+                titulo,
+                prodNom,
+                data.calibre_categoria !== undefined ? (String(data.calibre_categoria || '').trim() || null) : null,
+                data.cosecha !== undefined ? (String(data.cosecha || '').trim() || null) : null,
+                data.tipo_envase !== undefined ? String(data.tipo_envase || '').trim() : '',
+                pesoNeto,
+                round2(pesoNeto + 0.6),
+                cupoMin,
+                totalCajas,
+                fechaSalida,
+                fechaLlegada,
+                precioUnico,
+                pAnt,
+                pSena,
+                pArribo,
+                data.alicuota_iva_producto !== undefined ? Number(data.alicuota_iva_producto) : null,
+                data.porcentaje_sena !== undefined ? Number(data.porcentaje_sena) : null,
+                reglaSena,
+                modoLog,
+                notasTransp
+            ]
+        );
+
+        await client.query(
+            `UPDATE public.pool_campana_cupos
+             SET cantidad_cajas = $2
+             WHERE campana_id = $1 AND numero_tramo = 1`,
+            [c.id, totalCajas]
+        );
+
+        await registrarEventoV2(client, {
+            campanaId: c.id,
+            actorTipo: 'PRODUCTOR',
+            actorId: productorId,
+            actorNombre,
+            tipoEvento: 'PROPUESTA_LOTE_EDITADA_PRODUCTOR',
+            entidadAfectada: 'CAMPANA',
+            payload: { total_cajas: totalCajas, cupo_minimo_cajas: cupoMin, precio_neto_caja: precioUnico, modo_logistica: modoLog }
+        });
+
+        return upd.rows[0];
+    });
+}
+
+async function descartarBorradorOEnsayo(db, { campanaId, productorId = null, motivo = 'Descartado por usuario' }, actor = {}) {
+    return ejecutarTransaccion(async (client) => {
+        const params = [Number(campanaId)];
+        let where = 'id = $1';
+        if (productorId) {
+            params.push(Number(productorId));
+            where += ' AND productor_id = $2';
+        }
+        const cRes = await client.query(`SELECT * FROM public.pool_campanas WHERE ${where} FOR UPDATE`, params);
+        if (cRes.rowCount === 0) throw crearErrorHttp(404, 'Lote no encontrado.');
+        const c = cRes.rows[0];
+
+        const acreditados = await client.query(
+            `SELECT
+                (SELECT COUNT(*)::int FROM public.pool_ordenes WHERE campana_id = $1 AND liberado_para_despacho = TRUE) AS ord_lib,
+                (SELECT COUNT(*)::int FROM public.pool_orden_pagos WHERE campana_id = $1 AND estado IN ('ACREDITADO','CTA_CTE_AUTORIZADA')) AS hit_acr`,
+            [c.id]
+        );
+        if ((acreditados.rows[0]?.ord_lib || 0) > 0 || (acreditados.rows[0]?.hit_acr || 0) > 0) {
+            throw crearErrorHttp(409, 'Este lote ya tiene pagos acreditados y no puede descartarse.');
+        }
+
+        const esAdmin = String(actor.tipo || '').toUpperCase() === 'LAMDA_ADMIN';
+        const esBorrador = !c.snapshot_congelado_at;
+        const esEnsayo = String(c.visibilidad_campana || '') === 'ENSAYO_PRIVADO';
+        const sinReservas = Number(c.cajas_reservadas_activas || 0) === 0;
+        if (!esBorrador && !esEnsayo && !(esAdmin && sinReservas)) {
+            throw crearErrorHttp(409, 'Solo pueden descartarse borradores o lotes en Modo Prueba Privado (o sin reservas desde Torre LAMDA).');
+        }
+
+        if (c.snapshot_congelado_at && esEnsayo && Number(c.cajas_reservadas_activas || 0) > 0) {
+            await client.query(`SET LOCAL lamda.pool_ensayo_reabrir = 'autorizado'`);
+        }
+
+        await client.query(
+            `UPDATE public.pool_ordenes
+             SET estado = 'CANCELADA_POOL_NO_COMPLETADO', updated_at = NOW()
+             WHERE campana_id = $1 AND estado NOT IN ('CANCELADA_POR_CLIENTE','CANCELADA_POOL_NO_COMPLETADO','CANCELADA_FALTA_DE_PAGO')`,
+            [c.id]
+        );
+
+        const upd = await client.query(
+            `UPDATE public.pool_campanas
+             SET estado = 'CANCELADA_ADMINISTRATIVA',
+                 cajas_reservadas_activas = 0,
+                 descartada_en_ensayo_at = NOW(),
+                 descartada_motivo = $2,
+                 updated_at = NOW()
+             WHERE id = $1
+             RETURNING *`,
+            [c.id, String(motivo || 'Descartado por usuario').trim().slice(0, 300)]
+        );
+
+        await registrarEventoV2(client, {
+            campanaId: c.id,
+            actorTipo: actor.tipo || 'SISTEMA',
+            actorId: actor.id || null,
+            actorNombre: actor.nombre || 'Sistema LAMDA',
+            tipoEvento: 'BORRADOR_O_ENSAYO_DESCARTADO',
+            entidadAfectada: 'CAMPANA',
+            estadoAnterior: c.estado,
+            estadoNuevo: 'CANCELADA_ADMINISTRATIVA',
+            payload: { motivo }
+        });
+
+        return upd.rows[0];
+    });
+}
+
+async function reabrirCampanaEnsayoPrivado(db, campanaId, usuario = {}) {
+    return ejecutarTransaccion(async (client) => {
+        const cRes = await client.query(`SELECT * FROM public.pool_campanas WHERE id = $1 FOR UPDATE`, [Number(campanaId)]);
+        if (cRes.rowCount === 0) throw crearErrorHttp(404, 'Campaña no encontrada.');
+        const c = cRes.rows[0];
+
+        if (String(c.visibilidad_campana || '') !== 'ENSAYO_PRIVADO') {
+            throw crearErrorHttp(409, 'Solo pueden reabrirse a edición campañas en visibilidad ENSAYO_PRIVADO.');
+        }
+        const acreditados = await client.query(
+            `SELECT
+                (SELECT COUNT(*)::int FROM public.pool_ordenes WHERE campana_id = $1 AND liberado_para_despacho = TRUE) AS ord_lib,
+                (SELECT COUNT(*)::int FROM public.pool_orden_pagos WHERE campana_id = $1 AND estado IN ('ACREDITADO','CTA_CTE_AUTORIZADA')) AS hit_acr`,
+            [c.id]
+        );
+        if ((acreditados.rows[0]?.ord_lib || 0) > 0 || (acreditados.rows[0]?.hit_acr || 0) > 0) {
+            throw crearErrorHttp(409, 'No se puede reabrir un ensayo que ya tiene pagos acreditados.');
+        }
+
+        await client.query(
+            `UPDATE public.pool_ordenes
+             SET estado = 'CANCELADA_POOL_NO_COMPLETADO', updated_at = NOW()
+             WHERE campana_id = $1 AND estado NOT IN ('CANCELADA_POR_CLIENTE','CANCELADA_POOL_NO_COMPLETADO','CANCELADA_FALTA_DE_PAGO')`,
+            [c.id]
+        );
+
+        await client.query(`UPDATE public.pool_campanas SET cajas_reservadas_activas = 0 WHERE id = $1`, [c.id]);
+        await client.query(`SET LOCAL lamda.pool_ensayo_reabrir = 'autorizado'`);
+
+        const upd = await client.query(
+            `UPDATE public.pool_campanas
+             SET snapshot_congelado_at = NULL,
+                 snapshot_sha256 = NULL,
+                 snapshot_publicado_json = NULL,
+                 conformidad_lote_productor_at = NULL,
+                 conformidad_lote_productor_por = NULL,
+                 cajas_reservadas_activas = 0,
+                 estado = 'EN_REVISION_LAMDA',
+                 updated_at = NOW()
+             WHERE id = $1
+             RETURNING *`,
+            [c.id]
+        );
+
+        await registrarEventoV2(client, {
+            campanaId: c.id,
+            actorTipo: 'LAMDA_ADMIN',
+            actorId: usuario?.id,
+            actorNombre: usuario?.usuario || 'Operador LAMDA',
+            tipoEvento: 'ENSAYO_PRIVADO_REABIERTO_EDICION',
+            entidadAfectada: 'CAMPANA',
+            estadoAnterior: c.estado,
+            estadoNuevo: 'EN_REVISION_LAMDA',
+            payload: { codigo: c.codigo }
+        });
+
+        return upd.rows[0];
+    });
+}
+
+async function cambiarVisibilidadCampanaCongelada(db, campanaId, nuevaVisibilidad, usuario = {}) {
+    const vis = String(nuevaVisibilidad || '').trim().toUpperCase();
+    if (!['ENSAYO_PRIVADO', 'SOLO_PILOTO', 'GENERAL'].includes(vis)) {
+        throw crearErrorHttp(400, 'Visibilidad inválida. Usar ENSAYO_PRIVADO, SOLO_PILOTO o GENERAL.');
+    }
+    return ejecutarTransaccion(async (client) => {
+        const cRes = await client.query(`SELECT * FROM public.pool_campanas WHERE id = $1 FOR UPDATE`, [Number(campanaId)]);
+        if (cRes.rowCount === 0) throw crearErrorHttp(404, 'Campaña no encontrada.');
+        const c = cRes.rows[0];
+
+        if (vis !== 'ENSAYO_PRIVADO') {
+            const fotos = await client.query(
+                `SELECT COUNT(*)::int AS cnt FROM public.pool_archivos
+                 WHERE campana_id = $1 AND activo = TRUE AND categoria IN ('FOTO_LOTE','CERTIFICADO_LOTE')`,
+                [c.id]
+            );
+            if ((fotos.rows[0]?.cnt || 0) === 0) {
+                throw crearErrorHttp(400, 'Subí al menos 1 foto real del lote antes de pasar de ENSAYO_PRIVADO a SOLO_PILOTO o GENERAL.');
+            }
+        }
+
+        const upd = await client.query(
+            `UPDATE public.pool_campanas SET visibilidad_campana = $2, updated_at = NOW() WHERE id = $1 RETURNING *`,
+            [c.id, vis]
+        );
+
+        await registrarEventoV2(client, {
+            campanaId: c.id,
+            actorTipo: 'LAMDA_ADMIN',
+            actorId: usuario?.id,
+            actorNombre: usuario?.usuario || 'Operador LAMDA',
+            tipoEvento: 'VISIBILIDAD_CAMPANA_ACTUALIZADA',
+            entidadAfectada: 'CAMPANA',
+            payload: { anterior: c.visibilidad_campana, nueva: vis }
+        });
+
+        return upd.rows[0];
+    });
+}
+
+async function resetearProductorAEstadoCeroLab(db, productorId, usuario = {}) {
+    const { esModoLaboratorioPool } = require('./poolAuthService');
+    if (!esModoLaboratorioPool()) {
+        throw crearErrorHttp(403, 'El reinicio a Estado Cero está bloqueado fuera de Modo Laboratorio.');
+    }
+    const dbCheck = await db.query(`SELECT current_database() AS db`);
+    if (String(dbCheck.rows[0]?.db || '').trim().toLowerCase() !== 'etiquetas_pruebas') {
+        throw crearErrorHttp(403, 'El reinicio a Estado Cero solo está permitido sobre la base etiquetas_pruebas.');
+    }
+
+    return ejecutarTransaccion(async (client) => {
+        const pRes = await client.query(`SELECT id, nombre_marca, razon_social FROM public.pool_productores WHERE id = $1 LIMIT 1`, [Number(productorId)]);
+        if (pRes.rowCount === 0) throw crearErrorHttp(404, 'Productor no encontrado.');
+
+        await client.query(`SET LOCAL lamda.pool_demo_reset = 'etiquetas_pruebas'`);
+
+        const campsR = await client.query(`SELECT id FROM public.pool_campanas WHERE productor_id = $1`, [Number(productorId)]);
+        const ids = campsR.rows.map(r => Number(r.id));
+
+        if (ids.length > 0) {
+            const liqFacts = await client.query(
+                `SELECT factura_lamda_id FROM public.pool_liquidaciones WHERE campana_id = ANY($1::bigint[]) AND factura_lamda_id IS NOT NULL`,
+                [ids]
+            );
+            const factIds = liqFacts.rows.map(r => Number(r.factura_lamda_id)).filter(Boolean);
+            await client.query(`DELETE FROM public.pool_flete_tramos WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`DELETE FROM public.pool_remanente_derivaciones WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`DELETE FROM public.pool_consulta_respuestas WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`DELETE FROM public.pool_consultas WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`DELETE FROM public.pool_orden_pagos WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`DELETE FROM public.pool_prospecto_otp WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`DELETE FROM public.pool_liquidaciones WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            if (factIds.length > 0) {
+                await client.query(`DELETE FROM public.factura_factura_items WHERE factura_id = ANY($1::bigint[])`, [factIds]);
+                await client.query(`DELETE FROM public.factura_facturas WHERE id = ANY($1::bigint[]) AND estado = 'BORRADOR'`, [factIds]);
+            }
+            await client.query(`DELETE FROM public.pool_eventos_auditoria WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`DELETE FROM public.pool_cajas_rotulos WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`DELETE FROM public.pool_ordenes WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`DELETE FROM public.pool_envios_troncales WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`UPDATE public.pool_campanas SET cotizacion_flete_aprobada_id = NULL WHERE id = ANY($1::bigint[])`, [ids]);
+            await client.query(`UPDATE public.pool_flete_compulsas SET cotizacion_tramo1_id = NULL, cotizacion_tramo2_id = NULL WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`DELETE FROM public.pool_flete_cotizaciones WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`DELETE FROM public.pool_flete_compulsas WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`DELETE FROM public.pool_campana_cupos WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`DELETE FROM public.pool_vistas_campana WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`DELETE FROM public.pool_tokens_acceso WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            // Preservar archivos institucionales de vidriera (campana_id IS NULL)
+            await client.query(`DELETE FROM public.pool_archivos WHERE campana_id = ANY($1::bigint[])`, [ids]);
+            await client.query(`DELETE FROM public.pool_campanas WHERE id = ANY($1::bigint[])`, [ids]);
+        }
+
+        // También limpiar eventuales compulsas independientes del productor en Lab
+        const compIndR = await client.query(`SELECT id FROM public.pool_flete_compulsas WHERE productor_id = $1`, [Number(productorId)]);
+        const compIds = compIndR.rows.map(r => Number(r.id));
+        if (compIds.length > 0) {
+            await client.query(`DELETE FROM public.pool_eventos_auditoria WHERE compulsa_id = ANY($1::bigint[])`, [compIds]);
+            await client.query(`DELETE FROM public.pool_tokens_acceso WHERE compulsa_id = ANY($1::bigint[])`, [compIds]);
+            await client.query(`DELETE FROM public.pool_flete_cotizaciones WHERE compulsa_id = ANY($1::bigint[])`, [compIds]);
+            await client.query(`DELETE FROM public.pool_flete_compulsas WHERE id = ANY($1::bigint[])`, [compIds]);
+        }
+
+        return {
+            productor: pRes.rows[0],
+            campanas_eliminadas: ids.length,
+            compulsas_eliminadas: compIds.length,
+            vidriera_preservada: true,
+            tokens_portal_preservados: true
+        };
+    });
+}
+
 module.exports = {
     calcularEstructuraTresEscalones,
     actualizarAcuerdoMarcoProductor,
     emitirPortalProductorToken,
     obtenerPortalProductorV2,
     crearBorradorViajeProductor,
+    editarPropuestaLoteProductor,
+    descartarBorradorOEnsayo,
+    reabrirCampanaEnsayoPrivado,
+    cambiarVisibilidadCampanaCongelada,
+    resetearProductorAEstadoCeroLab,
     publicarViajeAutonomoProductor,
     ampliarCupoViajeProductor,
     pausarOReanudarCampanaLamda,

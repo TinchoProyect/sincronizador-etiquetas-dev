@@ -17,6 +17,7 @@ router.patch('/productores/:productorId/acuerdo-marco', ctrl.actualizarAcuerdoMa
 router.patch('/productores/:productorId/vidriera', ctrl.actualizarVidrieraProductor);
 router.post('/productores/:productorId/archivos', ctrl.subirArchivoVidrieraProductor);
 router.post('/productores/:productorId/portal-token', ctrl.generarTokenPortalProductor);
+router.post('/productores/:productorId/reset-estado-cero-lab', ctrl.resetearProductorEstadoCeroLab);
 router.get('/transportistas', ctrl.listarTransportistas);
 router.post('/transportistas', ctrl.crearTransportista);
 router.get('/arca-cuit/:cuit', ctrl.lookupArcaCuit);
@@ -56,6 +57,9 @@ router.put('/campanas/:id/precio-plano', ctrl.guardarPrecioPlano);
 
 // Transiciones de estado de Campaña, Garantía Simétrica, Kill-Switch, Ampliación y Sobrante
 router.post('/campanas/:id/publicar', ctrl.publicarCampana);
+router.post('/campanas/:id/descartar-ensayo', ctrl.descartarBorradorOEnsayoAdmin);
+router.post('/campanas/:id/reabrir-ensayo', ctrl.reabrirEnsayoCampana);
+router.patch('/campanas/:id/visibilidad', ctrl.cambiarVisibilidadCampana);
 router.post('/campanas/:id/activar-ventana-senas', ctrl.activarVentanaSenas);
 router.post('/campanas/:id/autorizar-despacho-garantizado', ctrl.autorizarDespachoGarantizado);
 router.post('/hitos/:hitoId/preauditar', ctrl.preauditarHitoPago);

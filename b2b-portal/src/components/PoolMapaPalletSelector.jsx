@@ -271,10 +271,10 @@ export default function PoolMapaPalletSelector({
           <span className="pmprod-pallet-num">#{slot.idx}</span>
           {!isLarge && (
             <span className="pmprod-pallet-tag">
-              {slot.estado === 'acreditada' && '✓ OK'}
-              {slot.estado === 'preauditada' && 'Pre'}
-              {slot.estado === 'reservada_cuit' && 'CUIT'}
-              {slot.estado === 'absorcion_lamda' && 'LAM'}
+              {slot.estado === 'acreditada' && 'Pagada'}
+              {slot.estado === 'preauditada' && 'Auditada'}
+              {slot.estado === 'reservada_cuit' && 'Reserv.'}
+              {slot.estado === 'absorcion_lamda' && 'LAMDA'}
               {slot.estado === 'libre' && 'Libre'}
             </span>
           )}
@@ -294,18 +294,18 @@ export default function PoolMapaPalletSelector({
       <div className="pmprod-pallet-wrap">
         <div className="pmprod-pallet-head">
           <div>
-            <strong>Mapa Ejecutivo del Lote ({reservadasTotal}/{totalSlots} cajas)</strong>
+            <strong>Mapa del Lote ({reservadasTotal}/{totalSlots} cajas)</strong>
             <div className="pmprod-pallet-sub">
               Tocá cualquier caja para ver a qué comercio y orden corresponde.
-              {cupoMin > 1 ? ` · Meta mínima: caja #${cupoMin}.` : ''}
+              {cupoMin > 1 ? ` · Mínimo para despachar: caja #${cupoMin}.` : ''}
             </div>
           </div>
           <div className="pmprod-pallet-legend">
-            <span className="is-acreditada">● OK ({counts.acreditada})</span>
-            <span className="is-preauditada">● Pre-aud. ({counts.preauditada})</span>
-            <span className="is-reservada_cuit">● CUIT ({counts.reservada_cuit})</span>
-            {counts.absorcion_lamda > 0 && <span className="is-absorcion_lamda">● LAMDA ({counts.absorcion_lamda})</span>}
-            <span className="is-libre">○ Libre ({counts.libre})</span>
+            <span className="is-acreditada">● Seña/Pago acreditado ({counts.acreditada})</span>
+            <span className="is-preauditada">● Seña auditada LAMDA ({counts.preauditada})</span>
+            <span className="is-reservada_cuit">● Reservada con CUIT ({counts.reservada_cuit})</span>
+            {counts.absorcion_lamda > 0 && <span className="is-absorcion_lamda">● Garantía LAMDA ({counts.absorcion_lamda})</span>}
+            <span className="is-libre">○ Disponible ({counts.libre})</span>
           </div>
         </div>
 

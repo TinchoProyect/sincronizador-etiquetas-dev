@@ -306,6 +306,7 @@ function renderBarraLabActores() {
             <div class="pm-lab-bar-group">
                 <button type="button" class="pm-btn pm-btn-sm" onclick="abrirVistaPreviaCelularPc('CLIENTE_B2B')" title="Previsualizar en esta PC con ancho móvil">📱 Vista Celular (390×844)</button>
                 <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" ${hayCampana ? '' : 'disabled'} onclick="abrirModalQrCelularLab()">📱 QR Celular (LAN / Tailscale)</button>
+                <button type="button" class="pm-btn pm-btn-sm pm-btn-danger" onclick="resetearProductorEstadoCeroLabPrompt(${hayCampana ? detalleActual.campana.productor_id : 'null'})" title="Elimina campañas de prueba del productor en etiquetas_pruebas preservando su Vidriera y link de portal">🧹 Estado Cero Productor</button>
             </div>
         </div>
     `;
@@ -655,6 +656,13 @@ function renderTabPublicacion() {
     if (congelada) {
         cicloBox.style.display = 'block';
         let btns = '';
+        if (c.visibilidad_campana === 'ENSAYO_PRIVADO') {
+            btns += `<button type="button" class="pm-btn pm-btn-piloto" onclick="reabrirEnsayoPrivadoPrompt()">🔓 Reabrir a edición</button>`;
+            btns += `<button type="button" class="pm-btn pm-btn-ok" onclick="cambiarVisibilidadCongeladaPrompt('SOLO_PILOTO')">🧪 Pasar a SOLO_PILOTO</button>`;
+            btns += `<button type="button" class="pm-btn pm-btn-danger" onclick="descartarCampanaEnsayoPrompt()">🗑️ Descartar prueba</button>`;
+        } else if (Number(c.cajas_reservadas_activas || 0) === 0) {
+            btns += `<button type="button" class="pm-btn pm-btn-danger" onclick="descartarCampanaEnsayoPrompt()">🗑️ Descartar prueba</button>`;
+        }
         if (c.estado === 'CUPO_ALCANZADO_ABIERTA' || (c.estado === 'PUBLICADA' && Number(c.cajas_reservadas_activas) >= Number(c.cupo_minimo_cajas))) {
             btns += `<button type="button" class="pm-btn pm-btn-ok" onclick="cerrarRondaAnticipada()">✅ Cerrar ronda anticipadamente y pasar a cobro</button>`;
         }
@@ -676,8 +684,8 @@ function renderTabPublicacion() {
         cicloBox.innerHTML = `
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
                 <div>
-                    <strong>🔒 Snapshot Congelado</strong>
-                    <div style="font-size:0.78rem; color:var(--muted);">SHA-256: <code>${esc((c.snapshot_sha256 || '').slice(0, 20))}...</code> · Precio y ficha bloqueados ante alteraciones.</div>
+                    <strong>${c.visibilidad_campana === 'ENSAYO_PRIVADO' ? '🧪 Ensayo Privado Congelado' : '🔒 Snapshot Congelado'}</strong>
+                    <div style="font-size:0.78rem; color:var(--muted);">SHA-256: <code>${esc((c.snapshot_sha256 || '').slice(0, 20))}...</code> · ${c.visibilidad_campana === 'ENSAYO_PRIVADO' ? 'Solo visible para Torre y Productor (reabrible para ensayo).' : 'Precio y ficha bloqueados ante alteraciones.'}</div>
                 </div>
                 <div style="display:flex; gap:8px; flex-wrap:wrap;">
                     <button type="button" class="pm-btn" onclick="abrirModalInvitarComprador()">📲 Enviar Link Invitación (Modal Omnicanal)</button>
@@ -686,10 +694,27 @@ function renderTabPublicacion() {
             </div>
         `;
     } else {
-        cicloBox.style.display = 'none';
+        cicloBox.style.display = 'block';
+        cicloBox.innerHTML = `
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                <div>
+                    <strong>📝 Borrador / Propuesta en armado (${esc(c.visibilidad_campana || 'GENERAL')})</strong>
+                    <div style="font-size:0.78rem; color:var(--muted);">Podés cerrar flete y esquema fiscal (Modo A o B) o descartar este borrador de prueba sin dejar residuos.</div>
+                </div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                    <button type="button" class="pm-btn pm-btn-danger" onclick="descartarCampanaEnsayoPrompt()">🗑️ Descartar borrador / prueba</button>
+                </div>
+            </div>
+        `;
     }
 
-    const paso1Ok = Boolean(c.productor_cbu || c.productor_alias) && Number(c.precio_productor_neto_caja || 0) > 0 && fotos.length > 0;
+    const paso1Ok = Boolean(c.productor_cbu || c.productor_alias) && Number(c.precio_productor_neto_caja || 0) > 0;
+    const faltaFotoAviso = fotos.length === 0
+        ? '<div style="margin-top:6px; font-size:0.76rem; color:#b45309; background:#fffbeb; border:1px solid #fde68a; padding:5px 8px; border-radius:7px;">📷 Podés cotizar y publicar en <b>ENSAYO_PRIVADO</b> sin fotos, pero subí al menos 1 foto real antes de pasar a <b>SOLO_PILOTO</b> o <b>GENERAL</b>.</div>'
+        : '';
+    const notaTranspHtml = c.notas_transporte_productor
+        ? `<div style="margin-top:4px; font-size:0.78rem; color:#0369a1;"><strong>Nota transporte del productor:</strong> ${esc(c.notas_transporte_productor)}</div>`
+        : '';
     const paso2Ok = Boolean(c.cotizacion_flete_aprobada_id)
         || (detalleActual.flete_tramos || []).some(t => Number(t.monto_neto || 0) > 0)
         || c.modo_contratacion_logistica === 'ASUME_PRODUCTOR_PUESTO_LAMDA';
@@ -734,6 +759,8 @@ function renderTabPublicacion() {
                 <div>Producto: <strong>${esc(c.producto_nombre)}</strong> · ${esc(c.calibre_categoria || '-')}</div>
                 <div>Envase: ${esc(c.tipo_envase)} (${Number(c.peso_neto_caja_kg)} kg) · Base planta: <strong>${fmtArs(c.precio_productor_neto_caja || 0)}/caja</strong></div>
                 <div>Fotos cargadas: <strong>${fotos.length}</strong> · CBU/Alias: <strong>${esc(c.productor_alias || c.productor_cbu || 'Falta')}</strong></div>
+                ${notaTranspHtml}
+                ${faltaFotoAviso}
                 <div style="margin-top:4px;">${confProdBadge}</div>
             </div>
             ${fotos.length > 0 ? `<div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">${fotos.map(f => `<img src="${esc(f.url_publica)}" alt="Lote" style="width:76px;height:56px;object-fit:cover;border-radius:6px;border:1px solid var(--border);">`).join('')}</div>` : ''}
@@ -2664,6 +2691,7 @@ async function abrirModalProductoresYAccesos() {
                         <button type="button" class="pm-btn pm-btn-sm" onclick="Swal.close(); abrirModalEditarAcuerdoProductor(${p.id});">⚙️ Acuerdo Marco</button>
                         <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" onclick="Swal.close(); enviarOabrirAccesoProductor(${p.id}, true);">📲 Enviar Acceso</button>
                         <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" onclick="enviarOabrirAccesoProductor(${p.id}, false);">👁️ Abrir Portal</button>
+                        ${labNetworkInfo?.es_laboratorio ? `<button type="button" class="pm-btn pm-btn-sm pm-btn-danger" onclick="Swal.close(); resetearProductorEstadoCeroLabPrompt(${p.id});">🧹 Estado Cero</button>` : ''}
                     </div>
                 </td>
             </tr>
@@ -2839,6 +2867,122 @@ async function toggleKillSwitchCampana(pausar) {
         await recargarTodo();
     } catch (err) {
         Swal.fire('Error', err.message, 'error');
+    }
+}
+
+async function descartarCampanaEnsayoPrompt() {
+    const c = detalleActual?.campana;
+    if (!c) return;
+    const r = await Swal.fire({
+        title: `🗑️ Descartar "${c.codigo}"`,
+        text: 'Se ocultará del Portal del Productor y de la lista activa de la Torre. Solo aplica si no hay pagos acreditados.',
+        input: 'text',
+        inputValue: 'Prueba / ensayo descartado',
+        showCancelButton: true,
+        confirmButtonText: 'Descartar ahora',
+        confirmButtonColor: '#dc2626'
+    });
+    if (!r.isConfirmed) return;
+    try {
+        await apiPool(`/campanas/${campanaActivaId}/descartar-ensayo`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ motivo: r.value || 'Descartado desde Torre' })
+        });
+        campanaActivaId = null;
+        await recargarTodo();
+        Swal.fire({ icon: 'success', title: 'Borrador / prueba descartado', timer: 1800, showConfirmButton: false });
+    } catch (err) {
+        Swal.fire('No se pudo descartar', err.message, 'error');
+    }
+}
+
+async function reabrirEnsayoPrivadoPrompt() {
+    const c = detalleActual?.campana;
+    if (!c) return;
+    const r = await Swal.fire({
+        title: `🔓 Reabrir ensayo "${c.codigo}"`,
+        text: 'Descongela el lote para editar precios, cajas o flete nuevamente (solo permitido en ENSAYO_PRIVADO sin pagos acreditados).',
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonText: 'Reabrir a edición'
+    });
+    if (!r.isConfirmed) return;
+    try {
+        await apiPool(`/campanas/${campanaActivaId}/reabrir-ensayo`, { method: 'POST' });
+        await recargarTodo();
+        Swal.fire({ icon: 'success', title: 'Ensayo reabierto', text: 'Ya podés modificar flete, precios o cajas.', timer: 2000, showConfirmButton: false });
+    } catch (err) {
+        Swal.fire('No se pudo reabrir', err.message, 'error');
+    }
+}
+
+async function cambiarVisibilidadCongeladaPrompt(nuevaVis) {
+    const c = detalleActual?.campana;
+    if (!c) return;
+    const r = await Swal.fire({
+        title: `Cambiar visibilidad a ${nuevaVis}`,
+        text: nuevaVis === 'SOLO_PILOTO'
+            ? 'El lote pasará a ser visible únicamente para clientes B2B habilitados en el anillo piloto.'
+            : `Nueva visibilidad: ${nuevaVis}`,
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonText: 'Confirmar'
+    });
+    if (!r.isConfirmed) return;
+    try {
+        await apiPool(`/campanas/${campanaActivaId}/visibilidad`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ visibilidad_campana: nuevaVis })
+        });
+        await recargarTodo();
+        Swal.fire({ icon: 'success', title: `Visibilidad actualizada a ${nuevaVis}`, timer: 1800, showConfirmButton: false });
+    } catch (err) {
+        Swal.fire('No se pudo cambiar visibilidad', err.message, 'error');
+    }
+}
+
+async function resetearProductorEstadoCeroLabPrompt(prodIdParam = null) {
+    if (!labNetworkInfo?.es_laboratorio) return;
+    if (productoresList.length === 0) {
+        return Swal.fire('Sin productores', '', 'info');
+    }
+    let prodId = prodIdParam ? Number(prodIdParam) : null;
+    if (!prodId) {
+        const opts = productoresList.map(p => `<option value="${p.id}">${esc(p.nombre_marca)} (${esc(p.razon_social)})</option>`).join('');
+        const sel = await Swal.fire({
+            title: '🧹 Dejar productor en Estado Cero (Lab)',
+            html: `<p style="font-size:0.82rem;color:#475569;">Elimina todos los lotes y pruebas del productor en <b>etiquetas_pruebas</b>, preservando su Presentación de Planta y link de portal.</p><select id="sw-rz-prod" class="swal2-select" style="width:100%;">${opts}</select>`,
+            showCancelButton: true,
+            confirmButtonText: 'Continuar',
+            preConfirm: () => Number(document.getElementById('sw-rz-prod').value)
+        });
+        if (!sel.isConfirmed || !sel.value) return;
+        prodId = sel.value;
+    }
+    const prod = productoresList.find(x => Number(x.id) === Number(prodId));
+    const conf = await Swal.fire({
+        title: `🧹 ¿Resetear "${prod?.nombre_marca || 'Productor'}" a Estado Cero?`,
+        text: 'Se eliminarán sus lotes de prueba en etiquetas_pruebas. Su Vidriera Institucional y link del portal quedan intactos.',
+        icon: 'warning',
+        showCancelButton: true,
+        confirmButtonText: 'Sí, dejar en Estado Cero',
+        confirmButtonColor: '#dc2626'
+    });
+    if (!conf.isConfirmed) return;
+    try {
+        const res = await apiPool(`/productores/${prodId}/reset-estado-cero-lab`, { method: 'POST' });
+        campanaActivaId = null;
+        await recargarTodo();
+        Swal.fire({
+            icon: 'success',
+            title: 'Productor en Estado Cero',
+            text: `Se limpiaron ${res.data?.campanas_eliminadas || 0} lote(s). Presentación de Planta y link preservados.`,
+            timer: 2600
+        });
+    } catch (err) {
+        Swal.fire('No se pudo resetear', err.message, 'error');
     }
 }
 

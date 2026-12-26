@@ -27132,6 +27132,36 @@
         "numeric_scale": 2,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "descartada_en_ensayo_at": {
+        "ordinal_position": 104,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "descartada_motivo": {
+        "ordinal_position": 105,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "notas_transporte_productor": {
+        "ordinal_position": 106,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "pool_clientes_piloto": {
