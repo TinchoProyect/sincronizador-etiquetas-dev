@@ -349,7 +349,7 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
     let tramosFlete = [];
 
     if (campIds.length > 0) {
-        const [cotR, ordR, hitR, conR, arcR, cupR, envR, tramR] = await Promise.all([
+        const [cotR, ordR, hitR, conR, arcR, cupR, envR, tramR, facR, liqR] = await Promise.all([
             db.query(
                 `SELECT fc.*, t.nombre_comercial AS transportista_nombre
                  FROM public.pool_flete_cotizaciones fc
@@ -392,9 +392,18 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
                 [campIds]
             ),
             db.query(
-                `SELECT et.*, a.archivo_uid AS remito_archivo_uid
+                `SELECT et.*, a.archivo_uid AS remito_archivo_uid,
+                        (SELECT ar.archivo_uid
+                         FROM public.pool_archivos ar
+                         WHERE ar.campana_id = et.campana_id
+                           AND ar.categoria = 'FOTO_RECEPCION_GALPON'
+                           AND ar.activo = TRUE
+                         ORDER BY ar.created_at DESC
+                         LIMIT 1) AS foto_recepcion_uid,
+                        t.nombre_comercial AS transportista_nombre
                  FROM public.pool_envios_troncales et
                  LEFT JOIN public.pool_archivos a ON a.id = et.remito_archivo_id
+                 LEFT JOIN public.pool_transportistas t ON t.id = et.transportista_id
                  WHERE et.campana_id = ANY($1::bigint[])`,
                 [campIds]
             ),
@@ -403,7 +412,19 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
                  WHERE campana_id = ANY($1::bigint[])
                  ORDER BY campana_id ASC, orden_tramo ASC`,
                 [campIds]
-            )
+            ),
+            db.query(
+                `SELECT fa.*, a.archivo_uid AS pdf_archivo_uid
+                 FROM public.pool_productor_facturas_arca fa
+                 LEFT JOIN public.pool_archivos a ON a.id = fa.pdf_archivo_id
+                 WHERE fa.campana_id = ANY($1::bigint[]) AND fa.estado = 'EMITIDA'
+                 ORDER BY fa.id DESC`,
+                [campIds]
+            ).catch(() => ({ rows: [] })),
+            db.query(
+                `SELECT * FROM public.pool_liquidaciones WHERE campana_id = ANY($1::bigint[])`,
+                [campIds]
+            ).catch(() => ({ rows: [] }))
         ]);
         cotizaciones = cotR.rows;
         ordenes = ordR.rows;
@@ -411,8 +432,17 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
         consultas = conR;
         archivos = arcR.rows.map(a => ({ ...a, url_publica: `/api/public/pool/media/${a.archivo_uid}` }));
         cupos = cupR.rows;
-        envios = envR.rows;
+        envios = envR.rows.map(e => ({
+            ...e,
+            remito_url: e.remito_archivo_uid ? `/api/public/pool/media/${e.remito_archivo_uid}` : null,
+            foto_recepcion_url: e.foto_recepcion_uid ? `/api/public/pool/media/${e.foto_recepcion_uid}` : null
+        }));
         tramosFlete = tramR.rows;
+        var facturasArcaRows = facR.rows.map(f => ({
+            ...f,
+            pdf_url: f.pdf_archivo_uid ? `/api/public/pool/media/${f.pdf_archivo_uid}` : null
+        }));
+        var liquidacionesRows = liqR.rows;
     }
 
     const vidrieraMap = await PoolOla1.obtenerMediaVidrieraPorProductores(db, [prod.id]);
@@ -487,6 +517,12 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
             ...h,
             comprobante_url: h.comprobante_archivo_uid ? `/api/public/pool/media/${h.comprobante_archivo_uid}` : null
         }));
+        const facViaje = (typeof facturasArcaRows !== 'undefined' ? facturasArcaRows : []).filter(f => Number(f.campana_id) === cid);
+        const liqViaje = (typeof liquidacionesRows !== 'undefined' ? liquidacionesRows : []).find(l => Number(l.campana_id) === cid) || null;
+        const totalCajasOrd = ordViaje.reduce((s, o) => s + Number(o.cantidad_cajas || 0), 0);
+        const saldosAcredCajas = ordViaje.filter(o => o.liberado_para_despacho || o.estado_pago === 'ACREDITADO').reduce((s, o) => s + Number(o.cantidad_cajas || 0), 0);
+        const aprobadasQcCajas = ordViaje.reduce((s, o) => s + Number(o.cajas_aprobadas_qc || 0), 0);
+        const entregadasCajas = ordViaje.reduce((s, o) => s + Number(o.cajas_entregadas || 0), 0);
         return {
             ...c,
             etapa_productor: calcularEtapaProductor(c),
@@ -496,6 +532,16 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
             cotizaciones_flete: cotizaciones.filter(q => Number(q.campana_id) === cid),
             ordenes: ordViaje,
             hitos_pago: hitosViaje,
+            facturas_arca: facViaje,
+            liquidacion_resumen: liqViaje,
+            progreso_entregas: {
+                total_cajas: totalCajasOrd || Number(c.cajas_reservadas_activas || 0),
+                saldos_acreditados_cajas: saldosAcredCajas,
+                aprobadas_qc_cajas: aprobadasQcCajas,
+                entregadas_cajas: entregadasCajas,
+                facturas_emitidas_count: facViaje.length,
+                ordenes_activas_count: ordViaje.length
+            },
             consultas: consultas.filter(q => Number(q.campana_id) === cid),
             archivos: archivos.filter(a => Number(a.campana_id) === cid),
             cupos_tramos: cupos.filter(k => Number(k.campana_id) === cid)
@@ -526,8 +572,29 @@ async function obtenerPortalProductorV2(db, productorId, { focusCampanaId = null
         referencia_acceso: cfgDep.deposito_lamda_referencia_acceso || 'Depósito central LAMDA · Av. 19 entre 40 y 41 (descarga directa en portón)'
     };
 
+    const PoolProdOp = require('./poolProductorOperacionService');
+    const PoolFactProd = require('./poolFacturacionProductorService');
+    const [historialTransportes, cuentaBancariaBloqueada] = await Promise.all([
+        PoolProdOp.obtenerHistorialTransportesProductor(db, prod.id).catch(() => []),
+        PoolProdOp.tieneVentanaPagosActivaProductor(db, prod.id).catch(() => false)
+    ]);
+    const arcaConfig = {
+        estado: prod.arca_delegacion_estado || 'NO_CONFIGURADA',
+        pto_vta_ws: prod.arca_pto_vta_ws ? Number(prod.arca_pto_vta_ws) : null,
+        cuit_representante: prod.arca_cuit_representante || '23248921749',
+        condicion_iibb: prod.arca_condicion_iibb || '',
+        inicio_actividades: prod.arca_inicio_actividades || '',
+        ultimo_test_at: prod.arca_ultimo_test_at || null,
+        ultimo_test_ok: Boolean(prod.arca_ultimo_test_ok),
+        ultimo_test_msg: prod.arca_ultimo_test_msg || '',
+        es_laboratorio: PoolFactProd.esModoLaboratorioAfip()
+    };
+
     return {
         productor: prodPublico,
+        cuenta_bancaria_bloqueada: cuentaBancariaBloqueada,
+        arca_config: arcaConfig,
+        historial_transportes: historialTransportes,
         deposito_lamda: depositoLamda,
         vidriera,
         vidriera_media: vidrieraMedia,
@@ -616,11 +683,12 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
                 alicuota_iva_producto, pagador_flete, comision_tipo, comision_valor, comision_minima_por_caja,
                 precio_productor_neto_caja, precio_prod_anticipado_neto, precio_prod_sena_neto, precio_prod_arribo_neto,
                 atencion_prod_anticipado_pct, atencion_prod_volumen_json,
-                modo_contratacion_logistica, notas_transporte_productor, visibilidad_campana
+                modo_contratacion_logistica, notas_transporte_productor, visibilidad_campana,
+                tratamiento_proceso, vida_util_vencimiento
              ) VALUES (
                 $1,$2,$3,'EN_COTIZACION_FLETE',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
                 $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,'PRODUCTOR','PORCENTAJE',$29,$30,
-                $31,$32,$33,$34,$35,$36::jsonb,$37,$38,$39
+                $31,$32,$33,$34,$35,$36::jsonb,$37,$38,$39,$40,$41
              ) RETURNING *`,
             [
                 codigo,
@@ -661,7 +729,9 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
                 JSON.stringify(atProdVolNorm),
                 modoLog,
                 notasTransp,
-                visCampana
+                visCampana,
+                data.tratamiento_proceso ? String(data.tratamiento_proceso).trim().slice(0, 140) : null,
+                data.vida_util_vencimiento ? String(data.vida_util_vencimiento).trim().slice(0, 100) : null
             ]
         );
         const camp = ins.rows[0];
@@ -1713,6 +1783,8 @@ async function editarPropuestaLoteProductor(db, { campanaId, productorId, data =
                  notas_transporte_productor = $21,
                  atencion_prod_anticipado_pct = $22,
                  atencion_prod_volumen_json = $23::jsonb,
+                 tratamiento_proceso = CASE WHEN $24::boolean THEN $25 ELSE tratamiento_proceso END,
+                 vida_util_vencimiento = CASE WHEN $26::boolean THEN $27 ELSE vida_util_vencimiento END,
                  conformidad_lote_productor_at = NULL,
                  updated_at = NOW()
              WHERE id = $1
@@ -1740,7 +1812,11 @@ async function editarPropuestaLoteProductor(db, { campanaId, productorId, data =
                 modoLog,
                 notasTransp,
                 atProdAntPct,
-                JSON.stringify(atProdVolNorm)
+                JSON.stringify(atProdVolNorm),
+                data.tratamiento_proceso !== undefined,
+                data.tratamiento_proceso ? String(data.tratamiento_proceso).trim().slice(0, 140) : null,
+                data.vida_util_vencimiento !== undefined,
+                data.vida_util_vencimiento ? String(data.vida_util_vencimiento).trim().slice(0, 100) : null
             ]
         );
 

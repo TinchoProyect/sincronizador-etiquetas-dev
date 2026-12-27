@@ -1,6 +1,6 @@
 {
-  "tableCount": 237,
-  "uniqueIndexCount": 376,
+  "tableCount": 238,
+  "uniqueIndexCount": 378,
   "tables": {
     "abrir_caja_aprendizaje": {
       "codigo_caja": {
@@ -27212,6 +27212,46 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "true"
+      },
+      "tratamiento_proceso": {
+        "ordinal_position": 112,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 140,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "vida_util_vencimiento": {
+        "ordinal_position": 113,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 100,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "fecha_retiro_confirmada": {
+        "ordinal_position": 114,
+        "data_type": "date",
+        "udt_name": "date",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "franja_retiro_confirmada": {
+        "ordinal_position": 115,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 120,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "pool_clientes_piloto": {
@@ -30830,6 +30870,278 @@
         "column_default": null
       }
     },
+    "pool_productor_facturas_arca": {
+      "id": {
+        "ordinal_position": 1,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "nextval('pool_productor_facturas_arca_id_seq'::regclass)"
+      },
+      "campana_id": {
+        "ordinal_position": 2,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "orden_id": {
+        "ordinal_position": 3,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "productor_id": {
+        "ordinal_position": 4,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "origen_emision": {
+        "ordinal_position": 5,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 30,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "cuit_emisor": {
+        "ordinal_position": 6,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 15,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "razon_social_emisor": {
+        "ordinal_position": 7,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 160,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "cuit_receptor": {
+        "ordinal_position": 8,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 15,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "razon_social_receptor": {
+        "ordinal_position": 9,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 160,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "condicion_iva_receptor": {
+        "ordinal_position": 10,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 60,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "tipo_cbte": {
+        "ordinal_position": 11,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "pto_vta": {
+        "ordinal_position": 12,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "cbte_nro": {
+        "ordinal_position": 13,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "numero_comprobante_fmt": {
+        "ordinal_position": 14,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 40,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "cae": {
+        "ordinal_position": 15,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 20,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "cae_vto": {
+        "ordinal_position": 16,
+        "data_type": "date",
+        "udt_name": "date",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "fecha_emision": {
+        "ordinal_position": 17,
+        "data_type": "date",
+        "udt_name": "date",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "CURRENT_DATE"
+      },
+      "imp_neto": {
+        "ordinal_position": 18,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "imp_iva": {
+        "ordinal_position": 19,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "alicuota_iva": {
+        "ordinal_position": 20,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 5,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "10.5"
+      },
+      "imp_total": {
+        "ordinal_position": 21,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "pdf_archivo_id": {
+        "ordinal_position": 22,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "estado": {
+        "ordinal_position": 23,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 24,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'EMITIDA'::character varying"
+      },
+      "error_detalle": {
+        "ordinal_position": 24,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "metadata_json": {
+        "ordinal_position": 25,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'{}'::jsonb"
+      },
+      "created_at": {
+        "ordinal_position": 26,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      },
+      "updated_at": {
+        "ordinal_position": 27,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      }
+    },
     "pool_productores": {
       "id": {
         "ordinal_position": 1,
@@ -31346,6 +31658,96 @@
         "data_type": "jsonb",
         "udt_name": "jsonb",
         "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "cuenta_bancaria_actualizada_at": {
+        "ordinal_position": 53,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "arca_delegacion_estado": {
+        "ordinal_position": 54,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 32,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'NO_CONFIGURADA'::character varying"
+      },
+      "arca_pto_vta_ws": {
+        "ordinal_position": 55,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "arca_cuit_representante": {
+        "ordinal_position": 56,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 15,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": "'23248921749'::character varying"
+      },
+      "arca_ultimo_test_at": {
+        "ordinal_position": 57,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "arca_ultimo_test_ok": {
+        "ordinal_position": 58,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "arca_ultimo_test_msg": {
+        "ordinal_position": 59,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "arca_condicion_iibb": {
+        "ordinal_position": 60,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 120,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "arca_inicio_actividades": {
+        "ordinal_position": 61,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 20,
         "numeric_precision": null,
         "numeric_scale": null,
         "is_nullable": "YES",
@@ -42051,6 +42453,32 @@
       ],
       "has_expression_key": false,
       "sig": "pool_ordenes::(id)[pred=]"
+    },
+    {
+      "table_name": "pool_productor_facturas_arca",
+      "index_name": "pool_productor_facturas_arca_pkey",
+      "is_primary": true,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX pool_productor_facturas_arca_pkey ON public.pool_productor_facturas_arca USING btree (id)",
+      "index_predicate": "",
+      "key_columns": [
+        "id"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_productor_facturas_arca::(id)[pred=]"
+    },
+    {
+      "table_name": "pool_productor_facturas_arca",
+      "index_name": "unq_pool_prod_fact_orden_activa",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX unq_pool_prod_fact_orden_activa ON public.pool_productor_facturas_arca USING btree (orden_id) WHERE ((estado)::text = 'EMITIDA'::text)",
+      "index_predicate": "((estado)::text = 'EMITIDA'::text)",
+      "key_columns": [
+        "orden_id"
+      ],
+      "has_expression_key": false,
+      "sig": "pool_productor_facturas_arca::(orden_id)[pred=((estado)::text = 'emitida'::text)]"
     },
     {
       "table_name": "pool_productores",

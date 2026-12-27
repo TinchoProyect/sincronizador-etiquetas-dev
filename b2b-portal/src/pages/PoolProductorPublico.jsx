@@ -27,6 +27,12 @@ import { fetchPoolPublic, formatArs, resolvePoolMediaUrl } from '../utils/poolAp
 import PoolMapaPalletSelector from '../components/PoolMapaPalletSelector';
 import PoolMediaCaptureBar from '../components/PoolMediaCaptureBar';
 import PoolMapaRutaCompulsa from '../components/PoolMapaRutaCompulsa';
+import {
+  PanelCuentaYArca,
+  PanelHistorialTransportes,
+  ModalVistaComprador,
+  BarraHerramientasCobrosYFacturacion
+} from '../components/PoolProductorPanelesOla6';
 
 const PASOS_VIAJE = [
   { num: 1, corto: 'Condiciones' },
@@ -151,6 +157,8 @@ function crearFormVacio(prod = {}) {
     producto_nombre: '',
     calibre_categoria: '',
     cosecha: String(new Date().getFullYear()),
+    tratamiento_proceso: '',
+    vida_util_vencimiento: '',
     tipo_envase: 'Caja 10 kg',
     peso_neto_caja_kg: '10',
     cupo_maximo_cajas: '10',
@@ -186,6 +194,10 @@ export default function PoolProductorPublico({ path }) {
   const [selectedViajeId, setSelectedViajeId] = useState(null);
   const [verGarantia, setVerGarantia] = useState(false);
   const [verVidriera, setVerVidriera] = useState(false);
+  const [verCuentaArca, setVerCuentaArca] = useState(false);
+  const [verHistorialTransp, setVerHistorialTransp] = useState(false);
+  const [verVistaComprador, setVerVistaComprador] = useState(false);
+  const [cruceExtractoRes, setCruceExtractoRes] = useState(null);
   const [verHistorialLiquidados, setVerHistorialLiquidados] = useState(false);
   const [verCondicionesEnEtapa, setVerCondicionesEnEtapa] = useState(false);
   const [verPalletEnEtapa4, setVerPalletEnEtapa4] = useState(false);
@@ -401,6 +413,8 @@ export default function PoolProductorPublico({ path }) {
       producto_nombre: v.producto_nombre || '',
       calibre_categoria: v.calibre_categoria || '',
       cosecha: v.cosecha || String(new Date().getFullYear()),
+      tratamiento_proceso: v.tratamiento_proceso || '',
+      vida_util_vencimiento: v.vida_util_vencimiento || '',
       tipo_envase: v.tipo_envase || 'Caja 10 kg',
       peso_neto_caja_kg: String(v.peso_neto_caja_kg || 10),
       cupo_maximo_cajas: String(v.cupo_maximo_cajas || 10),
@@ -454,6 +468,8 @@ export default function PoolProductorPublico({ path }) {
       titulo_comercial: `${propForm.producto_nombre.trim()}${propForm.calibre_categoria ? ` · ${propForm.calibre_categoria.trim()}` : ''}`,
       calibre_categoria: propForm.calibre_categoria.trim() || null,
       cosecha: propForm.cosecha.trim() || String(new Date().getFullYear()),
+      tratamiento_proceso: propForm.tratamiento_proceso ? propForm.tratamiento_proceso.trim() : '',
+      vida_util_vencimiento: propForm.vida_util_vencimiento ? propForm.vida_util_vencimiento.trim() : '',
       tipo_envase: propForm.tipo_envase.trim() || 'Caja 10 kg',
       peso_neto_caja_kg: Number(propForm.peso_neto_caja_kg || 10),
       cupo_maximo_cajas: cajasTot,
@@ -843,7 +859,7 @@ export default function PoolProductorPublico({ path }) {
     }
   };
 
-  const aprobarPlanillaEnUnClic = async () => {
+  const aprobarPlanillaEnUnClic = async (hitosIdsConfirmados = null) => {
     if (!viajeActivo) return;
     try {
       setSaving(true);
@@ -853,13 +869,194 @@ export default function PoolProductorPublico({ path }) {
         body: JSON.stringify({
           accion: 'CONFORMIDAD_PLANILLA_PAGOS',
           campana_id: viajeActivo.id,
-          facturas_por_orden: facturasPorOrden
+          facturas_por_orden: facturasPorOrden,
+          ...(Array.isArray(hitosIdsConfirmados) && hitosIdsConfirmados.length > 0 ? { hitos_ids_confirmados: hitosIdsConfirmados } : {})
         })
       });
+      setCruceExtractoRes(null);
       await cargar();
       Swal.fire('Planilla confirmada', `Se acreditaron ${r.data?.hitos_acreditados || 0} pago(s) y se guardaron los números de factura cargados.`, 'success');
     } catch (err) {
       Swal.fire('Error', err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const guardarCuentaBancaria = async (datosCuenta) => {
+    try {
+      setSaving(true);
+      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accion: 'ACTUALIZAR_CUENTA_BANCARIA', ...datosCuenta })
+      });
+      await cargar();
+      Swal.fire({ icon: 'success', title: 'Cuenta bancaria guardada', timer: 1800, showConfirmButton: false });
+    } catch (err) {
+      Swal.fire('No se pudo actualizar', err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const guardarArcaDelegado = async (datosArca) => {
+    try {
+      setSaving(true);
+      await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accion: 'CONFIGURAR_ARCA_DELEGADO', ...datosArca })
+      });
+      await cargar();
+      return true;
+    } catch (err) {
+      Swal.fire('Error configurando ARCA', err.message, 'error');
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const probarArcaDelegado = async () => {
+    try {
+      setSaving(true);
+      const r = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accion: 'PROBAR_ARCA_DELEGADO' })
+      });
+      await cargar();
+      Swal.fire(r.data?.ok ? 'Conexión verificada' : 'Revisar delegación', r.data?.mensaje || '', r.data?.ok ? 'success' : 'warning');
+    } catch (err) {
+      Swal.fire('Error probando ARCA', err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const subirExtractoBancario = async (file, onLoaded) => {
+    if (!viajeActivo || !file) return;
+    try {
+      setSaving(true);
+      const fd = new FormData();
+      fd.append('tipo_upload', 'EXTRACTO_BANCARIO');
+      fd.append('campana_id', String(viajeActivo.id));
+      fd.append('archivo', file);
+      const r = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/fotos`, { method: 'POST', body: fd });
+      setCruceExtractoRes(r.data || null);
+      if (typeof onLoaded === 'function') onLoaded(r.data);
+    } catch (err) {
+      Swal.fire('Error leyendo extracto', err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const exportarPaqueteContable = async () => {
+    if (!viajeActivo) return;
+    try {
+      setSaving(true);
+      const r = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accion: 'EXPORTAR_PAQUETE_CONTABLE', campana_id: viajeActivo.id })
+      });
+      const url = `${resolvePoolMediaUrl(r.data?.url_publica)}?token=${encodeURIComponent(token)}`;
+      window.open(url, '_blank', 'noreferrer');
+    } catch (err) {
+      Swal.fire('Error exportando Excel', err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const subirPdfsFacturasLote = async (files) => {
+    if (!viajeActivo || !files?.length) return;
+    try {
+      setSaving(true);
+      let okCount = 0;
+      let errCount = 0;
+      for (const f of files) {
+        const fd = new FormData();
+        fd.append('tipo_upload', 'FACTURAS_PDF_LOTE');
+        fd.append('campana_id', String(viajeActivo.id));
+        fd.append('archivo', f);
+        const r = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/fotos`, { method: 'POST', body: fd });
+        okCount += (r.data?.vinculadas || []).length;
+        errCount += (r.data?.no_vinculadas || []).length;
+      }
+      await cargar();
+      Swal.fire('Facturas procesadas', `Vinculadas automáticamente: ${okCount}${errCount > 0 ? ` · Sin coincidencia: ${errCount}` : ''}`, okCount > 0 ? 'success' : 'warning');
+    } catch (err) {
+      Swal.fire('Error subiendo facturas', err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const emitirFacturasArcaLote = async () => {
+    if (!viajeActivo) return;
+    const emitidasIds = new Set((viajeActivo.facturas_arca || []).map(f => Number(f.orden_id)));
+    const pend = ordenesActivas.filter(o => !emitidasIds.has(Number(o.id)));
+    if (pend.length === 0) return;
+    const isLab = Boolean(portal?.arca_config?.es_laboratorio);
+    const conf = await Swal.fire({
+      title: `⚡ Emitir ${pend.length} factura${pend.length === 1 ? '' : 's'} en ARCA`,
+      html: `<div style="text-align:left;font-size:0.82rem;">Se emitirán comprobantes oficiales usando tu Punto de Venta Web Services <strong>PV ${String(portal?.arca_config?.pto_vta_ws || 0).padStart(5, '0')}</strong> (sin pedirte Clave Fiscal):<ul style="margin:6px 0 0 18px;">${pend.slice(0, 6).map(o => `<li>${nombreFiscalComprador(o)} · CUIT ${o.comprador_cuit}</li>`).join('')}${pend.length > 6 ? `<li>...y ${pend.length - 6} más</li>` : ''}</ul>${isLab ? '<div style="margin-top:8px;background:#fef3c7;color:#92400e;padding:5px 8px;border-radius:6px;font-weight:700;">🧪 Modo Laboratorio: se simularán CAEs 79999... sin contactar a ARCA real.</div>' : ''}</div>`,
+      showCancelButton: true,
+      confirmButtonText: 'Sí, emitir en ARCA',
+      cancelButtonText: 'Cancelar',
+      confirmButtonColor: '#059669'
+    });
+    if (!conf.isConfirmed) return;
+    try {
+      setSaving(true);
+      const r = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accion: 'EMITIR_FACTURAS_LOTE_ARCA', campana_id: viajeActivo.id, confirmacion_expresa: true })
+      });
+      await cargar();
+      Swal.fire('Emisión completada', r.data?.mensaje || '', (r.data?.emitidas || []).length > 0 ? 'success' : 'warning');
+    } catch (err) {
+      Swal.fire('No se pudo emitir', err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const descargarZipFacturasLote = async () => {
+    if (!viajeActivo) return;
+    try {
+      setSaving(true);
+      const r = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accion: 'GENERAR_ZIP_FACTURAS_LOTE', campana_id: viajeActivo.id })
+      });
+      const url = `${resolvePoolMediaUrl(r.data?.url_publica)}?token=${encodeURIComponent(token)}`;
+      window.open(url, '_blank', 'noreferrer');
+    } catch (err) {
+      Swal.fire('Error generando ZIP', err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const descargarPdfLiquidacion = async () => {
+    if (!viajeActivo) return;
+    try {
+      setSaving(true);
+      const r = await fetchPoolPublic(`/productor/${encodeURIComponent(token)}/ficha`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accion: 'GENERAR_PDF_LIQUIDACION_PRODUCTOR', campana_id: viajeActivo.id })
+      });
+      const url = `${resolvePoolMediaUrl(r.data?.url_publica)}?token=${encodeURIComponent(token)}`;
+      window.open(url, '_blank', 'noreferrer');
+    } catch (err) {
+      Swal.fire('Error generando Liquidación PDF', err.message, 'error');
     } finally {
       setSaving(false);
     }
@@ -1089,8 +1286,25 @@ export default function PoolProductorPublico({ path }) {
   const kgTotViaje = Math.round(cajasTotViaje * Number(viajeActivo?.peso_neto_caja_kg || 10) * 10) / 10;
   const esModoAFacturaUnica = viajeActivo?.modo_facturacion_pool !== 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA';
 
-  const renderPlanillaPagos = (tituloSeccion = 'Planilla de cobros y facturas') => (
+  const renderPlanillaPagos = (tituloSeccion = 'Planilla de cobros y facturas') => {
+    const facPorOrd = new Map((viajeActivo?.facturas_arca || []).map(f => [Number(f.orden_id), f]));
+    return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+      <BarraHerramientasCobrosYFacturacion
+        viaje={viajeActivo}
+        arcaConfig={portal?.arca_config}
+        saving={saving}
+        cruceResult={cruceExtractoRes}
+        onSubirExtracto={subirExtractoBancario}
+        onConfirmarCruce={(ids) => aprobarPlanillaEnUnClic(ids)}
+        onLimpiarCruce={() => setCruceExtractoRes(null)}
+        onExportarPaquete={exportarPaqueteContable}
+        onSubirPdfsFacturas={subirPdfsFacturasLote}
+        onEmitirArcaLote={emitirFacturasArcaLote}
+        onDescargarZip={descargarZipFacturasLote}
+        onAbrirCuentaArca={() => { setVerCuentaArca(true); setVerVidriera(false); setVerHistorialTransp(false); }}
+      />
+
       {hitosPreauditados.length > 0 && (
         <div className="pmprod-card" style={{ background: '#f5f3ff', borderColor: '#c4b5fd' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
@@ -1102,7 +1316,7 @@ export default function PoolProductorPublico({ path }) {
                 Ya verificamos montos, CUIT y comprobantes. Podés cargar el N° de factura y confirmar todo en 1 clic.
               </div>
             </div>
-            <button type="button" disabled={saving} onClick={aprobarPlanillaEnUnClic} className="pmprod-btn pmprod-btn-primary">
+            <button type="button" disabled={saving} onClick={() => aprobarPlanillaEnUnClic()} className="pmprod-btn pmprod-btn-primary">
               <CheckCircle2 size={14} /> Confirmar planilla en 1 clic
             </button>
           </div>
@@ -1202,11 +1416,15 @@ export default function PoolProductorPublico({ path }) {
           </div>
           {hitosAcreditados.map((h) => {
             const { tipoTxt } = labelHitoHumano(h);
+            const facObj = facPorOrd.get(Number(h.orden_id));
             return (
-              <div key={h.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', paddingTop: '6px', borderTop: '1px solid #f1f5f9', gap: '0.5rem' }}>
+              <div key={h.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', paddingTop: '6px', borderTop: '1px solid #f1f5f9', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <span>
                   <strong>{nombreFiscalComprador(h)}</strong> · CUIT {h.comprador_cuit || '-'} · {tipoTxt} ({h.cantidad_cajas} cj)
-                  {h.factura_productor_nro ? ` · FC ${h.factura_productor_nro}` : ''}
+                  {(facObj?.numero_comprobante_fmt || h.factura_productor_nro) ? ` · FC ${facObj?.numero_comprobante_fmt || h.factura_productor_nro}` : ''}
+                  {facObj?.pdf_url && (
+                    <> · <a href={`${resolvePoolMediaUrl(facObj.pdf_url)}?token=${encodeURIComponent(token)}`} target="_blank" rel="noreferrer" style={{ color: '#0369a1', fontWeight: 700 }}>Ver PDF</a></>
+                  )}
                 </span>
                 <span style={{ fontWeight: 800, color: '#047857', whiteSpace: 'nowrap' }}>{formatArs(h.monto_final)} ✓</span>
               </div>
@@ -1215,7 +1433,8 @@ export default function PoolProductorPublico({ path }) {
         </div>
       )}
     </div>
-  );
+    );
+  };
 
   const renderBloqueCondiciones = () => (
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '0.7rem' }}>
@@ -1368,20 +1587,46 @@ export default function PoolProductorPublico({ path }) {
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
             <button
               type="button"
               onClick={() => setVerGarantia(v => !v)}
               className={`pmprod-btn ${verGarantia ? 'pmprod-btn-dark' : ''}`}
+              style={{ fontSize: '0.78rem', padding: '0.42rem 0.7rem' }}
             >
-              <ShieldCheck size={15} /> Cómo funciona tu garantía
+              <ShieldCheck size={14} /> Garantía
             </button>
             <button
               type="button"
-              onClick={() => setVerVidriera(v => !v)}
+              onClick={() => { setVerVidriera(v => !v); setVerCuentaArca(false); setVerHistorialTransp(false); }}
               className={`pmprod-btn ${verVidriera ? 'pmprod-btn-dark' : ''}`}
+              style={{ fontSize: '0.78rem', padding: '0.42rem 0.7rem' }}
             >
               🏛️ Mi Planta
+            </button>
+            <button
+              type="button"
+              onClick={() => { setVerCuentaArca(v => !v); setVerVidriera(false); setVerHistorialTransp(false); }}
+              className={`pmprod-btn ${verCuentaArca ? 'pmprod-btn-dark' : ''}`}
+              style={{ fontSize: '0.78rem', padding: '0.42rem 0.7rem' }}
+            >
+              🏦 Cuenta y ARCA
+            </button>
+            <button
+              type="button"
+              onClick={() => { setVerHistorialTransp(v => !v); setVerVidriera(false); setVerCuentaArca(false); }}
+              className={`pmprod-btn ${verHistorialTransp ? 'pmprod-btn-dark' : ''}`}
+              style={{ fontSize: '0.78rem', padding: '0.42rem 0.7rem' }}
+            >
+              📚 Transportes
+            </button>
+            <button
+              type="button"
+              onClick={() => setVerVistaComprador(true)}
+              className="pmprod-btn"
+              style={{ fontSize: '0.78rem', padding: '0.42rem 0.7rem', borderColor: '#0284c7', color: '#0369a1' }}
+            >
+              👁️ Vista Comprador
             </button>
             {viajesActivos.length > 0 && prod.puede_publicar_autonomo !== false && (
               <button type="button" onClick={() => abrirModalCrear(null)} className="pmprod-btn pmprod-btn-primary">
@@ -1504,29 +1749,72 @@ export default function PoolProductorPublico({ path }) {
                 hint="Sacá fotos o video corto de tu planta directo con la cámara, o adjuntá tus certificados RNE / RNPA / Sin TACC en PDF."
               />
               {vidrieraMedia.length > 0 && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginTop: '0.25rem' }}>
-                  {vidrieraMedia.map((m) => (
-                    <a
-                      key={m.archivo_uid}
-                      href={resolvePoolMediaUrl(m.url_publica)}
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{ textDecoration: 'none', color: '#0f172a', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.25rem 0.5rem', background: '#f8fafc', fontSize: '0.73rem' }}
-                    >
-                      {String(m.mime_type || '').startsWith('image/') && (
-                        <img src={resolvePoolMediaUrl(m.url_publica)} alt="" style={{ width: '28px', height: '28px', objectFit: 'cover', borderRadius: '5px' }} />
-                      )}
-                      <span>{m.nombre_original}</span>
-                    </a>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.25rem' }}>
+                  {vidrieraMedia.filter(m => String(m.mime_type || '').startsWith('video/')).map((m) => (
+                    <div key={m.archivo_uid} style={{ borderRadius: '10px', overflow: 'hidden', border: '1px solid #cbd5e1', background: '#0f172a' }}>
+                      <video src={resolvePoolMediaUrl(m.url_publica)} controls playsInline style={{ width: '100%', maxHeight: '260px', display: 'block' }} />
+                      <div style={{ padding: '0.3rem 0.6rem', fontSize: '0.7rem', color: '#e2e8f0' }}>{m.nombre_original}</div>
+                    </div>
                   ))}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                    {vidrieraMedia.filter(m => !String(m.mime_type || '').startsWith('video/')).map((m) => (
+                      <a
+                        key={m.archivo_uid}
+                        href={resolvePoolMediaUrl(m.url_publica)}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ textDecoration: 'none', color: '#0f172a', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.25rem 0.5rem', background: '#f8fafc', fontSize: '0.73rem' }}
+                      >
+                        {String(m.mime_type || '').startsWith('image/') && (
+                          <img src={resolvePoolMediaUrl(m.url_publica)} alt="" style={{ width: '28px', height: '28px', objectFit: 'cover', borderRadius: '5px' }} />
+                        )}
+                        <span>{m.nombre_original}</span>
+                      </a>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
           </div>
         )}
 
+        {/* Panel: Mi Cuenta Bancaria y Delegación ARCA wsfe */}
+        {verCuentaArca && (
+          <PanelCuentaYArca
+            prod={prod}
+            cuentaBloqueada={Boolean(portal?.cuenta_bancaria_bloqueada)}
+            arcaConfig={portal?.arca_config}
+            saving={saving}
+            onGuardarCuenta={guardarCuentaBancaria}
+            onGuardarArca={guardarArcaDelegado}
+            onProbarArca={probarArcaDelegado}
+            onCerrar={() => setVerCuentaArca(false)}
+          />
+        )}
+
+        {/* Panel: Mis Transportes e Historial */}
+        {verHistorialTransp && (
+          <PanelHistorialTransportes
+            historial={portal?.historial_transportes || []}
+            onCerrar={() => setVerHistorialTransp(false)}
+          />
+        )}
+
+        {/* Modal: Vista previa del otro lado del mostrador */}
+        {verVistaComprador && (
+          <ModalVistaComprador
+            prod={prod}
+            vidriera={vidriera}
+            vidrieraMedia={vidrieraMedia}
+            viaje={viajeActivo}
+            ordenesActivas={ordenesActivas}
+            comisionPct={comisionPct}
+            onCerrar={() => setVerVistaComprador(false)}
+          />
+        )}
+
         {/* ESTADO CERO: Bienvenida limpia en 2 tarjetas sin formularios volcados */}
-        {!verVidriera && viajesActivos.length === 0 && !viajeActivo && (
+        {!verVidriera && !verCuentaArca && !verHistorialTransp && viajesActivos.length === 0 && !viajeActivo && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
             <div className="pmprod-welcome-banner">
               <div style={{ fontSize: '1.15rem', fontWeight: 900, color: '#0f172a' }}>
@@ -2037,6 +2325,11 @@ export default function PoolProductorPublico({ path }) {
                           ? 'Ya podés entregar las cajas al transporte y confirmar tu planilla de facturas abajo.'
                           : 'LAMDA está verificando cada transferencia antes de darte la Luz Verde para despachar.'}
                       </div>
+                      {viajeActivo.fecha_retiro_confirmada && (
+                        <div style={{ marginTop: '6px', display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#d1fae5', color: '#064e3b', padding: '4px 10px', borderRadius: '999px', fontSize: '0.75rem', fontWeight: 800 }}>
+                          📅 Retiro confirmado: {fmtFechaCorta(viajeActivo.fecha_retiro_confirmada)}{viajeActivo.franja_retiro_confirmada ? ` · ${viajeActivo.franja_retiro_confirmada}` : ''}
+                        </div>
+                      )}
                     </div>
                     {despachoAutorizado && (
                       <button type="button" disabled={saving} onClick={entregarATransporte} className="pmprod-btn pmprod-btn-primary">
@@ -2063,6 +2356,10 @@ export default function PoolProductorPublico({ path }) {
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                 {(() => {
                   const yaEnDeposito = ['EN_DEPOSITO_LAMDA', 'EN_REPARTO_LOCAL', 'FINALIZADA_PENDIENTE_LIQUIDACION'].includes(String(viajeActivo.estado || '').toUpperCase());
+                  const env = viajeActivo.envio_troncal || {};
+                  const prog = viajeActivo.progreso_entregas || {};
+                  const totCj = Math.max(1, Number(prog.total_cajas || cajasTotViaje || 1));
+                  const pctEnt = Math.min(100, Math.round((Number(prog.entregadas_cajas || 0) / totCj) * 100));
                   return (
                     <div className="pmprod-card" style={{ background: yaEnDeposito ? '#ecfdf5' : '#eff6ff', borderColor: yaEnDeposito ? '#6ee7b7' : '#bfdbfe' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
@@ -2075,12 +2372,34 @@ export default function PoolProductorPublico({ path }) {
                           <div style={{ fontSize: '0.8rem', color: yaEnDeposito ? '#065f46' : '#1d4ed8', marginTop: '2px' }}>
                             {yaEnDeposito
                               ? 'Control físico realizado. Ninguna caja se entrega sin el saldo 100% conciliado y facturado.'
-                              : `Arribo estimado: ${fmtFechaCorta(viajeActivo.fecha_llegada_estimada)}${viajeActivo.envio_troncal?.numero_guia_remito ? ` · Guía ${viajeActivo.envio_troncal.numero_guia_remito}` : ''}.`}
+                              : `Arribo estimado: ${fmtFechaCorta(viajeActivo.fecha_llegada_estimada)}.`}
                           </div>
                         </div>
                         <button type="button" onClick={() => setVerPalletEnEtapa4(v => !v)} className="pmprod-btn" style={{ padding: '0.35rem 0.65rem', fontSize: '0.75rem' }}>
                           {verPalletEnEtapa4 ? 'Ocultar mapa' : 'Ver mapa del lote'}
                         </button>
+                      </div>
+
+                      {(env.transportista_nombre || env.numero_guia_remito || env.patente_vehiculo || env.chofer_troncal_nombre) && (
+                        <div style={{ fontSize: '0.75rem', color: '#334155', background: 'rgba(255,255,255,0.75)', borderRadius: '8px', padding: '0.5rem 0.65rem', display: 'flex', flexWrap: 'wrap', gap: '0.4rem 0.9rem' }}>
+                          {env.transportista_nombre && <span><strong>Expreso:</strong> {env.transportista_nombre}</span>}
+                          {env.numero_guia_remito && <span><strong>Guía:</strong> {env.numero_guia_remito}</span>}
+                          {env.patente_vehiculo && <span><strong>Patente:</strong> {env.patente_vehiculo}</span>}
+                          {env.chofer_troncal_nombre && <span><strong>Chofer:</strong> {env.chofer_troncal_nombre}</span>}
+                          {env.remito_url && <a href={`${resolvePoolMediaUrl(env.remito_url)}?token=${encodeURIComponent(token)}`} target="_blank" rel="noreferrer" style={{ color: '#0369a1', fontWeight: 700 }}>Ver remito →</a>}
+                          {env.foto_recepcion_url && <a href={`${resolvePoolMediaUrl(env.foto_recepcion_url)}?token=${encodeURIComponent(token)}`} target="_blank" rel="noreferrer" style={{ color: '#047857', fontWeight: 700 }}>Foto recepción →</a>}
+                        </div>
+                      )}
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.28rem', fontSize: '0.75rem' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.35rem', color: '#0f172a', fontWeight: 700 }}>
+                          <span>Saldos acreditados: {prog.saldos_acreditados_cajas || 0}/{totCj} cj</span>
+                          <span>QC OK: {prog.aprobadas_qc_cajas || 0}/{totCj} cj</span>
+                          <span>Entregadas: {prog.entregadas_cajas || 0}/{totCj} cj ({pctEnt}%)</span>
+                        </div>
+                        <div style={{ height: '7px', background: '#e2e8f0', borderRadius: '99px', overflow: 'hidden' }}>
+                          <div style={{ height: '100%', width: `${pctEnt}%`, background: '#059669', borderRadius: '99px' }} />
+                        </div>
                       </div>
                     </div>
                   );
@@ -2106,12 +2425,22 @@ export default function PoolProductorPublico({ path }) {
                     <div>
                       <div style={{ fontWeight: 900, fontSize: '1rem', color: '#064e3b' }}>✅ Lote cerrado y liquidado</div>
                       <div style={{ fontSize: '0.8rem', color: '#065f46' }}>
-                        {viajeActivo.producto_nombre} · {viajeActivo.cajas_reservadas_activas || 0} cajas entregadas y cobradas.
+                        {viajeActivo.producto_nombre} · {viajeActivo.progreso_entregas?.entregadas_cajas || viajeActivo.cajas_reservadas_activas || 0} cajas entregadas y cobradas.
                       </div>
                     </div>
-                    <button type="button" onClick={() => abrirModalCrear(viajeActivo)} className="pmprod-btn pmprod-btn-primary">
-                      <RotateCcw size={14} /> Usar como base para un nuevo lote
-                    </button>
+                    <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                      <button type="button" disabled={saving} onClick={descargarPdfLiquidacion} className="pmprod-btn">
+                        📄 Descargar Liquidación PDF
+                      </button>
+                      {(viajeActivo.facturas_arca || []).length > 0 && (
+                        <button type="button" disabled={saving} onClick={descargarZipFacturasLote} className="pmprod-btn">
+                          📦 ZIP Facturas + Libro IVA
+                        </button>
+                      )}
+                      <button type="button" onClick={() => abrirModalCrear(viajeActivo)} className="pmprod-btn pmprod-btn-primary">
+                        <RotateCcw size={14} /> Nuevo lote similar
+                      </button>
+                    </div>
                   </div>
                 </div>
                 {renderPlanillaPagos('Resumen de facturación')}
@@ -2245,6 +2574,22 @@ export default function PoolProductorPublico({ path }) {
                     <input required type="date" value={propForm.fecha_llegada_estimada} onChange={(e) => setPropForm(p => ({ ...p, fecha_llegada_estimada: e.target.value }))} className="pmprod-input" />
                   </div>
                 </div>
+
+                <details style={{ border: '1px solid #e2e8f0', borderRadius: '8px', background: '#fff', padding: '0.45rem 0.65rem' }}>
+                  <summary style={{ fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer', color: '#475569' }}>
+                    📋 Detalle técnico opcional (tratamiento / vida útil)
+                  </summary>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem', marginTop: '0.45rem' }}>
+                    <div>
+                      <label className="pmprod-lbl">Tratamiento / proceso</label>
+                      <input value={propForm.tratamiento_proceso} onChange={(e) => setPropForm(p => ({ ...p, tratamiento_proceso: e.target.value }))} placeholder="Ej: Cruda, secado controlado" className="pmprod-input" />
+                    </div>
+                    <div>
+                      <label className="pmprod-lbl">Vida útil / vencimiento</label>
+                      <input value={propForm.vida_util_vencimiento} onChange={(e) => setPropForm(p => ({ ...p, vida_util_vencimiento: e.target.value }))} placeholder="Ej: 12 meses al vacío" className="pmprod-input" />
+                    </div>
+                  </div>
+                </details>
 
                 <div>
                   <label className="pmprod-lbl">Fotos o video real del lote (opcional ahora)</label>

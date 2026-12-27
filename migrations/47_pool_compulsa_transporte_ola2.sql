@@ -241,16 +241,23 @@ CREATE INDEX IF NOT EXISTS idx_pool_eventos_compulsa
 
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_pool_eventos_entidad' AND conrelid = 'public.pool_eventos_auditoria'::regclass) THEN
-        ALTER TABLE public.pool_eventos_auditoria DROP CONSTRAINT chk_pool_eventos_entidad;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'chk_pool_eventos_entidad'
+          AND conrelid = 'public.pool_eventos_auditoria'::regclass
+          AND pg_get_constraintdef(oid) LIKE '%COMPULSA_FLETE%'
+    ) THEN
+        IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_pool_eventos_entidad' AND conrelid = 'public.pool_eventos_auditoria'::regclass) THEN
+            ALTER TABLE public.pool_eventos_auditoria DROP CONSTRAINT chk_pool_eventos_entidad;
+        END IF;
+        ALTER TABLE public.pool_eventos_auditoria ADD CONSTRAINT chk_pool_eventos_entidad CHECK (
+            entidad_afectada IN (
+                'CAMPANA','COTIZACION','ENVIO_TRONCAL','ORDEN','CAJA_QC','LIQUIDACION','TOKEN','COMUNICACION',
+                'CONSULTA','REMANENTE','HITO_PAGO','PRODUCTOR_ACUERDO','CUPO_VIAJE',
+                'TRAMO_FLETE','VIDRIERA_PRODUCTOR','PILOTO_ACCESO','COMPULSA_FLETE'
+            )
+        );
     END IF;
-    ALTER TABLE public.pool_eventos_auditoria ADD CONSTRAINT chk_pool_eventos_entidad CHECK (
-        entidad_afectada IN (
-            'CAMPANA','COTIZACION','ENVIO_TRONCAL','ORDEN','CAJA_QC','LIQUIDACION','TOKEN','COMUNICACION',
-            'CONSULTA','REMANENTE','HITO_PAGO','PRODUCTOR_ACUERDO','CUPO_VIAJE',
-            'TRAMO_FLETE','VIDRIERA_PRODUCTOR','PILOTO_ACCESO','COMPULSA_FLETE'
-        )
-    );
 END $$;
 
 -- 6. Reparación idempotente de IDENTITY en tablas pool_*

@@ -1857,23 +1857,43 @@ async function preauditarHitoLamdaPrompt(hitoId, codigoOrden, tipoHito) {
 }
 
 async function autorizarDespachoGarantizadoPrompt() {
-    const { value: nota, isConfirmed } = await Swal.fire({
+    const c = detalleActual?.campana || {};
+    const fechaSug = c.fecha_salida_comprometida ? String(c.fecha_salida_comprometida).slice(0, 10) : new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+    const { value: form, isConfirmed } = await Swal.fire({
         title: '🟢 Emitir Luz Verde · Despacho Garantizado',
-        text: 'Se verificará que el 100% de las señas/pagos iniciales estén pre-auditados o acreditados antes de habilitar al productor a despachar.',
-        input: 'text',
-        inputPlaceholder: 'Nota opcional (ej: 100% señas verificadas, coordinar retiro Mostto)',
+        html: `
+            <p style="font-size:0.8rem;color:#475569;text-align:left;margin-top:0;">
+                Se verificará que el 100% de las señas estén pre-auditadas o acreditadas y se sellará la fecha/franja confirmada de retiro visible para Productor, Transporte y Depósito.
+            </p>
+            <div style="text-align:left;display:grid;gap:8px;font-size:0.82rem;">
+                <label>Fecha confirmada de retiro
+                    <input id="lv-fecha" type="date" class="pm-input" value="${esc(fechaSug)}">
+                </label>
+                <label>Franja horaria de retiro
+                    <input id="lv-franja" type="text" class="pm-input" value="${esc(c.franja_retiro_confirmada || '08:00 a 15:00 hs')}" placeholder="Ej: 08:00 a 15:00 hs">
+                </label>
+                <label>Nota operativa (opcional)
+                    <input id="lv-nota" type="text" class="pm-input" placeholder="Ej: 100% señas verificadas, coordinar retiro Mostto">
+                </label>
+            </div>
+        `,
         showCancelButton: true,
         confirmButtonText: 'Emitir Luz Verde',
-        confirmButtonColor: '#059669'
+        confirmButtonColor: '#059669',
+        preConfirm: () => ({
+            fecha_retiro_confirmada: document.getElementById('lv-fecha').value || null,
+            franja_retiro_confirmada: document.getElementById('lv-franja').value || '',
+            nota: document.getElementById('lv-nota').value || ''
+        })
     });
-    if (!isConfirmed) return;
+    if (!isConfirmed || !form) return;
     try {
         await apiPool(`/campanas/${campanaActivaId}/autorizar-despacho-garantizado`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ nota: nota || '' })
+            body: JSON.stringify(form)
         });
-        Swal.fire('Luz Verde emitida', 'El productor ya tiene autorizado el despacho garantizado.', 'success');
+        Swal.fire('Luz Verde emitida', 'El productor ya tiene autorizado el despacho garantizado con fecha de retiro sellada.', 'success');
         await recargarTodo();
     } catch (err) {
         Swal.fire('Bloqueado', err.message, 'error');
@@ -3120,6 +3140,10 @@ async function abrirModalProductoresYAccesos() {
                 <td style="font-size:0.76rem;">
                     <div><strong>${nivelTxt}</strong></div>
                     <div style="color:#64748b;">Com. ${Number(p.comision_default_porcentaje ?? 8)}% · ${autoTxt}</div>
+                    <div style="margin-top:3px;display:flex;gap:4px;flex-wrap:wrap;">
+                        ${p.arca_delegacion_estado === 'ACTIVA' ? `<span class="pm-badge pm-badge-ok">✅ ARCA PV ${String(p.arca_pto_vta_ws || 0).padStart(4, '0')}</span>` : `<span class="pm-badge pm-badge-muted">ARCA sin delegar</span>`}
+                        ${p.cbu || p.alias_bancario ? `<span class="pm-badge pm-badge-info">🏦 CBU/Alias</span>` : `<span class="pm-badge" style="background:#fef3c7;color:#92400e;">Sin CBU</span>`}
+                    </div>
                 </td>
                 <td>
                     <div style="display:flex; gap:5px; flex-wrap:wrap;">

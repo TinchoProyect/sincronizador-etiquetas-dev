@@ -248,6 +248,14 @@ export default function PoolTrackingStepper({ trackingData, onUploadComprobante,
           <div style={{ fontSize: '0.84rem', color: '#e2e8f0', display: 'grid', gap: '0.35rem' }}>
             <div>Razón Social: <strong>{pago_productor.razon_social}</strong> · CUIT <strong>{pago_productor.cuit}</strong></div>
             <div>Banco: <strong>{pago_productor.banco_nombre || '-'}</strong> · Titular: {pago_productor.titular_cuenta || pago_productor.razon_social}</div>
+            {pago_productor.referencia_transferencia && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+                <span>Referencia sugerida: <code style={{ color: '#fde68a', fontWeight: 800 }}>{pago_productor.referencia_transferencia}</code></span>
+                <button type="button" onClick={() => copyText(pago_productor.referencia_transferencia, 'ref')} style={{ background: 'rgba(255,255,255,0.1)', border: 'none', color: '#fff', borderRadius: '6px', padding: '3px 8px', cursor: 'pointer', fontSize: '0.75rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <Copy size={12} /> {copiedKey === 'ref' ? 'Copiado' : 'Copiar Ref.'}
+                </button>
+              </div>
+            )}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
               <span>CBU: <code style={{ color: '#fff', fontWeight: 700 }}>{pago_productor.cbu}</code></span>
               <button type="button" onClick={() => copyText(pago_productor.cbu, 'cbu')} style={{ background: 'rgba(255,255,255,0.1)', border: 'none', color: '#fff', borderRadius: '6px', padding: '3px 8px', cursor: 'pointer', fontSize: '0.75rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
@@ -313,6 +321,22 @@ export default function PoolTrackingStepper({ trackingData, onUploadComprobante,
               </button>
             </form>
           )}
+        </div>
+      )}
+
+      {/* Desglose Modo B: parte de servicio/logística facturada por LAMDA */}
+      {tracking?.pago_lamda?.habilitado && Number(tracking.pago_lamda.monto_facturable_lamda_final || 0) > 0 && (
+        <div style={{
+          background: 'rgba(56, 189, 248, 0.08)',
+          border: '1px solid rgba(56, 189, 248, 0.3)',
+          borderRadius: '12px',
+          padding: '0.8rem 0.95rem',
+          fontSize: '0.8rem',
+          color: '#e0f2fe'
+        }}>
+          <div style={{ fontWeight: 800, marginBottom: '0.25rem' }}>Facturación desdoblada transparente (Modo B)</div>
+          <div>Mercadería (factura {pago_productor?.razon_social || 'Productor'}): <strong>{formatArs(tracking.pago_lamda.monto_facturable_productor_final)}</strong></div>
+          <div>Logística y servicio (factura LAMDA · CUIT {tracking.pago_lamda.cuit}): <strong>{formatArs(tracking.pago_lamda.monto_facturable_lamda_final)}</strong> · Alias <code>{tracking.pago_lamda.alias_bancario}</code></div>
         </div>
       )}
 

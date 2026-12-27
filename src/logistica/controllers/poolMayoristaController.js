@@ -651,7 +651,9 @@ exports.preauditarHitoPago = async (req, res) => {
 exports.autorizarDespachoGarantizado = async (req, res) => {
     try {
         const data = await PoolOla1.autorizarDespachoGarantizadoLamda(pool, req.params.id, {
-            nota: req.body?.nota || ''
+            nota: req.body?.nota || '',
+            fechaRetiroConfirmada: req.body?.fecha_retiro_confirmada || null,
+            franjaRetiroConfirmada: req.body?.franja_retiro_confirmada || ''
         }, getActorUsuario(req));
         return res.json({ success: true, data });
     } catch (err) {

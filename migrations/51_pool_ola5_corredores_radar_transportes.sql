@@ -55,20 +55,27 @@ BEGIN
             ));
     END IF;
 
-    IF EXISTS (
+    IF NOT EXISTS (
         SELECT 1 FROM pg_constraint
         WHERE conname = 'chk_pool_eventos_entidad'
           AND conrelid = 'public.pool_eventos_auditoria'::regclass
+          AND pg_get_constraintdef(oid) LIKE '%TRANSPORTE%'
     ) THEN
-        ALTER TABLE public.pool_eventos_auditoria DROP CONSTRAINT chk_pool_eventos_entidad;
+        IF EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conname = 'chk_pool_eventos_entidad'
+              AND conrelid = 'public.pool_eventos_auditoria'::regclass
+        ) THEN
+            ALTER TABLE public.pool_eventos_auditoria DROP CONSTRAINT chk_pool_eventos_entidad;
+        END IF;
+        ALTER TABLE public.pool_eventos_auditoria ADD CONSTRAINT chk_pool_eventos_entidad CHECK (
+            entidad_afectada IN (
+                'CAMPANA','COTIZACION','ENVIO_TRONCAL','ORDEN','CAJA_QC','LIQUIDACION','TOKEN','COMUNICACION',
+                'CONSULTA','REMANENTE','HITO_PAGO','PRODUCTOR_ACUERDO','CUPO_VIAJE',
+                'TRAMO_FLETE','VIDRIERA_PRODUCTOR','PILOTO_ACCESO','COMPULSA_FLETE','TRANSPORTE'
+            )
+        );
     END IF;
-    ALTER TABLE public.pool_eventos_auditoria ADD CONSTRAINT chk_pool_eventos_entidad CHECK (
-        entidad_afectada IN (
-            'CAMPANA','COTIZACION','ENVIO_TRONCAL','ORDEN','CAJA_QC','LIQUIDACION','TOKEN','COMUNICACION',
-            'CONSULTA','REMANENTE','HITO_PAGO','PRODUCTOR_ACUERDO','CUPO_VIAJE',
-            'TRAMO_FLETE','VIDRIERA_PRODUCTOR','PILOTO_ACCESO','COMPULSA_FLETE','TRANSPORTE'
-        )
-    );
 END $$;
 
 CREATE INDEX IF NOT EXISTS idx_pool_transp_corredor

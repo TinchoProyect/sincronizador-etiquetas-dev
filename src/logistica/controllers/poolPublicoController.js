@@ -33,6 +33,8 @@ const PoolV2 = require('../services/poolMayoristaV2Service');
 const PoolOla1 = require('../services/poolOla1Service');
 const PoolCompulsa = require('../services/poolCompulsaTransporteService');
 const PoolRadar = require('../services/poolRadarTransportesService');
+const PoolProdOp = require('../services/poolProductorOperacionService');
+const PoolFactProd = require('../services/poolFacturacionProductorService');
 const PoolModo = require('../services/poolModoService');
 
 async function resolverTokenProductor(rawToken) {
@@ -470,8 +472,62 @@ exports.guardarFichaProductor = async (req, res) => {
             const data = await PoolOla1.aprobarPlanillaPreauditadaProductor(pool, {
                 campanaId: campId,
                 productorId,
-                facturasPorOrden: b.facturas_por_orden || {}
+                facturasPorOrden: b.facturas_por_orden || {},
+                hitosIdsConfirmados: Array.isArray(b.hitos_ids_confirmados) ? b.hitos_ids_confirmados : null
             }, tok.destinatario_label || 'Productor');
+            return res.json({ success: true, data });
+        }
+        if (accion === 'ACTUALIZAR_CUENTA_BANCARIA') {
+            const data = await PoolProdOp.actualizarCuentaBancariaProductor(pool, productorId, b, {
+                tipo: 'PRODUCTOR',
+                id: productorId,
+                nombre: tok.destinatario_label || 'Productor'
+            });
+            return res.json({ success: true, data });
+        }
+        if (accion === 'CONFIGURAR_ARCA_DELEGADO') {
+            const data = await PoolFactProd.configurarArcaDelegadoProductor(pool, productorId, b, {
+                tipo: 'PRODUCTOR',
+                id: productorId,
+                nombre: tok.destinatario_label || 'Productor'
+            });
+            return res.json({ success: true, data });
+        }
+        if (accion === 'PROBAR_ARCA_DELEGADO') {
+            const data = await PoolFactProd.probarConexionArcaDelegado(pool, productorId, {
+                tipo: 'PRODUCTOR',
+                id: productorId,
+                nombre: tok.destinatario_label || 'Productor'
+            });
+            return res.json({ success: true, data });
+        }
+        if (accion === 'EXPORTAR_PAQUETE_CONTABLE') {
+            const campId = Number(b.campana_id || focusCampanaId);
+            const data = await PoolFactProd.exportarPaqueteContableLote(pool, { productorId, campanaId: campId });
+            return res.json({ success: true, data });
+        }
+        if (accion === 'EMITIR_FACTURAS_LOTE_ARCA') {
+            const campId = Number(b.campana_id || focusCampanaId);
+            const data = await PoolFactProd.emitirFacturasMasivasArcaLote(pool, {
+                productorId,
+                campanaId: campId,
+                ordenIds: Array.isArray(b.orden_ids) ? b.orden_ids : null,
+                confirmacionExpresa: Boolean(b.confirmacion_expresa)
+            }, {
+                tipo: 'PRODUCTOR',
+                id: productorId,
+                nombre: tok.destinatario_label || 'Productor'
+            });
+            return res.json({ success: true, data });
+        }
+        if (accion === 'GENERAR_ZIP_FACTURAS_LOTE') {
+            const campId = Number(b.campana_id || focusCampanaId);
+            const data = await PoolFactProd.generarZipContableFacturasLote(pool, { productorId, campanaId: campId });
+            return res.json({ success: true, data });
+        }
+        if (accion === 'GENERAR_PDF_LIQUIDACION_PRODUCTOR') {
+            const campId = Number(b.campana_id || focusCampanaId);
+            const data = await PoolProdOp.generarYGuardarPdfLiquidacionProductor(pool, { productorId, campanaId: campId });
             return res.json({ success: true, data });
         }
         if (accion === 'RESPONDER_CONSULTA') {
@@ -682,6 +738,32 @@ exports.subirFotoProductor = [
                 return res.status(400).json({ success: false, error: 'campana_id requerido.' });
             }
             await verificarViajePerteneceProductor(targetCampanaId, productorId);
+
+            // 1B. Cruce automático contra extracto Home Banking (.xlsx / .xls / .csv)
+            const tipoUpload = String(req.body?.tipo_upload || '').trim().toUpperCase();
+            if (tipoUpload === 'EXTRACTO_BANCARIO') {
+                if (!req.file) return res.status(400).json({ success: false, error: 'Subí el archivo Excel/CSV de movimientos bancarios.' });
+                const buf = Buffer.isBuffer(req.file.buffer) ? req.file.buffer : await fs.promises.readFile(req.file.path);
+                const data = await PoolProdOp.conciliarExtractoBancarioLote(pool, {
+                    productorId,
+                    campanaId: targetCampanaId,
+                    buffer: buf,
+                    filename: req.file.originalname || 'extracto.xlsx'
+                });
+                return res.json({ success: true, data });
+            }
+
+            // 1C. Carga y vinculación automática de PDFs de facturas emitidas por fuera (Nivel 1)
+            if (tipoUpload === 'FACTURAS_PDF_LOTE') {
+                if (!req.file) return res.status(400).json({ success: false, error: 'Adjuntá un archivo PDF de factura.' });
+                const data = await PoolFactProd.importarFacturasPdfLote(pool, {
+                    productorId,
+                    campanaId: targetCampanaId,
+                    files: [req.file],
+                    ordenIdForzada: req.body?.orden_id ? Number(req.body.orden_id) : null
+                });
+                return res.json({ success: true, data });
+            }
 
             // 2. Respuesta multimedia a una consulta (Cloud-Safe sobre POST /productor/:token/fotos)
             if (req.body?.consulta_id) {
@@ -2013,6 +2095,10 @@ exports.servirMediaPoolProtegida = async (req, res) => {
         res.setHeader('Content-Type', row.mime_type);
         res.setHeader('Accept-Ranges', 'bytes');
         res.setHeader('Cache-Control', CATEGORIAS_PUBLICAS_LOTE.has(row.categoria) ? 'public, max-age=3600' : 'private, no-store');
+        if (['PAQUETE_CONTABLE_XLSX', 'FACTURAS_LOTE_ZIP', 'EXTRACTO_BANCARIO_PRODUCTOR'].includes(row.categoria)) {
+            const safeName = String(row.nombre_original || row.archivo_uid).replace(/[^a-zA-Z0-9._-]/g, '_');
+            res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+        }
 
         if (range) {
             const parts = String(range).replace(/bytes=/i, '').split('-');

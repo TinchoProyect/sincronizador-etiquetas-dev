@@ -1447,7 +1447,7 @@ async function preauditarHitoPagoLamda(db, { hitoId, nota = '', acreditarDirecto
     });
 }
 
-async function aprobarPlanillaPreauditadaProductor(db, { campanaId, productorId, facturasPorOrden = {} }, actorNombre = 'Productor') {
+async function aprobarPlanillaPreauditadaProductor(db, { campanaId, productorId, facturasPorOrden = {}, hitosIdsConfirmados = null }, actorNombre = 'Productor') {
     return ejecutarTransaccion(async (client) => {
         const cRes = await client.query(
             `SELECT * FROM public.pool_campanas WHERE id = $1 AND productor_id = $2 FOR UPDATE`,
@@ -1455,12 +1455,21 @@ async function aprobarPlanillaPreauditadaProductor(db, { campanaId, productorId,
         );
         if (cRes.rowCount === 0) throw crearErrorHttp(404, 'Viaje no encontrado para este productor.');
 
-        const hitosRes = await client.query(
-            `SELECT * FROM public.pool_orden_pagos
-             WHERE campana_id = $1 AND estado = 'PREAUDITADO_LAMDA'
-             FOR UPDATE`,
-            [Number(campanaId)]
-        );
+        const tieneListaIds = Array.isArray(hitosIdsConfirmados) && hitosIdsConfirmados.length > 0;
+        const hitosRes = tieneListaIds
+            ? await client.query(
+                `SELECT * FROM public.pool_orden_pagos
+                 WHERE campana_id = $1 AND id = ANY($2::bigint[])
+                   AND estado IN ('EXIGIBLE', 'COMPROBANTE_SUBIDO', 'PREAUDITADO_LAMDA')
+                 FOR UPDATE`,
+                [Number(campanaId), hitosIdsConfirmados.map(Number).filter(n => Number.isInteger(n) && n > 0)]
+            )
+            : await client.query(
+                `SELECT * FROM public.pool_orden_pagos
+                 WHERE campana_id = $1 AND estado = 'PREAUDITADO_LAMDA'
+                 FOR UPDATE`,
+                [Number(campanaId)]
+            );
 
         const acreditados = [];
         for (const h of hitosRes.rows) {
@@ -1541,7 +1550,7 @@ async function darConformidadLoteProductor(db, { campanaId, productorId }, actor
     return upd.rows[0];
 }
 
-async function autorizarDespachoGarantizadoLamda(db, campanaId, { nota = '' } = {}, usuario = {}) {
+async function autorizarDespachoGarantizadoLamda(db, campanaId, { nota = '', fechaRetiroConfirmada = null, franjaRetiroConfirmada = '' } = {}, usuario = {}) {
     return ejecutarTransaccion(async (client) => {
         const cRes = await client.query(`SELECT * FROM public.pool_campanas WHERE id = $1 FOR UPDATE`, [Number(campanaId)]);
         if (cRes.rowCount === 0) throw crearErrorHttp(404, 'Campaña no encontrada.');
@@ -1563,16 +1572,33 @@ async function autorizarDespachoGarantizadoLamda(db, campanaId, { nota = '' } = 
             throw crearErrorHttp(409, `No se puede emitir Luz Verde de despacho todavía. Quedan señas/pagos sin conciliar: ${lista}`);
         }
 
+        const fRetRaw = fechaRetiroConfirmada ? String(fechaRetiroConfirmada).trim().slice(0, 10) : null;
+        const fRetOk = fRetRaw && /^\d{4}-\d{2}-\d{2}$/.test(fRetRaw) ? fRetRaw : null;
+        const franjaClean = String(franjaRetiroConfirmada || '').trim().slice(0, 120) || null;
+
         const updCamp = await client.query(
             `UPDATE public.pool_campanas
              SET estado = 'DESPACHO_GARANTIZADO_AUTORIZADO',
                  despacho_garantizado_autorizado_at = NOW(),
                  despacho_garantizado_autorizado_por = $2,
+                 fecha_retiro_confirmada = COALESCE($3::date, fecha_retiro_confirmada),
+                 franja_retiro_confirmada = COALESCE($4, franja_retiro_confirmada),
                  updated_at = NOW()
              WHERE id = $1
              RETURNING *`,
-            [camp.id, usuario?.usuario || 'Operador LAMDA']
+            [camp.id, usuario?.usuario || 'Operador LAMDA', fRetOk, franjaClean]
         );
+
+        if (fRetOk && camp.compulsa_flete_activa_id) {
+            await client.query(
+                `UPDATE public.pool_flete_compulsas
+                 SET fecha_retiro_estimada = $2::date,
+                     ventana_retiro_horario = COALESCE($3, ventana_retiro_horario),
+                     updated_at = NOW()
+                 WHERE id = $1`,
+                [camp.compulsa_flete_activa_id, fRetOk, franjaClean]
+            ).catch(() => {});
+        }
 
         // Asegurar envío troncal listo para cargar guía/remito
         if (camp.cotizacion_flete_aprobada_id) {

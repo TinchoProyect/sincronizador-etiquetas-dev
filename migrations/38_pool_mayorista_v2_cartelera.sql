@@ -351,28 +351,42 @@ ALTER TABLE public.pool_archivos
 
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_pool_archivos_categoria' AND conrelid = 'public.pool_archivos'::regclass) THEN
-        ALTER TABLE public.pool_archivos DROP CONSTRAINT chk_pool_archivos_categoria;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'chk_pool_archivos_categoria'
+          AND conrelid = 'public.pool_archivos'::regclass
+          AND pg_get_constraintdef(oid) LIKE '%FLETE_GUIA_CARGA%'
+    ) THEN
+        IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_pool_archivos_categoria' AND conrelid = 'public.pool_archivos'::regclass) THEN
+            ALTER TABLE public.pool_archivos DROP CONSTRAINT chk_pool_archivos_categoria;
+        END IF;
+        ALTER TABLE public.pool_archivos ADD CONSTRAINT chk_pool_archivos_categoria CHECK (
+            categoria IN (
+                'FOTO_LOTE','CERTIFICADO_LOTE','COTIZACION_FLETE_ADJUNTO','COMPROBANTE_PAGO',
+                'LIBERACION_ASISTIDA_ADJUNTO','FACTURA_PRODUCTOR','REMITO_TRANSPORTE',
+                'FOTO_RECEPCION_GALPON','FOTO_CUARENTENA','FOTO_ENTREGA_LOCAL',
+                'VIDEO_PLANTA','VIDEO_PRODUCTO','AUDIO_PRODUCTOR',
+                'CONSULTA_MEDIA_FOTO','CONSULTA_MEDIA_VIDEO','CONSULTA_MEDIA_AUDIO','FLETE_GUIA_CARGA'
+            )
+        );
     END IF;
-    ALTER TABLE public.pool_archivos ADD CONSTRAINT chk_pool_archivos_categoria CHECK (
-        categoria IN (
-            'FOTO_LOTE','CERTIFICADO_LOTE','COTIZACION_FLETE_ADJUNTO','COMPROBANTE_PAGO',
-            'LIBERACION_ASISTIDA_ADJUNTO','FACTURA_PRODUCTOR','REMITO_TRANSPORTE',
-            'FOTO_RECEPCION_GALPON','FOTO_CUARENTENA','FOTO_ENTREGA_LOCAL',
-            'VIDEO_PLANTA','VIDEO_PRODUCTO','AUDIO_PRODUCTOR',
-            'CONSULTA_MEDIA_FOTO','CONSULTA_MEDIA_VIDEO','CONSULTA_MEDIA_AUDIO','FLETE_GUIA_CARGA'
-        )
-    );
 
-    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_pool_eventos_entidad' AND conrelid = 'public.pool_eventos_auditoria'::regclass) THEN
-        ALTER TABLE public.pool_eventos_auditoria DROP CONSTRAINT chk_pool_eventos_entidad;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'chk_pool_eventos_entidad'
+          AND conrelid = 'public.pool_eventos_auditoria'::regclass
+          AND pg_get_constraintdef(oid) LIKE '%CUPO_VIAJE%'
+    ) THEN
+        IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_pool_eventos_entidad' AND conrelid = 'public.pool_eventos_auditoria'::regclass) THEN
+            ALTER TABLE public.pool_eventos_auditoria DROP CONSTRAINT chk_pool_eventos_entidad;
+        END IF;
+        ALTER TABLE public.pool_eventos_auditoria ADD CONSTRAINT chk_pool_eventos_entidad CHECK (
+            entidad_afectada IN (
+                'CAMPANA','COTIZACION','ENVIO_TRONCAL','ORDEN','CAJA_QC','LIQUIDACION','TOKEN','COMUNICACION',
+                'CONSULTA','REMANENTE','HITO_PAGO','PRODUCTOR_ACUERDO','CUPO_VIAJE'
+            )
+        );
     END IF;
-    ALTER TABLE public.pool_eventos_auditoria ADD CONSTRAINT chk_pool_eventos_entidad CHECK (
-        entidad_afectada IN (
-            'CAMPANA','COTIZACION','ENVIO_TRONCAL','ORDEN','CAJA_QC','LIQUIDACION','TOKEN','COMUNICACION',
-            'CONSULTA','REMANENTE','HITO_PAGO','PRODUCTOR_ACUERDO','CUPO_VIAJE'
-        )
-    );
 END $$;
 
 ALTER TABLE public.pool_liquidaciones

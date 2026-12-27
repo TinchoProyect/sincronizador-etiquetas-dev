@@ -3205,6 +3205,7 @@ async function obtenerTrackingOrdenPorId(db, ordenId) {
                 c.titulo_comercial, c.producto_nombre, c.tipo_envase, c.peso_neto_caja_kg,
                 c.cupo_minimo_cajas, c.cupo_maximo_cajas, c.cajas_reservadas_activas, c.fecha_corte_efectiva,
                 c.fecha_salida_comprometida, c.fecha_llegada_estimada, c.nivel_confianza_cobro,
+                c.modo_facturacion_pool, c.fecha_retiro_confirmada, c.franja_retiro_confirmada,
                 p.razon_social AS productor_razon_social, p.nombre_marca AS productor_marca,
                 p.cuit AS productor_cuit, p.condicion_iva AS productor_condicion_iva,
                 p.banco_nombre AS productor_banco, p.cbu AS productor_cbu, p.alias_bancario AS productor_alias, p.titular_cuenta AS productor_titular,
@@ -3351,6 +3352,7 @@ async function obtenerTrackingOrdenPorId(db, ordenId) {
         },
         pago_productor: puedeVerDatosPago ? {
             habilitado: true,
+            referencia_transferencia: o.codigo_orden,
             razon_social: o.productor_razon_social,
             cuit: o.productor_cuit,
             condicion_iva: o.productor_condicion_iva,
@@ -3370,6 +3372,15 @@ async function obtenerTrackingOrdenPorId(db, ordenId) {
                         ? 'Tu reserva quedó confirmada. Los datos bancarios se habilitan al arribo de la mercadería al depósito LAMDA La Plata.'
                         : 'Los datos bancarios del productor se habilitan automáticamente al confirmar el despacho.'))
         },
+        pago_lamda: (o.modo_facturacion_pool === 'MODO_B_DESDOBLADA_PRODUCTOR_LAMDA' && Number(o.monto_facturable_lamda_final || 0) > 0) ? {
+            habilitado: puedeVerDatosPago,
+            razon_social: 'LAMDA',
+            cuit: process.env.COMPANY_CUIT || '23-24892174-9',
+            banco_nombre: process.env.COMPANY_BANK || 'Banco Galicia',
+            alias_bancario: process.env.COMPANY_ALIAS || 'LAMDA.SER.MARTIN',
+            monto_facturable_lamda_final: Number(o.monto_facturable_lamda_final || 0),
+            monto_facturable_productor_final: Number(o.monto_facturable_productor_final || 0)
+        } : null,
         envio_troncal: o.envio_estado ? {
             estado: o.envio_estado,
             numero_guia_remito: o.numero_guia_remito,

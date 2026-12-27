@@ -29,7 +29,8 @@ async function asegurarEsquemaPoolMayorista(dbPool, opts = {}) {
                 '48_pool_productor_ux_ensayo_ola3.sql',
                 '49_pool_acceso_estable_espejo.sql',
                 '50_pool_ola4_camara_dos_bolsillos_mapa_compulsa.sql',
-                '51_pool_ola5_corredores_radar_transportes.sql'
+                '51_pool_ola5_corredores_radar_transportes.sql',
+                '52_pool_ola6_cierre_integral_y_arca_delegado.sql'
             ]
             : [
                 '36_pool_mayorista_b2b.sql',
@@ -43,7 +44,8 @@ async function asegurarEsquemaPoolMayorista(dbPool, opts = {}) {
                 '48_pool_productor_ux_ensayo_ola3.sql',
                 '49_pool_acceso_estable_espejo.sql',
                 '50_pool_ola4_camara_dos_bolsillos_mapa_compulsa.sql',
-                '51_pool_ola5_corredores_radar_transportes.sql'
+                '51_pool_ola5_corredores_radar_transportes.sql',
+                '52_pool_ola6_cierre_integral_y_arca_delegado.sql'
             ];
         for (const mig of migs) {
             const sqlPath = path.resolve(__dirname, '../../../migrations', mig);

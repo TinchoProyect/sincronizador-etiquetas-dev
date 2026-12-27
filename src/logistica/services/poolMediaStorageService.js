@@ -39,7 +39,11 @@ const CATEGORIAS_VALIDAS = new Set([
     'VIDEO_PLANTA_PRODUCTOR',
     'CERTIFICADO_PRODUCTOR',
     'LOGO_PRODUCTOR',
-    'FACTURA_LAMDA_LOGISTICA'
+    'FACTURA_LAMDA_LOGISTICA',
+    'LIQUIDACION_PDF',
+    'PAQUETE_CONTABLE_XLSX',
+    'FACTURAS_LOTE_ZIP',
+    'EXTRACTO_BANCARIO_PRODUCTOR'
 ]);
 
 const CATEGORIAS_PUBLICAS_LOTE = new Set([
@@ -299,11 +303,79 @@ async function obtenerArchivoPoolPorUid(db, archivoUid) {
     return { row, absPath };
 }
 
+/**
+ * Persiste un archivo binario generado por el servidor (.pdf, .xlsx, .csv, .zip)
+ * en disco protegido y en public.pool_archivos para descarga segura vía /api/public/pool/media/:uid.
+ */
+async function guardarArchivoBinarioPool({
+    db,
+    buffer,
+    nombreOriginal = 'archivo.bin',
+    mimeType = 'application/octet-stream',
+    ext = 'bin',
+    categoria,
+    campanaId = null,
+    productorId = null,
+    ordenId = null,
+    actorTipo = 'SISTEMA',
+    actorLabel = 'LAMDA Sistema'
+}) {
+    const catNorm = String(categoria || '').trim().toUpperCase();
+    if (!CATEGORIAS_VALIDAS.has(catNorm)) {
+        throw crearErrorHttp(400, `Categoría de archivo inválida: ${catNorm}`);
+    }
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+        throw crearErrorHttp(400, 'Buffer de archivo vacío.');
+    }
+    const cleanExt = String(ext || 'bin').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'bin';
+    const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+    const archivoUid = `pm_${crypto.randomBytes(10).toString('hex')}`;
+    const subDir = campanaId
+        ? `campana_${Number(campanaId)}`
+        : (productorId ? `productor_${Number(productorId)}` : 'general');
+    const fileName = `${archivoUid}.${cleanExt}`;
+    const relPath = `${subDir}/${fileName}`;
+    const rootDir = obtenerDirectorioPoolMedia();
+    const destDir = path.join(rootDir, subDir);
+
+    await fs.promises.mkdir(destDir, { recursive: true });
+    await fs.promises.writeFile(path.join(destDir, fileName), buffer);
+
+    const ins = await db.query(
+        `INSERT INTO public.pool_archivos (
+            archivo_uid, campana_id, productor_id, orden_id,
+            categoria, nombre_original, ruta_relativa, mime_type, bytes, sha256,
+            subido_por_actor_tipo, subido_por_actor_label, activo
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,TRUE)
+        RETURNING *`,
+        [
+            archivoUid,
+            campanaId ? Number(campanaId) : null,
+            productorId ? Number(productorId) : null,
+            ordenId ? Number(ordenId) : null,
+            catNorm,
+            String(nombreOriginal || fileName).slice(0, 200),
+            relPath,
+            String(mimeType || 'application/octet-stream').slice(0, 120),
+            buffer.length,
+            sha256,
+            String(actorTipo || 'SISTEMA'),
+            String(actorLabel || 'Sistema').slice(0, 120)
+        ]
+    );
+    const row = ins.rows[0];
+    return {
+        ...row,
+        url_publica: `/api/public/pool/media/${row.archivo_uid}`
+    };
+}
+
 module.exports = {
     CATEGORIAS_VALIDAS,
     CATEGORIAS_PUBLICAS_LOTE,
     obtenerDirectorioPoolMedia,
     guardarArchivoPool,
+    guardarArchivoBinarioPool,
     guardarPngOWeBpBufferEnPool,
     obtenerArchivoPoolPorUid
 };
