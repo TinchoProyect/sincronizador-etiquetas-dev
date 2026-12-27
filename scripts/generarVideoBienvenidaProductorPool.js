@@ -37,6 +37,8 @@ const { guardarPngOWeBpBufferEnPool } = require('../src/logistica/services/poolM
 const PoolSvc = require('../src/logistica/services/poolMayoristaService');
 const PoolV2 = require('../src/logistica/services/poolMayoristaV2Service');
 const PoolOla1 = require('../src/logistica/services/poolOla1Service');
+const PoolFactProd = require('../src/logistica/services/poolFacturacionProductorService');
+const PoolProdOp = require('../src/logistica/services/poolProductorOperacionService');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const LOGO_LAMDA_PATH = path.join(ROOT_DIR, 'src', 'app-etiquetas', 'img', 'logo_LAMDA.png');
@@ -46,9 +48,12 @@ const VIDEO_H = 1280;
 const FPS = 24;
 
 function parseArgs(argv) {
-    const args = { config: '', reuseAudio: false, reuseCaptures: false, noReset: false };
+    const args = { config: '', serie: '', only: '', capturesDir: '', reuseAudio: false, reuseCaptures: false, noReset: false };
     for (let i = 2; i < argv.length; i++) {
         if (argv[i] === '--config' && argv[i + 1]) args.config = argv[++i];
+        else if (argv[i] === '--serie' && argv[i + 1]) args.serie = argv[++i];
+        else if (argv[i] === '--only' && argv[i + 1]) args.only = argv[++i];
+        else if (argv[i] === '--captures-dir' && argv[i + 1]) args.capturesDir = argv[++i];
         else if (argv[i] === '--reuse-audio') args.reuseAudio = true;
         else if (argv[i] === '--reuse-captures') args.reuseCaptures = true;
         else if (argv[i] === '--no-reset') args.noReset = true;
@@ -421,9 +426,169 @@ async function capturarPantallasRealesPortal(cfg, capturesDir, { noReset = false
         await new Promise(r => setTimeout(r, 500));
         await page.screenshot({ path: path.join(capturesDir, 'cap_planilla_cobros.png') });
         console.log('📸 Captura 4: cap_planilla_cobros.png');
+
+        // Helper para abrir/cerrar chips del encabezado por texto
+        const clickChipByText = async (regexStr) => {
+            return page.evaluate((reS) => {
+                const re = new RegExp(reS, 'i');
+                const btn = Array.from(document.querySelectorAll('button')).find(b => re.test(b.textContent || ''));
+                if (btn) { btn.scrollIntoView({ behavior: 'instant', block: 'center' }); btn.click(); return true; }
+                return false;
+            }, regexStr);
+        };
+
+        // Captura 5: Mi Planta y Certificaciones
+        await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+        await clickChipByText('Mi Planta');
+        await new Promise(r => setTimeout(r, 700));
+        await page.screenshot({ path: path.join(capturesDir, 'cap_vidriera_planta.png') });
+        console.log('📸 Captura 5: cap_vidriera_planta.png');
+        await clickChipByText('Mi Planta');
+        await new Promise(r => setTimeout(r, 300));
+
+        // Captura 6: Cuenta Bancaria (CBU) y Delegación ARCA wsfe
+        await clickChipByText('Cuenta y ARCA');
+        await new Promise(r => setTimeout(r, 700));
+        await page.screenshot({ path: path.join(capturesDir, 'cap_cuenta_cbu_arca.png') });
+        console.log('📸 Captura 6: cap_cuenta_cbu_arca.png');
+        await clickChipByText('Cuenta y ARCA');
+        await new Promise(r => setTimeout(r, 300));
+
+        // Captura 7: Mis Transportes e Historial
+        await clickChipByText('Transportes');
+        await new Promise(r => setTimeout(r, 700));
+        await page.screenshot({ path: path.join(capturesDir, 'cap_historial_transportes.png') });
+        console.log('📸 Captura 7: cap_historial_transportes.png');
+        await clickChipByText('Transportes');
+        await new Promise(r => setTimeout(r, 300));
+
+        // Captura 8: Vista Comprador ("del otro lado del mostrador")
+        await clickChipByText('Vista Comprador');
+        await new Promise(r => setTimeout(r, 800));
+        await page.screenshot({ path: path.join(capturesDir, 'cap_vista_comprador.png') });
+        console.log('📸 Captura 8: cap_vista_comprador.png');
+        await page.evaluate(() => {
+            const closeBtn = Array.from(document.querySelectorAll('button')).find(b => /Cerrar|^×$|✕/i.test((b.textContent || '').trim()));
+            if (closeBtn) closeBtn.click();
+        });
+        await new Promise(r => setTimeout(r, 300));
+
+        // D. Emitir facturas ARCA simuladas en Laboratorio (cero impacto real) + ZIP contable para Captura 9
+        await PoolFactProd.configurarArcaDelegadoProductor(pool, prod.id, { pto_vta_ws: 4, condicion_iibb: 'CM 908-123456-7' }, { tipo: 'SISTEMA', nombre: 'Video Builder' }).catch(() => {});
+        await PoolFactProd.probarConexionArcaDelegado(pool, prod.id, { tipo: 'SISTEMA', nombre: 'Video Builder' }).catch(() => {});
+        await PoolFactProd.emitirFacturasMasivasArcaLote(pool, {
+            productorId: prod.id, campanaId: campDraft.id, confirmacionExpresa: true
+        }, { tipo: 'SISTEMA', nombre: 'Video Builder' }).catch((e) => console.warn('   ⚠️ emitArca cap:', e.message));
+
+        await page.goto(portalUrl, { waitUntil: 'networkidle2', timeout: 30000 });
+        await page.waitForSelector('.pmprod-card', { timeout: 15000 });
+        await new Promise(r => setTimeout(r, 900));
+        await page.evaluate(() => {
+            const target = Array.from(document.querySelectorAll('div, button')).find(n => /Facturación|Emitir ARCA|Paquete Contable|ZIP Facturas/i.test(n.textContent || '') && n.getBoundingClientRect().height < 220);
+            if (target) {
+                target.scrollIntoView({ behavior: 'instant', block: 'start' });
+                window.scrollBy({ top: -40, behavior: 'instant' });
+            } else {
+                window.scrollTo(0, 260);
+            }
+        });
+        await new Promise(r => setTimeout(r, 600));
+        await page.screenshot({ path: path.join(capturesDir, 'cap_arca_emitidas.png') });
+        console.log('📸 Captura 9: cap_arca_emitidas.png');
+
+        // E. Acreditar señas, emitir Luz Verde, simular tránsito/recepción en Depósito LAMDA para Captura 10 (Etapa 4)
+        for (const hr of hitosRes.rows) {
+            await pool.query(
+                `UPDATE public.pool_orden_pagos SET estado = 'ACREDITADO', validado_at = NOW(), updated_at = NOW() WHERE id = $1`,
+                [hr.id]
+            );
+        }
+        await pool.query(
+            `UPDATE public.pool_ordenes
+             SET estado = 'EN_DEPOSITO_LAMDA',
+                 estado_calidad_deposito = 'APROBADA_TOTAL',
+                 cajas_aprobadas_qc = cantidad_cajas,
+                 updated_at = NOW()
+             WHERE campana_id = $1`,
+            [campDraft.id]
+        );
+        await pool.query(
+            `UPDATE public.pool_ordenes
+             SET estado_pago = 'ACREDITADO',
+                 liberado_para_despacho = TRUE,
+                 estado = 'ENTREGADA',
+                 estado_logistico_lamda = 'ENTREGADO',
+                 cajas_entregadas = cantidad_cajas,
+                 updated_at = NOW()
+             WHERE id = (SELECT id FROM public.pool_ordenes WHERE campana_id = $1 ORDER BY id ASC LIMIT 1)`,
+            [campDraft.id]
+        );
+        await pool.query(
+            `UPDATE public.pool_campanas
+             SET estado = 'EN_DEPOSITO_LAMDA',
+                 fecha_retiro_confirmada = NOW() - INTERVAL '2 days',
+                 franja_retiro_confirmada = '08:00 a 14:00 hs',
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [campDraft.id]
+        );
+        await pool.query(
+            `INSERT INTO public.pool_envios_troncales (
+                campana_id, transportista_id, estado, numero_guia_remito, patente_vehiculo,
+                chofer_troncal_nombre, cajas_declaradas_origen, cajas_recibidas_deposito, cajas_ok,
+                fecha_salida_transporte, fecha_arribo_deposito
+             ) VALUES ($1, $2, 'CONTROLADO_OK', 'GUIA-004821', 'AG-412-KM', 'Marcos Pérez', $3, $3, $3, NOW() - INTERVAL '1 day', NOW())`,
+            [campDraft.id, mostto.id, ej.cajas]
+        ).catch((e) => console.warn('   ⚠️ envio_troncal cap:', e.message));
+
+        await page.goto(portalUrl, { waitUntil: 'networkidle2', timeout: 30000 });
+        await page.waitForSelector('.pmprod-card', { timeout: 15000 });
+        await new Promise(r => setTimeout(r, 900));
+        await page.evaluate(() => {
+            const target = Array.from(document.querySelectorAll('div')).find(n => /Recibido en Depósito LAMDA/i.test(n.textContent || '') && n.getBoundingClientRect().height > 80 && n.getBoundingClientRect().height < 420);
+            if (target) {
+                target.scrollIntoView({ behavior: 'instant', block: 'start' });
+                window.scrollBy({ top: -18, behavior: 'instant' });
+            } else {
+                window.scrollTo(0, 120);
+            }
+        });
+        await new Promise(r => setTimeout(r, 500));
+        await page.screenshot({ path: path.join(capturesDir, 'cap_etapa4_transito.png') });
+        console.log('📸 Captura 10: cap_etapa4_transito.png');
+
+        // F. Simular Etapa 5 (Lote cerrado y liquidado) para Captura 11
+        await pool.query(
+            `UPDATE public.pool_ordenes
+             SET estado = 'ENTREGADA',
+                 estado_pago = 'ACREDITADO',
+                 estado_calidad_deposito = 'APROBADA_TOTAL',
+                 cajas_aprobadas_qc = cantidad_cajas,
+                 liberado_para_despacho = TRUE,
+                 estado_logistico_lamda = 'ENTREGADO',
+                 cajas_entregadas = cantidad_cajas,
+                 updated_at = NOW()
+             WHERE campana_id = $1`,
+            [campDraft.id]
+        );
+        await pool.query(`UPDATE public.pool_campanas SET estado = 'CERRADA_LIQUIDADA', updated_at = NOW() WHERE id = $1`, [campDraft.id]);
+        await page.goto(portalUrl, { waitUntil: 'networkidle2', timeout: 30000 });
+        await page.waitForSelector('.pmprod-card', { timeout: 15000 });
+        await new Promise(r => setTimeout(r, 900));
+        await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+        await new Promise(r => setTimeout(r, 400));
+        await page.screenshot({ path: path.join(capturesDir, 'cap_etapa5_liquidado.png') });
+        console.log('📸 Captura 11: cap_etapa5_liquidado.png');
     } finally {
         if (browser) await browser.close().catch(() => {});
         if (!noReset) {
+            await pool.query(
+                `UPDATE public.pool_productores
+                 SET arca_delegacion_estado='NO_CONFIGURADA', arca_pto_vta_ws=NULL,
+                     arca_ultimo_test_at=NULL, arca_ultimo_test_ok=NULL, arca_ultimo_test_msg=NULL
+                 WHERE id=$1`,
+                [prod.id]
+            ).catch(() => {});
             resetearDemoLaboratorio();
         }
     }
@@ -779,8 +944,8 @@ function construirHtmlEscenario(cfg, timeline, assets) {
     padding: 18px 20px; box-shadow: 0 8px 24px rgba(15,23,42,0.05);
   }
   .role-arrow {
-    text-align: center; font-size: 22px; font-weight: 900; color: #047857;
-    line-height: 0.9; height: 22px;
+    display: flex; align-items: center; justify-content: center;
+    height: 26px; width: 100%;
   }
   .role-badge {
     font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em;
@@ -967,7 +1132,7 @@ function construirHtmlEscenario(cfg, timeline, assets) {
           <div class="card-sub">Producís · Fijás tu precio neto en planta · Facturás directo</div>
         </div>
       </div>
-      <div class="role-arrow">↓</div>
+      <div class="role-arrow"><svg width="26" height="26" viewBox="0 0 24 24" fill="none"><path d="M12 3v15m0 0l-5.5-5.5M12 18l5.5-5.5" stroke="#047857" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
       <div class="role-card" id="role-2" style="border-color:#047857; background:#f0fdf4;">
         <div class="hero-icon" style="background:#047857; color:#fff; width:56px; height:56px; font-size:28px;">🛡️</div>
         <div>
@@ -976,7 +1141,7 @@ function construirHtmlEscenario(cfg, timeline, assets) {
           <div class="card-sub">Verifica CUIT · Coordina flete · Audita pagos · Recibe y entrega</div>
         </div>
       </div>
-      <div class="role-arrow">↓</div>
+      <div class="role-arrow"><svg width="26" height="26" viewBox="0 0 24 24" fill="none"><path d="M12 3v15m0 0l-5.5-5.5M12 18l5.5-5.5" stroke="#047857" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
       <div class="role-card" id="role-3" style="border-color:#0284c7;">
         <div class="hero-icon" style="background:#e0f2fe; width:56px; height:56px; font-size:28px;">🏪</div>
         <div>
@@ -1063,16 +1228,16 @@ function construirHtmlEscenario(cfg, timeline, assets) {
 
   <!-- ESCENA 5: PANTALLA REAL #2 -->
   <section class="scene has-disclaimer" id="scene-pantalla_pallet_cobros">
-    <div class="h2" style="font-size:31px; margin-bottom:8px;">Pallet en vivo y cobros en 1 clic</div>
+    <div class="h2" style="font-size:31px; margin-bottom:8px;">Pallet en vivo y ARCA en 1 clic</div>
     <div class="callout-row">
       <div class="side-chip" id="p5-c1">📦 Pallet ${ej.cajas} cajas + CUIT</div>
-      <div class="side-chip" id="p5-c2">✅ Planilla controlada</div>
+      <div class="side-chip" id="p5-c2">🧾 Extracto + ARCA 1 clic</div>
     </div>
     <div class="phone-wrap">
       <div class="phone-notch"></div>
       <div class="phone-screen">
         <img id="img-p5-1" src="${assets.capPallet}" alt="Pallet en vivo">
-        <img id="img-p5-2" src="${assets.capPlanilla}" alt="Planilla de cobros">
+        <img id="img-p5-2" src="${assets.capArca || assets.capPlanilla}" alt="Extracto y Facturación ARCA">
       </div>
     </div>
   </section>
@@ -1253,6 +1418,13 @@ async function renderizarMp4({ htmlPath, audioMasterPath, outMp4Path, posterPath
 
     let ffErr = '';
     ff.stderr.on('data', (d) => { ffErr += d.toString(); });
+    const ffClosePromise = new Promise((resolve, reject) => {
+        ff.once('close', (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`ffmpeg salió con código ${code}: ${ffErr}`));
+        });
+        ff.once('error', reject);
+    });
 
     const browser = await puppeteer.launch({
         headless: 'new',
@@ -1327,33 +1499,277 @@ async function renderizarMp4({ htmlPath, audioMasterPath, outMp4Path, posterPath
         await browser.close().catch(() => {});
     }
 
-    await new Promise((resolve, reject) => {
-        ff.on('close', (code) => {
-            if (code === 0) resolve();
-            else reject(new Error(`ffmpeg salió con código ${code}: ${ffErr}`));
-        });
-    });
+    await ffClosePromise;
+}
+
+function escapeHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function construirHtmlCapsula(serieCfg, capCfg, timeline, capDataUrls, logoLamdaDataUrl) {
+    const safeTimeline = JSON.stringify({ timeline }).replace(/</g, '\\u003c');
+    const escenaSections = capCfg.escenas.map((esc) => {
+        const tipo = esc.tipo || 'pantalla_movil';
+        if (tipo === 'portada_capsula') {
+            return `
+  <section class="scene" id="scene-${escapeHtml(esc.id)}">
+    <div style="width:110px;height:110px;border-radius:30px;background:#ecfdf5;border:2px solid #6ee7b7;display:flex;align-items:center;justify-content:center;font-size:56px;margin-bottom:28px;box-shadow:0 16px 36px rgba(4,120,87,0.12);">${escapeHtml(esc.icono || '🎯')}</div>
+    <div class="eyebrow">${escapeHtml(esc.eyebrow || capCfg.numero)}</div>
+    <div class="h1" style="font-size:42px;">${escapeHtml(esc.titulo)}</div>
+    <div class="lead">${escapeHtml(esc.subtitulo || '')}</div>
+    <div class="card" style="background:#f0fdf4;border-color:#a7f3d0;text-align:center;margin-top:8px;">
+      <div style="font-size:15px;font-weight:800;color:#065f46;text-transform:uppercase;letter-spacing:0.06em;">${escapeHtml(capCfg.numero)} · Serie Pool Productores</div>
+      <div style="font-size:21px;font-weight:800;color:#0f172a;margin-top:4px;">${escapeHtml(serieCfg.marca)} × LAMDA</div>
+    </div>
+  </section>`;
+        }
+        if (tipo === 'pasos_clave') {
+            const items = (esc.pasos || []).map(p => `
+      <div class="lock-step lit" style="align-items:flex-start;">
+        <div class="lock-num" style="background:#059669;color:#fff;">${escapeHtml(p.num)}</div>
+        <div>
+          <div class="card-title" style="font-size:20px;">${escapeHtml(p.titulo)}</div>
+          <div class="card-sub" style="font-size:16px;margin-top:4px;line-height:1.35;">${escapeHtml(p.desc)}</div>
+        </div>
+      </div>`).join('');
+            return `
+  <section class="scene" id="scene-${escapeHtml(esc.id)}">
+    <div class="eyebrow">${escapeHtml(esc.etiqueta)}</div>
+    <div class="h2" style="font-size:33px;margin-bottom:20px;">${escapeHtml(esc.titulo)}</div>
+    <div class="locks-stack">${items}</div>
+  </section>`;
+        }
+        if (tipo === 'cierre_capsula') {
+            const items = (esc.items || []).map(it => `<div class="close-item">${escapeHtml(it)}</div>`).join('');
+            return `
+  <section class="scene dark-scene" id="scene-${escapeHtml(esc.id)}">
+    <div class="close-logo">
+      <img src="${logoLamdaDataUrl}" alt="LAMDA">
+      <span class="brand-sep">×</span>
+      <span style="font-size:21px;font-weight:900;color:#78350f;">${escapeHtml(serieCfg.marca)}</span>
+    </div>
+    <div class="eyebrow">${escapeHtml(capCfg.numero)}</div>
+    <div class="h1" style="font-size:38px;">${escapeHtml(esc.titulo)}</div>
+    <div class="close-box">${items}</div>
+    <div class="close-cta">${escapeHtml(esc.cta || '¡Seguimos!')}</div>
+  </section>`;
+        }
+        const chipsHtml = (esc.chips || []).map(c => `<div class="side-chip" style="background:#ecfdf5;border-color:#059669;">${escapeHtml(c)}</div>`).join('');
+        const imgUrl = capDataUrls[esc.captura] || '';
+        return `
+  <section class="scene ${esc.mostrar_badge_ejemplo ? 'has-disclaimer' : ''}" id="scene-${escapeHtml(esc.id)}">
+    <div class="h2" style="font-size:31px;margin-bottom:8px;">${escapeHtml(esc.titulo)}</div>
+    <div class="callout-row">${chipsHtml}</div>
+    <div class="phone-wrap">
+      <div class="phone-notch"></div>
+      <div class="phone-screen">
+        <img src="${imgUrl}" alt="${escapeHtml(esc.titulo)}" style="opacity:1;transform:scale(1);">
+      </div>
+    </div>
+  </section>`;
+    }).join('\n');
+
+    return `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 720px; height: 1280px; overflow: hidden; font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Inter', Roboto, Arial, sans-serif; background: #fafaf7; color: #0f172a; }
+  .stage { position: relative; width: 720px; height: 1280px; overflow: hidden; background: radial-gradient(circle at 14% 10%, rgba(4,120,87,0.10), transparent 42%), radial-gradient(circle at 88% 82%, rgba(180,83,9,0.08), transparent 45%), #fafaf7; }
+  .stage.dark { background: radial-gradient(circle at 20% 18%, rgba(16,185,129,0.22), transparent 46%), radial-gradient(circle at 85% 84%, rgba(217,119,6,0.16), transparent 48%), #0f172a; color: #f8fafc; }
+  .stories-bar { position: absolute; top: 24px; left: 28px; right: 28px; display: flex; gap: 8px; z-index: 40; }
+  .story-seg { flex: 1; height: 5px; border-radius: 99px; background: rgba(15,23,42,0.12); overflow: hidden; }
+  .stage.dark .story-seg { background: rgba(255,255,255,0.22); }
+  .story-fill { height: 100%; width: 0%; background: #047857; border-radius: 99px; }
+  .stage.dark .story-fill { background: #34d399; }
+  .header { position: absolute; top: 46px; left: 32px; right: 32px; display: flex; align-items: center; justify-content: space-between; z-index: 30; }
+  .brand-pill { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 7px 14px; display: inline-flex; align-items: center; gap: 8px; box-shadow: 0 4px 14px rgba(15,23,42,0.06); }
+  .brand-pill img { height: 28px; display: block; }
+  .brand-sep { color: #cbd5e1; font-weight: 700; font-size: 16px; }
+  .brand-prod { font-size: 15px; font-weight: 800; color: #78350f; }
+  .chapter-pill { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; border-radius: 999px; padding: 6px 14px; font-size: 13px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; }
+  .stage.dark .chapter-pill { background: rgba(16,185,129,0.2); color: #a7f3d0; border-color: rgba(52,211,153,0.4); }
+  .disclaimer-pill { position: absolute; top: 108px; left: 50%; transform: translateX(-50%); background: #fef3c7; border: 1px solid #fcd34d; color: #92400e; border-radius: 999px; padding: 6px 16px; font-size: 14px; font-weight: 800; white-space: nowrap; z-index: 30; opacity: 0; }
+  .scene { position: absolute; top: 112px; left: 32px; right: 32px; bottom: 168px; display: flex; flex-direction: column; align-items: center; justify-content: center; opacity: 0; pointer-events: none; }
+  .scene.has-disclaimer { top: 148px; }
+  .scene.active { opacity: 1; }
+  .eyebrow { font-size: 14px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #047857; margin-bottom: 10px; }
+  .stage.dark .eyebrow { color: #6ee7b7; }
+  .h1 { font-size: 42px; font-weight: 900; line-height: 1.09; letter-spacing: -0.025em; text-align: center; color: #0f172a; margin-bottom: 14px; }
+  .h2 { font-size: 33px; font-weight: 900; line-height: 1.12; letter-spacing: -0.02em; text-align: center; color: #0f172a; margin-bottom: 14px; }
+  .stage.dark .h1, .stage.dark .h2 { color: #f8fafc; }
+  .lead { font-size: 21px; line-height: 1.38; text-align: center; color: #475569; max-width: 600px; margin-bottom: 20px; font-weight: 500; }
+  .card { background: #fff; border: 1.5px solid #e2e8f0; border-radius: 22px; padding: 20px 24px; width: 100%; box-shadow: 0 12px 32px rgba(15,23,42,0.06); }
+  .locks-stack { display: flex; flex-direction: column; gap: 16px; width: 100%; }
+  .lock-step { display: flex; align-items: flex-start; gap: 14px; background: #fff; border: 2px solid #059669; border-radius: 18px; padding: 18px 20px; box-shadow: 0 10px 26px rgba(5,150,105,0.12); }
+  .lock-num { width: 42px; height: 42px; border-radius: 12px; flex-shrink: 0; font-weight: 900; font-size: 20px; display: flex; align-items: center; justify-content: center; }
+  .card-title { font-size: 21px; font-weight: 800; color: #0f172a; }
+  .card-sub { font-size: 16px; color: #475569; }
+  .phone-wrap { position: relative; width: 372px; height: 790px; border-radius: 40px; padding: 11px; background: linear-gradient(145deg, #1e293b, #0f172a); box-shadow: 0 22px 46px rgba(15,23,42,0.24); flex-shrink: 0; }
+  .phone-notch { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); width: 96px; height: 18px; border-radius: 99px; background: #0f172a; z-index: 5; }
+  .phone-screen { position: relative; width: 100%; height: 100%; border-radius: 32px; overflow: hidden; background: #fff; }
+  .phone-screen img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top center; }
+  .callout-row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-bottom: 12px; }
+  .side-chip { border: 1.5px solid #e2e8f0; border-radius: 14px; padding: 7px 13px; font-size: 14px; font-weight: 800; color: #0f172a; box-shadow: 0 6px 16px rgba(15,23,42,0.08); }
+  .close-logo { background: #fff; border-radius: 22px; padding: 14px 28px; display: inline-flex; align-items: center; gap: 12px; margin-bottom: 24px; box-shadow: 0 16px 40px rgba(0,0,0,0.25); }
+  .close-logo img { height: 40px; }
+  .close-box { width: 100%; background: rgba(255,255,255,0.08); border: 1.5px solid rgba(110,231,183,0.35); border-radius: 24px; padding: 22px 24px; text-align: left; }
+  .close-item { display: flex; align-items: center; gap: 12px; font-size: 20px; color: #f1f5f9; font-weight: 600; padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.10); }
+  .close-item:last-child { border-bottom: none; }
+  .close-cta { margin-top: 24px; background: #10b981; color: #022c22; font-size: 22px; font-weight: 900; padding: 15px 30px; border-radius: 999px; text-align: center; }
+  .subtitle-zone { position: absolute; bottom: 34px; left: 28px; right: 28px; display: flex; justify-content: center; align-items: flex-end; min-height: 118px; z-index: 50; }
+  .subtitle-pill { background: rgba(15,23,42,0.92); color: #f8fafc; padding: 15px 22px; border-radius: 20px; font-size: 24px; font-weight: 700; line-height: 1.32; text-align: center; max-width: 656px; border: 1px solid rgba(255,255,255,0.12); }
+  .stage.dark .subtitle-pill { background: rgba(2,6,23,0.92); border-color: rgba(52,211,153,0.32); }
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <div class="stories-bar">${timeline.map((_, i) => `<div class="story-seg"><div class="story-fill" id="sfill-${i}"></div></div>`).join('')}</div>
+  <div class="header">
+    <div class="brand-pill"><img src="${logoLamdaDataUrl}" alt="LAMDA"><span class="brand-sep">×</span><span class="brand-prod">${escapeHtml(serieCfg.marca)}</span></div>
+    <div class="chapter-pill" id="chapter-pill">${escapeHtml(capCfg.numero)}</div>
+  </div>
+  <div class="disclaimer-pill" id="disclaimer-pill">⚠️ ${escapeHtml(serieCfg.nota_disclaimer || '')}</div>
+  ${escenaSections}
+  <div class="subtitle-zone"><div class="subtitle-pill" id="subtitle-pill"></div></div>
+</div>
+<script>
+  const TIMELINE = ${safeTimeline}.timeline;
+  const TOTAL_DUR = TIMELINE[TIMELINE.length - 1].end;
+  function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+  window.renderAt = function(tSec) {
+    const t = Math.max(0, Math.min(TOTAL_DUR, tSec));
+    let activeIdx = 0;
+    for (let i = 0; i < TIMELINE.length; i++) {
+      if (t >= TIMELINE[i].start) activeIdx = i;
+      const fill = document.getElementById('sfill-' + i);
+      if (fill) fill.style.width = (clamp01((t - TIMELINE[i].start) / (TIMELINE[i].end - TIMELINE[i].start)) * 100).toFixed(2) + '%';
+    }
+    const sc = TIMELINE[activeIdx];
+    const localT = t - sc.start;
+    document.getElementById('stage').classList.toggle('dark', Boolean(sc.is_dark));
+    document.getElementById('chapter-pill').textContent = sc.etiqueta || 'POOL MAYORISTA';
+    document.getElementById('disclaimer-pill').style.opacity = sc.mostrar_badge_ejemplo ? '1' : '0';
+    for (const s of TIMELINE) {
+      const el = document.getElementById('scene-' + s.id);
+      if (el) el.classList.toggle('active', s.id === sc.id);
+    }
+    const subs = sc.subs || [];
+    let subText = subs[0]?.texto || '';
+    for (const s of subs) { if (localT >= s.start) subText = s.texto; }
+    document.getElementById('subtitle-pill').textContent = subText;
+  };
+  window.renderAt(0);
+</script>
+</body>
+</html>`;
 }
 
 async function main() {
     validarEntornoLaboratorio();
     const args = parseArgs(process.argv);
-    if (!args.config) {
-        console.error('Uso: node scripts/generarVideoBienvenidaProductorPool.js --config scripts/video-pool/productores/helnuts.json');
+    if (!args.config && !args.serie) {
+        console.error('Uso: node scripts/generarVideoBienvenidaProductorPool.js --config <cfg.json> [--serie <serie.json>]');
         process.exit(1);
+    }
+
+    const ALL_CAP_FILES = [
+        'cap_propuesta_precio.png', 'cap_etapa1_expresos.png', 'cap_pallet_vivo.png', 'cap_planilla_cobros.png',
+        'cap_vidriera_planta.png', 'cap_cuenta_cbu_arca.png', 'cap_historial_transportes.png', 'cap_vista_comprador.png',
+        'cap_arca_emitidas.png', 'cap_etapa4_transito.png', 'cap_etapa5_liquidado.png'
+    ];
+
+    const resizeCapDataUrl = async (dir, capName) => {
+        const p = path.join(dir, capName);
+        if (!fs.existsSync(p)) return '';
+        const buf = await sharp(p).resize({ width: 700, withoutEnlargement: true }).jpeg({ quality: 92 }).toBuffer();
+        return `data:image/jpeg;base64,${buf.toString('base64')}`;
+    };
+
+    // Modo Serie de Cápsulas (C1..C5) reutilizando capturas reales
+    if (args.serie) {
+        const seriePath = path.resolve(ROOT_DIR, args.serie);
+        const serieCfg = JSON.parse(fs.readFileSync(seriePath, 'utf8'));
+        const sharedCapDir = args.capturesDir
+            ? path.resolve(ROOT_DIR, args.capturesDir)
+            : path.join(ROOT_DIR, 'tmp', 'video-pool', serieCfg.slug_base || 'helnuts-bruno', 'captures');
+        if (!ALL_CAP_FILES.every(f => fs.existsSync(path.join(sharedCapDir, f)))) {
+            throw new Error(`Faltan capturas en ${sharedCapDir}. Corré primero el generador con --config para tomar las capturas Ola 6.`);
+        }
+        const logoLamdaDataUrl = fileToDataUrl(LOGO_LAMDA_PATH, 'image/png');
+        const capDataUrls = {};
+        for (const f of ALL_CAP_FILES) capDataUrls[f] = await resizeCapDataUrl(sharedCapDir, f);
+
+        const onlySet = args.only ? new Set(args.only.split(',').map(s => s.trim().toUpperCase()).filter(Boolean)) : null;
+        for (const capCfg of serieCfg.capsulas) {
+            if (onlySet && !onlySet.has(String(capCfg.id).toUpperCase())) {
+                console.log(`⏭️ Saltando ${capCfg.id} (no incluido en --only)`);
+                continue;
+            }
+            console.log(`\n🎬 === GENERANDO ${capCfg.id}: ${capCfg.titulo_serie} ===`);
+            const cWorkDir = path.join(ROOT_DIR, 'tmp', 'video-pool', capCfg.slug);
+            const cAudioDir = path.join(cWorkDir, 'audio');
+            fs.mkdirSync(cAudioDir, { recursive: true });
+
+            const timeline = [];
+            let cursor = 0;
+            for (const escena of capCfg.escenas) {
+                const cleanWav = path.join(cAudioDir, `${escena.id}.wav`);
+                let wavPath = cleanWav;
+                let audioDur = 0;
+                if (args.reuseAudio && fs.existsSync(cleanWav)) {
+                    audioDur = leerDuracionWavSeg(cleanWav);
+                    console.log(`♻️ TTS reutilizado [${escena.id}]: ${audioDur.toFixed(2)}s`);
+                } else {
+                    const tts = await sintetizarEscenaTts({ slug: capCfg.slug, voz: serieCfg.voz }, escena, cAudioDir);
+                    wavPath = tts.wavPath;
+                    audioDur = tts.durationSec;
+                }
+                const leadSec = 0.25;
+                const tailSec = escena.tipo === 'cierre_capsula' ? 1.0 : 0.45;
+                const dur = audioDur + leadSec + tailSec;
+                timeline.push({
+                    id: escena.id,
+                    etiqueta: escena.etiqueta,
+                    mostrar_badge_ejemplo: Boolean(escena.mostrar_badge_ejemplo),
+                    is_dark: escena.tipo === 'cierre_capsula',
+                    start: cursor,
+                    end: cursor + dur,
+                    audioLeadSec: leadSec,
+                    audioDurSec: audioDur,
+                    wavPath,
+                    subs: calcularSubtitulosSincronizados(escena, dur)
+                });
+                cursor += dur;
+            }
+            const totalDurSec = cursor;
+            const audioMasterPath = construirPistaAudioMaestra(timeline, cWorkDir);
+            const htmlPath = path.join(cWorkDir, 'escenario.html');
+            fs.writeFileSync(htmlPath, construirHtmlCapsula(serieCfg, capCfg, timeline, capDataUrls, logoLamdaDataUrl), 'utf8');
+            const outMp4Path = path.resolve(ROOT_DIR, capCfg.output_rel);
+            const posterPath = path.resolve(ROOT_DIR, capCfg.poster_rel || capCfg.output_rel.replace(/\.mp4$/i, '_poster.webp'));
+            await renderizarMp4({ htmlPath, audioMasterPath, outMp4Path, posterPath, totalDurSec });
+            const sizeMb = (fs.statSync(outMp4Path).size / (1024 * 1024)).toFixed(2);
+            console.log(`🎉 [${capCfg.id}] LISTA: ${outMp4Path} (${sizeMb} MB · ${totalDurSec.toFixed(1)}s)`);
+        }
+        return;
     }
 
     const cfgPath = path.resolve(ROOT_DIR, args.config);
     const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
     const workDir = path.join(ROOT_DIR, 'tmp', 'video-pool', cfg.slug);
-    const capturesDir = path.join(workDir, 'captures');
+    const capturesDir = args.capturesDir ? path.resolve(ROOT_DIR, args.capturesDir) : path.join(workDir, 'captures');
     const audioDir = path.join(workDir, 'audio');
     fs.mkdirSync(capturesDir, { recursive: true });
     fs.mkdirSync(audioDir, { recursive: true });
 
-    // 1. Capturas reales del portal en :3005
-    const capFiles = ['cap_propuesta_precio.png', 'cap_etapa1_expresos.png', 'cap_pallet_vivo.png', 'cap_planilla_cobros.png'];
-    const yaHayCapturas = args.reuseCaptures && capFiles.every(f => fs.existsSync(path.join(capturesDir, f)));
+    // 1. Capturas reales del portal en :3005 (incluye las 7 nuevas pantallas Ola 6)
+    const yaHayCapturas = args.reuseCaptures && ALL_CAP_FILES.every(f => fs.existsSync(path.join(capturesDir, f)));
     if (!yaHayCapturas) {
         await capturarPantallasRealesPortal(cfg, capturesDir, { noReset: args.noReset });
     } else {
@@ -1398,19 +1814,13 @@ async function main() {
     const audioMasterPath = construirPistaAudioMaestra(timeline, workDir);
 
     // 4. Escenario HTML y render MP4 (pre-redimensionar capturas al tamaño exacto del marco para máxima velocidad)
-    const resizeCapDataUrl = async (capName) => {
-        const buf = await sharp(path.join(capturesDir, capName))
-            .resize({ width: 700, withoutEnlargement: true })
-            .jpeg({ quality: 92 })
-            .toBuffer();
-        return `data:image/jpeg;base64,${buf.toString('base64')}`;
-    };
     const assets = {
         logoLamda: fileToDataUrl(LOGO_LAMDA_PATH, 'image/png'),
-        capPropuesta: await resizeCapDataUrl('cap_propuesta_precio.png'),
-        capExpresos: await resizeCapDataUrl('cap_etapa1_expresos.png'),
-        capPallet: await resizeCapDataUrl('cap_pallet_vivo.png'),
-        capPlanilla: await resizeCapDataUrl('cap_planilla_cobros.png')
+        capPropuesta: await resizeCapDataUrl(capturesDir, 'cap_propuesta_precio.png'),
+        capExpresos: await resizeCapDataUrl(capturesDir, 'cap_etapa1_expresos.png'),
+        capPallet: await resizeCapDataUrl(capturesDir, 'cap_pallet_vivo.png'),
+        capPlanilla: await resizeCapDataUrl(capturesDir, 'cap_planilla_cobros.png'),
+        capArca: await resizeCapDataUrl(capturesDir, 'cap_arca_emitidas.png')
     };
     const htmlPath = path.join(workDir, 'escenario.html');
     fs.writeFileSync(htmlPath, construirHtmlEscenario(cfg, timeline, assets), 'utf8');

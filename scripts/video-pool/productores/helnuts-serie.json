@@ -1,0 +1,387 @@
+{
+  "slug_base": "helnuts-bruno",
+  "marca": "Helnut's Pecan",
+  "destinatario_nombre": "Bruno",
+  "ubicacion": "Gualeguaychú, Entre Ríos",
+  "deposito_lamda_dir": "Av. 19 N° 406, La Plata",
+  "nota_disclaimer": "Ejemplo ilustrativo · Vos definís cajas, seña y precio neto en cada lote",
+  "voz": {
+    "modelos": [
+      "gemini-2.5-flash-preview-tts",
+      "gemini-2.5-pro-preview-tts",
+      "gemini-3.8-flash-tts"
+    ],
+    "voice_name": "Orus",
+    "atempo": 1.22,
+    "style_prompt": "Leé el siguiente texto en español argentino rioplatense natural, pausado, cálido, sobrio y profesional, como un dueño de taller hablándole de par a par a un productor amigo. Sin tono publicitario exagerado ni apuro. Hacé pausas claras entre oraciones. Pronunciá 'Lánda' suave y naturalmente, 'Helnuts' con naturalidad, 'cuit' como cuit, 'cbu' como ce be u, 'iva' como iva y 'Arca' como Arca."
+  },
+  "capsulas": [
+    {
+      "id": "C1",
+      "slug": "helnuts-c1-planta-lote",
+      "numero": "Cápsula 1 de 5",
+      "titulo_serie": "Tu planta y tu primer lote",
+      "output_rel": "reports/LAMDA_Pool_Helnuts_C1_Planta_y_Lote.mp4",
+      "poster_rel": "reports/LAMDA_Pool_Helnuts_C1_Planta_y_Lote_poster.webp",
+      "escenas": [
+        {
+          "id": "c1_portada",
+          "tipo": "portada_capsula",
+          "etiqueta": "CÁPSULA 1 · PLANTA Y LOTE",
+          "eyebrow": "Guía paso a paso · 1 de 5",
+          "titulo": "Presentá tu planta y armá tu primer lote",
+          "subtitulo": "Todo desde el celular, en lenguaje claro y sin formularios eternos.",
+          "icono": "🏭",
+          "subtitulos": [
+            "Cápsula uno: cómo mostrar tu planta y armar tu primera propuesta de lote.",
+            "Todo queda en un solo enlace privado, sin instalar aplicaciones."
+          ],
+          "tts_text": "Cápsula uno: cómo mostrar tu planta y armar tu primera propuesta de lote en el portal. Todo funciona directo desde el celular, sin instalar ninguna aplicación."
+        },
+        {
+          "id": "c1_vidriera",
+          "tipo": "pantalla_movil",
+          "etiqueta": "MI PLANTA Y CERTIFICADOS",
+          "titulo": "Tu vidriera institucional real",
+          "captura": "cap_vidriera_planta.png",
+          "chips": ["📸 Cámara en vivo", "🎥 Video de planta", "📄 RNE / RNPA"],
+          "subtitulos": [
+            "En Mi Planta subís fotos, videos mostrando procesos y tus habilitaciones.",
+            "Podés grabar o sacar la foto directo con la cámara del celular."
+          ],
+          "tts_text": "En el botón Mi Planta cargás tu historia, tus habilitaciones como errene y errenepea, y fotos o videos de tu planta hablando o mostrando los procesos, incluso grabando directo con la cámara del celular."
+        },
+        {
+          "id": "c1_lote",
+          "tipo": "pantalla_movil",
+          "etiqueta": "PROPUESTA DE LOTE",
+          "titulo": "Tu neto limpio y tus reglas",
+          "mostrar_badge_ejemplo": true,
+          "captura": "cap_propuesta_precio.png",
+          "chips": ["10 cj × 10 kg (ejemplo)", "$165.000 neto/cj", "50% seña"],
+          "subtitulos": [
+            "Cargás calibre, cosecha, proceso y vencimiento de esa partida puntual.",
+            "Ejemplo ilustrativo: 10 cajas, $165.000 netos ($16.500/kg s/IVA ni flete) y 50% seña.",
+            "Vos definís libremente cada valor en cada lote que publicás."
+          ],
+          "tts_text": "Al proponer un lote indicás variedad, calibre, tratamiento, vida útil y fotos reales de la partida. Los valores en pantalla son solo un ejemplo ilustrativo: diez cajas de diez kilos, ciento sesenta y cinco mil netos sin iva ni flete y cincuenta por ciento de seña. Vos definís libremente tus condiciones en cada partida."
+        },
+        {
+          "id": "c1_cierre",
+          "tipo": "cierre_capsula",
+          "etiqueta": "LISTO · CÁPSULA 1",
+          "titulo": "En el próximo paso",
+          "items": [
+            "✓ Tu planta y certificaciones quedan guardadas para futuros lotes",
+            "✓ Tus valores de ejemplo se ajustan antes de salir a comercios",
+            "→ Siguiente: cómo te ven en LAMDA y cómo resolver el flete"
+          ],
+          "cta": "Seguí con Cápsula 2 · Vidriera y Logística",
+          "subtitulos": [
+            "Tu vidriera queda guardada para cada lote nuevo que lances.",
+            "En la Cápsula dos te mostramos cómo te ven los comercios y cómo resolvemos el flete."
+          ],
+          "tts_text": "Tu vidriera queda guardada para futuros lotes. En la cápsula dos te mostramos cómo te ven los comercios dentro de Lánda y cómo resolvemos el traslado desde tu planta."
+        }
+      ]
+    },
+    {
+      "id": "C2",
+      "slug": "helnuts-c2-vidriera-logistica",
+      "numero": "Cápsula 2 de 5",
+      "titulo_serie": "Cómo te ven y cómo resolvemos el flete",
+      "output_rel": "reports/LAMDA_Pool_Helnuts_C2_Vidriera_y_Logistica.mp4",
+      "poster_rel": "reports/LAMDA_Pool_Helnuts_C2_Vidriera_y_Logistica_poster.webp",
+      "escenas": [
+        {
+          "id": "c2_portada",
+          "tipo": "portada_capsula",
+          "etiqueta": "CÁPSULA 2 · VIDRIERA Y FLETE",
+          "eyebrow": "Guía paso a paso · 2 de 5",
+          "titulo": "Del otro lado del mostrador y el traslado",
+          "subtitulo": "Mirá cómo te ven los comercios y compará expresos reales de tu zona.",
+          "icono": "🚛",
+          "subtitulos": [
+            "Cápsula dos: cómo luce tu oferta para los comercios y cómo resolvemos el traslado.",
+            "Sin sorpresas de redespachos ni costos ocultos."
+          ],
+          "tts_text": "Cápsula dos: cómo ven tu oferta los comercios de La Plata y cómo resolvemos el flete desde Gualeguaychú sin sorpresas ni redespachos ocultos."
+        },
+        {
+          "id": "c2_vista_comprador",
+          "tipo": "pantalla_movil",
+          "etiqueta": "VISTA COMPRADOR",
+          "titulo": "Así te ven los comercios en LAMDA",
+          "captura": "cap_vista_comprador.png",
+          "chips": ["👁️ Precio puesto en LP", "🏭 Tu marca", "📦 Pallet real"],
+          "subtitulos": [
+            "Con Vista Comprador ves exactamente lo que muestra la cartelera B2B.",
+            "El comercio ve tu planta, tus certificados y un único precio final puesto en La Plata."
+          ],
+          "tts_text": "Con el botón Vista Comprador ves tu oferta del otro lado del mostrador: cómo luce tu planta, tus certificaciones y el precio consolidado final que ve cada comercio puesto en La Plata."
+        },
+        {
+          "id": "c2_compulsa",
+          "tipo": "pantalla_movil",
+          "etiqueta": "MAPA Y EXPRESOS REALES",
+          "titulo": "Retiro exacto y compulsa de fletes",
+          "captura": "cap_etapa1_expresos.png",
+          "chips": ["📍 Pin de retiro", "🕒 Ventana horaria", "4 expresos reales"],
+          "subtitulos": [
+            "Marcás tu punto de retiro en el mapa y el día/horario disponible.",
+            "Ya tenés precargados 4 expresos de tu corredor para pedir presupuestos o delegarlo en LAMDA."
+          ],
+          "tts_text": "Para el traslado marcás el punto exacto de retiro en el mapa y tu franja horaria. Podés pedir presupuesto a los cuatro expresos reales precargados de Gualeguaychú, sumar tu expreso habitual o dejar la gestión en manos de Lánda."
+        },
+        {
+          "id": "c2_historial",
+          "tipo": "pantalla_movil",
+          "etiqueta": "MEMORIA LOGÍSTICA",
+          "titulo": "Tu historial de transportes",
+          "captura": "cap_historial_transportes.png",
+          "chips": ["📚 Historial", "⭐ Puntaje objetivo", "💲 Último $/caja"],
+          "subtitulos": [
+            "En Transportes guardás cada expreso con el que cotizaste o viajaste.",
+            "Queda registrado cuánto cobró por caja y cómo cumplió en entregas anteriores."
+          ],
+          "tts_text": "Además, el portal guarda tu historial de transportes: qué empresas te cotizaron, cuánto cobraron por caja y su puntaje objetivo de cumplimiento para elegir mejor cada viaje."
+        },
+        {
+          "id": "c2_cierre",
+          "tipo": "cierre_capsula",
+          "etiqueta": "LISTO · CÁPSULA 2",
+          "titulo": "Sin dolores logísticos",
+          "items": [
+            "✓ Ves tu oferta igual que los compradores de La Plata",
+            "✓ Pedís cotización con mapa y horario o delegás en LAMDA",
+            "→ Siguiente: tu CBU, señas conciliadas y Luz Verde de retiro"
+          ],
+          "cta": "Seguí con Cápsula 3 · CBU, Señas y Retiro",
+          "subtitulos": [
+            "En la Cápsula tres vemos tu CBU, la conciliación bancaria y la fecha confirmada de retiro."
+          ],
+          "tts_text": "En la cápsula tres te mostramos cómo configurás tu ce be u, cómo conciliás señas con tu Home Banking y cuándo se confirma la fecha de retiro."
+        }
+      ]
+    },
+    {
+      "id": "C3",
+      "slug": "helnuts-c3-cbu-senas-retiro",
+      "numero": "Cápsula 3 de 5",
+      "titulo_serie": "CBU, señas conciliadas y retiro",
+      "output_rel": "reports/LAMDA_Pool_Helnuts_C3_CBU_Senas_y_Retiro.mp4",
+      "poster_rel": "reports/LAMDA_Pool_Helnuts_C3_CBU_Senas_y_Retiro_poster.webp",
+      "escenas": [
+        {
+          "id": "c3_portada",
+          "tipo": "portada_capsula",
+          "etiqueta": "CÁPSULA 3 · COBRO Y RETIRO",
+          "eyebrow": "Guía paso a paso · 3 de 5",
+          "titulo": "Tu plata en tu cuenta y fecha de retiro",
+          "subtitulo": "Sin adivinar transferencias ni despachar una sola caja antes de cobrar la seña.",
+          "icono": "🏦",
+          "subtitulos": [
+            "Cápsula tres: cómo fluye el dinero directo hacia tu razón social.",
+            "CBU validado, cruce automático y Luz Verde con fecha de retiro."
+          ],
+          "tts_text": "Cápsula tres: cómo fluye el dinero directo hacia tu cuenta bancaria, cómo conciliás diez o veinte transferencias en un minuto y cuándo se confirma la salida del camión."
+        },
+        {
+          "id": "c3_cbu",
+          "tipo": "pantalla_movil",
+          "etiqueta": "TU CUENTA BANCARIA",
+          "titulo": "CBU/Alias con validación y candado",
+          "captura": "cap_cuenta_cbu_arca.png",
+          "chips": ["🏦 CBU 22 dígitos", "🔒 Bloqueo en cobro", "✓ Directo a tu razón social"],
+          "subtitulos": [
+            "Cargás tu Banco, Titular, CBU y Alias; el sistema valida el dígito verificador BCRA.",
+            "Mientras haya señas en curso, se bloquea cualquier cambio para proteger a todos."
+          ],
+          "tts_text": "En Cuenta y Arca cargás el ce be u y alias de tu razón social con validación bancaria automática. Mientras hay un cobro abierto, el sistema bloquea cambios de cuenta por seguridad."
+        },
+        {
+          "id": "c3_pallet",
+          "tipo": "pantalla_movil",
+          "etiqueta": "CUPO COMPLETO CON CUIT",
+          "titulo": "Primero se reservan las cajas",
+          "mostrar_badge_ejemplo": true,
+          "captura": "cap_pallet_vivo.png",
+          "chips": ["📦 10 cj ejemplo", "🧾 Razón Social + CUIT", "⏸️ Sin despachar aún"],
+          "subtitulos": [
+            "Cada reserva entra con Razón Social y CUIT verificado del comercio.",
+            "Hasta completar el cupo objetivo, no movés una sola caja de tu planta."
+          ],
+          "tts_text": "Cada comercio que reserva queda listado con razón social y cuit real. En este ejemplo ilustrativo de diez cajas, recién al completar el cupo se abre la ventana para transferir la seña."
+        },
+        {
+          "id": "c3_extracto",
+          "tipo": "pantalla_movil",
+          "etiqueta": "CRUCE EN 1 CLIC",
+          "titulo": "Subís el extracto y se confirma solo",
+          "captura": "cap_planilla_cobros.png",
+          "chips": ["📊 Excel / CSV banco", "🔍 Cruce CUIT + monto", "🟢 Luz Verde + fecha"],
+          "subtitulos": [
+            "Subís el archivo Excel o CSV de movimientos de tu Home Banking.",
+            "El portal cruza cada depósito por CUIT, referencia y monto y acredita todo en 1 clic.",
+            "Recién ahí se emite Luz Verde con fecha y franja horaria de retiro confirmadas."
+          ],
+          "tts_text": "En lugar de revisar veinte comprobantes sueltos, subís el Excel de movimientos de tu Home Banking. El portal cruza cuit, código y monto exacto para confirmar las señas en un clic. Recién ahí sale la Luz Verde con la fecha y horario exacto de retiro."
+        },
+        {
+          "id": "c3_cierre",
+          "tipo": "cierre_capsula",
+          "etiqueta": "LISTO · CÁPSULA 3",
+          "titulo": "Despacho siempre garantizado",
+          "items": [
+            "✓ Las transferencias van con referencia exacta de cada orden",
+            "✓ Conciliación automática contra tu resumen bancario",
+            "→ Siguiente: cómo emitir 10 o 100 facturas en ARCA en 1 clic"
+          ],
+          "cta": "Seguí con Cápsula 4 · Facturación ARCA",
+          "subtitulos": [
+            "En la Cápsula cuatro te mostramos cómo resolver la facturación en ARCA sin darnos tu Clave Fiscal."
+          ],
+          "tts_text": "En la cápsula cuatro te mostramos la solución que nos pediste: emitir diez, treinta o cien facturas en Arca en un solo clic, sin compartir jamás tu clave fiscal."
+        }
+      ]
+    },
+    {
+      "id": "C4",
+      "slug": "helnuts-c4-facturacion-arca",
+      "numero": "Cápsula 4 de 5",
+      "titulo_serie": "Facturación masiva ARCA en 1 clic",
+      "output_rel": "reports/LAMDA_Pool_Helnuts_C4_Facturacion_ARCA_1Clic.mp4",
+      "poster_rel": "reports/LAMDA_Pool_Helnuts_C4_Facturacion_ARCA_1Clic_poster.webp",
+      "escenas": [
+        {
+          "id": "c4_portada",
+          "tipo": "portada_capsula",
+          "etiqueta": "CÁPSULA 4 · ARCA SIN FRICCIÓN",
+          "eyebrow": "Guía paso a paso · 4 de 5",
+          "titulo": "Facturá 10 o 100 pedidos en 1 clic",
+          "subtitulo": "Sin cargar facturas a mano y SIN entregarnos jamás tu Clave Fiscal.",
+          "icono": "🧾",
+          "subtitulos": [
+            "Cápsula cuatro: cómo eliminamos la carga de hacer muchas facturas chicas.",
+            "Dos opciones complementarias, cero Clave Fiscal compartida."
+          ],
+          "tts_text": "Cápsula cuatro: cómo resolvemos el dolor de emitir muchas facturas chicas para distintos comercios, sin carga manual y sin pedirte jamás tu clave fiscal."
+        },
+        {
+          "id": "c4_dos_niveles",
+          "tipo": "pasos_clave",
+          "etiqueta": "DOS NIVELES DISPONIBLES",
+          "titulo": "Elegí el que mejor se adapte hoy",
+          "pasos": [
+            { "num": "1", "titulo": "Inmediato · Paquete Contable (0 trámites)", "desc": "Descargás un Excel con todos los datos fiscales listos para tu estudio contable y subís los PDFs en lote: el portal lee CUIT, N° y CAE solo." },
+            { "num": "2", "titulo": "Automático · Emisión ARCA en 1 clic", "desc": "Tu contador delega solo el servicio wsfe al CUIT de LAMDA (23-24892174-9) en un Punto de Venta Web Services exclusivo." },
+            { "num": "🔒", "titulo": "Cero Clave Fiscal compartida", "desc": "La delegación es oficial de ARCA, revocable en 10 segundos cuando quieras, y emitimos solo cuando vos apretás el botón." }
+          ],
+          "subtitulos": [
+            "Nivel uno: Excel listo para tu contador e importación automática de PDFs.",
+            "Nivel dos: delegación oficial wsfe de ARCA al CUIT de LAMDA con punto de venta propio.",
+            "Nunca nos das tu Clave Fiscal y podés revocar el permiso cuando quieras."
+          ],
+          "tts_text": "Tenés dos caminos. El nivel uno es inmediato y sin trámites: descargás un Excel listo para tu contador y después subís los pe de efes en lote para que el portal los vincule solo. El nivel dos es automático: tu contador delega oficialmente el servicio de facturación electrónica al cuit de Lánda, creás un punto de venta exclusivo, y jamás nos entregás tu clave fiscal."
+        },
+        {
+          "id": "c4_emision",
+          "tipo": "pantalla_movil",
+          "etiqueta": "EMISIÓN Y ZIP CONTABLE",
+          "titulo": "PDFs con QR oficial + Libro IVA",
+          "captura": "cap_arca_emitidas.png",
+          "chips": ["⚡ Emitir ARCA 1 clic", "📄 PDFs con QR", "📦 ZIP + Libro IVA"],
+          "subtitulos": [
+            "Con un clic expreso tuyo, cada comercio recibe su factura legal con CAE y QR oficial.",
+            "Descargás un único ZIP con todos los PDFs y el Libro IVA Ventas listo para tu contador."
+          ],
+          "tts_text": "Con la delegación activa, apretás emitir facturas en un clic: cada comprador recibe su comprobante legal con cae y código cu erre oficial, y vos descargás un zip con todos los pe de efes y el libro iva ventas listo para tu contador."
+        },
+        {
+          "id": "c4_cierre",
+          "tipo": "cierre_capsula",
+          "etiqueta": "LISTO · CÁPSULA 4",
+          "titulo": "Escalás sin sumar oficina",
+          "items": [
+            "✓ Vender a 10 o a 50 dietéticas lleva el mismo tiempo",
+            "✓ En Laboratorio las pruebas se simulan (sin tocar ARCA real)",
+            "→ Siguiente: tránsito, saldo 50% y cierre total del pallet"
+          ],
+          "cta": "Seguí con Cápsula 5 · Tránsito y Cierre",
+          "subtitulos": [
+            "En la última cápsula vemos el viaje en tránsito, el saldo final y la liquidación en PDF."
+          ],
+          "tts_text": "Así podés venderle a diez o a cincuenta dietéticas con el mismo esfuerzo que una sola. En la cápsula cinco vemos el tránsito, el cobro del saldo y el cierre total del lote."
+        }
+      ]
+    },
+    {
+      "id": "C5",
+      "slug": "helnuts-c5-transito-saldo-cierre",
+      "numero": "Cápsula 5 de 5",
+      "titulo_serie": "Tránsito, saldo y cierre del pallet",
+      "output_rel": "reports/LAMDA_Pool_Helnuts_C5_Transito_Saldo_y_Cierre.mp4",
+      "poster_rel": "reports/LAMDA_Pool_Helnuts_C5_Transito_Saldo_y_Cierre_poster.webp",
+      "escenas": [
+        {
+          "id": "c5_portada",
+          "tipo": "portada_capsula",
+          "etiqueta": "CÁPSULA 5 · CIERRE DEL CICLO",
+          "eyebrow": "Guía paso a paso · 5 de 5",
+          "titulo": "Del camión a la última caja entregada",
+          "subtitulo": "Seguimiento total, saldo acreditado antes de entregar y liquidación final en PDF.",
+          "icono": "✅",
+          "subtitulos": [
+            "Cápsula cinco: cómo termina el ciclo con cada peso conciliado.",
+            "Control físico en La Plata y cierre limpio con respaldo descargable."
+          ],
+          "tts_text": "Cápsula cinco: cómo se completa el ciclo desde que sale el camión de tu planta hasta que se entrega la última caja y descargás el cierre total."
+        },
+        {
+          "id": "c5_transito",
+          "tipo": "pantalla_movil",
+          "etiqueta": "ETAPA 4 · TRÁNSITO Y QC",
+          "titulo": "Seguimiento real y control en La Plata",
+          "captura": "cap_etapa4_transito.png",
+          "chips": ["🚚 Guía y patente", "📸 Foto recepción", "📊 Barra entregas"],
+          "subtitulos": [
+            "Ves expreso, guía, patente, chofer y la foto cuando la carga entra en Av. 19 N° 406.",
+            "La barra muestra cuántas cajas ya tienen saldo acreditado, control QC OK y fueron entregadas."
+          ],
+          "tts_text": "En tránsito seguís el viaje con guía, patente, chofer y foto de recepción en nuestro depósito de Avenida diecinueve cuatrocientos seis. Una barra clara te muestra cuántas cajas ya tienen el saldo acreditado, control físico aprobado y entrega completa."
+        },
+        {
+          "id": "c5_cierre_pallet",
+          "tipo": "pantalla_movil",
+          "etiqueta": "ETAPA 5 · LOTE LIQUIDADO",
+          "titulo": "Candado final y cierre en PDF",
+          "captura": "cap_etapa5_liquidado.png",
+          "chips": ["🔒 100% cobrado", "📄 Liquidación PDF", "📦 ZIP Facturas"],
+          "subtitulos": [
+            "Ninguna caja sale del depósito sin saldo restante acreditado y factura emitida.",
+            "Al cerrarse el pallet descargás la Liquidación PDF y el ZIP contable completo."
+          ],
+          "tts_text": "Recordá el candado final: ninguna caja sale de nuestro depósito sin el saldo restante acreditado y su factura emitida. Al entregar la última caja, descargás la liquidación final en pe de efe y el zip contable completo."
+        },
+        {
+          "id": "c5_final",
+          "tipo": "cierre_capsula",
+          "etiqueta": "SERIE COMPLETA · 5 DE 5",
+          "titulo": "¡Todo listo para arrancar!",
+          "items": [
+            "✓ Planta, lote y expresos claros desde el primer día",
+            "✓ Cobros protegidos y conciliados en tu cuenta bancaria",
+            "✓ Facturación ARCA en 1 clic sin compartir Clave Fiscal",
+            "✓ Cierre auditable con PDF y ZIP listos para tu contador"
+          ],
+          "cta": "¡Nos vemos en la reunión, Bruno!",
+          "subtitulos": [
+            "Revisamos todo juntos en la reunión y activamos recién cuando vos confirmes.",
+            "¡Nos vemos pronto, Bruno!"
+          ],
+          "tts_text": "Eso completa el recorrido de punta a punta: cero cabos sueltos, cero persecución administrativa y tu dinero siempre resguardado. En la reunión lo ajustamos juntos y salimos recién cuando vos confirmes. Nos vemos pronto, Bruno."
+        }
+      ]
+    }
+  ]
+}

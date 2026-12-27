@@ -39,7 +39,7 @@
       "gemini-3.8-flash-tts"
     ],
     "voice_name": "Orus",
-    "style_prompt": "Leé el siguiente texto en español argentino rioplatense natural, pausado, cálido, sobrio y profesional, como un dueño de taller hablándole de par a par a un productor amigo. Sin tono publicitario exagerado ni apuro. Hacé pausas claras entre oraciones. Pronunciá 'Lamda' suavemente tal como se escribe, 'Helnuts' con naturalidad, 'cuit' como cuit y 'iva' como iva."
+    "style_prompt": "Leé el siguiente texto en español argentino rioplatense natural, pausado, cálido, sobrio y profesional, como un dueño de taller hablándole de par a par a un productor amigo. Sin tono publicitario exagerado ni apuro. Hacé pausas claras entre oraciones. Pronunciá 'Lánda' suave y naturalmente como marca de una sola fluidez, 'Helnuts' con naturalidad, 'cuit' como cuit y 'iva' como iva."
   },
   "output_rel": "reports/LAMDA_Pool_Productores_Helnuts_Bruno.mp4",
   "poster_rel": "reports/LAMDA_Pool_Productores_Helnuts_Bruno_poster.webp",
@@ -64,7 +64,7 @@
         "LAMDA verifica comercios con CUIT, ordena el flete y audita cada transferencia.",
         "Recibimos la carga en La Plata y liberamos solo contra saldo 100% acreditado."
       ],
-      "tts_text": "El esquema tiene tres roles bien claros. Vos producís en origen, definís tu precio neto en planta y facturás directo al comprador. Lamda verifica a los comercios con cuit, coordina el flete, audita las transferencias y recibe la carga en La Plata. Y los comercios reservan directo dentro de un lote consolidado."
+      "tts_text": "El esquema tiene tres roles bien claros. Vos producís en origen, definís tu precio neto en planta y facturás directo al comprador. Lánda verifica a los comercios con cuit, coordina el flete, audita las transferencias y recibe la carga en La Plata. Y los comercios reservan directo dentro de un lote consolidado."
     },
     {
       "id": "garantia_cobro",
@@ -91,7 +91,7 @@
         "En este ejemplo ilustrativo, flete y gestión LAMDA se suman aparte sin tocar tu neto.",
         "Ya tenés precargados 4 expresos reales de Gualeguaychú para pedir presupuestos."
       ],
-      "tts_text": "Así se ve tu propio portal desde el celular. Tenés tu presentación de planta y tus certificaciones, y armás un lote cargando un único precio neto en mano por caja. Flete y gestión de Lamda se suman arriba sin tocar nunca lo que te queda limpio. Además, ya tenés precargados cuatro expresos reales de Gualeguaychú con mapa de retiro y entrega para comparar presupuestos al instante."
+      "tts_text": "Así se ve tu propio portal desde el celular. Tenés tu presentación de planta y tus certificaciones, y armás un lote cargando un único precio neto en mano por caja. Flete y gestión de Lánda se suman arriba sin tocar nunca lo que te queda limpio. Además, ya tenés precargados cuatro expresos reales de Gualeguaychú con mapa de retiro y entrega para comparar presupuestos al instante."
     },
     {
       "id": "pantalla_pallet_cobros",
@@ -100,10 +100,10 @@
       "mostrar_badge_ejemplo": true,
       "subtitulos": [
         "En vivo ves qué cajas ya están reservadas, por qué razón social y con qué CUIT.",
-        "En Cobros y Facturas recibís la planilla ya controlada por LAMDA.",
-        "Confirmás transferencias y cargás tus facturas en un solo lugar, sin perseguir pagos."
+        "Conciliás señas en 1 clic subiendo el extracto de tu Home Banking.",
+        "Facturás todo el lote en ARCA en 1 clic (sin dar Clave Fiscal) o bajás el Excel contable."
       ],
-      "tts_text": "Una vez publicado el lote, seguís todo desde dos vistas muy limpias. En el mapa del pallet ves en tiempo real qué cajas se reservaron, con razón social y cuit de cada comercio. Y en la pestaña Cobros y Facturas recibís la planilla ya controlada por Lamda, lista para confirmar acreditaciones y cargar tus facturas sin perseguir comprobantes por WhatsApp."
+      "tts_text": "Una vez publicado el lote, seguís todo desde pantallas muy limpias. En el mapa del pallet ves en tiempo real qué cajas se reservaron, con razón social y cuit de cada comercio. Para las señas, subís el extracto de tu Home Banking y conciliás en un clic. Y para facturar, bajás el Excel listo para tu contador o emitís todas las facturas en Arca en un solo clic por delegación oficial, sin entregarnos jamás tu clave fiscal."
     },
     {
       "id": "cierre",
@@ -114,7 +114,7 @@
         "En la charla lo revisamos juntos y ajustamos cajas, seña y precio real.",
         "Recién cuando vos confirmes, sale a comercios piloto. ¡Nos vemos pronto, Bruno!"
       ],
-      "tts_text": "Para que estés totalmente tranquilo: tu espacio hoy está en modo prueba privado, solo lo vemos vos y Lamda. En la reunión lo recorremos juntos en quince minutos, ajustamos tus valores reales de cajas, seña y precio neto, y recién cuando vos des el visto bueno sale a comercios piloto. Nos vemos pronto, Bruno."
+      "tts_text": "Para que estés totalmente tranquilo: tu espacio hoy está en modo prueba privado, solo lo vemos vos y Lánda. En la reunión lo recorremos juntos en quince minutos, ajustamos tus valores reales de cajas, seña y precio neto, y recién cuando vos des el visto bueno sale a comercios piloto. Nos vemos pronto, Bruno."
     }
   ]
 }
