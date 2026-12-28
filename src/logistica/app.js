@@ -434,6 +434,7 @@ app.use((req, res, next) => {
         reqPath === '/health' ||
         reqPath.startsWith('/mobile') ||
         reqPath === '/estudio-voz' ||
+        reqPath === '/pool-carga-mixta-demo' ||
         reqPath === '/institucional.html' ||
         reqPath === '/catalogo-publico.json'
     ) {
@@ -547,6 +548,21 @@ if (esModoLabApp && fs.existsSync(b2bDistIndex)) {
     ], servirPortalLabHtml);
     console.log('[LOGISTICA] 🧪 Portal B2B Laboratorio embebido disponible en /portal-lab y /pool/* (:3005)');
 }
+// Guard solo-Laboratorio para prototipo visual aislado de Carga Mixta (Pueblo Viejo SRL)
+app.get(['/pool-carga-mixta-demo', '/mobile/pool-carga-mixta-demo.html'], (req, res, next) => {
+    const isLabDemo = String(process.env.MODO_LABORATORIO || process.env.LAMDA_MODO_LABORATORIO || '').toLowerCase() === 'true'
+        || String(process.env.DB_NAME || '').trim().toLowerCase() === 'etiquetas_pruebas';
+    if (!isLabDemo) {
+        return res.status(404).send('No disponible fuera de Modo Laboratorio.');
+    }
+    if (req.path === '/pool-carga-mixta-demo') {
+        const qIdx = (req.originalUrl || '').indexOf('?');
+        const qs = qIdx !== -1 ? req.originalUrl.slice(qIdx) : '';
+        return res.redirect(302, '/mobile/pool-carga-mixta-demo.html' + qs);
+    }
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    return next();
+});
 app.get(['/mobile', '/mobile/', '/mobile/index.html'], (req, res, next) => {
     const isLab = String(process.env.MODO_LABORATORIO).toLowerCase() === 'true' || process.env.DB_NAME === 'etiquetas_pruebas';
     if (!isLab) return next();

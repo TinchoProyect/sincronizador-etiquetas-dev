@@ -387,6 +387,18 @@
             </div>
             <span class="module-card-arrow">›</span>
         </a>
+
+        <a href="pool-carga-mixta-demo.html" class="module-card animate-in" id="card-carga-mixta-lab" style="display: none; background: linear-gradient(135deg, #1E3A2F 0%, #13261F 100%); box-shadow: 0 12px 28px -6px rgba(30, 58, 47, 0.45);">
+            <div class="module-card-icon">🚚</div>
+            <div class="module-card-content">
+                <div class="module-card-title" style="display: flex; align-items: center; justify-content: space-between;">
+                    <span>Demo Carga Mixta</span>
+                    <span style="background: rgba(187, 247, 208, 0.18); color: #bbf7d0; border: 1px solid rgba(134, 239, 172, 0.45); font-size: 0.65rem; font-weight: 800; padding: 2px 7px; border-radius: 999px;">Lab</span>
+                </div>
+                <div class="module-card-desc">Prototipo camioneta combinada · Pueblo Viejo SRL</div>
+            </div>
+            <span class="module-card-arrow">›</span>
+        </a>
     </nav>
 
     <!-- FOOTER -->
@@ -398,7 +410,7 @@
     </footer>
 
     <!-- Scripts -->
-    <script src="js/mobile.js?v=61"></script>
+    <script src="js/mobile.js?v=62"></script>
     <script>
         // PWA - Registro de Service Worker para habilitar instalación nativa
         if ('serviceWorker' in navigator) {
@@ -419,6 +431,8 @@
             const revelarEstudioVozLab = () => {
                 const card = document.getElementById('card-estudio-voz');
                 if (card) card.style.display = 'flex';
+                const cardMixta = document.getElementById('card-carga-mixta-lab');
+                if (cardMixta) cardMixta.style.display = 'flex';
                 if (typeof window.inicializarSidebarUniversal === 'function') {
                     window.inicializarSidebarUniversal();
                 }

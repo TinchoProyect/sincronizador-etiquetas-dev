@@ -1,0 +1,2429 @@
+<!DOCTYPE html>
+<html lang="es-AR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pueblo Viejo SRL · Prototipo Carga Mixta (Laboratorio LAMDA)</title>
+  <style>
+    :root {
+      --bg: #FAF8F4;
+      --surface: #FFFFFF;
+      --surface-soft: #F3EFE8;
+      --border: #E4DDD2;
+      --border-strong: #CFC5B4;
+      --text: #1F2421;
+      --muted: #555D58;
+      --muted-soft: #757E78;
+      --primary: #1E3A2F;
+      --primary-dark: #13261F;
+      --primary-soft: #EAF1EE;
+      --primary-border: #B9CEC4;
+      --accent: #6E2C3E;
+      --accent-soft: #F6ECEF;
+      --amber: #B45309;
+      --amber-soft: #FEF3C7;
+      --amber-border: #F3C969;
+      --orange: #C2410C;
+      --violet: #6D28D9;
+      --ok: #15803D;
+      --ok-soft: #ECFDF5;
+      --ok-border: #A7F3D0;
+      --radius: 14px;
+      --radius-sm: 10px;
+      --shadow: 0 2px 10px rgba(31, 36, 33, 0.05);
+      --shadow-md: 0 8px 24px rgba(19, 38, 31, 0.09);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.38;
+    }
+
+    .app-shell {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 16px 20px 28px;
+    }
+
+    body.is-capture .app-shell {
+      max-width: 1260px;
+      padding: 14px 18px 20px;
+    }
+
+    body.is-capture .hide-on-capture {
+      display: none !important;
+    }
+
+    /* TOP BAR */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 16px;
+      box-shadow: var(--shadow);
+      margin-bottom: 12px;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .brand-badge {
+      width: 44px;
+      height: 44px;
+      border-radius: 11px;
+      background: linear-gradient(145deg, var(--primary) 0%, var(--primary-dark) 100%);
+      color: #FAF8F4;
+      font-weight: 800;
+      font-size: 1rem;
+      letter-spacing: 0.04em;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: 1.08rem;
+      font-weight: 800;
+      color: var(--primary-dark);
+      letter-spacing: -0.01em;
+    }
+
+    .brand-sub {
+      margin: 2px 0 0;
+      font-size: 0.79rem;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .lab-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border-strong);
+      color: var(--muted);
+      font-size: 0.72rem;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+    }
+
+    .carga-switcher {
+      display: inline-flex;
+      gap: 5px;
+      align-items: center;
+    }
+
+    .carga-pill-btn {
+      border: 1px solid var(--primary-border);
+      background: var(--primary-soft);
+      color: var(--primary-dark);
+      font-size: 0.76rem;
+      font-weight: 800;
+      padding: 6px 11px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .carga-pill-btn.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+
+    /* DISCLAIMER BANNER */
+    .disclaimer-bar {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 3px;
+      background: var(--amber-soft);
+      border: 1px solid var(--amber-border);
+      border-radius: 12px;
+      padding: 9px 14px;
+      margin-bottom: 12px;
+      font-size: 0.81rem;
+      color: #78350F;
+    }
+
+    .disclaimer-bar strong {
+      color: #451A03;
+      font-weight: 800;
+    }
+
+    .martin-note {
+      color: #55300A;
+      font-weight: 500;
+    }
+
+    /* VIEW TABS */
+    .tabs-bar {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .tab-btn {
+      border: 1.5px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      border-radius: 12px;
+      padding: 11px 14px;
+      font-size: 0.92rem;
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      transition: all 0.16s ease;
+      text-align: left;
+    }
+
+    .tab-btn small {
+      display: block;
+      font-size: 0.74rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .tab-btn.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+      box-shadow: var(--shadow-md);
+    }
+
+    .tab-btn.active small {
+      color: #D2E3DB;
+    }
+
+    .tab-badge {
+      font-size: 0.74rem;
+      font-weight: 800;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      color: var(--primary-dark);
+      white-space: nowrap;
+      border: 1px solid var(--border);
+    }
+
+    .tab-btn.active .tab-badge {
+      background: rgba(255, 255, 255, 0.16);
+      color: #fff;
+      border-color: rgba(255, 255, 255, 0.3);
+    }
+
+    /* GRID LAYOUTS */
+    .grid-leo {
+      display: grid;
+      grid-template-columns: 1.05fr 1fr;
+      gap: 14px;
+      align-items: start;
+    }
+
+    .grid-tienda {
+      display: grid;
+      grid-template-columns: 1.18fr 0.82fr;
+      gap: 14px;
+      align-items: start;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 15px 16px;
+      box-shadow: var(--shadow);
+    }
+
+    .card + .card {
+      margin-top: 12px;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: 0.96rem;
+      font-weight: 800;
+      color: var(--primary-dark);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .card-sub {
+      margin: 2px 0 0;
+      font-size: 0.77rem;
+      color: var(--muted);
+    }
+
+    /* VEHICLE SELECTOR */
+    .vehicle-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 9px;
+    }
+
+    .vehicle-opt {
+      border: 1.5px solid var(--border);
+      background: #FCFBF9;
+      border-radius: 11px;
+      padding: 10px 11px;
+      cursor: pointer;
+      text-align: left;
+      transition: all 0.14s ease;
+    }
+
+    .vehicle-opt.active {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+      box-shadow: 0 0 0 1px var(--primary) inset;
+    }
+
+    .vehicle-opt-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 0.86rem;
+      font-weight: 800;
+      color: var(--primary-dark);
+    }
+
+    .vehicle-opt-cap {
+      font-size: 0.71rem;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .vehicle-opt.active .vehicle-opt-cap {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+
+    .vehicle-opt-desc {
+      margin-top: 4px;
+      font-size: 0.74rem;
+      color: var(--muted);
+      line-height: 1.3;
+    }
+
+    /* FREIGHT COMPULSA BAR */
+    .freight-bar {
+      margin-top: 10px;
+      background: #EFF6FF;
+      border: 1px solid #BFDBFE;
+      border-radius: 10px;
+      padding: 9px 11px;
+      font-size: 0.77rem;
+      color: #1E3A8A;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* CATALOG LIST (PANEL DE LEO) */
+    .sku-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .sku-row {
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 9px 11px;
+      background: #fff;
+      display: grid;
+      grid-template-columns: auto 1fr auto;
+      gap: 10px;
+      align-items: center;
+      transition: opacity 0.15s ease, border-color 0.15s ease;
+    }
+
+    .sku-row.disabled {
+      opacity: 0.56;
+      background: #FAF9F6;
+      border-style: dashed;
+    }
+
+    .sku-check-wrap {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .sku-check {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--primary);
+      cursor: pointer;
+    }
+
+    .sku-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 3px;
+      flex-shrink: 0;
+    }
+
+    .sku-name {
+      font-size: 0.82rem;
+      font-weight: 800;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      white-space: nowrap;
+    }
+
+    .sku-meta {
+      margin-top: 2px;
+      font-size: 0.73rem;
+      color: var(--muted);
+      display: flex;
+      gap: 7px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .chip-esp {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border-strong);
+      color: var(--primary-dark);
+      font-weight: 800;
+      font-size: 0.69rem;
+    }
+
+    .chip-iva {
+      font-size: 0.69rem;
+      font-weight: 700;
+      color: var(--muted);
+    }
+
+    .chip-resv {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 800;
+      color: #fff;
+    }
+
+    .sku-controls {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 5px;
+      min-width: 132px;
+    }
+
+    .price-input-wrap {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      background: #fff;
+      padding: 2px 6px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: var(--muted);
+    }
+
+    .price-input-wrap input {
+      border: none;
+      outline: none;
+      width: 68px;
+      text-align: right;
+      font-size: 0.79rem;
+      font-weight: 800;
+      color: var(--text);
+      background: transparent;
+      font-family: inherit;
+    }
+
+    .cap-mode-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.7rem;
+      color: var(--muted);
+    }
+
+    .cap-mode-select, .cap-num-input {
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 2px 5px;
+      font-family: inherit;
+    }
+
+    .cap-num-input {
+      width: 44px;
+      text-align: center;
+      background: #fff;
+    }
+
+    /* MAPA 2D */
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .kpi-box {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      border-radius: 10px;
+      padding: 8px 10px;
+    }
+
+    .kpi-label {
+      font-size: 0.68rem;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .kpi-val {
+      margin-top: 2px;
+      font-size: 1.08rem;
+      font-weight: 900;
+      color: var(--primary-dark);
+      line-height: 1.15;
+    }
+
+    .kpi-val.is-full {
+      color: var(--accent);
+    }
+
+    .kpi-sub {
+      font-size: 0.69rem;
+      color: var(--muted);
+      margin-top: 1px;
+    }
+
+    .stacked-meter-wrap {
+      margin-bottom: 10px;
+    }
+
+    .stacked-meter-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-size: 0.76rem;
+      color: var(--muted);
+      margin-bottom: 4px;
+      font-weight: 700;
+    }
+
+    .stacked-meter-head strong {
+      color: var(--primary-dark);
+    }
+
+    .stacked-meter {
+      position: relative;
+      height: 18px;
+      border-radius: 999px;
+      background: #EAE4D9;
+      border: 1px solid var(--border-strong);
+      overflow: hidden;
+      display: flex;
+    }
+
+    .meter-seg {
+      height: 100%;
+      transition: width 0.25s ease;
+    }
+
+    .meter-seg.is-draft {
+      background-image: repeating-linear-gradient(
+        -45deg,
+        #0F766E,
+        #0F766E 6px,
+        #14B8A6 6px,
+        #14B8A6 12px
+      );
+    }
+
+    .meter-goal-line {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: #1F2421;
+      z-index: 3;
+      opacity: 0.65;
+    }
+
+    .van-frame {
+      background: #F6F2EB;
+      border: 1.5px solid var(--border-strong);
+      border-radius: 12px;
+      padding: 10px;
+    }
+
+    .van-frame-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.73rem;
+      font-weight: 800;
+      color: var(--muted);
+      margin-bottom: 7px;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .van-grid {
+      display: grid;
+      gap: 4px;
+    }
+
+    .van-cell {
+      position: relative;
+      height: 29px;
+      border-radius: 5px;
+      border: 1px solid rgba(31, 36, 33, 0.14);
+      background: #FFFFFF;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.62rem;
+      font-weight: 800;
+      color: var(--muted-soft);
+      overflow: hidden;
+    }
+
+    .van-cell.is-compact {
+      height: 20px;
+      font-size: 0.56rem;
+    }
+
+    .van-cell.is-filled {
+      color: rgba(255, 255, 255, 0.94);
+      border-color: rgba(0, 0, 0, 0.18);
+      text-shadow: 0 1px 1px rgba(0, 0, 0, 0.25);
+    }
+
+    .van-cell.is-partial {
+      color: #1F2421;
+      text-shadow: 0 0 3px rgba(255, 255, 255, 0.9);
+      border-color: rgba(31, 36, 33, 0.25);
+    }
+
+    .van-cell.is-goal {
+      box-shadow: 0 0 0 2px #1F2421 inset;
+    }
+
+    .legend-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px 12px;
+      margin-top: 9px;
+      font-size: 0.73rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .legend-swatch {
+      width: 11px;
+      height: 11px;
+      border-radius: 3px;
+      display: inline-block;
+      border: 1px solid rgba(0, 0, 0, 0.12);
+    }
+
+    /* SIM CONTROLS */
+    .sim-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-top: 10px;
+    }
+
+    .btn {
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.78rem;
+      font-weight: 800;
+      padding: 7px 11px;
+      border-radius: 9px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: all 0.14s ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      filter: brightness(0.97);
+    }
+
+    .btn:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+
+    .btn-accent {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    .btn-ok {
+      background: var(--ok);
+      border-color: var(--ok);
+      color: #fff;
+    }
+
+    .btn-soft {
+      background: var(--primary-soft);
+      border-color: var(--primary-border);
+      color: var(--primary-dark);
+    }
+
+    /* FULL LOCK ALERT */
+    .full-banner {
+      margin-top: 10px;
+      background: var(--accent-soft);
+      border: 1.5px solid #DEC4CB;
+      border-radius: 10px;
+      padding: 8px 11px;
+      font-size: 0.79rem;
+      font-weight: 800;
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* ORDERS MINI TABLE */
+    .orders-mini {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      margin-top: 8px;
+      max-height: 290px;
+      overflow-y: auto;
+    }
+    body.is-capture .orders-mini {
+      max-height: none;
+      overflow-y: visible;
+    }
+
+    .order-mini-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 9px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.74rem;
+    }
+
+    .order-mini-name {
+      font-weight: 800;
+      color: var(--text);
+    }
+
+    .order-mini-detail {
+      color: var(--muted);
+      font-size: 0.7rem;
+      margin-top: 1px;
+    }
+
+    .order-mini-esp {
+      font-weight: 800;
+      color: var(--primary-dark);
+      white-space: nowrap;
+      font-size: 0.74rem;
+      background: var(--primary-soft);
+      border: 1px solid var(--primary-border);
+      border-radius: 999px;
+      padding: 2px 8px;
+    }
+
+    /* 3 EXITS SECTION */
+    .exits-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-top: 12px;
+    }
+
+    .exit-card {
+      border: 1.5px solid var(--border);
+      background: var(--surface);
+      border-radius: 12px;
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+      box-shadow: var(--shadow);
+    }
+
+    .exit-card.is-highlighted {
+      border-color: var(--primary);
+      background: linear-gradient(180deg, #FFFFFF 0%, #F1F6F4 100%);
+      box-shadow: var(--shadow-md);
+    }
+
+    .exit-tag {
+      font-size: 0.67rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    .exit-card.is-highlighted .exit-tag {
+      color: var(--primary);
+    }
+
+    .exit-title {
+      margin: 2px 0 3px;
+      font-size: 0.87rem;
+      font-weight: 800;
+      color: var(--primary-dark);
+    }
+
+    .exit-desc {
+      margin: 0;
+      font-size: 0.74rem;
+      color: var(--muted);
+      line-height: 1.32;
+    }
+
+    /* TIENDA B2B */
+    .store-hero {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding-bottom: 11px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .store-title {
+      margin: 0;
+      font-size: 1.04rem;
+      font-weight: 900;
+      color: var(--primary-dark);
+    }
+
+    .store-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 6px;
+    }
+
+    .store-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.72rem;
+      font-weight: 800;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary-dark);
+      border: 1px solid var(--primary-border);
+    }
+
+    .store-badge.accent {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: #DEC4CB;
+    }
+
+    .store-sku-card {
+      border: 1.5px solid var(--border);
+      border-radius: 12px;
+      padding: 11px 12px;
+      background: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 9px;
+      transition: border-color 0.14s ease, background 0.14s ease;
+    }
+
+    .store-sku-card.in-cart {
+      border-color: #0F766E;
+      background: #F4FBF9;
+    }
+
+    .store-sku-left {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .store-sku-bar {
+      width: 6px;
+      align-self: stretch;
+      min-height: 44px;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
+
+    .store-sku-name {
+      font-size: 0.91rem;
+      font-weight: 800;
+      color: var(--text);
+    }
+
+    .store-sku-specs {
+      margin-top: 3px;
+      font-size: 0.75rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .store-sku-price {
+      margin-top: 5px;
+      font-size: 0.85rem;
+      font-weight: 900;
+      color: var(--primary-dark);
+    }
+
+    .store-sku-price span {
+      font-size: 0.73rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .store-sku-right {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+
+    .stepper {
+      display: inline-flex;
+      align-items: center;
+      border: 1.5px solid var(--border-strong);
+      border-radius: 10px;
+      overflow: hidden;
+      background: #fff;
+    }
+
+    .stepper button {
+      width: 34px;
+      height: 32px;
+      border: none;
+      background: var(--bg);
+      color: var(--primary-dark);
+      font-size: 1.05rem;
+      font-weight: 900;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .stepper button:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    .stepper-val {
+      width: 36px;
+      text-align: center;
+      font-size: 0.92rem;
+      font-weight: 900;
+      color: var(--text);
+    }
+
+    .avail-note {
+      font-size: 0.69rem;
+      font-weight: 700;
+      color: var(--muted);
+      text-align: right;
+    }
+
+    .avail-note.warn {
+      color: var(--accent);
+    }
+
+    /* ORDER SUMMARY */
+    .summary-card {
+      border: 1.5px solid var(--primary-border);
+      background: #FFFFFF;
+      border-radius: var(--radius);
+      padding: 15px 16px;
+      box-shadow: var(--shadow-md);
+    }
+
+    .summary-line {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      padding: 6px 0;
+      border-bottom: 1px dashed var(--border);
+      font-size: 0.8rem;
+    }
+
+    .summary-line:last-child {
+      border-bottom: none;
+    }
+
+    .summary-line-title {
+      font-weight: 800;
+      color: var(--text);
+    }
+
+    .summary-line-sub {
+      font-size: 0.71rem;
+      color: var(--muted);
+      margin-top: 1px;
+    }
+
+    .summary-line-amt {
+      font-weight: 800;
+      color: var(--primary-dark);
+      white-space: nowrap;
+    }
+
+    .tax-box {
+      margin-top: 9px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 11px;
+      font-size: 0.79rem;
+    }
+
+    .tax-row {
+      display: flex;
+      justify-content: space-between;
+      padding: 2px 0;
+      color: var(--muted);
+    }
+
+    .tax-row strong {
+      color: var(--text);
+    }
+
+    .tax-row.total {
+      border-top: 1px solid var(--border-strong);
+      margin-top: 5px;
+      padding-top: 6px;
+      font-size: 0.94rem;
+      font-weight: 900;
+      color: var(--primary-dark);
+    }
+
+    .highlight-split {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .split-box {
+      border-radius: 10px;
+      padding: 9px 10px;
+      border: 1px solid var(--primary-border);
+      background: var(--primary-soft);
+    }
+
+    .split-box.teal {
+      border-color: #99F6E4;
+      background: #F0FDFA;
+    }
+
+    .split-box .lbl {
+      font-size: 0.68rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--muted);
+    }
+
+    .split-box .val {
+      margin-top: 2px;
+      font-size: 1.05rem;
+      font-weight: 900;
+      color: var(--primary-dark);
+    }
+
+    .split-box.teal .val {
+      color: #0F766E;
+    }
+
+    .split-box .sub {
+      font-size: 0.69rem;
+      color: var(--muted);
+      margin-top: 1px;
+    }
+
+    .martin-reassurance {
+      margin-top: 10px;
+      background: #FAF8F4;
+      border-left: 3.5px solid var(--primary);
+      border-radius: 0 9px 9px 0;
+      padding: 8px 11px;
+      font-size: 0.75rem;
+      color: var(--muted);
+      line-height: 1.38;
+    }
+
+    .brand-icon-svg {
+      width: 15px;
+      height: 15px;
+      display: inline-block;
+      vertical-align: -2px;
+      flex-shrink: 0;
+    }
+    .kpi-val, .store-sku-price, .summary-line-amt, .tax-row, .split-box .val, .stepper-val {
+      font-variant-numeric: tabular-nums;
+    }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%) translateY(16px);
+      background: var(--primary-dark);
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 999px;
+      font-size: 0.83rem;
+      font-weight: 700;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.22s ease;
+      z-index: 9999;
+      max-width: 92vw;
+      text-align: center;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    .footer-note {
+      margin-top: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 0.73rem;
+      color: var(--muted);
+    }
+
+    .hidden { display: none !important; }
+
+    @media (max-width: 960px) {
+      .grid-leo, .grid-tienda { grid-template-columns: 1fr; }
+      .exits-grid { grid-template-columns: 1fr; }
+      .kpi-strip { grid-template-columns: repeat(2, 1fr); }
+    }
+
+    @media (max-width: 620px) {
+      .app-shell { padding: 10px 10px 24px; }
+      .tabs-bar, .vehicle-grid, .highlight-split { grid-template-columns: 1fr; }
+      .sku-row { grid-template-columns: 1fr; }
+      .sku-controls { align-items: flex-start; min-width: 0; }
+      .store-sku-card { flex-direction: column; align-items: stretch; }
+      .store-sku-right { flex-direction: row; align-items: center; justify-content: space-between; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- CABECERA -->
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-badge">PV</div>
+        <div>
+          <h1 class="brand-title">Pueblo Viejo SRL · Pool Mayorista LAMDA</h1>
+          <p class="brand-sub">Vista previa de Carga Mixta con capacidad física compartida</p>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <div id="carga-switcher" class="carga-switcher"></div>
+        <span class="lab-pill"><svg class="brand-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6.5L5.2 18a2 2 0 0 0 1.7 3h10.2a2 2 0 0 0 1.7-3L14 9.5V3"/></svg> Prototipo Laboratorio · Sin impacto en base</span>
+      </div>
+    </header>
+
+    <!-- BANNER VALORES ILUSTRATIVOS + NOTA DE MARTÍN -->
+    <div class="disclaimer-bar">
+      <div style="display:flex;align-items:center;gap:6px;"><svg class="brand-icon-svg" viewBox="0 0 24 24" fill="none" stroke="#92400E" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg><strong>Valores ilustrativos · Vos configurás precios, productos y topes</strong></div>
+      <div class="martin-note">Leo, armé esta vista previa para mostrarte cómo podés combinar productos en tu camioneta hasta completarla al 100% sin pasarte de capacidad.</div>
+    </div>
+
+    <!-- PESTAÑAS -->
+    <nav class="tabs-bar" aria-label="Vistas del prototipo">
+      <button type="button" id="tab-productor" class="tab-btn active" onclick="cambiarVista('productor')">
+        <div>
+          <div style="display:flex;align-items:center;gap:7px;"><svg class="brand-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="3" width="15" height="13" rx="1"/><path d="M16 8h4l3 3v5h-7V8z"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>Panel de Leo · Armá tu Carga</div>
+          <small>Elegí vehículo, habilitá productos, fijá topes y seguí el llenado en vivo</small>
+        </div>
+        <span id="tab-badge-leo" class="tab-badge">48 / 65 esp.</span>
+      </button>
+      <button type="button" id="tab-tienda" class="tab-btn" onclick="cambiarVista('tienda')">
+        <div>
+          <div style="display:flex;align-items:center;gap:7px;"><svg class="brand-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l1.5-5h15L21 9M3 9h18v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9z"/><path d="M9 21v-6h6v6"/></svg>Tienda B2B · Cómo reservan los comercios</div>
+          <small>Un solo pedido combinado con descuento real de espacios en tu viaje</small>
+        </div>
+        <span id="tab-badge-tienda" class="tab-badge">Pedido mixto</span>
+      </button>
+    </nav>
+
+    <!-- ==================== VISTA 1: PANEL DE LEO ==================== -->
+    <section id="view-productor">
+      <div class="grid-leo">
+        <!-- Columna Izquierda: Vehículo + Catálogo -->
+        <div>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">1. Elegí el vehículo y su capacidad física</h2>
+                <p class="card-sub">Referencia: 1 caja de 10 kg de pasas = 1,0 espacio base.</p>
+              </div>
+              <span id="lbl-carga-estado" class="store-badge">En preventa</span>
+            </div>
+            <div class="vehicle-grid">
+              <button type="button" id="veh-camioneta" class="vehicle-opt active" onclick="seleccionarVehiculo('CAMIONETA')">
+                <div class="vehicle-opt-top">
+                  <span style="display:inline-flex;align-items:center;gap:6px;"><svg class="brand-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12V6a2 2 0 0 1 2-2h11v12H1z"/><path d="M14 8h4l4 4v4h-8V8z"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></svg>Camioneta Propia</span>
+                  <span class="vehicle-opt-cap">65 esp.</span>
+                </div>
+                <div class="vehicle-opt-desc">Objetivo salida 55 esp. · Tu entrega propia en Av. 19 N° 406, La Plata · Flete externo $0.</div>
+              </button>
+              <button type="button" id="veh-expreso" class="vehicle-opt" onclick="seleccionarVehiculo('EXPRESO')">
+                <div class="vehicle-opt-top">
+                  <span style="display:inline-flex;align-items:center;gap:6px;"><svg class="brand-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="3" width="15" height="13" rx="1"/><path d="M16 8h4l3 3v5h-7V8z"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>Expreso Externo</span>
+                  <span class="vehicle-opt-cap">120 esp.</span>
+                </div>
+                <div class="vehicle-opt-desc">2 pallets completos · Compulsa de expresos con flete prorrateado por espacio ocupado.</div>
+              </button>
+            </div>
+            <div id="freight-bar" class="freight-bar hidden"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">2. Productos habilitados en esta carga</h2>
+                <p class="card-sub">Podés dejar cada producto <strong>libre según demanda</strong> o ponerle un tope fijo de cajas.</p>
+              </div>
+            </div>
+            <div id="sku-list-leo" class="sku-list"></div>
+          </div>
+        </div>
+
+        <!-- Columna Derecha: Mapa 2D + Comercios -->
+        <div>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">3. Mapa físico de tu carga en tiempo real</h2>
+                <p class="card-sub" id="map-subtitle">Grilla 13 × 5 · Cada casilla representa 1,0 espacio de tu camioneta.</p>
+              </div>
+              <span id="badge-pct" class="store-badge">74% ocupada</span>
+            </div>
+
+            <div class="kpi-strip">
+              <div class="kpi-box">
+                <div class="kpi-label">Espacios</div>
+                <div id="kpi-esp" class="kpi-val">48 / 65</div>
+                <div id="kpi-esp-sub" class="kpi-sub">17 libres</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-label">Cajas reales</div>
+                <div id="kpi-cajas" class="kpi-val">54</div>
+                <div id="kpi-kg-sub" class="kpi-sub">460 kg netos</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-label">Comercios</div>
+                <div id="kpi-comercios" class="kpi-val">5</div>
+                <div class="kpi-sub">reservas activas</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-label">Neto estimado</div>
+                <div id="kpi-neto" class="kpi-val" style="font-size:0.95rem;">$ 2.112.000</div>
+                <div class="kpi-sub">ilustrativo sin IVA</div>
+              </div>
+            </div>
+
+            <div class="stacked-meter-wrap">
+              <div class="stacked-meter-head">
+                <span id="meter-leo-left"><strong>48,0</strong> de 65 espacios asignados</span>
+                <span id="meter-leo-right">Mín. salida: 55 esp.</span>
+              </div>
+              <div class="stacked-meter" id="meter-leo-bar"></div>
+            </div>
+
+            <div class="van-frame">
+              <div class="van-frame-head">
+                <span id="van-frame-label">Interior Camioneta Pueblo Viejo · 65 espacios</span>
+                <span>Borde negro = objetivo 55 esp.</span>
+              </div>
+              <div id="van-grid" class="van-grid"></div>
+              <div id="van-legend" class="legend-row"></div>
+            </div>
+
+            <div id="full-banner" class="full-banner hidden"></div>
+
+            <div class="sim-toolbar hide-on-capture">
+              <button type="button" id="btn-sim-reserva" class="btn btn-primary" onclick="simularReservaComercio()">+ Simular reserva de comercio</button>
+              <button type="button" id="btn-llenar" class="btn btn-accent" onclick="llenarAlTope()">⚡ Llenar camioneta (65/65)</button>
+              <button type="button" class="btn" onclick="restaurarEjemplo()">↺ Restaurar (48/65)</button>
+              <button type="button" class="btn" onclick="vaciarCarga()">Vaciar (0/65)</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head" style="margin-bottom:4px;">
+              <div>
+                <h2 class="card-title" style="font-size:0.9rem;">Reservas recibidas (comercios ilustrativos)</h2>
+                <p class="card-sub">La calle va armando el mix real dentro del tope físico del viaje.</p>
+              </div>
+              <span id="orders-count-badge" class="store-badge">5 pedidos</span>
+            </div>
+            <div id="orders-mini-list" class="orders-mini"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3 SALIDAS AL COMPLETAR CAPACIDAD -->
+      <div class="exits-grid">
+        <div id="exit-card-1" class="exit-card">
+          <div>
+            <div class="exit-tag">Salida 1 · Viaje cerrado</div>
+            <h3 class="exit-title">Cerrar y despachar Camioneta #1</h3>
+            <p class="exit-desc">Congelo el mix real vendido, bloqueo nuevas reservas y abro la ventana de señas del 50% antes de que salgas para Av. 19 N° 406.</p>
+          </div>
+          <button type="button" id="btn-exit-cerrar" class="btn btn-ok" onclick="accionCerrarCarga()">Cerrar y abrir señas</button>
+        </div>
+
+        <div id="exit-card-2" class="exit-card">
+          <div>
+            <div class="exit-tag">Salida 2 · Sumar viaje</div>
+            <h3 class="exit-title">Abrir Camioneta #2</h3>
+            <p class="exit-desc">Duplica tus productos y precios en una carga nueva (0 / 65 espacios) para seguir captando demanda sin mezclar los viajes.</p>
+          </div>
+          <button type="button" id="btn-exit-segunda" class="btn btn-soft" onclick="accionAbrirSegundaCamioneta()">Crear Camioneta #2</button>
+        </div>
+
+        <div id="exit-card-3" class="exit-card">
+          <div>
+            <div class="exit-tag">Salida 3 · Supera tu camioneta</div>
+            <h3 class="exit-title">Escalar a Expreso Externo</h3>
+            <p class="exit-desc">Amplía esta carga a 120 espacios (2 pallets) y activa la compulsa de expresos, prorrateando el flete por espacio sin tocar tu neto.</p>
+          </div>
+          <button type="button" id="btn-exit-expreso" class="btn btn-primary" onclick="accionEscalarExpreso()">Pasar a 120 espacios</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VISTA 2: TIENDA B2B ==================== -->
+    <section id="view-tienda" class="hidden">
+      <div class="grid-tienda">
+        <!-- Columna Izquierda: Medidor compartido + Catálogo -->
+        <div class="card">
+          <div class="store-hero">
+            <div>
+              <h2 class="store-title" id="store-heading">Carga Mixta #1 · Pueblo Viejo SRL</h2>
+              <div class="store-badges">
+                <span class="store-badge" id="store-veh-badge">🚐 Camioneta directa a La Plata</span>
+                <span class="store-badge">Retiro en Av. 19 N° 406</span>
+                <span class="store-badge accent">Seña 50% al completar viaje</span>
+              </div>
+            </div>
+            <div style="text-align:right;">
+              <div style="font-size:0.72rem;font-weight:800;color:var(--muted);text-transform:uppercase;">Disponibilidad real</div>
+              <div id="store-free-big" style="font-size:1.18rem;font-weight:900;color:var(--primary-dark);">10,5 espacios libres</div>
+              <div id="store-free-sub" style="font-size:0.71rem;color:var(--muted);">sobre 65 espacios totales</div>
+            </div>
+          </div>
+
+          <div class="stacked-meter-wrap" style="margin-bottom:13px;">
+            <div class="stacked-meter-head">
+              <span id="meter-store-left">Ocupado: <strong>48,0</strong> + Tu pedido: <strong style="color:#0F766E;">6,5</strong> / 65 esp.</span>
+              <span id="meter-store-right">Proyectado: 84%</span>
+            </div>
+            <div class="stacked-meter" id="meter-store-bar"></div>
+            <div id="store-legend" class="legend-row" style="margin-top:7px;"></div>
+          </div>
+
+          <div style="font-size:0.78rem;font-weight:800;color:var(--primary-dark);margin-bottom:8px;">
+            Combiná los productos que necesites en una sola orden:
+          </div>
+          <div id="store-sku-list"></div>
+        </div>
+
+        <!-- Columna Derecha: Resumen Consolidado -->
+        <aside class="summary-card">
+          <div class="card-head" style="margin-bottom:6px;">
+            <div>
+              <h2 class="card-title"><svg class="brand-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg> Tu pedido mixto consolidado</h2>
+              <p class="card-sub">Un único pedido, un único pago de seña y una sola factura.</p>
+            </div>
+            <span id="cart-esp-pill" class="store-badge" style="background:#F0FDFA;border-color:#99F6E4;color:#0F766E;">6,5 esp.</span>
+          </div>
+
+          <div id="cart-lines"></div>
+
+          <div id="cart-tax-box" class="tax-box"></div>
+
+          <div class="highlight-split">
+            <div class="split-box teal">
+              <div class="lbl">Espacios de tu pedido</div>
+              <div id="sum-esp" class="val">6,5 esp.</div>
+              <div id="sum-cajas-kg" class="sub">8 cajas · 60 kg</div>
+            </div>
+            <div class="split-box">
+              <div class="lbl">Seña única (50%)</div>
+              <div id="sum-sena" class="val">$ 200.820</div>
+              <div id="sum-saldo" class="sub">Saldo arribo: $ 200.820</div>
+            </div>
+          </div>
+
+          <div class="martin-reassurance">
+            <strong>Resguardo claro:</strong> sin seña acreditada no sale la mercadería. Yo reviso cada caja al recibirla en mi depósito de <strong>Av. 19 N° 406, La Plata</strong>, y sin saldo acreditado y facturado no se entrega nada.
+          </div>
+
+          <button type="button" id="btn-confirm-cart" class="btn btn-primary" style="width:100%;margin-top:11px;padding:11px 14px;font-size:0.9rem;" onclick="confirmarPedidoTienda()">
+            ✓ Simular confirmación de reserva
+          </button>
+          <button type="button" class="btn hide-on-capture" style="width:100%;margin-top:6px;" onclick="limpiarCarrito()">
+            Limpiar selección
+          </button>
+        </aside>
+      </div>
+    </section>
+
+    <footer class="footer-note">
+      <span>Pueblo Viejo SRL · Prototipo visual aislado en Laboratorio LAMDA (sin escritura en PostgreSQL)</span>
+      <span>Redacción directa de Martín Serrano · La Plata, Buenos Aires</span>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const params = new URLSearchParams(window.location.search);
+      const isCapture = params.get('capture') === '1';
+      if (isCapture) document.body.classList.add('is-capture');
+
+      const vistaInicial = params.get('vista') === 'tienda' ? 'tienda' : 'productor';
+      const escenarioInicial = params.get('escenario') || 'avanzado';
+
+      const VEHICULOS = {
+        CAMIONETA: {
+          key: 'CAMIONETA',
+          label: 'Camioneta Propia',
+          icon: '🚐',
+          capacidadMax: 65,
+          objetivoMin: 55,
+          cols: 13,
+          compact: false,
+          fleteTotalNeto: 0,
+          nota: 'Tu entrega propia en Av. 19 N° 406, La Plata · Flete externo $0'
+        },
+        EXPRESO: {
+          key: 'EXPRESO',
+          label: 'Expreso Externo · 2 Pallets',
+          icon: '🚛',
+          capacidadMax: 120,
+          objetivoMin: 100,
+          cols: 15,
+          compact: true,
+          fleteTotalNeto: 240000,
+          nota: 'Compulsa de expresos · Flete ilustrativo ARS 240.000 neto prorrateado por espacio (ARS 2.000/esp.)'
+        }
+      };
+
+      const PRODUCTOS_BASE = [
+        {
+          id: 'pasas-flame',
+          nombre: 'Pasas de Uva Flame (San Juan)',
+          envase: 'Caja × 10 kg',
+          pesoKg: 10,
+          factorEspacio: 1.0,
+          precioNeto: 28000,
+          ivaPct: 21,
+          color: '#1E3A2F',
+          activo: true,
+          topeModo: 'LIBRE',
+          topeMaxCajas: 40
+        },
+        {
+          id: 'pasas-jumbo',
+          nombre: 'Pasas Jumbo Superior (San Juan)',
+          envase: 'Caja × 10 kg',
+          pesoKg: 10,
+          factorEspacio: 1.0,
+          precioNeto: 44000,
+          ivaPct: 21,
+          color: '#6E2C3E',
+          activo: true,
+          topeModo: 'LIBRE',
+          topeMaxCajas: 30
+        },
+        {
+          id: 'nueces-chandler',
+          nombre: 'Nueces Chandler Mariposa',
+          envase: 'Caja × 5 kg',
+          pesoKg: 5,
+          factorEspacio: 0.5,
+          precioNeto: 58000,
+          ivaPct: 10.5,
+          color: '#B45309',
+          activo: true,
+          topeModo: 'FIJO',
+          topeMaxCajas: 20
+        },
+        {
+          id: 'tomate-deshid',
+          nombre: 'Tomate Deshidratado (Mitades)',
+          envase: 'Caja × 5 kg',
+          pesoKg: 5,
+          factorEspacio: 0.75,
+          precioNeto: 49000,
+          ivaPct: 21,
+          color: '#C2410C',
+          activo: true,
+          topeModo: 'FIJO',
+          topeMaxCajas: 12
+        },
+        {
+          id: 'ciruelas-dagen',
+          nombre: "Ciruelas D'Agen sin Carozo",
+          envase: 'Caja × 5 kg',
+          pesoKg: 5,
+          factorEspacio: 0.5,
+          precioNeto: 34000,
+          ivaPct: 21,
+          color: '#6D28D9',
+          activo: false,
+          topeModo: 'LIBRE',
+          topeMaxCajas: 20
+        }
+      ];
+
+      // 5 reservas ilustrativas que suman exactamente 48,0 / 65 espacios (54 cajas, 460 kg)
+      const RESERVAS_PRESET_AVANZADO = [
+        {
+          comercio: 'Dietética El Trébol',
+          items: { 'pasas-flame': 8, 'pasas-jumbo': 2, 'nueces-chandler': 2 }
+        },
+        {
+          comercio: 'Almacén Natural Sur',
+          items: { 'pasas-flame': 6, 'pasas-jumbo': 4, 'tomate-deshid': 2 }
+        },
+        {
+          comercio: 'Mercado Raíz',
+          items: { 'pasas-flame': 5, 'nueces-chandler': 2, 'tomate-deshid': 4 }
+        },
+        {
+          comercio: 'Dietética Diagonal 74',
+          items: { 'pasas-flame': 4, 'pasas-jumbo': 4, 'nueces-chandler': 2 }
+        },
+        {
+          comercio: 'Dietética La Loma',
+          items: { 'pasas-flame': 3, 'pasas-jumbo': 2, 'nueces-chandler': 2, 'tomate-deshid': 2 }
+        }
+      ];
+
+      const COMERCIOS_POOL_SIM = [
+        'Almacén Verde Tolosa',
+        'Dietética Plaza Moreno',
+        'Feria Orgánica City Bell',
+        'Dietética Los Hornos',
+        'Almacén Barrio Norte',
+        'Mercado Saludable Gonnet',
+        'Dietética Berisso Centro'
+      ];
+
+      function clonarProductos(lista) {
+        return lista.map((p) => Object.assign({}, p));
+      }
+
+      function clonarReservas(lista) {
+        return lista.map((r) => ({ comercio: r.comercio, items: Object.assign({}, r.items) }));
+      }
+
+      function crearCarga(numero, conPreset) {
+        return {
+          id: numero,
+          nombre: `Carga #${numero}`,
+          vehiculo: 'CAMIONETA',
+          estado: 'EN_PREVENTA',
+          productos: clonarProductos(PRODUCTOS_BASE),
+          reservas: conPreset ? clonarReservas(RESERVAS_PRESET_AVANZADO) : [],
+          simIdx: 0
+        };
+      }
+
+      const state = {
+        vista: vistaInicial,
+        cargas: [crearCarga(1, true)],
+        cargaActivaId: 1,
+        carrito: escenarioInicial === 'pedido-mixto'
+          ? { 'pasas-flame': 3, 'pasas-jumbo': 1, 'nueces-chandler': 2, 'tomate-deshid': 2 }
+          : {}
+      };
+
+      const round2 = (n) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+
+      function fmtNum(n) {
+        const v = round2(n);
+        if (Math.abs(v - Math.round(v)) < 0.001) return String(Math.round(v));
+        return v.toLocaleString('es-AR', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+      }
+
+      function fmtArs(n) {
+        return '$ ' + Math.round(Number(n || 0)).toLocaleString('es-AR');
+      }
+
+      function cargaActual() {
+        return state.cargas.find((c) => c.id === state.cargaActivaId) || state.cargas[0];
+      }
+
+      function vehiculoActual(carga) {
+        return VEHICULOS[carga.vehiculo] || VEHICULOS.CAMIONETA;
+      }
+
+      function resumenPorProducto(carga) {
+        const map = {};
+        for (const p of carga.productos) {
+          map[p.id] = { cajas: 0, espacios: 0, kilos: 0, neto: 0 };
+        }
+        for (const r of carga.reservas) {
+          for (const [pid, qty] of Object.entries(r.items)) {
+            const p = carga.productos.find((x) => x.id === pid);
+            if (!p || !map[pid] || qty <= 0) continue;
+            map[pid].cajas += qty;
+            map[pid].espacios = round2(map[pid].espacios + qty * p.factorEspacio);
+            map[pid].kilos = round2(map[pid].kilos + qty * p.pesoKg);
+            map[pid].neto = round2(map[pid].neto + qty * p.precioNeto);
+          }
+        }
+        return map;
+      }
+
+      function totalesCarga(carga) {
+        const res = resumenPorProducto(carga);
+        const veh = vehiculoActual(carga);
+        let cajas = 0;
+        let espacios = 0;
+        let kilos = 0;
+        let neto = 0;
+        for (const val of Object.values(res)) {
+          cajas += val.cajas;
+          espacios = round2(espacios + val.espacios);
+          kilos = round2(kilos + val.kilos);
+          neto = round2(neto + val.neto);
+        }
+        const libres = Math.max(0, round2(veh.capacidadMax - espacios));
+        const pct = Math.min(100, Math.round((espacios / veh.capacidadMax) * 100));
+        return { porProducto: res, cajas, espacios, kilos, neto, libres, pct, veh };
+      }
+
+      function totalesCarrito(carga) {
+        const t = totalesCarga(carga);
+        let cajas = 0;
+        let espacios = 0;
+        let kilos = 0;
+        let neto = 0;
+        let iva105 = 0;
+        let iva21 = 0;
+        const lineas = [];
+        for (const p of carga.productos) {
+          const qty = Number(state.carrito[p.id] || 0);
+          if (qty <= 0 || !p.activo) continue;
+          const esp = round2(qty * p.factorEspacio);
+          const kg = round2(qty * p.pesoKg);
+          const subNeto = round2(qty * p.precioNeto);
+          const subIva = round2(subNeto * (p.ivaPct / 100));
+          if (Math.abs(p.ivaPct - 10.5) < 0.05) iva105 = round2(iva105 + subIva);
+          else iva21 = round2(iva21 + subIva);
+          cajas += qty;
+          espacios = round2(espacios + esp);
+          kilos = round2(kilos + kg);
+          neto = round2(neto + subNeto);
+          lineas.push({ producto: p, qty, esp, kg, subNeto, subIva });
+        }
+        const fleteProrr = t.veh.fleteTotalNeto > 0
+          ? round2((t.veh.fleteTotalNeto / t.veh.capacidadMax) * espacios)
+          : 0;
+        const fleteIva = round2(fleteProrr * 0.21);
+        const totalIva21 = round2(iva21 + fleteIva);
+        const totalFinal = round2(neto + fleteProrr + iva105 + totalIva21);
+        const sena = round2(totalFinal * 0.5);
+        const saldo = round2(totalFinal - sena);
+        const libresDespues = Math.max(0, round2(t.libres - espacios));
+        return { lineas, cajas, espacios, kilos, neto, fleteProrr, iva105, iva21: totalIva21, totalFinal, sena, saldo, libresDespues };
+      }
+
+      let toastTimer = null;
+      function mostrarToast(msg) {
+        const el = document.getElementById('toast');
+        el.textContent = msg;
+        el.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.classList.remove('show'), 2900);
+      }
+
+      function renderSwitcher() {
+        const wrap = document.getElementById('carga-switcher');
+        if (state.cargas.length <= 1) {
+          wrap.innerHTML = `<span class="carga-pill-btn active" style="cursor:default;">${cargaActual().nombre} · Activa</span>`;
+          return;
+        }
+        wrap.innerHTML = state.cargas.map((c) => {
+          const tc = totalesCarga(c);
+          const act = c.id === state.cargaActivaId ? 'active' : '';
+          return `<button type="button" class="carga-pill-btn ${act}" onclick="seleccionarCarga(${c.id})">${c.nombre} (${fmtNum(tc.espacios)}/${tc.veh.capacidadMax})</button>`;
+        }).join('');
+      }
+
+      function construirSlotsPintados(carga, veh) {
+        // Convierte las cantidades ocupadas en segmentos exactos dentro de celdas de 1,0 espacio
+        const segments = [];
+        const res = resumenPorProducto(carga);
+        for (const p of carga.productos) {
+          const esp = res[p.id] ? res[p.id].espacios : 0;
+          if (esp > 0) segments.push({ color: p.color, label: p.nombre, esp });
+        }
+        const cells = [];
+        let segIdx = 0;
+        let segRem = segments.length > 0 ? segments[0].esp : 0;
+
+        for (let i = 0; i < veh.capacidadMax; i++) {
+          const fills = [];
+          let cellFree = 1.0;
+          while (cellFree > 0.001 && segIdx < segments.length) {
+            const take = Math.min(cellFree, segRem);
+            if (take > 0.001) {
+              fills.push({ color: segments[segIdx].color, frac: take, label: segments[segIdx].label });
+              cellFree = round2(cellFree - take);
+              segRem = round2(segRem - take);
+            }
+            if (segRem <= 0.001) {
+              segIdx++;
+              segRem = segIdx < segments.length ? segments[segIdx].esp : 0;
+            }
+          }
+          cells.push({ idx: i + 1, fills });
+        }
+        return cells;
+      }
+
+      function renderVanGrid(carga, tot) {
+        const grid = document.getElementById('van-grid');
+        grid.style.gridTemplateColumns = `repeat(${tot.veh.cols}, minmax(0, 1fr))`;
+        const cells = construirSlotsPintados(carga, tot.veh);
+        grid.innerHTML = cells.map((cell) => {
+          const isGoal = cell.idx === tot.veh.objetivoMin;
+          const totalFill = cell.fills.reduce((a, f) => a + f.frac, 0);
+          const cls = ['van-cell'];
+          if (tot.veh.compact) cls.push('is-compact');
+          if (isGoal) cls.push('is-goal');
+          let style = '';
+          let title = `Espacio ${cell.idx}: Libre`;
+
+          if (totalFill >= 0.999) {
+            cls.push('is-filled');
+            if (cell.fills.length === 1) {
+              style = `background:${cell.fills[0].color};`;
+              title = `Espacio ${cell.idx}: ${cell.fills[0].label}`;
+            } else {
+              let cursor = 0;
+              const stops = cell.fills.map((f) => {
+                const start = Math.round(cursor * 100);
+                cursor += f.frac;
+                const end = Math.round(cursor * 100);
+                return `${f.color} ${start}%, ${f.color} ${end}%`;
+              });
+              style = `background:linear-gradient(90deg, ${stops.join(', ')});`;
+              title = `Espacio ${cell.idx}: ${cell.fills.map((f) => f.label).join(' + ')}`;
+            }
+          } else if (totalFill > 0.001) {
+            cls.push('is-partial');
+            let cursor = 0;
+            const stops = cell.fills.map((f) => {
+              const start = Math.round(cursor * 100);
+              cursor += f.frac;
+              const end = Math.round(cursor * 100);
+              return `${f.color} ${start}%, ${f.color} ${end}%`;
+            });
+            stops.push(`#FFFFFF ${Math.round(cursor * 100)}%, #FFFFFF 100%`);
+            style = `background:linear-gradient(90deg, ${stops.join(', ')});`;
+            title = `Espacio ${cell.idx}: ${cell.fills.map((f) => f.label).join(' + ')} + Libre`;
+          }
+
+          return `<div class="${cls.join(' ')}" style="${style}" title="${title}">${cell.idx}</div>`;
+        }).join('');
+      }
+
+      function renderStackedBar(containerId, carga, tot, extraEsp = 0) {
+        const el = document.getElementById(containerId);
+        const cap = tot.veh.capacidadMax;
+        const goalPct = Math.min(100, (tot.veh.objetivoMin / cap) * 100);
+        const segs = [];
+        for (const p of carga.productos) {
+          const esp = tot.porProducto[p.id] ? tot.porProducto[p.id].espacios : 0;
+          if (esp > 0) {
+            segs.push(`<div class="meter-seg" style="width:${(esp / cap) * 100}%;background:${p.color};" title="${p.nombre}: ${fmtNum(esp)} esp."></div>`);
+          }
+        }
+        if (extraEsp > 0) {
+          segs.push(`<div class="meter-seg is-draft" style="width:${(extraEsp / cap) * 100}%;" title="Tu pedido en armado: +${fmtNum(extraEsp)} esp."></div>`);
+        }
+        segs.push(`<div class="meter-goal-line" style="left:${goalPct}%;" title="Objetivo de salida: ${tot.veh.objetivoMin} esp."></div>`);
+        el.innerHTML = segs.join('');
+      }
+
+      function renderPanelLeo() {
+        const carga = cargaActual();
+        const tot = totalesCarga(carga);
+        const estaLlena = tot.libres <= 0.001;
+        const esCerrada = carga.estado === 'CERRADA_SENAS';
+
+        document.getElementById('tab-badge-leo').textContent = `${fmtNum(tot.espacios)} / ${tot.veh.capacidadMax} esp.`;
+
+        // Vehículo activo
+        document.getElementById('veh-camioneta').classList.toggle('active', carga.vehiculo === 'CAMIONETA');
+        document.getElementById('veh-expreso').classList.toggle('active', carga.vehiculo === 'EXPRESO');
+
+        const freightBar = document.getElementById('freight-bar');
+        if (carga.vehiculo === 'EXPRESO') {
+          freightBar.classList.remove('hidden');
+          freightBar.innerHTML = `
+            <div><strong>Compulsa de expresos activa:</strong> Flete ilustrativo ${fmtArs(tot.veh.fleteTotalNeto)} neto ÷ 120 esp. = <strong>${fmtArs(tot.veh.fleteTotalNeto / 120)} / espacio</strong>.</div>
+            <div>Tu neto de mercadería no se toca.</div>
+          `;
+        } else {
+          freightBar.classList.add('hidden');
+        }
+
+        const estadoLbl = document.getElementById('lbl-carga-estado');
+        if (esCerrada) {
+          estadoLbl.textContent = 'Cerrada · Abriendo señas';
+          estadoLbl.className = 'store-badge accent';
+        } else if (estaLlena) {
+          estadoLbl.textContent = '100% completa · Elegí salida';
+          estadoLbl.className = 'store-badge accent';
+        } else if (tot.espacios >= tot.veh.objetivoMin) {
+          estadoLbl.textContent = 'Objetivo alcanzado';
+          estadoLbl.className = 'store-badge';
+        } else {
+          estadoLbl.textContent = 'En preventa';
+          estadoLbl.className = 'store-badge';
+        }
+
+        // Lista de productos
+        const skuList = document.getElementById('sku-list-leo');
+        skuList.innerHTML = carga.productos.map((p) => {
+          const r = tot.porProducto[p.id] || { cajas: 0, espacios: 0 };
+          const topeTxt = p.topeModo === 'FIJO'
+            ? `<input class="cap-num-input" type="number" min="${Math.max(1, r.cajas)}" max="200" value="${p.topeMaxCajas}" onchange="cambiarTopeNum('${p.id}', this.value)" /> cajas`
+            : '';
+          return `
+            <div class="sku-row ${p.activo ? '' : 'disabled'}">
+              <div class="sku-check-wrap">
+                <input class="sku-check" type="checkbox" ${p.activo ? 'checked' : ''} onchange="toggleProducto('${p.id}')" ${esCerrada ? 'disabled' : ''} />
+                <span class="sku-dot" style="background:${p.color};"></span>
+              </div>
+              <div>
+                <div class="sku-name">
+                  <span>${p.nombre}</span>
+                  ${r.cajas > 0 ? `<span class="chip-resv" style="background:${p.color};">${r.cajas} caj · ${fmtNum(r.espacios)} esp.</span>` : ''}
+                </div>
+                <div class="sku-meta">
+                  <span>${p.envase}</span>
+                  <span class="chip-esp">${fmtNum(p.factorEspacio)} esp./caja</span>
+                  <span class="chip-iva">IVA ${fmtNum(p.ivaPct)}%</span>
+                  ${!p.activo ? '<span style="font-weight:800;color:#6E2C3E;">(Pausado)</span>' : ''}
+                </div>
+              </div>
+              <div class="sku-controls">
+                <label class="price-input-wrap" title="Precio neto ilustrativo por caja">
+                  Neto $
+                  <input type="number" min="1000" step="500" value="${p.precioNeto}" onchange="cambiarPrecio('${p.id}', this.value)" ${esCerrada ? 'disabled' : ''} />
+                </label>
+                <div class="cap-mode-row">
+                  <select class="cap-mode-select" onchange="cambiarTopeModo('${p.id}', this.value)" ${esCerrada ? 'disabled' : ''}>
+                    <option value="LIBRE" ${p.topeModo === 'LIBRE' ? 'selected' : ''}>Libre s/ demanda</option>
+                    <option value="FIJO" ${p.topeModo === 'FIJO' ? 'selected' : ''}>Tope fijo</option>
+                  </select>
+                  ${topeTxt}
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        // KPIs
+        const kpiEsp = document.getElementById('kpi-esp');
+        kpiEsp.textContent = `${fmtNum(tot.espacios)} / ${tot.veh.capacidadMax}`;
+        kpiEsp.classList.toggle('is-full', estaLlena);
+        document.getElementById('kpi-esp-sub').textContent = estaLlena ? 'Sin lugar libre' : `${fmtNum(tot.libres)} libres`;
+        document.getElementById('kpi-cajas').textContent = String(tot.cajas);
+        document.getElementById('kpi-kg-sub').textContent = `${fmtNum(tot.kilos)} kg netos`;
+        document.getElementById('kpi-comercios').textContent = String(carga.reservas.length);
+        document.getElementById('kpi-neto').textContent = fmtArs(tot.neto);
+        document.getElementById('badge-pct').textContent = `${tot.pct}% ocupada`;
+
+        document.getElementById('meter-leo-left').innerHTML = `<strong>${fmtNum(tot.espacios)}</strong> de ${tot.veh.capacidadMax} espacios asignados`;
+        document.getElementById('meter-leo-right').textContent = `Mín. salida: ${tot.veh.objetivoMin} esp.`;
+        document.getElementById('map-subtitle').textContent = carga.vehiculo === 'EXPRESO'
+          ? 'Grilla 15 × 8 (2 pallets) · Cada casilla equivale a 1,0 espacio base.'
+          : 'Grilla 13 × 5 · Cada casilla equivale a 1,0 espacio base (1 caja × 10 kg de pasas).';
+        document.getElementById('van-frame-label').textContent = `${tot.veh.label} · ${tot.veh.capacidadMax} espacios`;
+
+        renderStackedBar('meter-leo-bar', carga, tot, 0);
+        renderVanGrid(carga, tot);
+
+        // Leyenda
+        const legendItems = carga.productos
+          .filter((p) => (tot.porProducto[p.id]?.espacios || 0) > 0)
+          .map((p) => {
+            const esp = tot.porProducto[p.id].espacios;
+            return `<span class="legend-item"><span class="legend-swatch" style="background:${p.color};"></span>${fmtNum(esp)} esp. ${p.nombre.split(' (')[0]}</span>`;
+          });
+        legendItems.push(`<span class="legend-item"><span class="legend-swatch" style="background:#FFFFFF;border-color:#CFC5B4;"></span>${fmtNum(tot.libres)} libres</span>`);
+        document.getElementById('van-legend').innerHTML = legendItems.join('');
+
+        // Banner bloqueo al 100%
+        const fullBanner = document.getElementById('full-banner');
+        if (esCerrada) {
+          fullBanner.classList.remove('hidden');
+          fullBanner.innerHTML = `✅ ${carga.nombre} cerrada con ${fmtNum(tot.espacios)} / ${tot.veh.capacidadMax} espacios. Ventana de señas del 50% simulada.`;
+        } else if (estaLlena) {
+          fullBanner.classList.remove('hidden');
+          fullBanner.innerHTML = `🔒 Capacidad completa (${fmtNum(tot.espacios)} / ${tot.veh.capacidadMax} esp.): nuevas reservas bloqueadas. Elegí abajo cómo seguir.`;
+        } else {
+          fullBanner.classList.add('hidden');
+        }
+
+        // Botones simulación
+        document.getElementById('btn-sim-reserva').disabled = estaLlena || esCerrada;
+        document.getElementById('btn-llenar').disabled = estaLlena || esCerrada;
+        document.getElementById('btn-llenar').textContent = `⚡ Llenar al tope (${tot.veh.capacidadMax}/${tot.veh.capacidadMax})`;
+
+        // Destacar salidas al llegar al 100%
+        const highlight = estaLlena && !esCerrada;
+        document.getElementById('exit-card-1').classList.toggle('is-highlighted', highlight);
+        document.getElementById('exit-card-2').classList.toggle('is-highlighted', highlight);
+        document.getElementById('exit-card-3').classList.toggle('is-highlighted', highlight && carga.vehiculo === 'CAMIONETA');
+        document.getElementById('btn-exit-expreso').disabled = carga.vehiculo === 'EXPRESO' || esCerrada;
+
+        // Lista de reservas
+        document.getElementById('orders-count-badge').textContent = `${carga.reservas.length} ${carga.reservas.length === 1 ? 'pedido' : 'pedidos'}`;
+        const ordersWrap = document.getElementById('orders-mini-list');
+        if (carga.reservas.length === 0) {
+          ordersWrap.innerHTML = `<div style="font-size:0.78rem;color:var(--muted);padding:10px;text-align:center;">Sin reservas todavía. Usá "+ Simular reserva de comercio" o cargá un pedido en la Tienda B2B.</div>`;
+        } else {
+          ordersWrap.innerHTML = carga.reservas.map((r) => {
+            let espR = 0;
+            const partes = [];
+            for (const [pid, qty] of Object.entries(r.items)) {
+              if (qty <= 0) continue;
+              const p = carga.productos.find((x) => x.id === pid);
+              if (!p) continue;
+              espR = round2(espR + qty * p.factorEspacio);
+              const corto = p.id === 'pasas-flame' ? 'Flame'
+                : p.id === 'pasas-jumbo' ? 'Jumbo'
+                  : p.id === 'nueces-chandler' ? 'Nueces'
+                    : p.id === 'tomate-deshid' ? 'Tomate'
+                      : 'Ciruelas';
+              partes.push(`${qty} ${corto}`);
+            }
+            return `
+              <div class="order-mini-row">
+                <div>
+                  <div class="order-mini-name">${r.comercio}</div>
+                  <div class="order-mini-detail">${partes.join(' · ')}</div>
+                </div>
+                <span class="order-mini-esp">${fmtNum(espR)} esp.</span>
+              </div>
+            `;
+          }).join('');
+        }
+      }
+
+      function renderTiendaB2B() {
+        const carga = cargaActual();
+        const tot = totalesCarga(carga);
+        const cart = totalesCarrito(carga);
+        const proyectado = round2(tot.espacios + cart.espacios);
+        const proyPct = Math.min(100, Math.round((proyectado / tot.veh.capacidadMax) * 100));
+
+        document.getElementById('tab-badge-tienda').textContent = cart.cajas > 0
+          ? `${fmtNum(cart.espacios)} esp. en orden`
+          : 'Armar pedido';
+
+        document.getElementById('store-heading').textContent = `Carga Mixta #${carga.id} · Pueblo Viejo SRL`;
+        document.getElementById('store-veh-badge').textContent = `${tot.veh.label}`;
+        document.getElementById('store-free-big').textContent = `${fmtNum(cart.libresDespues)} espacios libres`;
+        document.getElementById('store-free-sub').textContent = `sobre ${tot.veh.capacidadMax} espacios totales`;
+
+        document.getElementById('meter-store-left').innerHTML = `Ocupado: <strong>${fmtNum(tot.espacios)}</strong> + Tu pedido: <strong style="color:#0F766E;">${fmtNum(cart.espacios)}</strong> / ${tot.veh.capacidadMax} esp.`;
+        document.getElementById('meter-store-right').textContent = `Proyectado: ${proyPct}%`;
+        renderStackedBar('meter-store-bar', carga, tot, cart.espacios);
+
+        const stLegend = carga.productos
+          .filter((p) => (tot.porProducto[p.id]?.espacios || 0) > 0)
+          .map((p) => `<span class="legend-item"><span class="legend-swatch" style="background:${p.color};"></span>${fmtNum(tot.porProducto[p.id].espacios)} esp. ${p.nombre.split(' (')[0]}</span>`);
+        if (cart.espacios > 0) {
+          stLegend.push(`<span class="legend-item"><span class="legend-swatch" style="background:repeating-linear-gradient(-45deg,#0F766E,#0F766E 3px,#14B8A6 3px,#14B8A6 6px);"></span>+${fmtNum(cart.espacios)} esp. tu pedido</span>`);
+        }
+        stLegend.push(`<span class="legend-item"><span class="legend-swatch" style="background:#FFFFFF;border-color:#CFC5B4;"></span>${fmtNum(cart.libresDespues)} libres</span>`);
+        document.getElementById('store-legend').innerHTML = stLegend.join('');
+
+        // Lista SKUs habilitados
+        const activos = carga.productos.filter((p) => p.activo);
+        const listEl = document.getElementById('store-sku-list');
+        if (activos.length === 0) {
+          listEl.innerHTML = `<div style="padding:16px;text-align:center;color:var(--muted);font-size:0.84rem;">No hay productos habilitados en esta carga todavía.</div>`;
+        } else {
+          listEl.innerHTML = activos.map((p) => {
+            const qty = Number(state.carrito[p.id] || 0);
+            const yaReservadas = tot.porProducto[p.id]?.cajas || 0;
+            const cupoSkuRestante = p.topeModo === 'FIJO'
+              ? Math.max(0, p.topeMaxCajas - yaReservadas - qty)
+              : null;
+            const cabeUnoMas = round2(cart.libresDespues - p.factorEspacio) >= -0.001
+              && (cupoSkuRestante === null || cupoSkuRestante > 0)
+              && carga.estado !== 'CERRADA_SENAS';
+            const fleteUnit = tot.veh.fleteTotalNeto > 0
+              ? round2((tot.veh.fleteTotalNeto / tot.veh.capacidadMax) * p.factorEspacio)
+              : 0;
+            const dispTxt = p.topeModo === 'FIJO'
+              ? (cupoSkuRestante === 0 ? 'Tope de producto alcanzado' : `Quedan ${cupoSkuRestante} cajas del cupo`)
+              : 'Libre hasta completar el viaje';
+            const warnCls = !cabeUnoMas ? 'warn' : '';
+            const availFinal = (!cabeUnoMas && cart.libresDespues < p.factorEspacio)
+              ? 'No entra otra caja en este viaje'
+              : dispTxt;
+
+            return `
+              <div class="store-sku-card ${qty > 0 ? 'in-cart' : ''}">
+                <div class="store-sku-left">
+                  <div class="store-sku-bar" style="background:${p.color};"></div>
+                  <div>
+                    <div class="store-sku-name">${p.nombre}</div>
+                    <div class="store-sku-specs">
+                      <span>${p.envase}</span>
+                      <span class="chip-esp">${fmtNum(p.factorEspacio)} esp./caja</span>
+                      <span class="chip-iva">IVA ${fmtNum(p.ivaPct)}%</span>
+                    </div>
+                    <div class="store-sku-price">
+                      ${fmtArs(p.precioNeto)} <span>neto/caja${fleteUnit > 0 ? ` + ${fmtArs(fleteUnit)} flete prorrateado` : ''}</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="store-sku-right">
+                  <div class="stepper">
+                    <button type="button" onclick="ajustarCarrito('${p.id}', -1)" ${qty <= 0 ? 'disabled' : ''}>−</button>
+                    <div class="stepper-val">${qty}</div>
+                    <button type="button" onclick="ajustarCarrito('${p.id}', 1)" ${!cabeUnoMas ? 'disabled' : ''}>+</button>
+                  </div>
+                  <div class="avail-note ${warnCls}">${qty > 0 ? `Ocupa ${fmtNum(qty * p.factorEspacio)} esp. · ` : ''}${availFinal}</div>
+                </div>
+              </div>
+            `;
+          }).join('');
+        }
+
+        // Resumen carrito
+        document.getElementById('cart-esp-pill').textContent = `${fmtNum(cart.espacios)} esp.`;
+        const linesEl = document.getElementById('cart-lines');
+        if (cart.lineas.length === 0) {
+          linesEl.innerHTML = `<div style="padding:14px 8px;text-align:center;color:var(--muted);font-size:0.8rem;border:1px dashed var(--border-strong);border-radius:10px;">Sumá cajas con los botones + para armar tu pedido combinado.</div>`;
+        } else {
+          linesEl.innerHTML = cart.lineas.map((l) => `
+            <div class="summary-line">
+              <div>
+                <div class="summary-line-title">${l.qty} × ${l.producto.nombre.split(' (')[0]}</div>
+                <div class="summary-line-sub">${fmtNum(l.esp)} esp. · ${fmtNum(l.kg)} kg · IVA ${fmtNum(l.producto.ivaPct)}%</div>
+              </div>
+              <div class="summary-line-amt">${fmtArs(l.subNeto)}</div>
+            </div>
+          `).join('');
+        }
+
+        document.getElementById('cart-tax-box').innerHTML = `
+          <div class="tax-row"><span>Subtotal neto mercadería</span><strong>${fmtArs(cart.neto)}</strong></div>
+          ${cart.fleteProrr > 0 ? `<div class="tax-row"><span>Flete expreso prorrateado</span><strong>${fmtArs(cart.fleteProrr)}</strong></div>` : ''}
+          ${cart.iva105 > 0 ? `<div class="tax-row"><span>IVA 10,5%</span><strong>${fmtArs(cart.iva105)}</strong></div>` : ''}
+          <div class="tax-row"><span>IVA 21%</span><strong>${fmtArs(cart.iva21)}</strong></div>
+          <div class="tax-row total"><span>Total final ilustrativo</span><span>${fmtArs(cart.totalFinal)}</span></div>
+        `;
+
+        document.getElementById('sum-esp').textContent = `${fmtNum(cart.espacios)} esp.`;
+        document.getElementById('sum-cajas-kg').textContent = `${cart.cajas} ${cart.cajas === 1 ? 'caja' : 'cajas'} · ${fmtNum(cart.kilos)} kg`;
+        document.getElementById('sum-sena').textContent = fmtArs(cart.sena);
+        document.getElementById('sum-saldo').textContent = `Saldo arribo: ${fmtArs(cart.saldo)}`;
+
+        const btnConf = document.getElementById('btn-confirm-cart');
+        btnConf.disabled = cart.cajas <= 0 || carga.estado === 'CERRADA_SENAS';
+      }
+
+      function renderAll() {
+        const isLeo = state.vista === 'productor';
+        document.getElementById('tab-productor').classList.toggle('active', isLeo);
+        document.getElementById('tab-tienda').classList.toggle('active', !isLeo);
+        document.getElementById('view-productor').classList.toggle('hidden', !isLeo);
+        document.getElementById('view-tienda').classList.toggle('hidden', isLeo);
+        renderSwitcher();
+        renderPanelLeo();
+        renderTiendaB2B();
+      }
+
+      // Acciones globales
+      window.cambiarVista = function (v) {
+        state.vista = v === 'tienda' ? 'tienda' : 'productor';
+        renderAll();
+      };
+
+      window.seleccionarCarga = function (id) {
+        state.cargaActivaId = id;
+        state.carrito = {};
+        renderAll();
+      };
+
+      window.seleccionarVehiculo = function (vehKey) {
+        const carga = cargaActual();
+        const tot = totalesCarga(carga);
+        const nuevo = VEHICULOS[vehKey];
+        if (!nuevo) return;
+        if (tot.espacios > nuevo.capacidadMax) {
+          mostrarToast(`Ya tenés ${fmtNum(tot.espacios)} esp. ocupados; no entra en ${nuevo.capacidadMax} esp.`);
+          return;
+        }
+        carga.vehiculo = vehKey;
+        renderAll();
+        mostrarToast(`${nuevo.icon} ${nuevo.label} (${nuevo.capacidadMax} espacios).`);
+      };
+
+      window.toggleProducto = function (pid) {
+        const carga = cargaActual();
+        const p = carga.productos.find((x) => x.id === pid);
+        if (!p) return;
+        const res = resumenPorProducto(carga)[pid];
+        if (p.activo && res && res.cajas > 0) {
+          p.activo = false;
+          delete state.carrito[pid];
+          mostrarToast(`${p.nombre.split(' (')[0]} pausado (las ${res.cajas} cajas ya reservadas se respetan).`);
+        } else {
+          p.activo = !p.activo;
+          if (!p.activo) delete state.carrito[pid];
+        }
+        renderAll();
+      };
+
+      window.cambiarPrecio = function (pid, val) {
+        const carga = cargaActual();
+        const p = carga.productos.find((x) => x.id === pid);
+        if (!p) return;
+        const num = Math.max(1000, parseInt(val, 10) || p.precioNeto);
+        p.precioNeto = num;
+        renderAll();
+      };
+
+      window.cambiarTopeModo = function (pid, modo) {
+        const carga = cargaActual();
+        const p = carga.productos.find((x) => x.id === pid);
+        if (!p) return;
+        p.topeModo = modo === 'FIJO' ? 'FIJO' : 'LIBRE';
+        const ya = resumenPorProducto(carga)[pid]?.cajas || 0;
+        if (p.topeModo === 'FIJO' && p.topeMaxCajas < Math.max(1, ya)) {
+          p.topeMaxCajas = Math.max(1, ya);
+        }
+        renderAll();
+      };
+
+      window.cambiarTopeNum = function (pid, val) {
+        const carga = cargaActual();
+        const p = carga.productos.find((x) => x.id === pid);
+        if (!p) return;
+        const ya = resumenPorProducto(carga)[pid]?.cajas || 0;
+        p.topeMaxCajas = Math.max(Math.max(1, ya), parseInt(val, 10) || 1);
+        renderAll();
+      };
+
+      window.simularReservaComercio = function () {
+        const carga = cargaActual();
+        const tot = totalesCarga(carga);
+        if (tot.libres <= 0.001) {
+          mostrarToast('Capacidad completa: elegí una de las 3 salidas.');
+          return;
+        }
+        const activos = carga.productos.filter((p) => {
+          if (!p.activo) return false;
+          if (p.factorEspacio > tot.libres + 0.001) return false;
+          if (p.topeModo === 'FIJO' && (tot.porProducto[p.id]?.cajas || 0) >= p.topeMaxCajas) return false;
+          return true;
+        });
+        if (activos.length === 0) {
+          mostrarToast('No hay productos activos que entren en el espacio restante.');
+          return;
+        }
+        const items = {};
+        let libre = tot.libres;
+        const objetivo = Math.min(libre, 5 + (carga.simIdx % 4));
+        let usado = 0;
+        for (let k = 0; k < 3; k++) {
+          const p = activos[(carga.simIdx + k) % activos.length];
+          const ya = (tot.porProducto[p.id]?.cajas || 0) + (items[p.id] || 0);
+          const maxSku = p.topeModo === 'FIJO' ? Math.max(0, p.topeMaxCajas - ya) : 999;
+          const maxEsp = Math.floor((libre + 0.001) / p.factorEspacio);
+          const add = Math.min(maxSku, maxEsp, k === 0 ? 3 : 2);
+          if (add > 0) {
+            items[p.id] = (items[p.id] || 0) + add;
+            libre = round2(libre - add * p.factorEspacio);
+            usado = round2(usado + add * p.factorEspacio);
+          }
+          if (usado >= objetivo || libre < 0.5) break;
+        }
+        if (usado <= 0) {
+          mostrarToast('El espacio restante ya no alcanza para sumar otra caja.');
+          return;
+        }
+        const nombreCom = COMERCIOS_POOL_SIM[carga.simIdx % COMERCIOS_POOL_SIM.length];
+        carga.simIdx++;
+        carga.reservas.push({ comercio: nombreCom, items });
+        renderAll();
+        mostrarToast(`+ Reserva simulada: ${nombreCom} (${fmtNum(usado)} esp.).`);
+      };
+
+      window.llenarAlTope = function () {
+        const carga = cargaActual();
+        const tot = totalesCarga(carga);
+        let libre = tot.libres;
+        if (libre <= 0.001) return;
+        const items = {};
+        const orden = carga.productos
+          .filter((p) => p.activo)
+          .slice()
+          .sort((a, b) => b.factorEspacio - a.factorEspacio);
+
+        let guard = 0;
+        while (libre >= 0.499 && guard < 120) {
+          guard++;
+          let metio = false;
+          for (const p of orden) {
+            const ya = (tot.porProducto[p.id]?.cajas || 0) + (items[p.id] || 0);
+            if (p.topeModo === 'FIJO' && ya >= p.topeMaxCajas) continue;
+            if (p.factorEspacio <= libre + 0.001) {
+              items[p.id] = (items[p.id] || 0) + 1;
+              libre = round2(libre - p.factorEspacio);
+              metio = true;
+              if (libre < 0.499) break;
+            }
+          }
+          if (!metio) break;
+        }
+        if (Object.keys(items).length > 0) {
+          carga.reservas.push({ comercio: 'Última tanda (cierre cupo)', items });
+          state.carrito = {};
+        }
+        renderAll();
+        const totNuevo = totalesCarga(carga);
+        mostrarToast(`🔒 Carga llevada a ${fmtNum(totNuevo.espacios)} / ${totNuevo.veh.capacidadMax} espacios.`);
+      };
+
+      window.restaurarEjemplo = function () {
+        const carga = cargaActual();
+        carga.vehiculo = 'CAMIONETA';
+        carga.estado = 'EN_PREVENTA';
+        carga.productos = clonarProductos(PRODUCTOS_BASE);
+        carga.reservas = clonarReservas(RESERVAS_PRESET_AVANZADO);
+        carga.simIdx = 0;
+        state.carrito = escenarioInicial === 'pedido-mixto'
+          ? { 'pasas-flame': 3, 'pasas-jumbo': 1, 'nueces-chandler': 2, 'tomate-deshid': 2 }
+          : {};
+        renderAll();
+        mostrarToast('Ejemplo restaurado en 48 / 65 espacios.');
+      };
+
+      window.vaciarCarga = function () {
+        const carga = cargaActual();
+        carga.estado = 'EN_PREVENTA';
+        carga.reservas = [];
+        carga.simIdx = 0;
+        state.carrito = {};
+        renderAll();
+        mostrarToast('Carga vaciada (0 / ' + vehiculoActual(carga).capacidadMax + ' espacios).');
+      };
+
+      window.accionCerrarCarga = function () {
+        const carga = cargaActual();
+        const tot = totalesCarga(carga);
+        carga.estado = 'CERRADA_SENAS';
+        renderAll();
+        mostrarToast(`✅ ${carga.nombre} cerrada (${fmtNum(tot.espacios)}/${tot.veh.capacidadMax} esp.). Señas 50% simuladas.`);
+      };
+
+      window.accionAbrirSegundaCamioneta = function () {
+        const nextNum = state.cargas.length + 1;
+        const base = cargaActual();
+        const nueva = {
+          id: nextNum,
+          nombre: `Carga #${nextNum}`,
+          vehiculo: 'CAMIONETA',
+          estado: 'EN_PREVENTA',
+          productos: clonarProductos(base.productos),
+          reservas: [],
+          simIdx: 0
+        };
+        state.cargas.push(nueva);
+        state.cargaActivaId = nextNum;
+        state.carrito = {};
+        renderAll();
+        mostrarToast(`🚐 ${nueva.nombre} abierta (0 / 65 espacios) con tus mismos productos.`);
+      };
+
+      window.accionEscalarExpreso = function () {
+        const carga = cargaActual();
+        carga.vehiculo = 'EXPRESO';
+        carga.estado = 'EN_PREVENTA';
+        renderAll();
+        mostrarToast('🚛 Escalada a Expreso Externo (120 espacios) con compulsa de fletes.');
+      };
+
+      window.ajustarCarrito = function (pid, delta) {
+        const carga = cargaActual();
+        const p = carga.productos.find((x) => x.id === pid);
+        if (!p || !p.activo) return;
+        const cur = Number(state.carrito[pid] || 0);
+        const next = cur + delta;
+        if (next < 0) return;
+        if (delta > 0) {
+          const cart = totalesCarrito(carga);
+          const ya = totalesCarga(carga).porProducto[pid]?.cajas || 0;
+          if (p.topeModo === 'FIJO' && ya + next > p.topeMaxCajas) {
+            mostrarToast(`Tope alcanzado para ${p.nombre.split(' (')[0]} (${p.topeMaxCajas} cajas).`);
+            return;
+          }
+          if (cart.libresDespues + 0.001 < p.factorEspacio) {
+            mostrarToast('No entra otra caja en el espacio libre de este viaje.');
+            return;
+          }
+        }
+        if (next === 0) delete state.carrito[pid];
+        else state.carrito[pid] = next;
+        renderAll();
+      };
+
+      window.limpiarCarrito = function () {
+        state.carrito = {};
+        renderAll();
+      };
+
+      window.confirmarPedidoTienda = function () {
+        const carga = cargaActual();
+        const cart = totalesCarrito(carga);
+        if (cart.cajas <= 0) return;
+        const items = {};
+        for (const l of cart.lineas) items[l.producto.id] = l.qty;
+        carga.reservas.push({ comercio: 'Comercio B2B (tu simulación)', items });
+        state.carrito = {};
+        renderAll();
+        mostrarToast(`✓ Pedido mixto sumado (+${fmtNum(cart.espacios)} esp.). Miralo pintado en el Panel de Leo.`);
+      };
+
+      // Inicializar
+      renderAll();
+    })();
+  </script>
+</body>
+</html>

@@ -614,14 +614,31 @@
                   <span>🎙️ Estudio de Voz y Videos (Lab)</span>
                   <span class="tree-ext-arrow">↗</span>
                 </a>
+              </li>
+              <li id="tree-item-carga-mixta-lab" style="display:none;">
+                <a id="link-carga-mixta-lab" href="http://localhost:3005/mobile/pool-carga-mixta-demo.html" target="_blank" rel="noopener" onclick="closeSidebar();" class="tree-sublink">
+                  <span>🚚 Demo Carga Mixta · Pueblo Viejo (Lab)</span>
+                  <span class="tree-ext-arrow">↗</span>
+                </a>
                 <script>
                   (function () {
+                    var linkDemo = document.getElementById('link-carga-mixta-lab');
+                    var host = window.location.hostname || 'localhost';
+                    if (linkDemo && host !== 'localhost' && host !== '127.0.0.1') {
+                      if (window.location.pathname.indexOf('/gw/') === 0) {
+                        linkDemo.href = '/mobile/pool-carga-mixta-demo.html';
+                      } else {
+                        linkDemo.href = window.location.protocol + '//' + host + ':3005/mobile/pool-carga-mixta-demo.html';
+                      }
+                    }
                     fetch('/api/config/status', { cache: 'no-store' })
                       .then(function (r) { return r.ok ? r.json() : null; })
                       .then(function (d) {
                         if (d && d.isTest === true) {
-                          var li = document.getElementById('tree-item-estudio-voz-lab');
-                          if (li) li.style.display = 'list-item';
+                          var liVoz = document.getElementById('tree-item-estudio-voz-lab');
+                          if (liVoz) liVoz.style.display = 'list-item';
+                          var liDemo = document.getElementById('tree-item-carga-mixta-lab');
+                          if (liDemo) liDemo.style.display = 'list-item';
                         }
                       })
                       .catch(function () {});

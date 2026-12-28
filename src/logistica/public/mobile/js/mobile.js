@@ -907,6 +907,7 @@ window.inicializarSidebarUniversal = () => {
     const isFotosDeposito = currentPath.includes('fotos-deposito.html');
     const isFotosCatalogo = currentPath.includes('fotos-catalogo.html');
     const isEstudioVoz = currentPath.includes('estudio-voz.html');
+    const isCargaMixtaDemo = currentPath.includes('pool-carga-mixta-demo.html');
     const isLabEnv = Boolean(window.__LAMDA_IS_LABORATORIO__) || Boolean(window.__LAMDA_ENV_STATUS__ && window.__LAMDA_ENV_STATUS__.isLaboratorio);
     const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
 
@@ -981,6 +982,11 @@ window.inicializarSidebarUniversal = () => {
                 <span class="sidebar-icon">🎙️</span>
                 <span>Estudio de Voz</span>
                 <span class="sidebar-badge" style="border-color:rgba(251,113,133,0.45); color:#fecdd3; background:rgba(225,29,72,0.22);">Lab</span>
+            </a>
+            <a href="pool-carga-mixta-demo.html" class="sidebar-item ${isCargaMixtaDemo ? 'active-module' : ''}" style="border: 1px solid rgba(134, 239, 172, 0.35); background: rgba(30, 58, 47, 0.48);">
+                <span class="sidebar-icon">🚚</span>
+                <span>Demo Carga Mixta</span>
+                <span class="sidebar-badge" style="border-color:rgba(134,239,172,0.45); color:#bbf7d0; background:rgba(20,83,45,0.45);">Lab</span>
             </a>` : ''}
 
             <a href="crear-presupuesto-movil.html" class="sidebar-item ${isCotizador ? 'active-module' : ''}">
