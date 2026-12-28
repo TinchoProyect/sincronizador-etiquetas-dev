@@ -1,0 +1,29 @@
+{
+  "updated_at": "2026-12-28T18:56:56.096Z",
+  "prospectos": [
+    {
+      "slug": "pueblo-viejo-leo",
+      "razon_social": "Pueblo Viejo SRL",
+      "destinatario": "Leopoldo \"Leo\" Martilan",
+      "origen_foco": "Pasas de Uva de San Juan",
+      "variedades_foco": [
+        "Flame",
+        "Sultanina",
+        "Jumbo Superior",
+        "Rubias"
+      ],
+      "estadio": "ETAPA_0_PRIMER_BOSQUEJO",
+      "estado_previa": "ETAPA0_BOSQUEJO_LISTO",
+      "origen_relacion": "PROVEEDOR_ACTIVO_LAMDA",
+      "fecha_contacto_inicial": "2026-12-28",
+      "telefono_whatsapp": "5491157075241",
+      "horizonte_charla": "2027",
+      "pool_productor_id_convertido": null,
+      "config_rel": "scripts/kit-productores-etapa0/productores/pueblo-viejo.json",
+      "video_rel": "reports/LAMDA_Pool_Etapa0_PuebloViejo_Leo.mp4",
+      "poster_rel": "reports/LAMDA_Pool_Etapa0_PuebloViejo_Leo_poster.webp",
+      "pdf_rel": "reports/LAMDA_Pool_Etapa0_Bosquejo_PuebloViejo.pdf",
+      "ultima_generacion_at": "2026-12-28T18:56:56.096Z"
+    }
+  ]
+}

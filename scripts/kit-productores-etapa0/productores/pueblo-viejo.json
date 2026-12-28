@@ -1,0 +1,187 @@
+{
+  "slug": "pueblo-viejo-leo",
+  "destinatario_saludo": "Leo",
+  "destinatario_completo": "Leopoldo \"Leo\" Martilan",
+  "remitente_nombre": "Martín",
+  "remitente_firma": "Martín Ignacio Serrano · LAMDA",
+  "razon_social": "Pueblo Viejo SRL",
+  "marca_display": "Pueblo Viejo SRL",
+  "sigla_display": "PV",
+  "origen_foco": "Pasas de Uva de San Juan",
+  "variedades_foco": ["Flame", "Sultanina", "Jumbo Superior", "Rubias"],
+  "envase_referencia": "Cajas cerradas × 10 kg",
+  "horizonte_charla": "2027",
+  "deposito_lamda_dir": "Av. 19 N° 406, La Plata",
+  "deposito_lamda_corto": "Av. 19 N° 406",
+  "whatsapp_display": "221 661-5746",
+  "web_referencia_url": "https://lamdaser.com/productores",
+  "web_referencia_display": "lamdaser.com/productores",
+  "nota_contexto_charla": "Te paso en simple el primer bosquejo de lo que te adelanté por WhatsApp: un resumen corto para que veas cómo pienso el Pool Mayorista enfocado en tus pasas de uva de San Juan, sin comprometerte a nada.",
+  "nota_continuidad_habitual": "Tu operatoria mayorista habitual conmigo sigue exactamente igual y por separado. El Pool es un canal distinto para dietéticas y comercios que solos no llegan a volumen de origen.",
+  "nota_disclaimer": "Ejemplo ilustrativo · Vos configurás variedad, volumen, precio neto, % de seña y modalidad de flete",
+  "sena_pct": 50,
+  "saldo_pct": 50,
+  "alicuota_iva": 21,
+  "seguimiento_previa": {
+    "estado": "ETAPA0_BOSQUEJO_LISTO",
+    "estadio": "ETAPA_0_PRIMER_BOSQUEJO",
+    "origen_relacion": "PROVEEDOR_ACTIVO_LAMDA",
+    "fecha_contacto_inicial": "2026-12-28",
+    "telefono_whatsapp": "5491157075241",
+    "contexto_contacto": "Proveedor activo de confianza. Primer bosquejo Etapa 0 enfocado en pasas de uva de San Juan (cajas × 10 kg) de cara a 2027, sin alta previa en portal.",
+    "pool_productor_id_convertido": null
+  },
+  "paleta": {
+    "fondo": "#FAF8F4",
+    "primario": "#1E3A2F",
+    "primario_oscuro": "#13261F",
+    "primario_suave": "#EAF1EE",
+    "primario_borde": "#B9CEC4",
+    "acento": "#6E2C3E",
+    "acento_suave": "#F6ECEF",
+    "acento_borde": "#DEC4CB",
+    "ambar": "#B45309",
+    "ambar_suave": "#FEF3C7",
+    "ambar_borde": "#F3C969",
+    "borde": "#E4DDD2",
+    "texto": "#1F2421",
+    "texto_secundario": "#555D58"
+  },
+  "escenarios_ejemplo": [
+    {
+      "etiqueta": "Lote piloto ágil",
+      "variedad": "Pasas Jumbo Superior",
+      "envase": "Caja 10 kg",
+      "cajas": 30,
+      "kilos": 300,
+      "precio_neto_caja": 44000,
+      "precio_neto_kg": 4400,
+      "logistica_label": "Tu reparto habitual desde Bs. As. o expreso",
+      "escala_nota": "Entrada rápida para probar el ritmo"
+    },
+    {
+      "etiqueta": "Preventa 1 pallet",
+      "variedad": "Pasas Flame / Sultanina",
+      "envase": "Caja 10 kg",
+      "cajas": 60,
+      "kilos": 600,
+      "precio_neto_caja": 28000,
+      "precio_neto_kg": 2800,
+      "logistica_label": "Directo desde San Juan + compulsa de expresos",
+      "escala_nota": "Escalable a 2 pallets (120 cajas)"
+    }
+  ],
+  "mapa_cajas_ejemplo": {
+    "titulo": "Ejemplo visual · 1 pallet (60 cajas × 10 kg) repartido en comercios",
+    "total_cajas": 60,
+    "compras": [
+      { "nombre": "Dietética A", "cajas": 12, "color": "#1E3A2F" },
+      { "nombre": "Dietética B", "cajas": 10, "color": "#345E4C" },
+      { "nombre": "Almacén C", "cajas": 15, "color": "#6E2C3E" },
+      { "nombre": "Dietética D", "cajas": 8, "color": "#9B5266" },
+      { "nombre": "Comercio E", "cajas": 15, "color": "#B45309" }
+    ]
+  },
+  "modalidades_flete": [
+    {
+      "tag": "Opción A · Lote chico",
+      "titulo": "Tu logística habitual desde Bs. As.",
+      "descripcion": "Si sacás un lote ágil, lo bajás con tu reparto de siempre desde tu depósito en Buenos Aires hasta Av. 19 N° 406, La Plata."
+    },
+    {
+      "tag": "Opción B · 1 a 2 pallets",
+      "titulo": "Directo desde San Juan",
+      "descripcion": "Si ponés en preventa uno o dos pallets completos, podés despachar directo desde origen a La Plata sin triangular por tu depósito."
+    },
+    {
+      "tag": "Opción C · Módulo de fletes",
+      "titulo": "Compulsa de expresos o pool",
+      "descripcion": "Usás el módulo de transporte que ya tengo armado para pedir presupuestos comparativos a expresos y sumar la tarifa elegida por caja, sin tocar tu neto."
+    }
+  ],
+  "preguntas_cierre": [
+    {
+      "num": "1",
+      "titulo": "¿Te sirve explorarlo para 2027?",
+      "detalle": "Con tus pasas de uva de San Juan, manteniendo intacta tu venta mayorista habitual conmigo."
+    },
+    {
+      "num": "2",
+      "titulo": "¿Qué variedad y escala te queda cómoda?",
+      "detalle": "Desde un lote ágil de prueba hasta uno o dos pallets en preventa."
+    },
+    {
+      "num": "3",
+      "titulo": "¿Cómo preferís mover cada lote?",
+      "detalle": "Tu reparto desde Bs. As., despacho directo desde San Juan o compulsa de expresos."
+    }
+  ],
+  "voz": {
+    "modelos": ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"],
+    "voice_name": "Orus",
+    "atempo": 1.16,
+    "style_prompt": "Leé en español argentino rioplatense natural, sobrio, cálido y directo, como un dueño de comercio hablando mano a mano por audio con un proveedor de confianza. Sin tono publicitario, sin locución exagerada, ritmo ágil pero claro. Pronunciá siempre 'Lamda' limpio, con m seguida de d, sin ningún sonido de b intermedia. Pronunciá 'Arca' como palabra natural y 'cuit' como cuit."
+  },
+  "output_video_rel": "reports/LAMDA_Pool_Etapa0_PuebloViejo_Leo.mp4",
+  "output_poster_rel": "reports/LAMDA_Pool_Etapa0_PuebloViejo_Leo_poster.webp",
+  "output_pdf_rel": "reports/LAMDA_Pool_Etapa0_Bosquejo_PuebloViejo.pdf",
+  "escenas": [
+    {
+      "id": "apertura",
+      "etiqueta": "Etapa 0",
+      "mostrar_badge_ejemplo": false,
+      "tts_text": "Hola Leo, ¿cómo andás? Soy Martín, de Lamda. Te mando este bosquejo corto de lo que te adelanté por WhatsApp, pensado para tus pasas de uva de San Juan en cajas de diez kilos. Hoy no doy de alta nada: es solo para que veas la idea en claro y me digas qué te parece.",
+      "subtitulos": [
+        "Hola Leo, soy Martín de LAMDA. Te mando este bosquejo corto.",
+        "Pensado para tus pasas de uva de San Juan en cajas de 10 kg.",
+        "Hoy no doy de alta nada: solo para que veas la idea en claro."
+      ]
+    },
+    {
+      "id": "que_resuelve",
+      "etiqueta": "El modelo",
+      "mostrar_badge_ejemplo": false,
+      "tts_text": "Tu venta mayorista habitual conmigo sigue exactamente igual y aparte. El Pool junta pedidos de dietéticas y comercios que solos no llegan a volumen de origen. Vos fijás variedad, cupo y precio neto; yo consolido, cobro y coordino acá en La Plata, y cada comercio compra por caja cerrada.",
+      "subtitulos": [
+        "Tu operatoria habitual conmigo sigue igual y aparte.",
+        "El Pool suma dietéticas que solas no llegan a volumen de origen.",
+        "Vos fijás variedad, cupo y precio neto. Yo consolido en La Plata."
+      ]
+    },
+    {
+      "id": "resguardo_y_ejemplo",
+      "etiqueta": "Resguardo",
+      "mostrar_badge_ejemplo": true,
+      "tts_text": "El resguardo es simple: no sale una caja sin seña acreditada, yo verifico la carga en mi depósito de Avenida diecinueve cuatrocientos seis, y sin saldo acreditado y facturado no se entrega nada. Como ejemplo ilustrativo: treinta cajas de Jumbo Superior a cuarenta y cuatro mil netos, o un pallet de sesenta cajas de Flame a veintiocho mil netos. Vos configurás todo.",
+      "subtitulos": [
+        "No sale una caja sin seña. Yo verifico en Av. 19 N° 406.",
+        "Sin saldo acreditado y facturado, no se libera mercadería.",
+        "Ejemplo: 30 cajas Jumbo a $44.000 o 60 Flame a $28.000 neto.",
+        "Ejemplo ilustrativo: vos configurás cupo, precio neto y seña."
+      ]
+    },
+    {
+      "id": "logistica_y_admin",
+      "etiqueta": "Flete y admin",
+      "mostrar_badge_ejemplo": false,
+      "tts_text": "La logística la elegís lote por lote. Si es un lote chico, lo bajás con tu reparto habitual desde Buenos Aires. Si son uno o dos pallets, podés despachar directo desde San Juan, o usar mi módulo de transporte para pedir presupuestos comparativos a expresos y sumar el flete por caja sin tocar tu neto. En lo administrativo te dejo conciliación y Excel contable, o delegación en Arca, sin pasarme tu Clave Fiscal.",
+      "subtitulos": [
+        "Logística lote por lote: tu reparto desde Bs. As. o directo San Juan.",
+        "Compulsa de expresos: flete transparente por caja sin tocar tu neto.",
+        "Conciliación y Excel contable, o delegación en ARCA.",
+        "Sin pasarme tu Clave Fiscal jamás."
+      ]
+    },
+    {
+      "id": "cierre",
+      "etiqueta": "Tu mirada",
+      "mostrar_badge_ejemplo": false,
+      "tts_text": "Te dejo también el PDF de dos hojas para que lo mires tranquilo y el link lamdaser punto com barra productores si querés chusmear. Contame cómo lo ves para dos mil veintisiete y qué te gustaría ajustar. Un abrazo, Leo.",
+      "subtitulos": [
+        "Te dejo el PDF de 2 hojas para mirarlo tranquilo.",
+        "Referencia: lamdaser.com/productores",
+        "Contame qué te parece de cara a 2027. Un abrazo, Leo."
+      ]
+    }
+  ]
+}
