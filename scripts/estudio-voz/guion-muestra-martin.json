@@ -1,0 +1,88 @@
+{
+  "id": "muestra_martin_base",
+  "titulo": "Muestra Base de Voz de Martín (Clon ElevenLabs)",
+  "descripcion": "10 fragmentos cortos (~2 min 20 s en total) con tu forma natural de hablar y vocabulario real de LAMDA.",
+  "objetivo_duracion_seg": 140,
+  "fragmentos": [
+    {
+      "id": "01_saludo_cercano",
+      "orden": 1,
+      "etiqueta": "Saludo y apertura",
+      "tip": "Tono tranquilo y cercano, como cuando arrancás un audio a un comercio conocido.",
+      "duracion_est_seg": 14,
+      "texto": "Hola, ¿cómo andás? Soy Martín de Lamda. Mirá, te armé este mensaje cortito para contarte tranquilo cómo trabajamos y que lo puedas ver sin apuro cuando tengas un rato."
+    },
+    {
+      "id": "02_propuesta_comercio",
+      "orden": 2,
+      "etiqueta": "Propuesta mano a mano",
+      "tip": "Pausado y claro, marcando la separación sin sonar vendedor.",
+      "duracion_est_seg": 15,
+      "texto": "Te entiendo perfecto cómo es el movimiento diario en el mostrador. Mi propuesta va por separado: vos podés seguir comprando como siempre, sin tener que estoquear ni inmovilizar plata de más."
+    },
+    {
+      "id": "03_productos_rubro",
+      "orden": 3,
+      "etiqueta": "Productos y fonética",
+      "tip": "Pronunciá relajado cada producto, como en una charla real de pedido.",
+      "duracion_est_seg": 16,
+      "texto": "Desde nuestro depósito en Avenida diecinueve en La Plata fraccionamos almendras peladas, nueces, pistachos por trescientos gramos, castañas de cajú tostadas, dátiles, arándanos, semillas, granolas y mix tropical."
+    },
+    {
+      "id": "04_logistica_retiro",
+      "orden": 4,
+      "etiqueta": "Logística y retiro",
+      "tip": "Ritmo natural explicando una secuencia práctica.",
+      "duracion_est_seg": 15,
+      "texto": "Se juntan los pedidos de la semana, pasamos en camioneta en día fijo y te dejamos las bolsas cerradas, con el nombre bien grande y el sello de pagado. La gente pasa y retira en diez segundos."
+    },
+    {
+      "id": "05_numeros_siglas",
+      "orden": 5,
+      "etiqueta": "Números y siglas",
+      "tip": "Decí las siglas como las decís siempre, sin forzarlas.",
+      "duracion_est_seg": 16,
+      "texto": "Acordate que cuando la orden supera los trescientos mil pesos netos aplica un cinco por ciento automático. Todo sale prolijo con IVA, facturación en Arca, cuit, código cu erre y transferencia directa al ce be u."
+    },
+    {
+      "id": "06_pool_productores",
+      "orden": 6,
+      "etiqueta": "Charla con productores",
+      "tip": "Tono sobrio, de par a par con un productor del interior.",
+      "duracion_est_seg": 16,
+      "texto": "Con el Pool Mayorista conectamos directo a productores con dietéticas y comercios reales de la zona. Vos definís tu precio neto en planta, el porcentaje de seña y cuántas cajas querés armar en cada lote."
+    },
+    {
+      "id": "07_preguntas_naturales",
+      "orden": 7,
+      "etiqueta": "Preguntas y diálogo",
+      "tip": "Marcá bien la entonación natural de las preguntas.",
+      "duracion_est_seg": 14,
+      "texto": "¿Viste qué simple queda todo ordenado? ¿Te sirve que lo miremos juntos esta semana, o preferís que te arme primero un modo prueba privado para que lo chusmees tranquilo con tu socio?"
+    },
+    {
+      "id": "08_control_transparencia",
+      "orden": 8,
+      "etiqueta": "Control y claridad",
+      "tip": "Firme y sereno, con pausas claras entre ideas.",
+      "duracion_est_seg": 15,
+      "texto": "El control lo tenés siempre vos. Si ves que un producto gira mucho online y lo querés pasar a tu propia góndola, lo apagás en un toque desde el celular y lo vendés directo vos. Sin abonos ni letra chica."
+    },
+    {
+      "id": "09_taller_cercania",
+      "orden": 9,
+      "etiqueta": "Trabajo en equipo",
+      "tip": "Espontáneo y honesto, tono de taller local.",
+      "duracion_est_seg": 14,
+      "texto": "Si usando la aplicación encontrás algún detalle o algo que te gustaría que sea distinto, me pasás el parte y lo vamos corrigiendo. La idea es trabajar en equipo y que el circuito nos sirva a los dos."
+    },
+    {
+      "id": "10_cierre_calido",
+      "orden": 10,
+      "etiqueta": "Cierre y saludo",
+      "tip": "Cierre cálido y relajado.",
+      "duracion_est_seg": 13,
+      "texto": "Bueno, cualquier duda me escribís por WhatsApp o nos damos una vuelta y lo charlamos más en detalle. Te dejo la web de Lamda para que la mires cuando puedas. ¡Un saludo grande y buena semana!"
+    }
+  ]
+}

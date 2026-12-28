@@ -609,6 +609,25 @@
                   <span>Control de Crédito y Consumo IA</span>
                 </a>
               </li>
+              <li id="tree-item-estudio-voz-lab" style="display:none;">
+                <a href="http://localhost:3005/mobile/estudio-voz.html" target="_blank" rel="noopener" onclick="closeSidebar();" class="tree-sublink">
+                  <span>🎙️ Estudio de Voz y Videos (Lab)</span>
+                  <span class="tree-ext-arrow">↗</span>
+                </a>
+                <script>
+                  (function () {
+                    fetch('/api/config/status', { cache: 'no-store' })
+                      .then(function (r) { return r.ok ? r.json() : null; })
+                      .then(function (d) {
+                        if (d && d.isTest === true) {
+                          var li = document.getElementById('tree-item-estudio-voz-lab');
+                          if (li) li.style.display = 'list-item';
+                        }
+                      })
+                      .catch(function () {});
+                  })();
+                </script>
+              </li>
               <li id="tree-item-install-lamda-prueba">
                 <a href="javascript:void(0)" onclick="if (window.instalarAccesoDirectoLamdaPrueba) window.instalarAccesoDirectoLamdaPrueba(); closeSidebar();" class="tree-sublink">
                   <span>Instalar Acceso Directo de Escritorio</span>

@@ -375,6 +375,18 @@
             </div>
             <span class="module-card-arrow">›</span>
         </a>
+
+        <a href="estudio-voz.html" class="module-card animate-in" id="card-estudio-voz" style="display: none; background: linear-gradient(135deg, #be123c 0%, #881337 100%); box-shadow: 0 12px 28px -6px rgba(190, 18, 60, 0.45);">
+            <div class="module-card-icon">🎙️</div>
+            <div class="module-card-content">
+                <div class="module-card-title" style="display: flex; align-items: center; justify-content: space-between;">
+                    <span>Estudio de Voz</span>
+                    <span style="background: rgba(254, 205, 211, 0.2); color: #fecdd3; border: 1px solid rgba(251, 113, 133, 0.45); font-size: 0.65rem; font-weight: 800; padding: 2px 7px; border-radius: 999px;">Lab</span>
+                </div>
+                <div class="module-card-desc">Grabar muestra de Martín, escenas de videos y renderizar</div>
+            </div>
+            <span class="module-card-arrow">›</span>
+        </a>
     </nav>
 
     <!-- FOOTER -->
@@ -386,7 +398,7 @@
     </footer>
 
     <!-- Scripts -->
-    <script src="js/mobile.js?v=60"></script>
+    <script src="js/mobile.js?v=61"></script>
     <script>
         // PWA - Registro de Service Worker para habilitar instalación nativa
         if ('serviceWorker' in navigator) {
@@ -401,6 +413,28 @@
             const nombreEl = document.getElementById('home-username');
             if (nombreEl && sesion) {
                 nombreEl.textContent = sesion.nombre || sesion.usuario || 'Usuario';
+            }
+
+            // Mostrar Estudio de Voz únicamente en Modo Laboratorio
+            const revelarEstudioVozLab = () => {
+                const card = document.getElementById('card-estudio-voz');
+                if (card) card.style.display = 'flex';
+                if (typeof window.inicializarSidebarUniversal === 'function') {
+                    window.inicializarSidebarUniversal();
+                }
+            };
+            if (window.__LAMDA_IS_LABORATORIO__ || (window.__LAMDA_ENV_STATUS__ && window.__LAMDA_ENV_STATUS__.isLaboratorio)) {
+                revelarEstudioVozLab();
+            } else {
+                fetch('/api/logistica/estudio-voz/estado', { cache: 'no-store' })
+                    .then(r => (r.ok ? r.json() : null))
+                    .then(d => {
+                        if (d && d.ok) {
+                            window.__LAMDA_IS_LABORATORIO__ = true;
+                            revelarEstudioVozLab();
+                        }
+                    })
+                    .catch(() => {});
             }
 
             // Cargar métricas de visitas para el badge de preventa

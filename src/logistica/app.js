@@ -112,7 +112,7 @@ const corsOptions = {
         }
     },
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Lamda-Physical-Station', 'X-Lamda-Physical-Token', 'X-Lamda-Print-Token', 'X-Nodo-Gestor-Token', 'X-Nodo-Context-Slug', 'X-Portal-Token', 'X-Visitor-Id', 'X-Pool-Token', 'X-Lab-Cliente-Codigo'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Lamda-Physical-Station', 'X-Lamda-Physical-Token', 'X-Lamda-Print-Token', 'X-Nodo-Gestor-Token', 'X-Nodo-Context-Slug', 'X-Portal-Token', 'X-Visitor-Id', 'X-Pool-Token', 'X-Lab-Cliente-Codigo', 'X-Estudio-Voz-Token'],
     credentials: true
 };
 
@@ -433,6 +433,7 @@ app.use((req, res, next) => {
         reqPath === '/logout' ||
         reqPath === '/health' ||
         reqPath.startsWith('/mobile') ||
+        reqPath === '/estudio-voz' ||
         reqPath === '/institucional.html' ||
         reqPath === '/catalogo-publico.json'
     ) {
@@ -911,6 +912,14 @@ app.use('/api/logistica/pool', require('./routes/poolMayorista'));
 app.use('/api/public/pool', require('./routes/poolPublico'));
 console.log('[LOGISTICA] ✅ Rutas de Pool Mayorista B2B montadas en /api/logistica/pool y /api/public/pool');
 
+// Rutas del Estudio de Voz LAMDA (Exclusivo Modo Laboratorio)
+if (esModoLabApp) {
+    const estudioVozRoutes = require('./routes/estudioVoz');
+    app.use('/api/logistica/estudio-voz', estudioVozRoutes);
+    app.get('/estudio-voz', (_req, res) => res.redirect(302, '/mobile/estudio-voz.html'));
+    console.log('[LOGISTICA] 🎙️ Estudio de Voz (Modo Laboratorio) montado en /mobile/estudio-voz.html y /api/logistica/estudio-voz');
+}
+
 
 // Ruta de health check
 app.get('/health', (req, res) => {
@@ -1088,6 +1097,7 @@ server.on('error', (error) => {
 // Manejo de cierre graceful
 process.on('SIGTERM', () => {
     console.log('[LOGISTICA] 🔄 Recibida señal SIGTERM, cerrando servidor...');
+    try { require('./services/estudioVozService').detenerTunelMovil(); } catch (_) {}
     server.close(() => {
         console.log('[LOGISTICA] ✅ Servidor cerrado exitosamente');
         process.exit(0);
@@ -1096,6 +1106,7 @@ process.on('SIGTERM', () => {
 
 process.on('SIGINT', () => {
     console.log('[LOGISTICA] 🔄 Recibida señal SIGINT (Ctrl+C), cerrando servidor...');
+    try { require('./services/estudioVozService').detenerTunelMovil(); } catch (_) {}
     server.close(() => {
         console.log('[LOGISTICA] ✅ Servidor cerrado exitosamente');
         process.exit(0);

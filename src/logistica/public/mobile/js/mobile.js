@@ -906,6 +906,8 @@ window.inicializarSidebarUniversal = () => {
     const isProspectos = currentPath.includes('prospectos.html');
     const isFotosDeposito = currentPath.includes('fotos-deposito.html');
     const isFotosCatalogo = currentPath.includes('fotos-catalogo.html');
+    const isEstudioVoz = currentPath.includes('estudio-voz.html');
+    const isLabEnv = Boolean(window.__LAMDA_IS_LABORATORIO__) || Boolean(window.__LAMDA_ENV_STATUS__ && window.__LAMDA_ENV_STATUS__.isLaboratorio);
     const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
 
     if (!sidebar) {
@@ -973,6 +975,13 @@ window.inicializarSidebarUniversal = () => {
             </a>
 
             <div class="sidebar-nav-title">Accesos Directos</div>
+
+            ${isLabEnv ? `
+            <a href="estudio-voz.html" class="sidebar-item ${isEstudioVoz ? 'active-module' : ''}" style="border: 1px solid rgba(244, 63, 94, 0.35); background: rgba(244, 63, 94, 0.12);">
+                <span class="sidebar-icon">🎙️</span>
+                <span>Estudio de Voz</span>
+                <span class="sidebar-badge" style="border-color:rgba(251,113,133,0.45); color:#fecdd3; background:rgba(225,29,72,0.22);">Lab</span>
+            </a>` : ''}
 
             <a href="crear-presupuesto-movil.html" class="sidebar-item ${isCotizador ? 'active-module' : ''}">
                 <span class="sidebar-icon">➕</span>

@@ -44,6 +44,7 @@ const {
     leerCredencialesGeminiEnCaliente,
     registrarEventoIaSistema
 } = require('../src/services/iaCreditoMonitorService');
+const videoTtsService = require('../src/shared/videoTtsService');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const LOGO_LAMDA_PATH = path.join(ROOT_DIR, 'src', 'app-etiquetas', 'img', 'logo_LAMDA.png');
@@ -86,7 +87,9 @@ function parseArgs(argv) {
         regenScenes: new Set(),
         reuseCaptures: false,
         registrarProspecto: false,
-        estadoPrevia: ''
+        estadoPrevia: '',
+        voz: '',
+        audioDir: ''
     };
     for (let i = 2; i < argv.length; i++) {
         const a = argv[i];
@@ -97,6 +100,10 @@ function parseArgs(argv) {
         else if (a === '--reuse-audio') args.reuseAudio = true;
         else if (a === '--reuse-captures') args.reuseCaptures = true;
         else if (a === '--registrar-prospecto') args.registrarProspecto = true;
+        else if (a === '--voz' && argv[i + 1]) args.voz = argv[++i];
+        else if (a.startsWith('--voz=')) args.voz = a.slice('--voz='.length);
+        else if (a === '--audio-dir' && argv[i + 1]) args.audioDir = argv[++i];
+        else if (a.startsWith('--audio-dir=')) args.audioDir = a.slice('--audio-dir='.length);
         else if (a.startsWith('--regen-scenes=')) {
             args.reuseAudio = true;
             a.slice('--regen-scenes='.length).split(',').map(s => s.trim()).filter(Boolean).forEach(s => args.regenScenes.add(s));
@@ -918,79 +925,18 @@ async function capturarVistasIlustrativasLocal(cfg, productosInfo, capturesDir) 
 // ============================================================================
 // 4. GEMINI TTS RIOPLATENSE + CORTINA CÁLIDA MUY SUAVE
 // ============================================================================
-async function sintetizarEscenaTts(cfg, escena, audioDir) {
-    const rawWav = path.join(audioDir, `${escena.id}_raw.wav`);
-    const cleanWav = path.join(audioDir, `${escena.id}.wav`);
-    const { apiKey } = leerCredencialesGeminiEnCaliente();
-    if (!apiKey) throw new Error('GEMINI_API_KEY no configurada en .env');
-
-    const modelos = cfg.voz?.modelos || ['gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts'];
-    const voiceName = cfg.voz?.voice_name || 'Orus';
-    const stylePrompt = cfg.voz?.style_prompt || 'Leé en español argentino rioplatense natural, pausado, cálido y sobrio.';
-    const texto = `${stylePrompt}\n\n${escena.tts_text}`;
-
-    let lastErr = null;
-    for (const model of modelos) {
-        try {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-            const resp = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    contents: [{ parts: [{ text: texto }] }],
-                    generationConfig: {
-                        responseModalities: ['AUDIO'],
-                        speechConfig: {
-                            voiceConfig: {
-                                prebuiltVoiceConfig: { voiceName }
-                            }
-                        }
-                    }
-                })
-            });
-            const data = await resp.json().catch(() => ({}));
-            if (!resp.ok) {
-                lastErr = new Error(`${model} HTTP ${resp.status}: ${data?.error?.message || 'Error TTS'}`);
-                console.warn(`⚠️ ${lastErr.message}`);
-                continue;
-            }
-            const part = data?.candidates?.[0]?.content?.parts?.find(p => p?.inlineData?.data);
-            if (!part) {
-                lastErr = new Error(`${model} no devolvió audio inlineData`);
-                continue;
-            }
-            const mime = String(part.inlineData.mimeType || 'audio/L16;codec=pcm;rate=24000');
-            const mRate = mime.match(/rate=(\d+)/i);
-            const sampleRate = mRate ? Number(mRate[1]) : 24000;
-            const pcmBuf = Buffer.from(part.inlineData.data, 'base64');
-            fs.writeFileSync(rawWav, wrapPcmToWav(pcmBuf, sampleRate, 1, 16));
-
-            registrarEventoIaSistema({
-                modulo: 'PRODUCCION_LOTES',
-                detalle: `TTS Kit Comercio (${cfg.slug}:${escena.id})`,
-                rawResponseData: data,
-                modelo: model
-            });
-
-            const tempo = Number(cfg.voz?.atempo || 1.14);
-            runFfmpegSync([
-                '-i', rawWav,
-                '-af', `silenceremove=start_periods=1:start_silence=0.08:start_threshold=-45dB,areverse,silenceremove=start_periods=1:start_silence=0.14:start_threshold=-45dB,areverse,atempo=${tempo.toFixed(2)},loudnorm=I=-16:TP=-1.5:LRA=11`,
-                '-ar', '48000',
-                '-ac', '2',
-                '-c:a', 'pcm_s16le',
-                cleanWav
-            ]);
-
-            const dur = leerDuracionWavSeg(cleanWav);
-            console.log(`🎙️  TTS [${escena.id}] (${model}/${voiceName}): ${dur.toFixed(2)}s`);
-            return { wavPath: cleanWav, durationSec: dur, model };
-        } catch (err) {
-            lastErr = err;
-            console.warn(`⚠️ TTS [${escena.id}] fallo en ${model}: ${err.message}`);
-        }
-    }
-    throw lastErr || new Error(`No se pudo sintetizar audio TTS para escena ${escena.id}`);
+async function sintetizarEscenaTts(cfg, escena, audioDir, opts = {}) {
+    return videoTtsService.sintetizarEscenaTts({
+        cfg,
+        escena,
+        audioDir,
+        modoVoz: opts.modoVoz || cfg?.voz?.modo || 'estandar',
+        grabadaAudioDir: opts.grabadaAudioDir || '',
+        previousText: opts.previousText || '',
+        nextText: opts.nextText || '',
+        moduloIa: 'PRODUCCION_LOTES',
+        detallePrefix: 'TTS Kit Comercio'
+    });
 }
 
 function generarCortinaSuaveWav(outWavPath, totalDurSec) {
@@ -2443,20 +2389,28 @@ async function main() {
         }, workDir, outPdfPath);
     }
 
-    // 5. Generar Video Vertical 9:16 con TTS Gemini
+    // 5. Generar Video Vertical 9:16 con servicio unificado de voz (estandar | martin | grabada)
     if (hacerVideo) {
+        const modoVozEfectivo = videoTtsService.normalizarModoVoz(args.voz || cfg.voz?.modo || 'estandar');
+        console.log(`🎙️  Modo de voz seleccionado: ${modoVozEfectivo}`);
         const timeline = [];
         let cursor = 0;
-        for (const escena of cfg.escenas) {
+        for (let i = 0; i < cfg.escenas.length; i++) {
+            const escena = cfg.escenas[i];
             const cleanWav = path.join(audioDir, `${escena.id}.wav`);
-            const puedeReusar = args.reuseAudio && !args.regenScenes.has(escena.id) && fs.existsSync(cleanWav);
+            const puedeReusar = modoVozEfectivo !== 'grabada' && args.reuseAudio && !args.regenScenes.has(escena.id) && fs.existsSync(cleanWav);
             let wavPath = cleanWav;
             let audioDur = 0;
             if (puedeReusar) {
                 audioDur = leerDuracionWavSeg(cleanWav);
                 console.log(`♻️ TTS reutilizado [${escena.id}]: ${audioDur.toFixed(2)}s`);
             } else {
-                const tts = await sintetizarEscenaTts(cfg, escena, audioDir);
+                const tts = await sintetizarEscenaTts(cfg, escena, audioDir, {
+                    modoVoz: modoVozEfectivo,
+                    grabadaAudioDir: args.audioDir,
+                    previousText: cfg.escenas[i - 1]?.tts_text || '',
+                    nextText: cfg.escenas[i + 1]?.tts_text || ''
+                });
                 wavPath = tts.wavPath;
                 audioDur = tts.durationSec;
             }

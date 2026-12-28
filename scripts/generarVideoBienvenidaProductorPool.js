@@ -33,6 +33,7 @@ const {
     leerCredencialesGeminiEnCaliente,
     registrarEventoIaSistema
 } = require('../src/services/iaCreditoMonitorService');
+const videoTtsService = require('../src/shared/videoTtsService');
 const { guardarPngOWeBpBufferEnPool } = require('../src/logistica/services/poolMediaStorageService');
 const PoolSvc = require('../src/logistica/services/poolMayoristaService');
 const PoolV2 = require('../src/logistica/services/poolMayoristaV2Service');
@@ -48,15 +49,20 @@ const VIDEO_H = 1280;
 const FPS = 24;
 
 function parseArgs(argv) {
-    const args = { config: '', serie: '', only: '', capturesDir: '', reuseAudio: false, reuseCaptures: false, noReset: false };
+    const args = { config: '', serie: '', only: '', capturesDir: '', reuseAudio: false, reuseCaptures: false, noReset: false, voz: '', audioDir: '' };
     for (let i = 2; i < argv.length; i++) {
-        if (argv[i] === '--config' && argv[i + 1]) args.config = argv[++i];
-        else if (argv[i] === '--serie' && argv[i + 1]) args.serie = argv[++i];
-        else if (argv[i] === '--only' && argv[i + 1]) args.only = argv[++i];
-        else if (argv[i] === '--captures-dir' && argv[i + 1]) args.capturesDir = argv[++i];
-        else if (argv[i] === '--reuse-audio') args.reuseAudio = true;
-        else if (argv[i] === '--reuse-captures') args.reuseCaptures = true;
-        else if (argv[i] === '--no-reset') args.noReset = true;
+        const a = argv[i];
+        if (a === '--config' && argv[i + 1]) args.config = argv[++i];
+        else if (a === '--serie' && argv[i + 1]) args.serie = argv[++i];
+        else if (a === '--only' && argv[i + 1]) args.only = argv[++i];
+        else if (a === '--captures-dir' && argv[i + 1]) args.capturesDir = argv[++i];
+        else if (a === '--reuse-audio') args.reuseAudio = true;
+        else if (a === '--reuse-captures') args.reuseCaptures = true;
+        else if (a === '--no-reset') args.noReset = true;
+        else if (a === '--voz' && argv[i + 1]) args.voz = argv[++i];
+        else if (a.startsWith('--voz=')) args.voz = a.slice('--voz='.length);
+        else if (a === '--audio-dir' && argv[i + 1]) args.audioDir = argv[++i];
+        else if (a.startsWith('--audio-dir=')) args.audioDir = a.slice('--audio-dir='.length);
     }
     return args;
 }
@@ -597,80 +603,18 @@ async function capturarPantallasRealesPortal(cfg, capturesDir, { noReset = false
 // ============================================================================
 // 2. LOCUCIÓN NEURAL GEMINI TTS POR ESCENA + NORMALIZACIÓN + DURACIONES
 // ============================================================================
-async function sintetizarEscenaTts(cfg, escena, audioDir) {
-    const rawWav = path.join(audioDir, `${escena.id}_raw.wav`);
-    const cleanWav = path.join(audioDir, `${escena.id}.wav`);
-    const { apiKey } = leerCredencialesGeminiEnCaliente();
-    if (!apiKey) throw new Error('GEMINI_API_KEY no configurada en .env');
-
-    const modelos = cfg.voz?.modelos || ['gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts', 'gemini-3.8-flash-tts'];
-    const voiceName = cfg.voz?.voice_name || 'Orus';
-    const stylePrompt = cfg.voz?.style_prompt || 'Leé en español argentino rioplatense natural, pausado, cálido y profesional.';
-    const texto = `${stylePrompt}\n\n${escena.tts_text}`;
-
-    let lastErr = null;
-    for (const model of modelos) {
-        try {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-            const resp = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    contents: [{ parts: [{ text: texto }] }],
-                    generationConfig: {
-                        responseModalities: ['AUDIO'],
-                        speechConfig: {
-                            voiceConfig: {
-                                prebuiltVoiceConfig: { voiceName }
-                            }
-                        }
-                    }
-                })
-            });
-            const data = await resp.json().catch(() => ({}));
-            if (!resp.ok) {
-                lastErr = new Error(`${model} HTTP ${resp.status}: ${data?.error?.message || 'Error TTS'}`);
-                console.warn(`⚠️ ${lastErr.message}`);
-                continue;
-            }
-            const part = data?.candidates?.[0]?.content?.parts?.find(p => p?.inlineData?.data);
-            if (!part) {
-                lastErr = new Error(`${model} no devolvió audio inlineData`);
-                continue;
-            }
-            const mime = String(part.inlineData.mimeType || 'audio/L16;codec=pcm;rate=24000');
-            const mRate = mime.match(/rate=(\d+)/i);
-            const sampleRate = mRate ? Number(mRate[1]) : 24000;
-            const pcmBuf = Buffer.from(part.inlineData.data, 'base64');
-            fs.writeFileSync(rawWav, wrapPcmToWav(pcmBuf, sampleRate, 1, 16));
-
-            registrarEventoIaSistema({
-                modulo: 'PRODUCCION_LOTES',
-                detalle: `TTS Video Pool (${cfg.slug}:${escena.id})`,
-                rawResponseData: data,
-                modelo: model
-            });
-
-            // Recorte de silencios extremos + ritmo ágil natural (atempo 1.20 sin alterar pitch) + 48kHz stereo (-16 LUFS)
-            const tempo = Number(cfg.voz?.atempo || 1.20);
-            runFfmpegSync([
-                '-i', rawWav,
-                '-af', `silenceremove=start_periods=1:start_silence=0.08:start_threshold=-45dB,areverse,silenceremove=start_periods=1:start_silence=0.12:start_threshold=-45dB,areverse,atempo=${tempo.toFixed(2)},loudnorm=I=-16:TP=-1.5:LRA=11`,
-                '-ar', '48000',
-                '-ac', '2',
-                '-c:a', 'pcm_s16le',
-                cleanWav
-            ]);
-
-            const dur = leerDuracionWavSeg(cleanWav);
-            console.log(`🎙️  TTS [${escena.id}] (${model}/${voiceName}): ${dur.toFixed(2)}s`);
-            return { wavPath: cleanWav, durationSec: dur, model };
-        } catch (err) {
-            lastErr = err;
-            console.warn(`⚠️ TTS [${escena.id}] fallo en ${model}: ${err.message}`);
-        }
-    }
-    throw lastErr || new Error(`No se pudo sintetizar audio TTS para escena ${escena.id}`);
+async function sintetizarEscenaTts(cfg, escena, audioDir, opts = {}) {
+    return videoTtsService.sintetizarEscenaTts({
+        cfg,
+        escena,
+        audioDir,
+        modoVoz: opts.modoVoz || cfg?.voz?.modo || 'estandar',
+        grabadaAudioDir: opts.grabadaAudioDir || '',
+        previousText: opts.previousText || '',
+        nextText: opts.nextText || '',
+        moduloIa: 'PRODUCCION_LOTES',
+        detallePrefix: 'TTS Video Pool'
+    });
 }
 
 // ============================================================================
@@ -1716,17 +1660,25 @@ async function main() {
             const cAudioDir = path.join(cWorkDir, 'audio');
             fs.mkdirSync(cAudioDir, { recursive: true });
 
+            const modoVozSerie = videoTtsService.normalizarModoVoz(args.voz || serieCfg.voz?.modo || 'estandar');
+            console.log(`🎙️  Modo de voz seleccionado (${capCfg.id}): ${modoVozSerie}`);
             const timeline = [];
             let cursor = 0;
-            for (const escena of capCfg.escenas) {
+            for (let i = 0; i < capCfg.escenas.length; i++) {
+                const escena = capCfg.escenas[i];
                 const cleanWav = path.join(cAudioDir, `${escena.id}.wav`);
                 let wavPath = cleanWav;
                 let audioDur = 0;
-                if (args.reuseAudio && fs.existsSync(cleanWav)) {
+                if (modoVozSerie !== 'grabada' && args.reuseAudio && fs.existsSync(cleanWav)) {
                     audioDur = leerDuracionWavSeg(cleanWav);
                     console.log(`♻️ TTS reutilizado [${escena.id}]: ${audioDur.toFixed(2)}s`);
                 } else {
-                    const tts = await sintetizarEscenaTts({ slug: capCfg.slug, voz: serieCfg.voz }, escena, cAudioDir);
+                    const tts = await sintetizarEscenaTts({ slug: capCfg.slug, voz: serieCfg.voz }, escena, cAudioDir, {
+                        modoVoz: modoVozSerie,
+                        grabadaAudioDir: args.audioDir,
+                        previousText: capCfg.escenas[i - 1]?.tts_text || '',
+                        nextText: capCfg.escenas[i + 1]?.tts_text || ''
+                    });
                     wavPath = tts.wavPath;
                     audioDur = tts.durationSec;
                 }
@@ -1776,18 +1728,26 @@ async function main() {
         console.log('♻️ Reutilizando capturas reales existentes.');
     }
 
-    // 2. Locución Gemini TTS por escena
+    // 2. Locución por escena (estandar | martin | grabada)
+    const modoVozEfectivo = videoTtsService.normalizarModoVoz(args.voz || cfg.voz?.modo || 'estandar');
+    console.log(`🎙️  Modo de voz seleccionado: ${modoVozEfectivo}`);
     const timeline = [];
     let cursor = 0;
-    for (const escena of cfg.escenas) {
+    for (let i = 0; i < cfg.escenas.length; i++) {
+        const escena = cfg.escenas[i];
         const cleanWav = path.join(audioDir, `${escena.id}.wav`);
         let wavPath = cleanWav;
         let audioDur = 0;
-        if (args.reuseAudio && fs.existsSync(cleanWav)) {
+        if (modoVozEfectivo !== 'grabada' && args.reuseAudio && fs.existsSync(cleanWav)) {
             audioDur = leerDuracionWavSeg(cleanWav);
             console.log(`♻️ TTS reutilizado [${escena.id}]: ${audioDur.toFixed(2)}s`);
         } else {
-            const tts = await sintetizarEscenaTts(cfg, escena, audioDir);
+            const tts = await sintetizarEscenaTts(cfg, escena, audioDir, {
+                modoVoz: modoVozEfectivo,
+                grabadaAudioDir: args.audioDir,
+                previousText: cfg.escenas[i - 1]?.tts_text || '',
+                nextText: cfg.escenas[i + 1]?.tts_text || ''
+            });
             wavPath = tts.wavPath;
             audioDur = tts.durationSec;
         }
