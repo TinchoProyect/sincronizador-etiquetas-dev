@@ -18,6 +18,8 @@ router.patch('/productores/:productorId/acuerdo-marco', ctrl.actualizarAcuerdoMa
 router.patch('/productores/:productorId/vidriera', ctrl.actualizarVidrieraProductor);
 router.post('/productores/:productorId/archivos', ctrl.subirArchivoVidrieraProductor);
 router.post('/productores/:productorId/portal-token', ctrl.generarTokenPortalProductor);
+router.post('/productores/:productorId/limpiar-ensayos', ctrl.limpiarEnsayosPrivadosProductor);
+router.get('/productores/:productorId/video-config', ctrl.exportarPlantillaVideoProductor);
 router.post('/productores/:productorId/reset-estado-cero-lab', ctrl.resetearProductorEstadoCeroLab);
 router.get('/transportistas', ctrl.listarTransportistas);
 router.post('/transportistas', ctrl.crearTransportista);
@@ -65,6 +67,8 @@ router.post('/campanas/:id/publicar', ctrl.publicarCampana);
 router.post('/campanas/:id/descartar-ensayo', ctrl.descartarBorradorOEnsayoAdmin);
 router.post('/campanas/:id/reabrir-ensayo', ctrl.reabrirEnsayoCampana);
 router.patch('/campanas/:id/visibilidad', ctrl.cambiarVisibilidadCampana);
+router.post('/campanas/:id/simular-demo-lab', ctrl.simularReservasDemoLab);
+router.get('/campanas/:id/extracto-muestra-lab', ctrl.descargarExtractoMuestraLab);
 router.post('/campanas/:id/activar-ventana-senas', ctrl.activarVentanaSenas);
 router.post('/campanas/:id/autorizar-despacho-garantizado', ctrl.autorizarDespachoGarantizado);
 router.post('/hitos/:hitoId/preauditar', ctrl.preauditarHitoPago);

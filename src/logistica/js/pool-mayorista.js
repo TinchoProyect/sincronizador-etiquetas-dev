@@ -401,6 +401,8 @@ function renderBarraLabActores() {
                 <button type="button" class="pm-btn pm-btn-sm pm-btn-warn" onclick="abrirVistaComoActor('CLIENTE_B2B_PROXIMAMENTE')" title="Previsualiza la pantalla Próximamente y permite votar con el cliente seleccionado">🟡 Preview "Próximamente"</button>
                 <button type="button" class="pm-btn pm-btn-sm" ${hayCampana ? '' : 'disabled'} onclick="abrirVistaComoActor('PROSPECTO_INVITACION')">🆕 Ver como Prospecto</button>
                 <button type="button" class="pm-btn pm-btn-sm" ${hayCampana ? '' : 'disabled'} onclick="abrirVistaComoActor('TRANSPORTE_COTIZACION')">🚛 Ver como Transporte</button>
+                <button type="button" class="pm-btn pm-btn-sm pm-btn-piloto" ${hayCampana ? '' : 'disabled'} onclick="simularDemoLabPrompt()" title="Solo Lab: completa cupo con 3 clientes B2B de etiquetas_pruebas y preaudita señas">🧪 Simular 3 reservas (Lab)</button>
+                <button type="button" class="pm-btn pm-btn-sm" ${hayCampana ? '' : 'disabled'} onclick="descargarExtractoMuestraLab()" title="Solo Lab: genera .xlsx de Home Banking que calza 100% con los hitos del lote activo">📥 Extracto muestra .xlsx</button>
             </div>
         </div>
     `;
@@ -2820,34 +2822,356 @@ async function subirFotoAdminModal() {
     }
 }
 
+const PROVINCIAS_AR_POOL = [
+    'Buenos Aires', 'CABA', 'Catamarca', 'Chaco', 'Chubut', 'Córdoba', 'Corrientes',
+    'Entre Ríos', 'Formosa', 'Jujuy', 'La Pampa', 'La Rioja', 'Mendoza', 'Misiones',
+    'Neuquén', 'Río Negro', 'Salta', 'San Juan', 'San Luis', 'Santa Cruz', 'Santa Fe',
+    'Santiago del Estero', 'Tierra del Fuego', 'Tucumán'
+];
+
 async function abrirModalNuevoProductor() {
+    const provOpts = PROVINCIAS_AR_POOL.map(pr => `<option value="${esc(pr)}">${esc(pr)}</option>`).join('');
+    let geoCoords = { lat: null, lng: null };
     const { value: form } = await Swal.fire({
-        title: '🏭 Nuevo Productor Pool',
+        title: '🏭 Alta y Previa de Productor',
+        width: 680,
         html: `
-            <input id="np-razon" class="swal2-input" placeholder="Razón Social (ej: JAHN S.A.S.)">
-            <input id="np-marca" class="swal2-input" placeholder="Nombre Marca (ej: Helnut's)">
-            <input id="np-cuit" class="swal2-input" placeholder="CUIT 11 dígitos">
-            <input id="np-loc" class="swal2-input" placeholder="Localidad, Provincia">
-            <input id="np-cbu" class="swal2-input" placeholder="CBU o Alias bancario">
-            <input id="np-wa" class="swal2-input" placeholder="WhatsApp">
+            <div style="text-align:left; font-size:0.8rem; display:grid; gap:8px; max-height:72vh; overflow-y:auto; padding-right:4px;">
+                <div style="display:flex; gap:6px; align-items:flex-end;">
+                    <label style="flex:1;"><b>CUIT (11 dígitos) *</b>
+                        <input id="np-cuit" class="swal2-input" style="width:100%;margin:3px 0 0;height:36px;font-size:0.84rem;" placeholder="Ej: 30716984520">
+                    </label>
+                    <button type="button" id="np-btn-arca" class="pm-btn pm-btn-sm pm-btn-primary" style="height:36px;white-space:nowrap;">🔍 Traer de ARCA</button>
+                </div>
+                <div id="np-arca-msg" style="font-size:0.73rem;color:#64748b;min-height:14px;"></div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                    <label><b>Razón Social *</b>
+                        <input id="np-razon" class="swal2-input" style="width:100%;margin:3px 0 0;height:36px;font-size:0.84rem;" placeholder="Ej: JAHN S.A.S.">
+                    </label>
+                    <label><b>Nombre Marca *</b>
+                        <input id="np-marca" class="swal2-input" style="width:100%;margin:3px 0 0;height:36px;font-size:0.84rem;" placeholder="Ej: Helnut's Pecan">
+                    </label>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                    <label><b>Localidad</b>
+                        <input id="np-loc" class="swal2-input" style="width:100%;margin:3px 0 0;height:36px;font-size:0.84rem;" placeholder="Ej: Gualeguaychú">
+                    </label>
+                    <label><b>Provincia (para corredor logístico)</b>
+                        <select id="np-prov" class="swal2-select" style="width:100%;margin:3px 0 0;height:36px;font-size:0.82rem;">
+                            <option value="">Seleccionar provincia...</option>
+                            ${provOpts}
+                        </select>
+                    </label>
+                </div>
+
+                <div style="display:flex; gap:6px; align-items:flex-end;">
+                    <label style="flex:1;"><b>Dirección de planta / retiro</b>
+                        <input id="np-dir" class="swal2-input" style="width:100%;margin:3px 0 0;height:36px;font-size:0.84rem;" placeholder="Ruta / Calle y altura">
+                    </label>
+                    <button type="button" id="np-btn-geo" class="pm-btn pm-btn-sm" style="height:36px;white-space:nowrap;">📍 Geocodificar</button>
+                </div>
+                <div id="np-geo-msg" style="font-size:0.73rem;color:#64748b;min-height:14px;"></div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+                    <label><b>Contacto</b>
+                        <input id="np-contacto" class="swal2-input" style="width:100%;margin:3px 0 0;height:36px;font-size:0.82rem;" placeholder="Nombre">
+                    </label>
+                    <label><b>WhatsApp</b>
+                        <input id="np-wa" class="swal2-input" style="width:100%;margin:3px 0 0;height:36px;font-size:0.82rem;" placeholder="5493446...">
+                    </label>
+                    <label><b>Email</b>
+                        <input id="np-email" class="swal2-input" style="width:100%;margin:3px 0 0;height:36px;font-size:0.82rem;" placeholder="correo@empresa.com">
+                    </label>
+                </div>
+
+                <details style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;">
+                    <summary style="cursor:pointer;font-weight:700;color:#334155;">Acuerdo Marco, CBU y Vidriera inicial (opcional)</summary>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">
+                        <label><b>Comisión % s/ neto</b>
+                            <input id="np-com" type="number" step="0.5" value="8" class="swal2-input" style="width:100%;margin:3px 0 0;height:34px;font-size:0.82rem;">
+                        </label>
+                        <label><b>Nivel de confianza</b>
+                            <select id="np-nivel" class="swal2-select" style="width:100%;margin:3px 0 0;height:34px;font-size:0.8rem;">
+                                <option value="NIVEL_1_CONTRA_GUIA">Nivel 1 · Contra guía</option>
+                                <option value="NIVEL_2_INMEDIATO">Nivel 2 · Inmediato</option>
+                            </select>
+                        </label>
+                        <label><b>Banco</b>
+                            <input id="np-banco" class="swal2-input" style="width:100%;margin:3px 0 0;height:34px;font-size:0.82rem;" placeholder="Ej: Banco Entre Ríos">
+                        </label>
+                        <label><b>CBU o Alias bancario</b>
+                            <input id="np-cbu" class="swal2-input" style="width:100%;margin:3px 0 0;height:34px;font-size:0.82rem;" placeholder="22 dígitos o alias">
+                        </label>
+                        <label><b>RNE N°</b>
+                            <input id="np-rne" class="swal2-input" style="width:100%;margin:3px 0 0;height:34px;font-size:0.82rem;" placeholder="Ej: 08-004125">
+                        </label>
+                        <label><b>Sellos (separados por coma)</b>
+                            <input id="np-sellos" class="swal2-input" style="width:100%;margin:3px 0 0;height:34px;font-size:0.82rem;" placeholder="Sin TACC, RNE Vigente">
+                        </label>
+                    </div>
+                    <label style="display:block;margin-top:8px;"><b>Presentación breve de planta</b>
+                        <textarea id="np-desc" rows="2" class="swal2-textarea" style="width:100%;margin:3px 0 0;font-size:0.8rem;" placeholder="Quiénes son, ubicación, capacidad y forma de trabajo..."></textarea>
+                    </label>
+                </details>
+                <input id="np-cond-iva" type="hidden" value="Responsable Inscripto">
+            </div>
         `,
         showCancelButton: true,
-        preConfirm: () => ({
-            razon_social: document.getElementById('np-razon').value,
-            nombre_marca: document.getElementById('np-marca').value,
-            cuit: document.getElementById('np-cuit').value,
-            localidad: document.getElementById('np-loc').value,
-            cbu: document.getElementById('np-cbu').value,
-            telefono_whatsapp: document.getElementById('np-wa').value
-        })
+        confirmButtonText: 'Crear y abrir Checklist Pre-Reunión →',
+        cancelButtonText: 'Cancelar',
+        didOpen: () => {
+            const btnArca = document.getElementById('np-btn-arca');
+            const msgArca = document.getElementById('np-arca-msg');
+            if (btnArca) {
+                btnArca.onclick = async () => {
+                    const cuit = String(document.getElementById('np-cuit')?.value || '').replace(/\D+/g, '');
+                    if (cuit.length !== 11) {
+                        msgArca.textContent = 'Ingresá 11 dígitos válidos antes de consultar ARCA.';
+                        msgArca.style.color = '#b91c1c';
+                        return;
+                    }
+                    btnArca.disabled = true;
+                    msgArca.textContent = 'Consultando padrón ARCA...';
+                    msgArca.style.color = '#475569';
+                    try {
+                        const r = await apiPool(`/arca-cuit/${cuit}`);
+                        const a = r.data?.arca || r.arca || r.data || {};
+                        const rs = a.razon_social || a.razonSocial || a.nombre || '';
+                        const cond = a.condicion_iva || a.condicionIva || '';
+                        if (rs) {
+                            document.getElementById('np-razon').value = rs;
+                            if (!document.getElementById('np-marca').value) document.getElementById('np-marca').value = rs;
+                            if (cond) document.getElementById('np-cond-iva').value = cond;
+                            msgArca.textContent = `✓ ARCA: ${rs}${cond ? ` (${cond})` : ''}`;
+                            msgArca.style.color = '#047857';
+                        } else {
+                            msgArca.textContent = a.error ? `Aviso ARCA: ${a.error}` : 'Sin datos en padrón; completá manualmente.';
+                            msgArca.style.color = '#92400e';
+                        }
+                    } catch (err) {
+                        msgArca.textContent = `Aviso: ${err.message}`;
+                        msgArca.style.color = '#92400e';
+                    } finally {
+                        btnArca.disabled = false;
+                    }
+                };
+            }
+
+            const btnGeo = document.getElementById('np-btn-geo');
+            const msgGeo = document.getElementById('np-geo-msg');
+            if (btnGeo) {
+                btnGeo.onclick = async () => {
+                    const q = [
+                        document.getElementById('np-dir')?.value,
+                        document.getElementById('np-loc')?.value,
+                        document.getElementById('np-prov')?.value,
+                        'Argentina'
+                    ].filter(Boolean).join(', ');
+                    if (q.length < 8) {
+                        msgGeo.textContent = 'Completá dirección o localidad antes de geocodificar.';
+                        return;
+                    }
+                    btnGeo.disabled = true;
+                    msgGeo.textContent = 'Buscando coordenadas...';
+                    try {
+                        const gr = await fetch(`/api/public/pool/prospecto/geocodificar?q=${encodeURIComponent(q)}`);
+                        const gj = await gr.json().catch(() => ({}));
+                        const first = gj.data?.[0] || gj.results?.[0] || gj.data || null;
+                        const lat = Number(first?.lat);
+                        const lng = Number(first?.lon ?? first?.lng);
+                        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+                            geoCoords = { lat, lng };
+                            msgGeo.textContent = `✓ Ubicación fijada (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
+                            msgGeo.style.color = '#047857';
+                        } else {
+                            msgGeo.textContent = 'No se encontraron coordenadas exactas; podés fijarlas luego en Mi Planta.';
+                            msgGeo.style.color = '#92400e';
+                        }
+                    } catch (err) {
+                        msgGeo.textContent = `Error geocodificando: ${err.message}`;
+                        msgGeo.style.color = '#92400e';
+                    } finally {
+                        btnGeo.disabled = false;
+                    }
+                };
+            }
+        },
+        preConfirm: () => {
+            const cbuRaw = String(document.getElementById('np-cbu')?.value || '').trim();
+            const isCbuNum = cbuRaw.replace(/\s+/g, '').match(/^\d{22}$/);
+            const cuit = String(document.getElementById('np-cuit')?.value || '').replace(/\D+/g, '');
+            const razon = String(document.getElementById('np-razon')?.value || '').trim();
+            const marca = String(document.getElementById('np-marca')?.value || '').trim();
+            if (cuit.length !== 11 || !razon || !marca) {
+                Swal.showValidationMessage('Completá CUIT (11 dígitos), Razón Social y Nombre Marca.');
+                return false;
+            }
+            return {
+                cuit,
+                razon_social: razon,
+                nombre_marca: marca,
+                condicion_iva: document.getElementById('np-cond-iva')?.value || 'Responsable Inscripto',
+                localidad: document.getElementById('np-loc')?.value || '',
+                provincia: document.getElementById('np-prov')?.value || '',
+                direccion_planta: document.getElementById('np-dir')?.value || '',
+                contacto_nombre: document.getElementById('np-contacto')?.value || '',
+                telefono_whatsapp: document.getElementById('np-wa')?.value || '',
+                email: document.getElementById('np-email')?.value || '',
+                banco_nombre: document.getElementById('np-banco')?.value || '',
+                cbu: isCbuNum ? cbuRaw.replace(/\s+/g, '') : '',
+                alias_bancario: (!isCbuNum && cbuRaw) ? cbuRaw : '',
+                planta_lat: geoCoords.lat,
+                planta_lng: geoCoords.lng,
+                _acuerdo: {
+                    comision_default_porcentaje: Number(document.getElementById('np-com')?.value || 8),
+                    nivel_confianza_cobro: document.getElementById('np-nivel')?.value || 'NIVEL_1_CONTRA_GUIA'
+                },
+                _vidriera: {
+                    rne_numero: String(document.getElementById('np-rne')?.value || '').trim(),
+                    sellos: String(document.getElementById('np-sellos')?.value || '').split(',').map(s => s.trim()).filter(Boolean),
+                    presentacion: String(document.getElementById('np-desc')?.value || '').trim()
+                }
+            };
+        }
     });
-    if (!form || !form.cuit) return;
+    if (!form) return;
     try {
-        await apiPool('/productores', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) });
+        const acuerdo = form._acuerdo;
+        const vidriera = form._vidriera;
+        delete form._acuerdo;
+        delete form._vidriera;
+        const res = await apiPool('/productores', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) });
+        const created = res.data;
+        if (created?.id) {
+            if (acuerdo) {
+                await apiPool(`/productores/${created.id}/acuerdo-marco`, {
+                    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(acuerdo)
+                }).catch(() => {});
+            }
+            if (vidriera && (vidriera.rne_numero || vidriera.sellos.length > 0 || vidriera.presentacion)) {
+                await apiPool(`/productores/${created.id}/vidriera`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        rne_numero: vidriera.rne_numero || undefined,
+                        sellos_certificaciones_json: vidriera.sellos.length > 0 ? vidriera.sellos : undefined,
+                        descripcion_historia: vidriera.presentacion || undefined
+                    })
+                }).catch(() => {});
+            }
+        }
         await recargarTodo();
+        if (created?.id) {
+            await abrirChecklistPreviaProductor(created.id);
+        }
     } catch (err) {
         Swal.fire('Error', err.message, 'error');
     }
+}
+
+async function abrirChecklistPreviaProductor(productorId) {
+    const p = productoresList.find(x => Number(x.id) === Number(productorId));
+    if (!p) return Swal.fire('Productor no encontrado', '', 'warning');
+    const ubicTxt = [p.localidad, p.provincia].filter(Boolean).join(', ') || 'su zona';
+    const r = await Swal.fire({
+        title: `📋 Checklist Pre-Reunión · ${esc(p.nombre_marca)}`,
+        width: 560,
+        showConfirmButton: true,
+        confirmButtonText: 'Listo',
+        html: `
+            <div style="text-align:left; font-size:0.82rem; display:flex; flex-direction:column; gap:8px;">
+                <p style="margin:0 0 4px; color:#475569;">
+                    Dejá todo preparado antes de compartir pantalla o enviarle el link en <b>Estado Cero</b>:
+                </p>
+                <button type="button" id="cp-step-radar" class="pm-btn" style="justify-content:flex-start;padding:10px 12px;text-align:left;">
+                    <span><strong>1.</strong> 🔎 Relevar expresos públicos de <strong>${esc(ubicTxt)}</strong></span>
+                </button>
+                <button type="button" id="cp-step-vid" class="pm-btn" style="justify-content:flex-start;padding:10px 12px;text-align:left;">
+                    <span><strong>2.</strong> 🏛️ Subir logo, fotos o video en <strong>Vidriera</strong></span>
+                </button>
+                <button type="button" id="cp-step-link" class="pm-btn pm-btn-ok" style="justify-content:flex-start;padding:10px 12px;text-align:left;">
+                    <span><strong>3.</strong> 📲 Copiar / Enviar <strong>Link Estable en Estado Cero</strong></span>
+                </button>
+                <button type="button" id="cp-step-vidcfg" class="pm-btn pm-btn-piloto" style="justify-content:flex-start;padding:10px 12px;text-align:left;">
+                    <span><strong>4.</strong> 🎬 Descargar plantilla <strong>JSON para Video</strong> personalizado</span>
+                </button>
+            </div>
+        `,
+        didOpen: () => {
+            document.getElementById('cp-step-radar').onclick = () => {
+                Swal.close();
+                abrirModalRadarTransportes({ localidad: p.localidad || '', provincia: p.provincia || '' });
+            };
+            document.getElementById('cp-step-vid').onclick = () => {
+                Swal.close();
+                abrirModalVidrieraProductor(p.id);
+            };
+            document.getElementById('cp-step-link').onclick = () => {
+                Swal.close();
+                enviarOabrirAccesoProductor(p.id, true);
+            };
+            document.getElementById('cp-step-vidcfg').onclick = () => {
+                window.open(`/api/logistica/pool/productores/${p.id}/video-config?download=1`, '_blank', 'noopener');
+            };
+        }
+    });
+    return r;
+}
+
+async function limpiarEnsayosPrivadosPrompt(prodIdParam) {
+    const prod = productoresList.find(x => Number(x.id) === Number(prodIdParam));
+    const conf = await Swal.fire({
+        title: `🧹 ¿Limpiar ensayos privados de "${prod?.nombre_marca || 'Productor'}"?`,
+        html: `<div style="text-align:left;font-size:0.84rem;color:#334155;">
+            Se archivan únicamente <b>borradores sin congelar</b> y lotes en <b>Modo Prueba Privado (ENSAYO_PRIVADO)</b> que no tengan pagos acreditados ni facturas ARCA reales.<br><br>
+            <span style="color:#047857;font-weight:700;">✓ Se preservan intactos:</span> Vidriera/Mi Planta, CBU/Alias, delegación ARCA, link estable y cualquier lote comercial real.
+        </div>`,
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonText: 'Sí, limpiar ensayos',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#047857'
+    });
+    if (!conf.isConfirmed) return;
+    try {
+        const res = await apiPool(`/productores/${prodIdParam}/limpiar-ensayos`, { method: 'POST' });
+        const d = res.data || {};
+        campanaActivaId = null;
+        await recargarTodo();
+        Swal.fire({
+            icon: 'success',
+            title: 'Ensayos privados limpiados',
+            text: `Ensayos archivados: ${d.ensayos_limpiados || 0} · Compulsas cerradas: ${d.compulsas_cerradas || 0} · Lotes comerciales protegidos: ${d.campanas_reales_protegidas || 0}.`,
+            timer: 3200
+        });
+    } catch (err) {
+        Swal.fire('No se pudo limpiar ensayos', err.message, 'error');
+    }
+}
+
+async function simularDemoLabPrompt() {
+    if (!labNetworkInfo?.es_laboratorio || !detalleActual?.campana?.id) return;
+    const cid = detalleActual.campana.id;
+    try {
+        const res = await apiPool(`/campanas/${cid}/simular-demo-lab`, { method: 'POST' });
+        const d = res.data || {};
+        await recargarTodo();
+        Swal.fire({
+            icon: 'success',
+            title: 'Kit Demo Lab cargado',
+            text: `Órdenes creadas: ${d.ordenes_creadas || 0} · Ventana señas activada: ${d.ventana_senas_activada ? 'Sí' : 'No'} · Hitos preauditados: ${d.hitos_preauditados || 0}.`,
+            timer: 3000
+        });
+    } catch (err) {
+        Swal.fire('Error en Kit Demo Lab', err.message, 'error');
+    }
+}
+
+function descargarExtractoMuestraLab() {
+    if (!labNetworkInfo?.es_laboratorio || !detalleActual?.campana?.id) return;
+    window.open(`/api/logistica/pool/campanas/${detalleActual.campana.id}/extracto-muestra-lab`, '_blank', 'noopener');
 }
 
 async function abrirModalNuevoTransporte() {
@@ -3147,12 +3471,14 @@ async function abrirModalProductoresYAccesos() {
                 </td>
                 <td>
                     <div style="display:flex; gap:5px; flex-wrap:wrap;">
+                        <button type="button" class="pm-btn pm-btn-sm pm-btn-piloto" onclick="Swal.close(); abrirChecklistPreviaProductor(${p.id});">📋 Previa</button>
                         <button type="button" class="pm-btn pm-btn-sm pm-btn-piloto" onclick="Swal.close(); abrirModalVidrieraProductor(${p.id});">🏛️ Vidriera</button>
                         <button type="button" class="pm-btn pm-btn-sm" onclick="Swal.close(); abrirModalEditarAcuerdoProductor(${p.id});">⚙️ Acuerdo Marco</button>
                         <button type="button" class="pm-btn pm-btn-sm pm-btn-primary" onclick="Swal.close(); enviarOabrirAccesoProductor(${p.id}, true);">📲 Enviar Acceso</button>
                         <button type="button" class="pm-btn pm-btn-sm pm-btn-ok" onclick="enviarOabrirAccesoProductor(${p.id}, false);">👁️ Abrir Portal</button>
                         <button type="button" class="pm-btn pm-btn-sm" onclick="Swal.close(); regenerarTokenProductorPrompt(${p.id});" title="Revoca el link anterior y genera uno nuevo">🔄 Regenerar Link</button>
-                        ${labNetworkInfo?.es_laboratorio ? `<button type="button" class="pm-btn pm-btn-sm pm-btn-danger" onclick="Swal.close(); resetearProductorEstadoCeroLabPrompt(${p.id});">🧹 Estado Cero</button>` : ''}
+                        <button type="button" class="pm-btn pm-btn-sm" onclick="Swal.close(); limpiarEnsayosPrivadosPrompt(${p.id});" title="Archiva borradores y ensayos privados sin pagos reales preservando Vidriera, CBU, ARCA y link estable">🧹 Limpiar Ensayos</button>
+                        ${labNetworkInfo?.es_laboratorio ? `<button type="button" class="pm-btn pm-btn-sm pm-btn-danger" onclick="Swal.close(); resetearProductorEstadoCeroLabPrompt(${p.id});">🧹 Estado Cero (Lab)</button>` : ''}
                     </div>
                 </td>
             </tr>

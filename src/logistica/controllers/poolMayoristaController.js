@@ -1850,3 +1850,386 @@ exports.resetearProductorEstadoCeroLab = async (req, res) => {
         return handleError(res, err, 'POOL-RESET-ESTADO-CERO-LAB');
     }
 };
+
+exports.limpiarEnsayosPrivadosProductor = async (req, res) => {
+    try {
+        const data = await PoolV2.limpiarEnsayosPrivadosProductor(pool, req.params.productorId, getActorUsuario(req));
+        return res.json({ success: true, data });
+    } catch (err) {
+        return handleError(res, err, 'POOL-LIMPIAR-ENSAYOS');
+    }
+};
+
+exports.exportarPlantillaVideoProductor = async (req, res) => {
+    try {
+        const pId = Number(req.params.productorId);
+        const pRes = await pool.query(`SELECT * FROM public.pool_productores WHERE id = $1 LIMIT 1`, [pId]);
+        if (pRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Productor no encontrado.' });
+        const prod = pRes.rows[0];
+
+        const [cfgRes, trRes, tokRes] = await Promise.all([
+            pool.query(`SELECT deposito_lamda_direccion, deposito_lamda_horario_recepcion FROM public.pool_configuracion WHERE id = 1 LIMIT 1`).catch(() => ({ rows: [] })),
+            pool.query(`SELECT * FROM public.pool_transportistas WHERE activo = TRUE AND COALESCE(es_prueba_automatizada, FALSE) = FALSE ORDER BY nombre_comercial ASC`),
+            pool.query(`SELECT token_prefix FROM public.pool_tokens_acceso WHERE productor_id = $1 AND rol = 'PRODUCTOR_PORTAL' AND activo = TRUE ORDER BY id DESC LIMIT 1`, [pId]).catch(() => ({ rows: [] }))
+        ]);
+        const cfgDep = cfgRes.rows[0] || {};
+        const clasif = PoolRadar.clasificarTransportistasPorCorredor(trRes.rows, {
+            provincia: prod.provincia || '',
+            localidad: prod.localidad || ''
+        });
+        const expresosEjemplo = (clasif.sugeridos_corredor || []).slice(0, 4).map(t => ({
+            nombre: t.nombre_comercial,
+            rol: t.rol_ruta === 'DIRECTO_A_LA_PLATA'
+                ? 'Directo a La Plata'
+                : (t.rol_ruta === 'TRONCAL_HASTA_CABECERA_CABA'
+                    ? (t.direccion_cabecera_intermedia ? `Hasta ${t.direccion_cabecera_intermedia}` : 'Hasta Cabecera CABA')
+                    : (t.rol_ruta === 'MULTIRUTA_NACIONAL' ? 'Red Nacional → La Plata' : 'Corredor origen'))
+        }));
+
+        const slugBase = String(prod.nombre_marca || prod.razon_social || `productor-${pId}`)
+            .toLowerCase()
+            .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || `productor-${pId}`;
+        const marcaClean = String(prod.nombre_marca || prod.razon_social || 'Productor').trim();
+        const destNombre = String(prod.contacto_nombre || '').trim().split(/\s+/)[0] || marcaClean;
+        const ubicacion = [prod.localidad, prod.provincia].filter(Boolean).join(', ') || 'Origen';
+        const depDir = cfgDep.deposito_lamda_direccion || 'Av. 19 N° 406, La Plata';
+        const depHorario = cfgDep.deposito_lamda_horario_recepcion || 'Lun a Vie 08:00 a 15:00 hs';
+        const fileSlug = `${slugBase}`;
+
+        const plantilla = {
+            slug: fileSlug,
+            marca: marcaClean,
+            marca_pronunciacion: marcaClean.replace(/['’]/g, ''),
+            destinatario_nombre: destNombre,
+            razon_social: prod.razon_social,
+            ubicacion,
+            portal_token: tokRes.rows[0]?.token_prefix ? `<REEMPLAZAR_POR_TOKEN_COMPLETO_${tokRes.rows[0].token_prefix}>` : '<REEMPLAZAR_POR_TOKEN_PORTAL>',
+            productor_codigo: prod.codigo,
+            deposito_lamda_dir: depDir,
+            deposito_lamda_horario: depHorario,
+            ejemplo: {
+                es_ilustrativo: true,
+                nota_disclaimer: 'Ejemplo ilustrativo · Vos definís cajas, seña y precio neto en cada lote',
+                producto_nombre: '<COMPLETAR_PRODUCTO_EJEMPLO>',
+                producto_corto: '<PRODUCTO_CORTO>',
+                calibre_categoria: 'Cosecha 2026',
+                envase: 'Caja 10 kg',
+                cajas: 10,
+                peso_caja_kg: 10,
+                precio_neto_caja: 100000,
+                precio_neto_kg: 10000,
+                alicuota_iva: 10.5,
+                sena_pct: 50,
+                saldo_pct: 50,
+                flete_referencia_total_neto: 85000,
+                comision_lamda_pct_referencia: Number(prod.comision_default_porcentaje || 8)
+            },
+            expresos_ejemplo: expresosEjemplo,
+            voz: {
+                modelos: ['gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts', 'gemini-3.8-flash-tts'],
+                voice_name: 'Orus',
+                style_prompt: `Leé el siguiente texto en español argentino rioplatense natural, pausado, cálido, sobrio y profesional, como un dueño de taller hablándole de par a par a un productor amigo. Sin tono publicitario exagerado ni apuro. Hacé pausas claras entre oraciones. Pronunciá 'Lánda' suave y naturalmente como marca de una sola fluidez, '${marcaClean.replace(/['’]/g, '')}' con naturalidad, 'cuit' como cuit y 'iva' como iva.`
+            },
+            output_rel: `reports/LAMDA_Pool_Productores_${fileSlug}.mp4`,
+            poster_rel: `reports/LAMDA_Pool_Productores_${fileSlug}_poster.webp`,
+            escenas: [
+                {
+                    id: 'apertura',
+                    etiqueta: 'POOL MAYORISTA',
+                    titulo: 'Venta directa a comercios, sin carga administrativa',
+                    subtitulos: [
+                        `Hola ${destNombre}, te armamos este resumen breve para llegar con todo claro a la charla.`,
+                        `La idea es conectar directo a ${marcaClean} con comercios reales de La Plata.`,
+                        'Sin exigir pallet cerrado completo ni perseguir diez chats por WhatsApp.'
+                    ],
+                    tts_text: `Hola ${destNombre}, te armamos este resumen breve para que llegues con todo claro a nuestra charla. La idea es simple: conectar directo a ${marcaClean.replace(/['’]/g, '')} con comercios reales de La Plata, sin exigir un pallet cerrado completo ni cargarte diez chats sueltos por WhatsApp.`
+                },
+                {
+                    id: 'roles',
+                    etiqueta: 'LOS 3 ROLES',
+                    titulo: 'Cada uno hace lo que sabe hacer',
+                    subtitulos: [
+                        'Vos producís en origen, fijás tu precio neto y facturás directo al comprador.',
+                        'LAMDA verifica comercios con CUIT, ordena el flete y audita cada transferencia.',
+                        'Recibimos la carga en La Plata y liberamos solo contra saldo 100% acreditado.'
+                    ],
+                    tts_text: 'El esquema tiene tres roles bien claros. Vos producís en origen, definís tu precio neto en planta y facturás directo al comprador. Lánda verifica a los comercios con cuit, coordina el flete, audita las transferencias y recibe la carga en La Plata. Y los comercios reservan directo dentro de un lote consolidado.'
+                },
+                {
+                    id: 'garantia_cobro',
+                    etiqueta: 'TU PLATA Y TU CARGA',
+                    titulo: 'Cuándo cobrás cada peso (y por qué nunca despachás a ciegas)',
+                    mostrar_badge_ejemplo: true,
+                    subtitulos: [
+                        'Los valores de este video son solo un ejemplo ilustrativo: vos definís cajas, seña y tu neto en cada lote.',
+                        '1. Primero se suman reservas firmes con CUIT. Todavía no movés una sola caja.',
+                        '2. Al completar el cupo, se acredita la seña en tu cuenta antes de despachar.',
+                        `3. Recién ahí sale el flete hacia nuestro depósito en ${depDir}.`,
+                        '4. Ninguna caja se entrega sin el saldo restante acreditado y tu factura emitida.'
+                    ],
+                    tts_text: `Vayamos al eje más importante: tu plata y tu carga. Aclaración clave: los valores de ejemplo son solo ilustrativos; vos definís la cantidad de cajas, el porcentaje de seña y tu neto en cada partida. Paso uno: primero se suman reservas firmes con cuit; hasta completar el cupo no movés una sola caja. Paso dos: recién cuando se acredita la seña en tu cuenta se autoriza la salida desde planta. Paso tres: el transporte consolida la entrega en nuestro depósito de ${depDir}. Y paso cuatro: ninguna caja se entrega sin el saldo restante acreditado y tu factura emitida.`
+                },
+                {
+                    id: 'pantalla_propuesta',
+                    etiqueta: 'TU PORTAL · PASO 1',
+                    titulo: 'Tu vidriera y tu oferta, en lenguaje simple',
+                    mostrar_badge_ejemplo: true,
+                    subtitulos: [
+                        'Así vas a ver tu espacio desde el celular: tu planta, habilitaciones y un único precio neto por caja.',
+                        'Flete y gestión LAMDA se suman aparte sin tocar tu neto.',
+                        expresosEjemplo.length > 0
+                            ? `Ya tenés precargados ${expresosEjemplo.length} expresos reales de tu zona para pedir presupuestos.`
+                            : 'Podés elegir tu expreso habitual o dejarnos la logística a nosotros.'
+                    ],
+                    tts_text: `Así se ve tu propio portal desde el celular. Tenés tu presentación de planta y tus certificaciones, y armás un lote cargando un único precio neto en mano por caja. Flete y gestión de Lánda se suman arriba sin tocar nunca lo que te queda limpio.`
+                },
+                {
+                    id: 'pantalla_pallet_cobros',
+                    etiqueta: 'TU PORTAL · EN VIVO',
+                    titulo: 'Pallet en vivo y cobros listos para facturar',
+                    mostrar_badge_ejemplo: true,
+                    subtitulos: [
+                        'En vivo ves qué cajas ya están reservadas, por qué razón social y con qué CUIT.',
+                        'Conciliás señas en 1 clic subiendo el extracto de tu Home Banking.',
+                        'Facturás todo el lote en ARCA en 1 clic (sin dar Clave Fiscal) o bajás el Excel contable.'
+                    ],
+                    tts_text: 'Una vez publicado el lote, seguís todo desde pantallas muy limpias. En el mapa del pallet ves en tiempo real qué cajas se reservaron, con razón social y cuit de cada comercio. Para las señas, subís el extracto de tu Home Banking y conciliás en un clic. Y para facturar, bajás el Excel listo para tu contador o emitís todas las facturas en Arca en un solo clic por delegación oficial, sin entregarnos jamás tu clave fiscal.'
+                },
+                {
+                    id: 'cierre',
+                    etiqueta: 'MODO PRUEBA PRIVADO',
+                    titulo: 'Ya está listo para recorrer juntos en la reunión',
+                    subtitulos: [
+                        'Tu espacio hoy está en Modo Prueba Privado: solo lo vemos vos y LAMDA.',
+                        'En la charla lo revisamos juntos y ajustamos cajas, seña y precio real.',
+                        `Recién cuando vos confirmes, sale a comercios piloto. ¡Nos vemos pronto, ${destNombre}!`
+                    ],
+                    tts_text: `Para que estés totalmente tranquilo: tu espacio hoy está en modo prueba privado, solo lo vemos vos y Lánda. En la reunión lo recorremos juntos en quince minutos, ajustamos tus valores reales de cajas, seña y precio neto, y recién cuando vos des el visto bueno sale a comercios piloto. Nos vemos pronto, ${destNombre}.`
+                }
+            ]
+        };
+
+        if (String(req.query?.download || '') === '1') {
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Content-Disposition', `attachment; filename="${fileSlug}.json"`);
+            return res.send(JSON.stringify(plantilla, null, 2));
+        }
+        return res.json({ success: true, data: plantilla });
+    } catch (err) {
+        return handleError(res, err, 'POOL-VIDEO-CONFIG');
+    }
+};
+
+exports.simularReservasDemoLab = async (req, res) => {
+    try {
+        if (!esModoLaboratorioPool()) {
+            return res.status(403).json({ success: false, error: 'La simulación de reservas de demo solo está habilitada en Modo Laboratorio.' });
+        }
+        const dbCheck = await pool.query(`SELECT current_database() AS db`);
+        if (String(dbCheck.rows[0]?.db || '').trim().toLowerCase() !== 'etiquetas_pruebas') {
+            return res.status(403).json({ success: false, error: 'Bloqueado: solo permitido sobre la base etiquetas_pruebas.' });
+        }
+
+        const campId = Number(req.params.id);
+        const cRes = await pool.query(`SELECT * FROM public.pool_campanas WHERE id = $1 LIMIT 1`, [campId]);
+        if (cRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Campaña no encontrada.' });
+        let camp = cRes.rows[0];
+
+        // Asegurar al menos 1 foto real (sintética) y 1 tramo de flete antes de congelar
+        const fotoCnt = await pool.query(
+            `SELECT COUNT(*)::int AS cnt FROM public.pool_archivos WHERE campana_id = $1 AND activo = TRUE AND categoria IN ('FOTO_LOTE','CERTIFICADO_LOTE')`,
+            [camp.id]
+        );
+        if ((fotoCnt.rows[0]?.cnt || 0) === 0) {
+            const sharp = require('sharp');
+            const { guardarPngOWeBpBufferEnPool } = require('../services/poolMediaStorageService');
+            const buf = await sharp({ create: { width: 640, height: 360, channels: 3, background: { r: 120, g: 53, b: 15 } } }).webp().toBuffer();
+            await guardarPngOWeBpBufferEnPool({
+                db: pool, buffer: buf, nombreOriginal: 'demo-lab-lote.webp',
+                categoria: 'FOTO_LOTE', campanaId: camp.id, actorTipo: 'LAMDA_ADMIN', actorLabel: 'Kit Demo Lab'
+            });
+        }
+
+        const trCnt = await pool.query(`SELECT COUNT(*)::int AS cnt FROM public.pool_flete_tramos WHERE campana_id = $1`, [camp.id]);
+        if ((trCnt.rows[0]?.cnt || 0) === 0) {
+            const trM = await pool.query(
+                `SELECT id, nombre_comercial FROM public.pool_transportistas WHERE activo = TRUE AND COALESCE(es_prueba_automatizada, FALSE) = FALSE ORDER BY CASE WHEN nombre_normalizado='mostto' THEN 0 ELSE 1 END, id ASC LIMIT 1`
+            );
+            const tr = trM.rows[0] || { id: null, nombre_comercial: 'Expreso Demo Lab' };
+            await PoolOla1.guardarTramosFleteCampana(pool, camp.id, [{
+                orden_tramo: 1,
+                nombre_tramo: 'Origen → Depósito LAMDA La Plata',
+                modalidad_operativa: 'EXPRESO_TERCERO',
+                transportista_id: tr.id,
+                nombre_transporte: tr.nombre_comercial,
+                origen_texto: camp.origen_texto || 'Origen',
+                destino_texto: 'Av. 19 N° 406, La Plata',
+                contratante_pagador: 'PRODUCTOR',
+                monto_neto: 85000,
+                alicuota_iva: 21,
+                seguro_valor_declarado_neto: 0
+            }], getActorUsuario(req));
+        }
+
+        if (!camp.snapshot_congelado_at) {
+            await PoolOla1.guardarConfiguracionEconomicaOla1(pool, camp.id, {
+                visibilidad_campana: 'ENSAYO_PRIVADO',
+                modo_facturacion_pool: camp.modo_facturacion_pool || 'MODO_A_FACTURA_UNICA_PRODUCTOR',
+                regla_activacion_sena: 'AL_COMPLETAR_CUPO',
+                porcentaje_sena: Number(camp.porcentaje_sena || 50),
+                precio_prod_anticipado_neto: Number(camp.precio_productor_neto_caja || 100000),
+                alicuota_iva_producto: Number(camp.alicuota_iva_producto || 10.5),
+                comision_porcentaje: Number(camp.comision_valor || 8),
+                comision_minima_por_caja: Number(camp.comision_minima_por_caja || 0),
+                cupo_minimo_cajas: Number(camp.cupo_minimo_cajas || 10),
+                cupo_maximo_cajas: Number(camp.cupo_maximo_cajas || 10)
+            }, getActorUsuario(req));
+            camp = (await PoolSvc.publicarYCongelarCampana(pool, camp.id, getActorUsuario(req)))?.campana || camp;
+        }
+
+        // Completar con hasta 3 clientes B2B reales distintos de etiquetas_pruebas
+        const freshC = (await pool.query(`SELECT * FROM public.pool_campanas WHERE id = $1`, [camp.id])).rows[0];
+        const cupoObjetivo = Math.max(1, Number(freshC.cupo_minimo_cajas || freshC.cupo_maximo_cajas || 10));
+        let faltan = Math.max(0, cupoObjetivo - Number(freshC.cajas_reservadas_activas || 0));
+
+        const cliRes = await pool.query(
+            `SELECT bc.id, bc.cliente_nombre, bc.razon_social, bc.cuit_cuil, bc.condicion_iva,
+                    d.id AS dom_id, d.direccion, d.localidad
+             FROM public.bunker_clientes bc
+             LEFT JOIN LATERAL (
+                 SELECT id, direccion, localidad FROM public.clientes_domicilios
+                 WHERE bunker_cliente_id = bc.id AND COALESCE(activo, TRUE) = TRUE
+                 ORDER BY es_predeterminado DESC, id ASC LIMIT 1
+             ) d ON TRUE
+             WHERE UPPER(COALESCE(bc.codigo_bunker_cliente,'')) NOT LIKE 'CB-NODO-%'
+               AND regexp_replace(COALESCE(bc.cuit_cuil,''), '[^0-9]', '', 'g') ~ '^[0-9]{11}$'
+               AND NOT EXISTS (
+                   SELECT 1 FROM public.pool_ordenes o
+                   WHERE o.campana_id = $1 AND o.bunker_cliente_id = bc.id
+                     AND o.estado NOT IN ('CANCELADA_POR_CLIENTE','CANCELADA_POOL_NO_COMPLETADO','CANCELADA_FALTA_DE_PAGO')
+               )
+             ORDER BY bc.id ASC LIMIT 3`,
+            [camp.id]
+        );
+
+        const ordenesCreadas = [];
+        const clientesDisp = cliRes.rows;
+        for (let i = 0; i < clientesDisp.length && faltan > 0; i++) {
+            const c = clientesDisp[i];
+            const quedanCli = clientesDisp.length - i;
+            const cant = (i === clientesDisp.length - 1) ? faltan : Math.max(1, Math.round(faltan / quedanCli));
+            const cantFinal = Math.min(faltan, cant);
+            const ordOut = await PoolSvc.crearReservaOrden(pool, {
+                campanaSlugOrId: camp.id,
+                tipoComprador: 'CLIENTE_B2B',
+                bunkerClienteId: c.id,
+                domicilioId: c.dom_id || null,
+                compradorRazonSocial: c.razon_social || c.cliente_nombre,
+                compradorNombreFantasia: c.cliente_nombre,
+                compradorCuit: c.cuit_cuil,
+                compradorCondicionIva: c.condicion_iva || 'Responsable Inscripto',
+                contactoNombre: c.cliente_nombre,
+                contactoWhatsapp: '2216615746',
+                entregaDireccion: c.direccion || 'La Plata',
+                entregaLocalidad: c.localidad || 'La Plata',
+                cantidadCajas: cantFinal,
+                modalidadPago: 'RESERVA_CON_SENA'
+            });
+            ordenesCreadas.push(ordOut.orden);
+            faltan -= cantFinal;
+        }
+
+        // Activar ventana de señas (si Ola 1 no la auto-activó al completar cupo) y preauditar señas
+        let ventanaActivada = false;
+        let hitosPreauditados = 0;
+        const postC = (await pool.query(`SELECT * FROM public.pool_campanas WHERE id = $1`, [camp.id])).rows[0];
+        if (postC.estado === 'CUPO_CONFIRMADO_INTEGRANDO_SENAS') {
+            ventanaActivada = true;
+        } else if (['PUBLICADA','PUBLICADA_PREVENTA','CUPO_ALCANZADO_ABIERTA'].includes(postC.estado) && Number(postC.cajas_reservadas_activas || 0) >= cupoObjetivo) {
+            await PoolOla1.activarVentanaSenasConAbsorcionLamda(pool, camp.id, {
+                absorberCajasFaltantes: true,
+                nota: 'Activación automática Kit Demo Lab'
+            }, getActorUsuario(req));
+            ventanaActivada = true;
+        }
+        if (ventanaActivada) {
+            const hRes = await pool.query(`SELECT id FROM public.pool_orden_pagos WHERE campana_id = $1 AND tipo_hito = 'SENA' AND estado IN ('EXIGIBLE','COMPROBANTE_SUBIDO')`, [camp.id]);
+            for (const h of hRes.rows) {
+                await pool.query(
+                    `UPDATE public.pool_orden_pagos SET estado = 'PREAUDITADO_LAMDA', preauditado_lamda = TRUE, preauditado_lamda_at = NOW(), updated_at = NOW() WHERE id = $1`,
+                    [h.id]
+                );
+                hitosPreauditados++;
+            }
+        }
+
+        return res.status(201).json({
+            success: true,
+            data: {
+                campana_id: camp.id,
+                ordenes_creadas: ordenesCreadas.length,
+                ventana_senas_activada: ventanaActivada,
+                hitos_preauditados: hitosPreauditados
+            }
+        });
+    } catch (err) {
+        return handleError(res, err, 'POOL-SIMULAR-DEMO-LAB');
+    }
+};
+
+exports.descargarExtractoMuestraLab = async (req, res) => {
+    try {
+        if (!esModoLaboratorioPool()) {
+            return res.status(403).json({ success: false, error: 'El extracto bancario de muestra solo está disponible en Modo Laboratorio.' });
+        }
+        const dbCheck = await pool.query(`SELECT current_database() AS db`);
+        if (String(dbCheck.rows[0]?.db || '').trim().toLowerCase() !== 'etiquetas_pruebas') {
+            return res.status(403).json({ success: false, error: 'Bloqueado: solo permitido sobre la base etiquetas_pruebas.' });
+        }
+
+        const campId = Number(req.params.id);
+        const cRes = await pool.query(`SELECT id, codigo FROM public.pool_campanas WHERE id = $1 LIMIT 1`, [campId]);
+        if (cRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Campaña no encontrada.' });
+        const camp = cRes.rows[0];
+
+        const hRes = await pool.query(
+            `SELECT hp.id, hp.tipo_hito, hp.monto_final, hp.estado,
+                    o.codigo_orden, o.comprador_cuit, o.comprador_razon_social
+             FROM public.pool_orden_pagos hp
+             JOIN public.pool_ordenes o ON o.id = hp.orden_id
+             WHERE hp.campana_id = $1
+               AND hp.tipo_hito IN ('SENA', 'SALDO')
+               AND hp.estado NOT IN ('ACREDITADO', 'CTA_CTE_AUTORIZADA')
+               AND o.estado NOT IN ('CANCELADA_POR_CLIENTE','CANCELADA_POOL_NO_COMPLETADO','CANCELADA_FALTA_DE_PAGO')
+             ORDER BY hp.id ASC`,
+            [camp.id]
+        );
+        if (hRes.rowCount === 0) {
+            return res.status(409).json({
+                success: false,
+                error: 'No hay hitos de seña o saldo pendientes en este lote. Primero cargá las reservas demo.'
+            });
+        }
+
+        const XLSX = require('xlsx');
+        const hoyFmt = new Date().toLocaleDateString('es-AR');
+        const rows = hRes.rows.map(h => ({
+            Fecha: hoyFmt,
+            Concepto: `TRANSF COELSA CUIT ${String(h.comprador_cuit || '').replace(/\D+/g, '')} ${h.codigo_orden}`,
+            Debito: 0,
+            Credito: Number(h.monto_final || 0)
+        }));
+        const wb = XLSX.utils.book_new();
+        const ws = XLSX.utils.json_to_sheet(rows);
+        ws['!cols'] = [{ wch: 14 }, { wch: 46 }, { wch: 12 }, { wch: 16 }];
+        XLSX.utils.book_append_sheet(wb, ws, 'Movimientos');
+        const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Disposition', `attachment; filename="Extracto_Muestra_${camp.codigo}.xlsx"`);
+        return res.send(buf);
+    } catch (err) {
+        return handleError(res, err, 'POOL-EXTRACTO-MUESTRA-LAB');
+    }
+};

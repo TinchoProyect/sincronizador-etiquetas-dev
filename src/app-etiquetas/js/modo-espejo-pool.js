@@ -229,9 +229,12 @@
                                     <button type="button" id="mep-btn-send-prod" style="padding:9px 12px; border:1px solid #86efac; border-radius:8px; background:#fff; color:#065f46; font-weight:700; font-size:0.82rem; cursor:pointer;">
                                         📲 Enviar WA / Email
                                     </button>
+                                    <button type="button" id="mep-btn-clean-ensayos" title="Archiva borradores y ensayos privados sin pagos reales preservando Vidriera, CBU, ARCA y link estable" style="padding:9px 10px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; color:#334155; font-weight:700; font-size:0.78rem; cursor:pointer;">
+                                        🧹 Limpiar Ensayos
+                                    </button>
                                     ${esLab ? `
-                                    <button type="button" id="mep-btn-reset-prod" title="Deja al productor con 0 lotes preservando su presentación de planta y su link" style="padding:9px 10px; border:1px solid #fecdd3; border-radius:8px; background:#fff1f2; color:#be123c; font-weight:700; font-size:0.78rem; cursor:pointer;">
-                                        🧹 Estado Cero
+                                    <button type="button" id="mep-btn-reset-prod" title="Solo Lab: elimina lotes de prueba en etiquetas_pruebas preservando su presentación de planta y su link" style="padding:9px 10px; border:1px solid #fecdd3; border-radius:8px; background:#fff1f2; color:#be123c; font-weight:700; font-size:0.78rem; cursor:pointer;">
+                                        🧹 Estado Cero (Lab)
                                     </button>` : ''}
                                 </div>
                                 <div id="mep-prod-feedback" style="font-size:0.74rem; color:#065f46; margin-top:6px; min-height:14px;"></div>
@@ -270,6 +273,13 @@
                                     <button type="button" id="mep-btn-open-pase" style="padding:8px 11px; border:1px solid #c4b5fd; border-radius:8px; background:#f5f3ff; color:#5b21b6; font-weight:700; font-size:0.78rem; cursor:pointer;">
                                         🆕 Abrir Pase de Calle
                                     </button>
+                                    ${esLab ? `
+                                    <button type="button" id="mep-btn-demo-sim" title="Solo Lab: completa cupo con 3 clientes de etiquetas_pruebas y preaudita señas" style="padding:8px 10px; border:1px solid #99f6e4; border-radius:8px; background:#f0fdfa; color:#0f766e; font-weight:700; font-size:0.76rem; cursor:pointer;">
+                                        🧪 Simular
+                                    </button>
+                                    <button type="button" id="mep-btn-demo-xls" title="Solo Lab: descarga extracto bancario .xlsx de muestra para este lote" style="padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; color:#334155; font-weight:700; font-size:0.76rem; cursor:pointer;">
+                                        📥 Extracto .xlsx
+                                    </button>` : ''}
                                 </div>
                             ` : ''}
                         </div>
@@ -340,6 +350,37 @@
                                 await abrirModalEnvioProductor(d.productor || p, d.token);
                             } catch (err) {
                                 Swal.fire('Error', err.message, 'error');
+                            }
+                        };
+                    }
+
+                    const btnCleanEnsayos = document.getElementById('mep-btn-clean-ensayos');
+                    if (btnCleanEnsayos) {
+                        btnCleanEnsayos.onclick = async () => {
+                            const p = getProd();
+                            if (!p) return;
+                            const conf = await Swal.fire({
+                                title: `🧹 ¿Limpiar ensayos privados de "${p.nombre_marca || p.razon_social}"?`,
+                                text: 'Archiva solo borradores y ensayos privados sin pagos acreditados ni facturas ARCA reales. Preserva Vidriera, CBU, ARCA y el link estable.',
+                                icon: 'question',
+                                showCancelButton: true,
+                                confirmButtonText: 'Sí, limpiar ensayos',
+                                cancelButtonText: 'Cancelar',
+                                confirmButtonColor: '#047857'
+                            });
+                            if (!conf.isConfirmed) return;
+                            try {
+                                const out = await apiPool(`/productores/${p.id}/limpiar-ensayos`, { method: 'POST' });
+                                await Swal.fire({
+                                    icon: 'success',
+                                    title: 'Ensayos privados limpiados',
+                                    text: `Ensayos: ${out.data?.ensayos_limpiados || 0} · Lotes comerciales protegidos: ${out.data?.campanas_reales_protegidas || 0}.`,
+                                    timer: 2400,
+                                    showConfirmButton: false
+                                });
+                                window.abrirModoEspejoPool();
+                            } catch (err) {
+                                Swal.fire('No se pudo limpiar ensayos', err.message, 'error');
                             }
                         };
                     }
@@ -421,6 +462,30 @@
                             } catch (err) {
                                 Swal.fire('Error', err.message, 'error');
                             }
+                        };
+                    }
+
+                    const btnDemoSim = document.getElementById('mep-btn-demo-sim');
+                    if (btnDemoSim) {
+                        btnDemoSim.onclick = async () => {
+                            const cid = Number(selCamp?.value || 0);
+                            if (!cid) return;
+                            try {
+                                const r = await apiPool(`/campanas/${cid}/simular-demo-lab`, { method: 'POST' });
+                                const d = r.data || {};
+                                Swal.fire('Kit Demo Lab listo', `Órdenes: ${d.ordenes_creadas || 0} · Señas preauditadas: ${d.hitos_preauditados || 0}.`, 'success');
+                            } catch (err) {
+                                Swal.fire('Error', err.message, 'error');
+                            }
+                        };
+                    }
+
+                    const btnDemoXls = document.getElementById('mep-btn-demo-xls');
+                    if (btnDemoXls) {
+                        btnDemoXls.onclick = () => {
+                            const cid = Number(selCamp?.value || 0);
+                            if (!cid) return;
+                            window.open(`${baseLog}/api/logistica/pool/campanas/${cid}/extracto-muestra-lab`, '_blank', 'noopener');
                         };
                     }
 

@@ -664,7 +664,8 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
     const modoLog = modosLogValidos.has(modoLogRaw) ? modoLogRaw : 'CONTRATA_LAMDA_INTEGRAL';
     const visValidas = new Set(['ENSAYO_PRIVADO', 'SOLO_PILOTO', 'GENERAL']);
     const visRaw = String(data.visibilidad_campana || '').trim().toUpperCase();
-    const visCampana = visValidas.has(visRaw) ? visRaw : 'GENERAL';
+    const visCampana = visValidas.has(visRaw) ? visRaw : 'ENSAYO_PRIVADO';
+    const esEnsayo = visCampana === 'ENSAYO_PRIVADO';
     const notasTransp = data.notas_transporte_productor ? String(data.notas_transporte_productor).trim().slice(0, 500) : null;
 
     const atProdAntPct = Math.min(35, Math.max(0, round2(Number(data.atencion_prod_anticipado_pct || 0))));
@@ -683,12 +684,12 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
                 alicuota_iva_producto, pagador_flete, comision_tipo, comision_valor, comision_minima_por_caja,
                 precio_productor_neto_caja, precio_prod_anticipado_neto, precio_prod_sena_neto, precio_prod_arribo_neto,
                 atencion_prod_anticipado_pct, atencion_prod_volumen_json,
-                modo_contratacion_logistica, notas_transporte_productor, visibilidad_campana,
+                modo_contratacion_logistica, notas_transporte_productor, visibilidad_campana, es_ensayo,
                 tratamiento_proceso, vida_util_vencimiento
              ) VALUES (
                 $1,$2,$3,'EN_COTIZACION_FLETE',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
                 $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,'PRODUCTOR','PORCENTAJE',$29,$30,
-                $31,$32,$33,$34,$35,$36::jsonb,$37,$38,$39,$40,$41
+                $31,$32,$33,$34,$35,$36::jsonb,$37,$38,$39,$40,$41,$42
              ) RETURNING *`,
             [
                 codigo,
@@ -730,6 +731,7 @@ async function crearBorradorViajeProductor(db, productorId, data = {}) {
                 modoLog,
                 notasTransp,
                 visCampana,
+                esEnsayo,
                 data.tratamiento_proceso ? String(data.tratamiento_proceso).trim().slice(0, 140) : null,
                 data.vida_util_vencimiento ? String(data.vida_util_vencimiento).trim().slice(0, 100) : null
             ]
@@ -1992,7 +1994,11 @@ async function cambiarVisibilidadCampanaCongelada(db, campanaId, nuevaVisibilida
         }
 
         const upd = await client.query(
-            `UPDATE public.pool_campanas SET visibilidad_campana = $2, updated_at = NOW() WHERE id = $1 RETURNING *`,
+            `UPDATE public.pool_campanas
+             SET visibilidad_campana = $2,
+                 es_ensayo = ($2 = 'ENSAYO_PRIVADO'),
+                 updated_at = NOW()
+             WHERE id = $1 RETURNING *`,
             [c.id, vis]
         );
 
@@ -2082,6 +2088,124 @@ async function resetearProductorAEstadoCeroLab(db, productorId, usuario = {}) {
     });
 }
 
+async function limpiarEnsayosPrivadosProductor(db, productorId, usuario = {}) {
+    return ejecutarTransaccion(async (client) => {
+        const pId = Number(productorId);
+        const pRes = await client.query(
+            `SELECT id, codigo, nombre_marca, razon_social
+             FROM public.pool_productores
+             WHERE id = $1 LIMIT 1`,
+            [pId]
+        );
+        if (pRes.rowCount === 0) throw crearErrorHttp(404, 'Productor no encontrado.');
+
+        const eligRes = await client.query(
+            `SELECT c.id, c.codigo, c.estado, c.snapshot_congelado_at, c.visibilidad_campana
+             FROM public.pool_campanas c
+             WHERE c.productor_id = $1
+               AND c.descartada_en_ensayo_at IS NULL
+               AND c.estado NOT IN ('CANCELADA_ADMINISTRATIVA', 'CANCELADA_SIN_CUPO', 'CERRADA_LIQUIDADA')
+               AND (
+                   c.visibilidad_campana = 'ENSAYO_PRIVADO'
+                   OR COALESCE(c.es_ensayo, FALSE) = TRUE
+                   OR c.snapshot_congelado_at IS NULL
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM public.pool_orden_pagos hp
+                   WHERE hp.campana_id = c.id AND hp.estado IN ('ACREDITADO', 'CTA_CTE_AUTORIZADA')
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM public.pool_ordenes o
+                   WHERE o.campana_id = c.id AND o.liberado_para_despacho = TRUE
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM public.pool_productor_facturas_arca fa
+                   WHERE fa.campana_id = c.id AND fa.estado = 'EMITIDA' AND fa.origen_emision = 'ARCA_WSFE_DELEGADO'
+               )
+             FOR UPDATE`,
+            [pId]
+        );
+        const ids = eligRes.rows.map(r => Number(r.id));
+
+        const protRes = await client.query(
+            `SELECT COUNT(*)::int AS cnt
+             FROM public.pool_campanas c
+             WHERE c.productor_id = $1
+               AND c.descartada_en_ensayo_at IS NULL
+               AND c.estado NOT IN ('CANCELADA_ADMINISTRATIVA', 'CANCELADA_SIN_CUPO')
+               AND NOT (c.id = ANY($2::bigint[]))`,
+            [pId, ids.length > 0 ? ids : [-1]]
+        );
+        const protegidasCount = Number(protRes.rows[0]?.cnt || 0);
+
+        let compulsasCerradas = 0;
+        if (ids.length > 0) {
+            await client.query(`SET LOCAL lamda.pool_ensayo_reabrir = 'autorizado'`);
+            await client.query(
+                `UPDATE public.pool_ordenes
+                 SET estado = 'CANCELADA_POOL_NO_COMPLETADO', updated_at = NOW()
+                 WHERE campana_id = ANY($1::bigint[])
+                   AND estado NOT IN ('CANCELADA_POR_CLIENTE','CANCELADA_POOL_NO_COMPLETADO','CANCELADA_FALTA_DE_PAGO')`,
+                [ids]
+            );
+            await client.query(
+                `UPDATE public.pool_campanas
+                 SET estado = 'CANCELADA_ADMINISTRATIVA',
+                     cajas_reservadas_activas = 0,
+                     descartada_en_ensayo_at = NOW(),
+                     descartada_motivo = 'Limpieza de ensayo privado (Estado Cero seguro)',
+                     updated_at = NOW()
+                 WHERE id = ANY($1::bigint[])`,
+                [ids]
+            );
+            const cc = await client.query(
+                `UPDATE public.pool_flete_compulsas
+                 SET estado = 'CANCELADA', updated_at = NOW()
+                 WHERE campana_id = ANY($1::bigint[])
+                   AND estado <> 'CANCELADA'`,
+                [ids]
+            );
+            compulsasCerradas += Number(cc.rowCount || 0);
+        }
+
+        const ci = await client.query(
+            `UPDATE public.pool_flete_compulsas
+             SET estado = 'CANCELADA', updated_at = NOW()
+             WHERE productor_id = $1
+               AND campana_id IS NULL
+               AND estado IN ('BORRADOR', 'ABIERTA')`,
+            [pId]
+        );
+        compulsasCerradas += Number(ci.rowCount || 0);
+
+        await registrarEventoV2(client, {
+            campanaId: ids[0] || null,
+            actorTipo: 'LAMDA_ADMIN',
+            actorId: usuario?.id || 1,
+            actorNombre: usuario?.usuario || 'Operador LAMDA',
+            tipoEvento: 'ENSAYOS_PRIVADOS_LIMPIADOS',
+            entidadAfectada: 'PRODUCTOR_ACUERDO',
+            payload: {
+                productor_id: pId,
+                ensayos_limpiados: ids.length,
+                codigos_limpiados: eligRes.rows.map(r => r.codigo),
+                compulsas_cerradas: compulsasCerradas,
+                campanas_reales_protegidas: protegidasCount
+            }
+        });
+
+        return {
+            productor: pRes.rows[0],
+            ensayos_limpiados: ids.length,
+            compulsas_cerradas: compulsasCerradas,
+            campanas_reales_protegidas: protegidasCount,
+            vidriera_preservada: true,
+            cuenta_y_arca_preservados: true,
+            token_portal_preservado: true
+        };
+    });
+}
+
 module.exports = {
     calcularEstructuraTresEscalones,
     actualizarAcuerdoMarcoProductor,
@@ -2092,6 +2216,7 @@ module.exports = {
     descartarBorradorOEnsayo,
     reabrirCampanaEnsayoPrivado,
     cambiarVisibilidadCampanaCongelada,
+    limpiarEnsayosPrivadosProductor,
     resetearProductorAEstadoCeroLab,
     publicarViajeAutonomoProductor,
     ampliarCupoViajeProductor,

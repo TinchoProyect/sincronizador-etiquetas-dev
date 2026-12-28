@@ -512,7 +512,8 @@ exports.guardarFichaProductor = async (req, res) => {
                 productorId,
                 campanaId: campId,
                 ordenIds: Array.isArray(b.orden_ids) ? b.orden_ids : null,
-                confirmacionExpresa: Boolean(b.confirmacion_expresa)
+                confirmacionExpresa: Boolean(b.confirmacion_expresa),
+                soloPrevisualizarEnsayo: Boolean(b.solo_previsualizar_ensayo)
             }, {
                 tipo: 'PRODUCTOR',
                 id: productorId,

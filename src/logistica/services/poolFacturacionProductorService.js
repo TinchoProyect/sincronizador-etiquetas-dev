@@ -42,6 +42,13 @@ function esModoLaboratorioAfip() {
     );
 }
 
+function esCampanaDeEnsayo(camp) {
+    return Boolean(
+        camp?.es_ensayo === true
+        || String(camp?.visibilidad_campana || '').trim().toUpperCase() === 'ENSAYO_PRIVADO'
+    );
+}
+
 function crearErrorHttp(statusCode, message) {
     const err = new Error(message);
     err.statusCode = statusCode;
@@ -519,12 +526,16 @@ async function generarPdfFacturaLegalProductor({ factura, campana, productor, or
         .text(`CUIT: ${factura.cuit_emisor}`, 336, 94)
         .text(`IIBB: ${productor.arca_condicion_iibb || 'Según padrón'}`, 336, 108);
 
-    // Banda aviso laboratorio si aplica
+    // Banda aviso laboratorio o ensayo sin validez fiscal si aplica
     let y = 144;
-    if (factura.origen_emision === 'ARCA_LAB_SIMULADO') {
+    const esDocSinValidez = Boolean(factura.es_ensayo_sin_validez || factura.origen_emision === 'ARCA_LAB_SIMULADO');
+    if (esDocSinValidez) {
         doc.rect(38, y, 519, 20).fill('#fef3c7');
+        const txtBanner = factura.es_ensayo_sin_validez
+            ? 'DOCUMENTO DE ENSAYO — SIN VALIDEZ FISCAL · ARCA NO CONTACTADA'
+            : 'SIMULACIÓN DE LABORATORIO (SIN VALIDEZ FISCAL · ARCA NO CONTACTADA)';
         doc.font('Helvetica-Bold').fontSize(8).fillColor('#92400e')
-            .text('SIMULACIÓN DE LABORATORIO (SIN VALIDEZ FISCAL · ARCA NO CONTACTADA)', 38, y + 6, { width: 519, align: 'center' });
+            .text(txtBanner, 38, y + 6, { width: 519, align: 'center' });
         y += 28;
     }
 
@@ -569,11 +580,20 @@ async function generarPdfFacturaLegalProductor({ factura, campana, productor, or
     const footY = 665;
     doc.moveTo(38, footY - 12).lineTo(557, footY - 12).strokeColor('#e2e8f0').stroke();
     doc.image(qrPng, 42, footY, { width: 92 });
-    doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#0f172a').text('ARCA — Comprobante Autorizado', 148, footY + 12);
+    const tituloPie = (factura.es_ensayo_sin_validez || factura.origen_emision === 'ARCA_LAB_SIMULADO')
+        ? 'DOCUMENTO DE ENSAYO — SIN VALIDEZ FISCAL'
+        : 'ARCA — Comprobante Autorizado';
+    doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#0f172a').text(tituloPie, 148, footY + 12);
     doc.font('Helvetica').fontSize(9).fillColor('#334155')
         .text(`CAE N°: ${factura.cae}`, 148, footY + 30)
         .text(`Fecha Vto. CAE: ${factura.cae_vto}`, 148, footY + 46)
-        .text('Emitido vía Delegación Oficial wsfe (sin entrega de Clave Fiscal).', 148, footY + 66);
+        .text(
+            factura.es_ensayo_sin_validez
+                ? 'Vista previa de demostración sin contacto con ARCA.'
+                : 'Emitido vía Delegación Oficial wsfe (sin entrega de Clave Fiscal).',
+            148,
+            footY + 66
+        );
 
     doc.end();
     return new Promise((resolve, reject) => {
@@ -582,8 +602,8 @@ async function generarPdfFacturaLegalProductor({ factura, campana, productor, or
     });
 }
 
-async function emitirFacturasMasivasArcaLote(db, { productorId, campanaId, ordenIds = null, confirmacionExpresa = false }, actor = {}) {
-    if (!confirmacionExpresa) {
+async function emitirFacturasMasivasArcaLote(db, { productorId, campanaId, ordenIds = null, confirmacionExpresa = false, soloPrevisualizarEnsayo = false }, actor = {}) {
+    if (!confirmacionExpresa && !soloPrevisualizarEnsayo) {
         throw crearErrorHttp(400, 'Se requiere confirmación expresa del productor antes de emitir comprobantes en ARCA.');
     }
 
@@ -616,8 +636,85 @@ async function emitirFacturasMasivasArcaLote(db, { productorId, campanaId, orden
         tipo_envase: row.tipo_envase,
         peso_neto_caja_kg: row.peso_neto_caja_kg,
         alicuota_iva_producto: row.alicuota_iva_producto,
-        modo_facturacion_pool: row.modo_facturacion_pool
+        modo_facturacion_pool: row.modo_facturacion_pool,
+        visibilidad_campana: row.visibilidad_campana,
+        es_ensayo: Boolean(row.es_ensayo)
     };
+
+    const isLab = esModoLaboratorioAfip();
+    const esEnsayo = esCampanaDeEnsayo(camp);
+
+    // BLINDAJE A: un lote en ENSAYO_PRIVADO / es_ensayo JAMÁS golpea WSFE real en Producción
+    if (!isLab && esEnsayo && !soloPrevisualizarEnsayo) {
+        throw crearErrorHttp(
+            409,
+            'Bloqueado por seguridad fiscal: este lote está en Modo Prueba Privado (ENSAYO_PRIVADO) y jamás puede emitir comprobantes fiscales reales en ARCA. Pasalo a SOLO_PILOTO o GENERAL desde Torre LAMDA antes de facturar.'
+        );
+    }
+
+    if (soloPrevisualizarEnsayo) {
+        if (!isLab && !esEnsayo) {
+            throw crearErrorHttp(409, 'La vista previa de ensayo sin validez fiscal solo aplica a lotes en Modo Prueba Privado.');
+        }
+        const ordPrevRes = await db.query(
+            `SELECT * FROM public.pool_ordenes
+             WHERE campana_id = $1 AND estado NOT IN ('CANCELADA_POR_CLIENTE','CANCELADA_POOL_NO_COMPLETADO','CANCELADA_FALTA_DE_PAGO')
+             ORDER BY id ASC LIMIT 1`,
+            [camp.id]
+        );
+        const ordPrev = ordPrevRes.rows[0] || {
+            codigo_orden: `${camp.codigo}-ENSAYO`,
+            comprador_razon_social: 'COMERCIO DE EJEMPLO S.A.',
+            comprador_cuit: '30711223349',
+            comprador_condicion_iva: 'Responsable Inscripto',
+            entrega_direccion: 'Av. 19 N° 406',
+            entrega_localidad: 'La Plata',
+            cantidad_cajas: 1,
+            monto_total_orden: Number(row.precio_productor_neto_caja || 0) * (1 + Number(camp.alicuota_iva_producto || 10.5) / 100)
+        };
+        const mPrev = calcularMontosFacturaOrden(ordPrev, camp, prod);
+        const ptoVtaPrev = Number(prod.arca_pto_vta_ws || 1);
+        const fechaPrev = new Date().toISOString().slice(0, 10);
+        const facturaPrev = {
+            cuit_emisor: prod.cuit,
+            cuit_receptor: ordPrev.comprador_cuit,
+            razon_social_receptor: ordPrev.comprador_razon_social || ordPrev.comprador_nombre_fantasia || 'COMERCIO DE EJEMPLO S.A.',
+            condicion_iva_receptor: ordPrev.comprador_condicion_iva || 'Responsable Inscripto',
+            tipo_cbte: mPrev.tipoCbte,
+            pto_vta: ptoVtaPrev,
+            cbte_nro: 0,
+            fecha_emision: fechaPrev,
+            imp_neto: mPrev.imp_neto,
+            imp_iva: mPrev.imp_iva,
+            alicuota_iva: mPrev.alicuota_iva,
+            imp_total: mPrev.imp_total,
+            cae: '00000000000000',
+            cae_vto: fechaPrev,
+            origen_emision: 'ARCA_LAB_SIMULADO',
+            es_ensayo_sin_validez: true
+        };
+        const pdfBuf = await generarPdfFacturaLegalProductor({ factura: facturaPrev, campana: camp, productor: prod, orden: ordPrev });
+        const filename = `ENSAYO_SIN_VALIDEZ_${camp.codigo}.pdf`;
+        const savedPrev = await guardarArchivoBinarioPool({
+            db,
+            buffer: pdfBuf,
+            nombreOriginal: filename,
+            mimeType: 'application/pdf',
+            ext: 'pdf',
+            categoria: 'FACTURA_PRODUCTOR',
+            campanaId: camp.id,
+            productorId: prod.id,
+            actorTipo: String(actor.tipo || 'PRODUCTOR'),
+            actorLabel: 'Vista previa ensayo sin validez fiscal'
+        });
+        return {
+            preview_ensayo_sin_validez: true,
+            url_publica: savedPrev.url_publica,
+            filename,
+            archivo_uid: savedPrev.archivo_uid,
+            mensaje: 'Documento de ensayo generado sin contactar a ARCA ni registrar factura fiscal.'
+        };
+    }
 
     if (prod.arca_delegacion_estado !== 'ACTIVA' || !prod.arca_pto_vta_ws) {
         throw crearErrorHttp(409, 'Tu delegación ARCA wsfe todavía no está activa. Configurá tu Punto de Venta y probá la conexión desde "Cuenta y ARCA".');
@@ -653,7 +750,6 @@ async function emitirFacturasMasivasArcaLote(db, { productorId, campanaId, orden
         };
     }
 
-    const isLab = esModoLaboratorioAfip();
     const afipClient = isLab ? null : new (obtenerAfipClass())({
         CUIT: parseInt(String(prod.cuit).replace(/\D+/g, ''), 10),
         cert: CERTIFICADOS[ENTORNO].CERT,
@@ -989,6 +1085,7 @@ async function generarZipContableFacturasLote(db, { productorId, campanaId }) {
 
 module.exports = {
     esModoLaboratorioAfip,
+    esCampanaDeEnsayo,
     calcularMontosFacturaOrden,
     exportarPaqueteContableLote,
     importarFacturasPdfLote,

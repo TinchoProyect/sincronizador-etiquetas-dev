@@ -404,6 +404,8 @@ async function obtenerHistorialTransportesProductor(db, productorId) {
             LEFT JOIN public.pool_campanas c ON c.id = fc.campana_id
             LEFT JOIN public.pool_flete_compulsas comp ON comp.id = fc.compulsa_id
             WHERE (c.productor_id = $1 OR comp.productor_id = $1)
+              AND (c.id IS NULL OR (c.descartada_en_ensayo_at IS NULL AND c.estado NOT IN ('CANCELADA_ADMINISTRATIVA','CANCELADA_SIN_CUPO')))
+              AND (comp.id IS NULL OR COALESCE(comp.estado, '') <> 'CANCELADA')
             UNION ALL
             SELECT
                 ft.transportista_id,
@@ -423,6 +425,8 @@ async function obtenerHistorialTransportesProductor(db, productorId) {
             JOIN public.pool_campanas c ON c.id = ft.campana_id
             LEFT JOIN public.pool_transportistas t ON t.id = ft.transportista_id
             WHERE c.productor_id = $1
+              AND c.descartada_en_ensayo_at IS NULL
+              AND c.estado NOT IN ('CANCELADA_ADMINISTRATIVA','CANCELADA_SIN_CUPO')
               AND COALESCE(ft.nombre_transporte, '') <> ''
               AND NOT EXISTS (
                   SELECT 1 FROM public.pool_flete_cotizaciones fc2
