@@ -1,0 +1,189 @@
+{
+  "slug": "autoservicio-a60",
+  "destinatario_saludo": "Natalia",
+  "destinatarios_referencia": "Natalia y su socio",
+  "remitente_nombre": "Martín",
+  "remitente_firma": "Martín Serrano · LAMDA",
+  "comercio_nombre": "Autoservicio A60",
+  "comercio_eslogan": "A la vuelta de tu vida",
+  "comercio_sigla": "A60",
+  "direccion_corta": "Calle 60 N° 1908 (60 y 133)",
+  "barrio_localidad": "Los Hornos, La Plata",
+  "horarios_referencia": "Horario extendido · Todos los días",
+  "nota_saludo_previo": "El sábado a la noche había mucho movimiento en A60 y charlamos muy al paso, así que te armé este resumen corto para que lo vean tranquilos vos y tu pareja.",
+  "paleta_ilustrativa": {
+    "primario": "#2F5233",
+    "primario_oscuro": "#1F3B24",
+    "acento": "#C26D3A",
+    "acento_oscuro": "#8F491F",
+    "fondo": "#FAF7F2",
+    "superficie": "#F3ECE2",
+    "borde": "#E5DACB",
+    "texto": "#262421",
+    "texto_secundario": "#5C564E"
+  },
+  "seguimiento_previa": {
+    "estado": "PREVIA_PROPUESTA_LISTA",
+    "perfil_objetivo": "LOCALES",
+    "etapa_crm_sugerida": "PROPUESTA_ENVIADA",
+    "origen_contacto": "CALLE",
+    "fecha_contacto_inicial": "2026-12-26",
+    "contexto_contacto": "Charla al paso sábado a la noche con Natalia en mostrador (mucho movimiento; conversamos sobre costos y fricciones de cobro QR).",
+    "telefono_whatsapp": null,
+    "email": null,
+    "bunker_prospecto_id": null,
+    "nodo_id_convertido": null
+  },
+  "margen_referencia_pct": 28,
+  "frecuencia_entrega_label": "Día fijo semanal coordinado en camioneta propia de LAMDA (adaptable al ritmo del punto)",
+  "frecuencia_entrega_corta": "Camioneta LAMDA · Día fijo semanal",
+  "web_referencia_url": "https://lamdaser.com/emprender",
+  "web_referencia_display": "lamdaser.com/emprender",
+  "whatsapp_display": "221 661-5746",
+  "deposito_lamda_dir": "Av. 19 N° 406, La Plata",
+  "productos_ejemplo_skus": [
+    {
+      "sku": "AAIX1",
+      "nombre": "Avena Arrollada Instantánea",
+      "presentacion": "Bolsa 1 kg",
+      "fallback_base": 2804,
+      "iva_pct": 21,
+      "foto": "/media/nodos/biblioteca-lamda/cereales/ia-mx7cmtojceb88a99.webp",
+      "familia": "Cereales"
+    },
+    {
+      "sku": "MFSX300G",
+      "nombre": "Mix Frutos Secos con Pasas",
+      "presentacion": "Bolsa 300 g",
+      "fallback_base": 3376,
+      "iva_pct": 21,
+      "foto": "/media/nodos/biblioteca-lamda/frutos_secos/ia-mwxxle3me9bc5e26.webp",
+      "familia": "Frutos Secos"
+    },
+    {
+      "sku": "MFSTx300",
+      "nombre": "Mix Frutos Secos Tropical",
+      "presentacion": "Bolsa 300 g",
+      "fallback_base": 4470,
+      "iva_pct": 21,
+      "foto": "/media/nodos/biblioteca-lamda/frutos_secos/ia-mwwcje5y90ee2224.webp",
+      "familia": "Frutos Secos"
+    },
+    {
+      "sku": "MFSPx300",
+      "nombre": "Mix Frutos Secos Premium",
+      "presentacion": "Bolsa 300 g",
+      "fallback_base": 8277,
+      "iva_pct": 21,
+      "foto": "/media/nodos/biblioteca-lamda/frutos_secos/ia-mwwcje5y90ee2224.webp",
+      "familia": "Frutos Secos"
+    }
+  ],
+  "productos_vista_extra": [
+    {
+      "sku": "CCTSx150",
+      "nombre": "Castañas de Cajú Tostadas y Saladas",
+      "presentacion": "Bolsa 150 g",
+      "fallback_base": 3320,
+      "iva_pct": 21,
+      "foto": "/media/nodos/biblioteca-lamda/frutos_secos/ia-mww14s1d34c41fff.webp",
+      "familia": "Frutos Secos"
+    },
+    {
+      "sku": "APN25/27X150G",
+      "nombre": "Almendras Peladas",
+      "presentacion": "Bolsa 150 g",
+      "fallback_base": 5485,
+      "iva_pct": 21,
+      "foto": "/media/nodos/biblioteca-lamda/frutos_secos/ia-mwvfaz41e80b3a21.webp",
+      "familia": "Frutos Secos"
+    }
+  ],
+  "voz": {
+    "modelos": [
+      "gemini-2.5-flash-preview-tts",
+      "gemini-2.5-pro-preview-tts"
+    ],
+    "voice_name": "Orus",
+    "atempo": 1.18,
+    "style_prompt": "Leé en español argentino rioplatense natural, pausado, cálido y sobrio, como un dueño de negocio de La Plata hablándole mano a mano a otros dos comerciantes del barrio. Cero tono locutor, cero publicidad exagerada, cero apuro. Hacé pausas claras entre oraciones. Pronunciá 'Lamda' limpio y natural, sin sonido de letra 'b' (decí exactamente Lamda, nunca Lamba). Pronunciá 'A sesenta' con naturalidad, 'cu erre' para QR e 'i va' para IVA."
+  },
+  "output_video_rel": "reports/LAMDA_PuntoRetiro_Autoservicio_A60.mp4",
+  "output_poster_rel": "reports/LAMDA_PuntoRetiro_Autoservicio_A60_poster.webp",
+  "output_pdf_rel": "reports/LAMDA_Propuesta_Autoservicio_A60_1Pagina.pdf",
+  "escenas": [
+    {
+      "id": "apertura",
+      "etiqueta": "AUTOSERVICIO A60",
+      "titulo": "Una propuesta clara, de dueño a dueños",
+      "subtitulos": [
+        "Hola Natalia, soy Martín de LAMDA.",
+        "Como el sábado había mucho movimiento en A60, te armé este resumen corto para verlo con tu pareja.",
+        "Sin plata en stock, sin abono mensual y sin costos de QR en su caja."
+      ],
+      "tts_text": "Hola Natalia, soy Martín de Lamda. Como el sábado había mucho movimiento en A sesenta, te armé este resumen corto para que lo vean tranquilos vos y tu pareja. Sin plata en stock, sin abono mensual y sin costos de cu erre en su caja."
+    },
+    {
+      "id": "producto_y_secuencia",
+      "etiqueta": "CÓMO FUNCIONA",
+      "titulo": "De nuestra planta en La Plata a tu mostrador",
+      "subtitulos": [
+        "Fraccionamos +120 saludables: frutos secos, mixes, granolas, semillas, harinas y legumbres.",
+        "1. Cartelito QR en mostrador y link en WhatsApp.",
+        "2. El vecino elige y transfiere directo a LAMDA.",
+        "3. Bajamos en camioneta las bolsas cerradas, con nombre grande y sello PAGADO.",
+        "4. Retiro en 10 segundos."
+      ],
+      "tts_text": "Desde nuestra planta en La Plata fraccionamos más de ciento veinte alimentos saludables. Ponen un cartelito cu erre y un link en WhatsApp. El vecino elige y me transfiere directo a Lamda. Pasamos en camioneta en día fijo con las bolsas cerradas, nombre grande y sello pagado. Y retiran en diez segundos."
+    },
+    {
+      "id": "vista_tienda_qr",
+      "etiqueta": "CERO COMISIONES QR",
+      "titulo": "Tu caja y tu mostrador quedan libres",
+      "mostrar_badge_ilustrativo": true,
+      "subtitulos": [
+        "Así luce la tienda con A60 y retiro en 60 y 133.",
+        "Como pagan directo a LAMDA desde cualquier billetera o banco...",
+        "...por la caja y el posnet no pasa un peso. Cero aranceles QR ni demoras."
+      ],
+      "tts_text": "Así se ve la tienda de A sesenta con retiro en sesenta y ciento treinta y tres. Como pagan directo a Lamda desde cualquier billetera o banco, por la caja y el posnet del local no pasa un peso. Cero aranceles de cu erre ni demoras en hora pico."
+    },
+    {
+      "id": "gobernanza_control",
+      "etiqueta": "CONTROL TOTAL",
+      "titulo": "Ustedes deciden márgenes y qué se publica",
+      "mostrar_badge_ilustrativo": true,
+      "subtitulos": [
+        "Fijan su margen: si cambia un costo base, el precio se actualiza solo.",
+        "Apagan en 1 toque lo que ya venden en mostrador.",
+        "Si algo gira mucho online, lo apagan y lo pasan a su propia góndola.",
+        "Lo siguen ustedes dos o alguien de confianza."
+      ],
+      "tts_text": "El control lo tienen siempre ustedes. Fijan su margen, y si cambia un costo base, el precio se actualiza solo. Apagan en un toque lo que ya venden en mostrador. Y si algo se vende mucho online y quieren tenerlo en su góndola, lo apagan y lo venden directo ustedes. Además lo siguen ustedes dos o alguien de confianza."
+    },
+    {
+      "id": "ejemplo_ganancia_real",
+      "etiqueta": "NÚMEROS REALES",
+      "titulo": "Ejemplos por unidad (sin proyecciones inventadas)",
+      "mostrar_badge_ejemplo": true,
+      "subtitulos": [
+        "Sin prometer volúmenes mensuales: ejemplos reales con 28% configurable.",
+        "Avena 1 kg deja $617 · Mix con Pasas $743 · Mix Premium $1.823 limpios.",
+        "Ya descuenta impuestos sobre su margen. Transferencia directa y más vecinos."
+      ],
+      "tts_text": "Sin prometer volúmenes mensuales, vamos a números reales con un veintiocho por ciento configurable. Una avena de un kilo deja seiscientos diecisiete pesos limpios, un mix con pasas setecientos cuarenta y tres, y un mix premium mil ochocientos veintitrés en mano, ya descontados los impuestos sobre su margen. Va con transferencia directa y más vecinos entrando al local."
+    },
+    {
+      "id": "como_empezamos",
+      "etiqueta": "PRÓXIMO PASO",
+      "titulo": "Cómo empezamos si les sirve",
+      "subtitulos": [
+        "Hoy no damos de alta nada ni hay compromiso.",
+        "Si les sirve, armamos la tienda en Modo Prueba privado con su imagen hasta su OK.",
+        "Recién ahí abrimos con cartelitos QR impresos que les llevamos + su link.",
+        "Web: lamdaser.com/emprender · Un saludo grande para los dos."
+      ],
+      "tts_text": "Hoy no damos de alta nada ni hay compromiso. Si les sirve, nos pasan su imagen y armamos la tienda en modo prueba privado hasta que den el okey. Recién ahí se abre al público, con los cartelitos cu erre impresos que les llevamos y su link propio. Les dejo lamdaser punto com barra emprender. Un saludo grande para los dos."
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "updated_at": "2026-12-28T17:07:57.495Z",
+  "prospectos": [
+    {
+      "slug": "autoservicio-a60",
+      "comercio_nombre": "Autoservicio A60",
+      "comercio_eslogan": "A la vuelta de tu vida",
+      "destinatarios": "Natalia y su socio",
+      "direccion": "Calle 60 N° 1908 (60 y 133), Los Hornos, La Plata",
+      "perfil_objetivo": "LOCALES",
+      "estado_previa": "PREVIA_PROPUESTA_LISTA",
+      "etapa_crm_sugerida": "PROPUESTA_ENVIADA",
+      "origen_contacto": "CALLE",
+      "fecha_contacto_inicial": "2026-12-26",
+      "contexto_contacto": "Charla al paso sábado a la noche con Natalia en mostrador (mucho movimiento; conversamos sobre costos y fricciones de cobro QR).",
+      "margen_referencia_pct": 28,
+      "bunker_prospecto_id": null,
+      "nodo_id_convertido": null,
+      "config_rel": "scripts/kit-comercios/comercios/autoservicio-a60.json",
+      "video_rel": "reports/LAMDA_PuntoRetiro_Autoservicio_A60.mp4",
+      "poster_rel": "reports/LAMDA_PuntoRetiro_Autoservicio_A60_poster.webp",
+      "pdf_rel": "reports/LAMDA_Propuesta_Autoservicio_A60_1Pagina.pdf",
+      "ultima_generacion_at": "2026-12-28T17:07:57.495Z"
+    }
+  ]
+}
