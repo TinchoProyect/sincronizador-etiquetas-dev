@@ -556,11 +556,12 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
                 }
 
                 let pushnameWa = !msg.fromMe ? (msg._data?.notifyName || msg._data?.pushname || null) : null;
+                let rawLidChatId = null;
 
-                // Si WhatsApp entrega un JID @lid (Linked Identity), resolver su número telefónico @c.us real desde WAWebChatCollection
+                // Si WhatsApp entrega un JID @lid (Linked Identity), resolver su número telefónico @c.us real desde múltiples fuentes
                 if (chatId.endsWith('@lid') && client && client.pupPage) {
                     try {
-                        const resolved = await client.pupPage.evaluate((lid) => {
+                        const resolved = await client.pupPage.evaluate(async (lid) => {
                             try {
                                 const esSoloTel = (s) => !s || !/[a-záéíóúñ]/i.test(String(s));
                                 const elegirNombre = (...cands) => {
@@ -572,20 +573,66 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
                                     }
                                     return null;
                                 };
-                                const ChatCollection = window.require('WAWebChatCollection').ChatCollection;
-                                const chat = ChatCollection.get(lid);
-                                if (chat && chat.contact && chat.contact.phoneNumber) {
-                                    return {
-                                        phone: chat.contact.phoneNumber._serialized || (chat.contact.phoneNumber.user + '@c.us'),
-                                        name: elegirNombre(chat.name, chat.contact.name, chat.contact.pushname, chat.contact.verifiedName, chat.formattedTitle)
-                                    };
+                                const extraerPnDeObj = (pnObj) => {
+                                    if (!pnObj) return null;
+                                    if (typeof pnObj === 'string') {
+                                        if (pnObj.endsWith('@c.us')) return pnObj;
+                                        const dig = pnObj.replace(/\D/g, '');
+                                        return dig.length >= 10 ? `${dig}@c.us` : null;
+                                    }
+                                    if (pnObj._serialized && String(pnObj._serialized).endsWith('@c.us')) {
+                                        return String(pnObj._serialized);
+                                    }
+                                    if (pnObj.user) {
+                                        const dig = String(pnObj.user).replace(/\D/g, '');
+                                        return dig.length >= 10 ? `${dig}@c.us` : null;
+                                    }
+                                    return null;
+                                };
+                                const ChatCollection = window.require('WAWebChatCollection')?.ChatCollection;
+                                const chat = ChatCollection?.get ? ChatCollection.get(lid) : null;
+                                let pn = extraerPnDeObj(chat?.contact?.phoneNumber) || extraerPnDeObj(chat?.contact?.__x_phoneNumber);
+                                if (!pn) {
+                                    try {
+                                        const apiContact = window.require('WAWebApiContact');
+                                        if (apiContact && typeof apiContact.getPhoneNumber === 'function' && chat?.id) {
+                                            pn = extraerPnDeObj(await apiContact.getPhoneNumber(chat.id));
+                                        }
+                                    } catch (_) {}
+                                }
+                                if (!pn) {
+                                    try {
+                                        const lidMig = window.require('WAWebLidMigrationUtils');
+                                        if (lidMig && typeof lidMig.toPn === 'function') {
+                                            pn = extraerPnDeObj(lidMig.toPn(chat?.id || lid));
+                                        }
+                                    } catch (_) {}
+                                }
+                                if (!pn) {
+                                    try {
+                                        const contactCol = window.require('WAWebContactCollection')?.ContactCollection;
+                                        const ct = contactCol?.get ? contactCol.get(lid) : null;
+                                        pn = extraerPnDeObj(ct?.phoneNumber) || extraerPnDeObj(ct?.__x_phoneNumber);
+                                    } catch (_) {}
+                                }
+                                const name = chat
+                                    ? elegirNombre(chat.name, chat.contact?.name, chat.contact?.pushname, chat.contact?.verifiedName, chat.formattedTitle)
+                                    : null;
+                                if (pn) {
+                                    return { phone: pn, name };
+                                }
+                                if (name) {
+                                    return { phone: null, name };
                                 }
                             } catch (e) {}
                             return null;
                         }, chatId);
-                        if (resolved && resolved.phone) {
+                        if (resolved && resolved.phone && resolved.phone !== chatId) {
+                            rawLidChatId = chatId;
                             chatId = resolved.phone;
-                            if (!pushnameWa && resolved.name) pushnameWa = resolved.name;
+                        }
+                        if (resolved && !pushnameWa && resolved.name) {
+                            pushnameWa = resolved.name;
                         }
                     } catch (eLid) {}
                 }
@@ -610,6 +657,7 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
                     msgId: cleanMsgId,
                     chatId,
                     telefono: chatId,
+                    rawLidChatId,
                     fromMe: Boolean(msg.fromMe),
                     cuerpo,
                     tipoMensaje: msg.type || 'chat',
@@ -1522,26 +1570,62 @@ const sincronizarNoLeidosRapido = async () => {
             const lista = [];
             try {
                 if (typeof window.require !== 'function') return lista;
+                const extraerPnDeObj = (pnObj) => {
+                    if (!pnObj) return null;
+                    if (typeof pnObj === 'string') {
+                        if (pnObj.endsWith('@c.us')) return pnObj;
+                        const dig = pnObj.replace(/\D/g, '');
+                        return dig.length >= 10 ? `${dig}@c.us` : null;
+                    }
+                    if (pnObj._serialized && String(pnObj._serialized).endsWith('@c.us')) {
+                        return String(pnObj._serialized);
+                    }
+                    if (pnObj.user) {
+                        const dig = String(pnObj.user).replace(/\D/g, '');
+                        return dig.length >= 10 ? `${dig}@c.us` : null;
+                    }
+                    return null;
+                };
                 const mod = window.require('WAWebChatCollection');
                 const rawChats = (mod && mod.ChatCollection && typeof mod.ChatCollection.getModelsArray === 'function')
                     ? (mod.ChatCollection.getModelsArray() || [])
                     : [];
+                let apiContact = null;
+                let lidMig = null;
+                let contactCol = null;
+                try { apiContact = window.require('WAWebApiContact'); } catch (_) {}
+                try { lidMig = window.require('WAWebLidMigrationUtils'); } catch (_) {}
+                try { contactCol = window.require('WAWebContactCollection')?.ContactCollection || null; } catch (_) {}
 
                 for (let i = 0; i < rawChats.length; i++) {
                     try {
                         const c = rawChats[i];
                         if (!c || !c.id || c.isGroup) continue;
                         const rawId = c.id._serialized || '';
-                        if (!rawId || rawId.endsWith('@g.us') || rawId.includes('broadcast') || rawId.endsWith('@newsletter')) continue;
+                        if (!rawId || rawId === 'status@broadcast' || rawId.endsWith('@g.us') || rawId.includes('broadcast') || rawId.endsWith('@newsletter')) continue;
 
                         const unreadVal = (c.unreadCount === -1 || c.markedUnread) ? -1 : (c.unreadCount || 0);
                         if (unreadVal === 0) continue;
 
                         let phoneChatId = rawId;
-                        if (rawId.endsWith('@lid') && c.contact && c.contact.phoneNumber) {
-                            phoneChatId = c.contact.phoneNumber._serialized || (c.contact.phoneNumber.user ? `${c.contact.phoneNumber.user}@c.us` : rawId);
+                        if (rawId.endsWith('@lid')) {
+                            let pn = extraerPnDeObj(c.contact?.phoneNumber) || extraerPnDeObj(c.contact?.__x_phoneNumber);
+                            if (!pn && apiContact && typeof apiContact.getPhoneNumber === 'function') {
+                                try { pn = extraerPnDeObj(apiContact.getPhoneNumber(c.id)); } catch (_) {}
+                            }
+                            if (!pn && lidMig && typeof lidMig.toPn === 'function') {
+                                try { pn = extraerPnDeObj(lidMig.toPn(c.id)); } catch (_) {}
+                            }
+                            if (!pn && contactCol && typeof contactCol.get === 'function') {
+                                try {
+                                    const ct = contactCol.get(rawId);
+                                    pn = extraerPnDeObj(ct?.phoneNumber) || extraerPnDeObj(ct?.__x_phoneNumber);
+                                } catch (_) {}
+                            }
+                            if (pn) phoneChatId = pn;
                         }
-                        if (!phoneChatId.endsWith('@c.us')) continue;
+                        if (!phoneChatId.endsWith('@c.us') && !phoneChatId.endsWith('@lid')) continue;
+                        const rawLidChatId = (rawId.endsWith('@lid') && phoneChatId !== rawId) ? rawId : null;
 
                         const esSoloTel = (s) => !s || !/[a-záéíóúñ]/i.test(String(s));
                         const elegirNombre = (...cands) => {
@@ -1605,6 +1689,7 @@ const sincronizarNoLeidosRapido = async () => {
 
                         lista.push({
                             chatId: phoneChatId,
+                            rawLidChatId,
                             pushnameWa,
                             unreadCount: unreadVal,
                             timestampChat: c.t || 0,
@@ -1781,6 +1866,29 @@ const sincronizarChatsRecientes = async ({ maxChats = 45, mensajesPorChat = 30, 
                     return (b.t || 0) - (a.t || 0);
                 });
 
+                const extraerPnDeObj = (pnObj) => {
+                    if (!pnObj) return null;
+                    if (typeof pnObj === 'string') {
+                        if (pnObj.endsWith('@c.us')) return pnObj;
+                        const dig = pnObj.replace(/\D/g, '');
+                        return dig.length >= 10 ? `${dig}@c.us` : null;
+                    }
+                    if (pnObj._serialized && String(pnObj._serialized).endsWith('@c.us')) {
+                        return String(pnObj._serialized);
+                    }
+                    if (pnObj.user) {
+                        const dig = String(pnObj.user).replace(/\D/g, '');
+                        return dig.length >= 10 ? `${dig}@c.us` : null;
+                    }
+                    return null;
+                };
+                let apiContact = null;
+                let lidMig = null;
+                let contactCol = null;
+                try { apiContact = window.require('WAWebApiContact'); } catch (_) {}
+                try { lidMig = window.require('WAWebLidMigrationUtils'); } catch (_) {}
+                try { contactCol = window.require('WAWebContactCollection')?.ContactCollection || null; } catch (_) {}
+
                 const mapaPorTelefono = new Map();
 
                 for (let i = 0; i < sorted.length; i++) {
@@ -1788,16 +1896,30 @@ const sincronizarChatsRecientes = async ({ maxChats = 45, mensajesPorChat = 30, 
                         const c = sorted[i];
                         if (!c || !c.id || c.isGroup) continue;
                         const rawId = c.id._serialized || '';
-                        if (!rawId || rawId.endsWith('@g.us') || rawId.includes('broadcast') || rawId.endsWith('@newsletter')) continue;
+                        if (!rawId || rawId === 'status@broadcast' || rawId.endsWith('@g.us') || rawId.includes('broadcast') || rawId.endsWith('@newsletter')) continue;
 
                         const unreadVal = (c.unreadCount === -1 || c.markedUnread) ? -1 : (c.unreadCount || 0);
 
-                        // Resolver teléfono real @c.us cuando el chat viene como @lid
+                        // Resolver teléfono real @c.us cuando el chat viene como @lid (sin descartarlo si aún no hidrató)
                         let phoneChatId = rawId;
-                        if (rawId.endsWith('@lid') && c.contact && c.contact.phoneNumber) {
-                            phoneChatId = c.contact.phoneNumber._serialized || (c.contact.phoneNumber.user ? `${c.contact.phoneNumber.user}@c.us` : rawId);
+                        if (rawId.endsWith('@lid')) {
+                            let pn = extraerPnDeObj(c.contact?.phoneNumber) || extraerPnDeObj(c.contact?.__x_phoneNumber);
+                            if (!pn && apiContact && typeof apiContact.getPhoneNumber === 'function') {
+                                try { pn = extraerPnDeObj(apiContact.getPhoneNumber(c.id)); } catch (_) {}
+                            }
+                            if (!pn && lidMig && typeof lidMig.toPn === 'function') {
+                                try { pn = extraerPnDeObj(lidMig.toPn(c.id)); } catch (_) {}
+                            }
+                            if (!pn && contactCol && typeof contactCol.get === 'function') {
+                                try {
+                                    const ct = contactCol.get(rawId);
+                                    pn = extraerPnDeObj(ct?.phoneNumber) || extraerPnDeObj(ct?.__x_phoneNumber);
+                                } catch (_) {}
+                            }
+                            if (pn) phoneChatId = pn;
                         }
-                        if (!phoneChatId.endsWith('@c.us')) continue;
+                        if (!phoneChatId.endsWith('@c.us') && !phoneChatId.endsWith('@lid')) continue;
+                        const rawLidChatId = (rawId.endsWith('@lid') && phoneChatId !== rawId) ? rawId : null;
 
                         const yaExiste = mapaPorTelefono.has(phoneChatId);
                         if (!yaExiste && mapaPorTelefono.size >= limitChats && unreadVal === 0) continue;
@@ -1859,6 +1981,7 @@ const sincronizarChatsRecientes = async ({ maxChats = 45, mensajesPorChat = 30, 
                             if (mensajes.length > 0 || unreadVal !== 0) {
                                 mapaPorTelefono.set(phoneChatId, {
                                     chatId: phoneChatId,
+                                    rawLidChatId,
                                     pushnameWa,
                                     unreadCount: unreadVal,
                                     timestampChat: c.t || 0,
@@ -1867,6 +1990,9 @@ const sincronizarChatsRecientes = async ({ maxChats = 45, mensajesPorChat = 30, 
                             }
                         } else {
                             const prev = mapaPorTelefono.get(phoneChatId);
+                            if (!prev.rawLidChatId && rawLidChatId) {
+                                prev.rawLidChatId = rawLidChatId;
+                            }
                             if (prev.unreadCount === 0 && unreadVal !== 0) {
                                 prev.unreadCount = unreadVal;
                             }
@@ -1897,6 +2023,7 @@ const sincronizarChatsRecientes = async ({ maxChats = 45, mensajesPorChat = 30, 
         let chatsProcesados = 0;
         let mensajesImportados = 0;
         let clientesDetectados = 0;
+        let nuevosSinClasificarDetectados = 0;
         const chatsNoLeidos = [];
 
         for (const ch of (chatsExtraidos || [])) {
@@ -1911,6 +2038,7 @@ const sincronizarChatsRecientes = async ({ maxChats = 45, mensajesPorChat = 30, 
                     chatsNoLeidos.push({ ...ch, mensajes: ordenados });
                 }
                 let esCliente = false;
+                let esNuevoSinClasificar = false;
 
                 for (let idx = 0; idx < ordenados.length; idx++) {
                     const m = ordenados[idx];
@@ -1919,6 +2047,7 @@ const sincronizarChatsRecientes = async ({ maxChats = 45, mensajesPorChat = 30, 
                         msgId: m.msgId,
                         chatId: ch.chatId,
                         telefono: ch.chatId,
+                        rawLidChatId: ch.rawLidChatId || null,
                         fromMe: Boolean(m.fromMe),
                         cuerpo: m.cuerpo || '',
                         tipoMensaje: m.tipoMensaje || 'chat',
@@ -1931,6 +2060,7 @@ const sincronizarChatsRecientes = async ({ maxChats = 45, mensajesPorChat = 30, 
                         unreadCountWa: esUltimo ? ch.unreadCount : undefined
                     });
                     if (resReg && resReg.es_cliente_bunker) esCliente = true;
+                    if (resReg && resReg.categoria_contacto === 'NUEVO_SIN_CLASIFICAR') esNuevoSinClasificar = true;
                     mensajesImportados++;
 
                     const umbralAudioRecienteSeg = Math.floor(Date.now() / 1000) - (24 * 3600);
@@ -1966,6 +2096,7 @@ const sincronizarChatsRecientes = async ({ maxChats = 45, mensajesPorChat = 30, 
                 }
 
                 if (esCliente) clientesDetectados++;
+                if (esNuevoSinClasificar) nuevosSinClasificarDetectados++;
                 chatsProcesados++;
             } catch (errChat) {
                 console.warn('⚠️ [WHATSAPP-SERVICE] Error sincronizando un chat individual:', errChat.message);
@@ -1975,11 +2106,12 @@ const sincronizarChatsRecientes = async ({ maxChats = 45, mensajesPorChat = 30, 
         // Sincronizar exactamente cuáles siguen no leídos y apagar los que ya están vistos en el celular
         await crmWhatsappDb.sincronizarEstadoNoLeidosDesdeWa(chatsNoLeidos);
 
-        console.log(`✅ [WHATSAPP-SERVICE] Sincronización CRM completada: ${chatsProcesados} chats (${clientesDetectados} clientes Búnker, ${chatsNoLeidos.length} no leídos), ${mensajesImportados} mensajes.`);
+        console.log(`✅ [WHATSAPP-SERVICE] Sincronización CRM completada: ${chatsProcesados} chats (${clientesDetectados} clientes Búnker, ${nuevosSinClasificarDetectados} nuevos sin clasificar, ${chatsNoLeidos.length} no leídos), ${mensajesImportados} mensajes.`);
         return {
             success: true,
             chatsProcesados,
             clientesDetectados,
+            nuevosSinClasificarDetectados,
             chatsNoLeidos: chatsNoLeidos.length,
             mensajesImportados
         };

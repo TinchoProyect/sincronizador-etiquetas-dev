@@ -1301,6 +1301,21 @@ crmWhatsappDb.asegurarTablasCrmWhatsapp().catch(() => {});
  * Retorna los chats de clientes Búnker que escribieron y están esperando respuesta,
  * respetando el filtro dinámico de privacidad (Modo Personal / Silenciado / Oculto).
  */
+function obtenerInfoEntornoWhatsappCrm() {
+    const dbName = String(process.env.DB_NAME || '').trim().toLowerCase();
+    const flagLab = String(process.env.LAMDA_MODO_LABORATORIO || process.env.MODO_LABORATORIO || '').trim().toLowerCase();
+    const esLab = dbName === 'etiquetas_pruebas' || (dbName !== 'etiquetas' && (flagLab === 'true' || flagLab === '1'));
+    return {
+        modo_laboratorio: esLab,
+        db_name: dbName || 'etiquetas',
+        recepcion_vivo_activa: !esLab,
+        url_produccion_vivo: 'https://logistica.lamdaser.com',
+        mensaje_entorno: esLab
+            ? 'Modo Laboratorio (base etiquetas_pruebas): el motor QR en vivo corre exclusivamente en Producción (logistica.lamdaser.com) para proteger la sesión del celular.'
+            : 'Producción en vivo conectada a WhatsApp.'
+    };
+}
+
 router.get('/crm/whatsapp/alertas-pizarra', async (req, res) => {
     try {
         await crmWhatsappDb.asegurarTablasCrmWhatsapp();
@@ -1314,37 +1329,42 @@ router.get('/crm/whatsapp/alertas-pizarra', async (req, res) => {
                 categoria_contacto, categoria_manual,
                 etiqueta_crm, esperando_respuesta, no_leidos,
                 marcado_pendiente_manual, postergado_motivo, postergado_at,
+                triage_recepcion_json,
                 ultimo_mensaje_texto, ultimo_mensaje_from_me, ultimo_mensaje_ack,
                 ultimo_mensaje_at
             FROM public.crm_whatsapp_chats
             WHERE esperando_respuesta = true
-              AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO')
+              AND categoria_contacto IN ('NUEVO_SIN_CLASIFICAR', 'CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO')
               AND modo_privacidad = 'ACTIVO'
               AND (silenciado_hasta IS NULL OR silenciado_hasta <= NOW())
-            ORDER BY ultimo_mensaje_at DESC
-            LIMIT 25
+            ORDER BY (CASE WHEN categoria_contacto = 'NUEVO_SIN_CLASIFICAR' THEN 0 ELSE 1 END) ASC, ultimo_mensaje_at DESC
+            LIMIT 30
         `;
 
         const queryContadores = `
             SELECT
                 COUNT(*) FILTER (
                     WHERE esperando_respuesta = true 
-                      AND categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO')
+                      AND categoria_contacto IN ('NUEVO_SIN_CLASIFICAR', 'CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO')
                       AND modo_privacidad = 'ACTIVO'
                       AND (silenciado_hasta IS NULL OR silenciado_hasta <= NOW())
                 )::int AS clientes_sin_responder,
                 COUNT(*) FILTER (
                     WHERE esperando_respuesta = true 
-                      AND categoria_contacto IN ('PROSPECTO', 'PROSPECTO_NODO')
+                      AND categoria_contacto IN ('NUEVO_SIN_CLASIFICAR', 'PROSPECTO', 'PROSPECTO_NODO')
                       AND modo_privacidad = 'ACTIVO'
                       AND (silenciado_hasta IS NULL OR silenciado_hasta <= NOW())
                 )::int AS no_agendados_sin_responder,
                 COUNT(*) FILTER (
-                    WHERE categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO')
+                    WHERE categoria_contacto = 'NUEVO_SIN_CLASIFICAR'
+                      AND modo_privacidad = 'ACTIVO'
+                )::int AS nuevos_sin_clasificar,
+                COUNT(*) FILTER (
+                    WHERE categoria_contacto IN ('NUEVO_SIN_CLASIFICAR', 'CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO')
                       AND modo_privacidad != 'OCULTO'
                 )::int AS total_chats_visibles,
                 COUNT(*) FILTER (
-                    WHERE categoria_contacto IN ('PERSONAL', 'IGNORADO_BOT', 'PROVEEDOR')
+                    WHERE categoria_contacto IN ('PERSONAL', 'IGNORADO_BOT', 'PROVEEDOR', 'CONSULTA_MINORISTA')
                        OR modo_privacidad IN ('SILENCIADO_PIZARRA', 'OCULTO')
                        OR (silenciado_hasta IS NOT NULL AND silenciado_hasta > NOW())
                 )::int AS total_privados_o_silenciados
@@ -1358,10 +1378,12 @@ router.get('/crm/whatsapp/alertas-pizarra', async (req, res) => {
 
         res.json({
             success: true,
+            entorno_wa: obtenerInfoEntornoWhatsappCrm(),
             alertas: resAlertas.rows,
             contadores: resCont.rows[0] || {
                 clientes_sin_responder: 0,
                 no_agendados_sin_responder: 0,
+                nuevos_sin_clasificar: 0,
                 total_chats_visibles: 0,
                 total_privados_o_silenciados: 0
             }
@@ -1591,10 +1613,14 @@ async function calcularContadoresTabsConsolaWa() {
         SELECT
             COUNT(DISTINCT COALESCE(c.bunker_cliente_id::text, 'raw_' || c.id::text)) FILTER (
                 WHERE c.esperando_respuesta = true
-                  AND c.categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO')
+                  AND c.categoria_contacto IN ('NUEVO_SIN_CLASIFICAR', 'CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO')
                   AND c.modo_privacidad = 'ACTIVO'
                   AND (c.silenciado_hasta IS NULL OR c.silenciado_hasta <= NOW())
             )::int AS por_atender,
+            COUNT(*) FILTER (
+                WHERE c.categoria_contacto = 'NUEVO_SIN_CLASIFICAR'
+                  AND c.modo_privacidad = 'ACTIVO'
+            )::int AS nuevos_sin_clasificar,
             COUNT(DISTINCT COALESCE(c.bunker_cliente_id::text, 'raw_' || c.id::text)) FILTER (
                 WHERE c.categoria_contacto = 'CLIENTE_BUNKER'
                   AND c.modo_privacidad != 'OCULTO'
@@ -1603,13 +1629,13 @@ async function calcularContadoresTabsConsolaWa() {
                 WHERE ${SQL_CONDICION_FRENTE_NODOS}
             )::int AS nodos,
             COUNT(*) FILTER (
-                WHERE c.categoria_contacto IN ('PROSPECTO', 'PROVEEDOR', 'PERSONAL', 'IGNORADO_BOT', 'SIN_CLASIFICAR')
+                WHERE c.categoria_contacto IN ('NUEVO_SIN_CLASIFICAR', 'PROSPECTO', 'PROVEEDOR', 'CONSULTA_MINORISTA', 'PERSONAL', 'IGNORADO_BOT', 'SIN_CLASIFICAR')
                    OR c.modo_privacidad IN ('SILENCIADO_PIZARRA', 'OCULTO')
                    OR (c.silenciado_hasta IS NOT NULL AND c.silenciado_hasta > NOW())
             )::int AS otros
         FROM public.crm_whatsapp_chats c
     `);
-    return res.rows[0] || { por_atender: 0, clientes: 0, nodos: 0, otros: 0 };
+    return res.rows[0] || { por_atender: 0, nuevos_sin_clasificar: 0, clientes: 0, nodos: 0, otros: 0 };
 }
 
 /**
@@ -1662,7 +1688,7 @@ router.get('/crm/whatsapp/bandeja-hoy', async (req, res) => {
             LEFT JOIN entregas_wa ew ON ew.chat_id = c.chat_id
             LEFT JOIN ms ON ms.chat_id = c.chat_id
             LEFT JOIN public.crm_cliente_sintesis_memoria sm ON sm.cliente_bunker_id = c.bunker_cliente_id
-            WHERE c.categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO')
+            WHERE c.categoria_contacto IN ('NUEVO_SIN_CLASIFICAR', 'CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO')
               AND c.modo_privacidad != 'OCULTO'
             ORDER BY
                 c.esperando_respuesta DESC,
@@ -1692,32 +1718,36 @@ router.get('/crm/whatsapp/bandeja-hoy', async (req, res) => {
             silenciado_hasta: r.silenciado_hasta || null,
             esta_silenciado_temporal: Boolean(r.esta_silenciado_temporal),
             nota_rapida: r.nota_rapida || null,
+            triage_recepcion_json: r.triage_recepcion_json || null,
             ultimo_mensaje_texto: r.ultimo_mensaje_texto || '',
             ultimo_mensaje_at: r.ultimo_mensaje_at,
             saldo_pendiente: r.saldo_pendiente
         });
 
-        // 1. Carril Entrante: Clientes Búnker, Prospectos y Prospectos Nodo esperando respuesta activa
+        // 1. Carril Entrante: Nuevos sin clasificar, Clientes Búnker, Prospectos y Prospectos Nodo esperando respuesta activa
         const entrantes = rows
             .filter(r =>
                 r.esperando_respuesta === true &&
-                ['CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO'].includes(r.categoria_contacto) &&
+                ['NUEVO_SIN_CLASIFICAR', 'CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO'].includes(r.categoria_contacto) &&
                 r.modo_privacidad === 'ACTIVO' &&
                 !r.esta_silenciado_temporal
             )
             .sort((a, b) => {
+                const nA = a.categoria_contacto === 'NUEVO_SIN_CLASIFICAR' ? 0 : 1;
+                const nB = b.categoria_contacto === 'NUEVO_SIN_CLASIFICAR' ? 0 : 1;
+                if (nA !== nB) return nA - nB;
                 const ta = a.ultimo_mensaje_at ? new Date(a.ultimo_mensaje_at).getTime() : 0;
                 const tb = b.ultimo_mensaje_at ? new Date(b.ultimo_mensaje_at).getTime() : 0;
                 return tb - ta;
             })
-            .slice(0, 15)
+            .slice(0, 20)
             .map(mapearEntradaBandeja);
 
         // 1.b Postergados con temporizador futuro (silenciados temporalmente en barra Pizarra pero siempre visibles en Bandeja de Hoy)
         const postergadosProgramados = rows
             .filter(r =>
                 r.esperando_respuesta === true &&
-                ['CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO'].includes(r.categoria_contacto) &&
+                ['NUEVO_SIN_CLASIFICAR', 'CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO'].includes(r.categoria_contacto) &&
                 r.modo_privacidad === 'ACTIVO' &&
                 r.esta_silenciado_temporal &&
                 (Boolean(r.marcado_pendiente_manual) || Boolean(r.postergado_motivo))
@@ -1804,6 +1834,7 @@ router.get('/crm/whatsapp/bandeja-hoy', async (req, res) => {
 
         res.json({
             success: true,
+            entorno_wa: obtenerInfoEntornoWhatsappCrm(),
             entrantes,
             postergados_programados: postergadosProgramados,
             agenda: {
@@ -1823,6 +1854,7 @@ router.get('/crm/whatsapp/bandeja-hoy', async (req, res) => {
             },
             contadores_tabs: {
                 por_atender: entrantes.length,
+                nuevos_sin_clasificar: Number(contadoresTabs.nuevos_sin_clasificar || 0),
                 clientes: Number(contadoresTabs.clientes || clientesUnicos.length),
                 nodos: Number(contadoresTabs.nodos || 0),
                 otros: Number(contadoresTabs.otros || 0)
@@ -1856,34 +1888,38 @@ router.get('/crm/whatsapp/chats', async (req, res) => {
 
         let whereClause = `WHERE 1=1`;
         if (filtro === 'SIN_RESPONDER') {
-            whereClause += ` AND c.esperando_respuesta = true AND c.categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND c.modo_privacidad = 'ACTIVO' AND (c.silenciado_hasta IS NULL OR c.silenciado_hasta <= NOW())`;
+            whereClause += ` AND c.esperando_respuesta = true AND c.categoria_contacto IN ('NUEVO_SIN_CLASIFICAR', 'CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND c.modo_privacidad = 'ACTIVO' AND (c.silenciado_hasta IS NULL OR c.silenciado_hasta <= NOW())`;
         } else if (filtro === 'CLIENTES') {
             if (q.length > 0) {
-                whereClause += ` AND c.categoria_contacto IN ('CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO') AND c.modo_privacidad != 'OCULTO'`;
+                whereClause += ` AND c.categoria_contacto IN ('CLIENTE_BUNKER', 'NUEVO_SIN_CLASIFICAR', 'PROSPECTO', 'PROSPECTO_NODO', 'PROVEEDOR', 'CONSULTA_MINORISTA') AND c.modo_privacidad != 'OCULTO'`;
             } else {
                 whereClause += ` AND c.categoria_contacto = 'CLIENTE_BUNKER' AND c.modo_privacidad != 'OCULTO'`;
             }
         } else if (filtro === 'NODOS') {
             whereClause += ` AND (${SQL_CONDICION_FRENTE_NODOS})`;
         } else if (filtro === 'OTROS') {
-            if (subfiltro === 'PROSPECTO') {
+            if (subfiltro === 'NUEVO_SIN_CLASIFICAR') {
+                whereClause += ` AND c.categoria_contacto = 'NUEVO_SIN_CLASIFICAR'`;
+            } else if (subfiltro === 'PROSPECTO') {
                 whereClause += ` AND c.categoria_contacto = 'PROSPECTO'`;
             } else if (subfiltro === 'PROSPECTO_NODO') {
                 whereClause += ` AND c.categoria_contacto = 'PROSPECTO_NODO'`;
             } else if (subfiltro === 'PROVEEDOR') {
                 whereClause += ` AND c.categoria_contacto = 'PROVEEDOR'`;
+            } else if (subfiltro === 'CONSULTA_MINORISTA') {
+                whereClause += ` AND c.categoria_contacto = 'CONSULTA_MINORISTA'`;
             } else if (subfiltro === 'PERSONAL_BOTS') {
-                whereClause += ` AND (c.categoria_contacto IN ('PERSONAL', 'IGNORADO_BOT') OR c.modo_privacidad IN ('SILENCIADO_PIZARRA', 'OCULTO') OR (c.silenciado_hasta IS NOT NULL AND c.silenciado_hasta > NOW()))`;
+                whereClause += ` AND (c.categoria_contacto IN ('PERSONAL', 'IGNORADO_BOT') OR (c.modo_privacidad = 'OCULTO' AND c.categoria_contacto NOT IN ('NUEVO_SIN_CLASIFICAR', 'PROSPECTO', 'PROSPECTO_NODO', 'PROVEEDOR', 'CONSULTA_MINORISTA')))`;
             } else if (['PERSONAL', 'IGNORADO_BOT', 'SIN_CLASIFICAR'].includes(subfiltro)) {
                 whereClause += ` AND c.categoria_contacto = '${subfiltro}'`;
             } else {
-                whereClause += ` AND (c.categoria_contacto IN ('PROSPECTO', 'PROSPECTO_NODO', 'PROVEEDOR', 'PERSONAL', 'IGNORADO_BOT', 'SIN_CLASIFICAR') OR c.modo_privacidad IN ('SILENCIADO_PIZARRA', 'OCULTO') OR (c.silenciado_hasta IS NOT NULL AND c.silenciado_hasta > NOW()))`;
+                whereClause += ` AND (c.categoria_contacto IN ('NUEVO_SIN_CLASIFICAR', 'PROSPECTO', 'PROSPECTO_NODO', 'PROVEEDOR', 'CONSULTA_MINORISTA', 'PERSONAL', 'IGNORADO_BOT', 'SIN_CLASIFICAR') OR c.modo_privacidad IN ('SILENCIADO_PIZARRA', 'OCULTO') OR (c.silenciado_hasta IS NOT NULL AND c.silenciado_hasta > NOW()))`;
             }
         } else if (filtro === 'NO_AGENDADOS') {
-            whereClause += ` AND c.categoria_contacto IN ('PROVEEDOR', 'PROSPECTO', 'PROSPECTO_NODO', 'SIN_CLASIFICAR') AND c.es_cliente_bunker = false AND c.modo_privacidad != 'OCULTO'`;
+            whereClause += ` AND c.categoria_contacto IN ('NUEVO_SIN_CLASIFICAR', 'PROVEEDOR', 'PROSPECTO', 'PROSPECTO_NODO', 'CONSULTA_MINORISTA', 'SIN_CLASIFICAR') AND c.es_cliente_bunker = false AND c.modo_privacidad != 'OCULTO'`;
         } else if (filtro === 'PRIVADOS') {
             whereClause += ` AND (c.categoria_contacto IN ('PERSONAL', 'IGNORADO_BOT') OR c.modo_privacidad IN ('SILENCIADO_PIZARRA', 'OCULTO') OR (c.silenciado_hasta IS NOT NULL AND c.silenciado_hasta > NOW()))`;
-        } else if (['CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO', 'PROVEEDOR', 'PERSONAL', 'IGNORADO_BOT'].includes(filtro)) {
+        } else if (['NUEVO_SIN_CLASIFICAR', 'CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO', 'PROVEEDOR', 'CONSULTA_MINORISTA', 'PERSONAL', 'IGNORADO_BOT'].includes(filtro)) {
             whereClause += ` AND c.categoria_contacto = '${filtro}'`;
         } else {
             whereClause += ` AND c.categoria_contacto <> 'IGNORADO_BOT' AND c.modo_privacidad != 'OCULTO'`;
@@ -3505,15 +3541,15 @@ router.patch('/crm/whatsapp/chats/:id/config', async (req, res) => {
         let nuevoEsperando = Boolean(actual.esperando_respuesta);
         let nuevoNoLeidos = parseInt(actual.no_leidos || 0, 10);
 
-        const categoriasPermitidas = new Set(['CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO', 'PROVEEDOR', 'PERSONAL', 'IGNORADO_BOT']);
+        const categoriasPermitidas = new Set(['NUEVO_SIN_CLASIFICAR', 'CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO', 'PROVEEDOR', 'CONSULTA_MINORISTA', 'PERSONAL', 'IGNORADO_BOT']);
         if (categoria_contacto !== undefined && categoriasPermitidas.has(String(categoria_contacto).toUpperCase())) {
             nuevaCategoria = String(categoria_contacto).toUpperCase();
             nuevaCategoriaManual = true;
             if (modo_privacidad === undefined) {
-                if (nuevaCategoria === 'CLIENTE_BUNKER' || nuevaCategoria === 'PROSPECTO' || nuevaCategoria === 'PROSPECTO_NODO') {
+                if (['NUEVO_SIN_CLASIFICAR', 'CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO'].includes(nuevaCategoria)) {
                     nuevoModo = 'ACTIVO';
                     nuevoSilenciadoHasta = null;
-                } else if (nuevaCategoria === 'PROVEEDOR') {
+                } else if (nuevaCategoria === 'PROVEEDOR' || nuevaCategoria === 'CONSULTA_MINORISTA') {
                     nuevoModo = 'SILENCIADO_PIZARRA';
                     nuevoSilenciadoHasta = null;
                 } else if (nuevaCategoria === 'PERSONAL' || nuevaCategoria === 'IGNORADO_BOT') {
@@ -3918,6 +3954,298 @@ router.post('/crm/whatsapp/iniciar-chat-cliente', async (req, res) => {
 });
 
 /**
+ * POST /api/crm/whatsapp/chats/:id/encauzar-triage
+ * Encauce atómico en 1 clic desde un contacto nuevo / sin clasificar hacia el circuito real:
+ * PROSPECTO_B2B (crea/vincula PROSP-XXX en bunker_prospectos), PROSPECTO_NODO, PROVEEDOR (crea/vincula proveedores),
+ * CONSULTA_MINORISTA (silenciada de Pizarra pero separada de PERSONAL), PERSONAL o IGNORADO_BOT.
+ */
+router.post('/crm/whatsapp/chats/:id/encauzar-triage', async (req, res) => {
+    try {
+        await crmWhatsappDb.asegurarTablasCrmWhatsapp();
+        const chatPk = parseInt(req.params.id, 10);
+        if (!Number.isFinite(chatPk) || chatPk <= 0) {
+            return res.status(400).json({ success: false, error: 'ID de chat inválido.' });
+        }
+
+        const body = req.body || {};
+        const circuito = String(body.circuito || '').trim().toUpperCase();
+        const circuitosPermitidos = new Set(['PROSPECTO_B2B', 'PROSPECTO_NODO', 'PROVEEDOR', 'CONSULTA_MINORISTA', 'PERSONAL', 'IGNORADO_BOT']);
+        if (!circuitosPermitidos.has(circuito)) {
+            return res.status(400).json({ success: false, error: 'Circuito de encauce inválido.' });
+        }
+
+        const chRes = await pool.query('SELECT * FROM public.crm_whatsapp_chats WHERE id = $1 LIMIT 1', [chatPk]);
+        if (chRes.rowCount === 0) {
+            return res.status(404).json({ success: false, error: 'Conversación no encontrada.' });
+        }
+        const actual = chRes.rows[0];
+
+        const nombreInterlocutor = String(body.nombre_interlocutor || '').trim().slice(0, 120);
+        const comercioOEmpresa = String(body.comercio_o_empresa || '').trim().slice(0, 180);
+        const origenContacto = String(body.origen_contacto || '').trim().slice(0, 180);
+        const zonaOLocalidad = String(body.zona_o_localidad || '').trim().slice(0, 100);
+        const rubro = String(body.rubro || '').trim().slice(0, 100);
+        const notaExtra = String(body.nota || '').trim().slice(0, 400);
+        const crearFichaExterna = body.crear_ficha_externa !== false;
+
+        const telDigits = String(actual.telefono_normalizado || '').replace(/\D/g, '');
+        const esLidPuro = String(actual.chat_id || '').endsWith('@lid') && !/^549[1-9]\d{9}$/.test(telDigits);
+        const telSuffix10 = (!esLidPuro && telDigits.length >= 10) ? telDigits.slice(-10) : '';
+
+        const triagePrev = (actual.triage_recepcion_json && typeof actual.triage_recepcion_json === 'object')
+            ? { ...actual.triage_recepcion_json }
+            : {};
+
+        let prospectoBunker = null;
+        let proveedorDb = null;
+
+        let nuevaCategoria = 'PROSPECTO';
+        let nuevoModo = 'ACTIVO';
+        let nuevoFrente = actual.frente_activo || 'AUTO';
+        let nuevoEsperando = Boolean(actual.esperando_respuesta);
+        let nuevoNoLeidos = parseInt(actual.no_leidos || 0, 10);
+        let nuevaEtiqueta = actual.etiqueta_crm || null;
+        let especialistaSiguiente = 'VENTAS_COTIZADOR';
+        const nodoJson = (actual.nodo_captacion_json && typeof actual.nodo_captacion_json === 'object')
+            ? { ...actual.nodo_captacion_json }
+            : {};
+
+        const resumenNotaPartes = [];
+        if (origenContacto) resumenNotaPartes.push(`Origen: ${origenContacto}`);
+        if (zonaOLocalidad) resumenNotaPartes.push(`Zona: ${zonaOLocalidad}`);
+        if (comercioOEmpresa) resumenNotaPartes.push(`Comercio: ${comercioOEmpresa}`);
+        if (notaExtra) resumenNotaPartes.push(notaExtra);
+        const nuevaNotaRapida = resumenNotaPartes.length > 0
+            ? resumenNotaPartes.join(' · ').slice(0, 500)
+            : (actual.nota_rapida || null);
+
+        if (circuito === 'PROSPECTO_B2B') {
+            nuevaCategoria = 'PROSPECTO';
+            nuevoModo = 'ACTIVO';
+            nuevoFrente = 'MAYORISTA';
+            especialistaSiguiente = 'VENTAS_COTIZADOR';
+
+            if (crearFichaExterna && telSuffix10) {
+                try {
+                    const existProsp = await pool.query(`
+                        SELECT id, codigo_prospecto, nombre_fantasia, estado
+                        FROM public.bunker_prospectos
+                        WHERE COALESCE(activo, TRUE) = TRUE
+                          AND LENGTH(REGEXP_REPLACE(COALESCE(telefono_whatsapp, ''), '\\D', '', 'g')) >= 10
+                          AND RIGHT(REGEXP_REPLACE(COALESCE(telefono_whatsapp, ''), '\\D', '', 'g'), 10) = $1
+                        ORDER BY updated_at DESC NULLS LAST, id DESC
+                        LIMIT 1
+                    `, [telSuffix10]);
+
+                    if (existProsp.rowCount > 0) {
+                        prospectoBunker = existProsp.rows[0];
+                    } else {
+                        const nextCodRes = await pool.query(
+                            `SELECT COALESCE(MAX(CAST(SUBSTRING(codigo_prospecto FROM '^PROSP-(\\d+)$') AS INT)), 0) + 1 AS next_num
+                             FROM public.bunker_prospectos`
+                        );
+                        const nextNum = Number(nextCodRes.rows[0]?.next_num || 1);
+                        const codigoProspecto = `PROSP-${String(nextNum).padStart(3, '0')}`;
+                        const nombreFantasia = comercioOEmpresa || nombreInterlocutor || actual.pushname_wa || `Prospecto ${telSuffix10}`;
+                        const notasProsp = [
+                            'Encauzado desde recepción WhatsApp LAMDA',
+                            origenContacto ? `Origen del contacto: ${origenContacto}` : '',
+                            notaExtra ? `Detalle: ${notaExtra}` : ''
+                        ].filter(Boolean).join('\n');
+
+                        const insP = await pool.query(`
+                            INSERT INTO public.bunker_prospectos (
+                                codigo_prospecto, origen_contacto, nombre_fantasia, rubro,
+                                localidad, contacto_nombre, contacto_rol, telefono_whatsapp,
+                                estado, lista_precios_sugerida_id, notas, creado_por, despejado_pizarra
+                            ) VALUES (
+                                $1::text, 'WHATSAPP_ENTRANTE', $2::text, $3::text,
+                                $4::text, $5::text, 'DUEÑO', $6::text,
+                                'CONTACTO_INICIAL', 5, $7::text, $8::text, TRUE
+                            )
+                            RETURNING id, codigo_prospecto, nombre_fantasia, estado
+                        `, [
+                            codigoProspecto,
+                            nombreFantasia.slice(0, 200),
+                            (rubro || 'Comercio / Mayorista').slice(0, 100),
+                            zonaOLocalidad || null,
+                            (nombreInterlocutor || actual.contacto_nombre || '').slice(0, 150) || null,
+                            actual.telefono_normalizado,
+                            notasProsp,
+                            String(req.session?.usuario?.nombre || 'Martín').slice(0, 80)
+                        ]);
+                        prospectoBunker = insP.rows[0];
+                    }
+                } catch (eProsp) {
+                    console.warn('⚠️ [CRM-WA-TRIAGE] No se pudo crear/vincular bunker_prospectos:', eProsp.message);
+                }
+            }
+        } else if (circuito === 'PROSPECTO_NODO') {
+            nuevaCategoria = 'PROSPECTO_NODO';
+            nuevoModo = 'ACTIVO';
+            nuevoFrente = 'NODOS';
+            nuevaEtiqueta = 'PROSPECTO_NODO';
+            especialistaSiguiente = 'NODOS_RESPUESTA';
+            nodoJson.activo = true;
+            nodoJson.etapa = nodoJson.etapa || 'INVITACION_INICIAL';
+            nodoJson.origen = 'triage_recepcion';
+            if (resumenNotaPartes.length > 0) {
+                nodoJson.nota_nodos = resumenNotaPartes.join(' · ').slice(0, 320);
+            }
+            nodoJson.actualizado_en = new Date().toISOString();
+            delete nodoJson.razonamiento_nodos_json;
+            nodoJson.ultimo_msg_id_razonado_nodos = 0;
+        } else if (circuito === 'PROVEEDOR') {
+            nuevaCategoria = 'PROVEEDOR';
+            nuevoModo = 'SILENCIADO_PIZARRA';
+            nuevoFrente = 'AUTO';
+            especialistaSiguiente = 'PROVEEDOR_COMPRAS';
+
+            const nombreProv = comercioOEmpresa || nombreInterlocutor;
+            if (crearFichaExterna && nombreProv && telSuffix10) {
+                try {
+                    const existProv = await pool.query(`
+                        SELECT id, nombre, contacto, telefono
+                        FROM public.proveedores
+                        WHERE LENGTH(REGEXP_REPLACE(COALESCE(telefono, ''), '\\D', '', 'g')) >= 10
+                          AND RIGHT(REGEXP_REPLACE(COALESCE(telefono, ''), '\\D', '', 'g'), 10) = $1
+                        LIMIT 1
+                    `, [telSuffix10]);
+                    if (existProv.rowCount > 0) {
+                        proveedorDb = existProv.rows[0];
+                    } else {
+                        const paramsProv = [
+                            nombreProv.slice(0, 200),
+                            (nombreInterlocutor || actual.contacto_nombre || nombreProv).slice(0, 150),
+                            actual.telefono_normalizado
+                        ];
+                        try {
+                            const insProv = await pool.query(`
+                                INSERT INTO public.proveedores (nombre, contacto, telefono)
+                                VALUES ($1, $2, $3)
+                                RETURNING id, nombre, contacto, telefono
+                            `, paramsProv);
+                            proveedorDb = insProv.rows[0];
+                        } catch (eInsProv) {
+                            if (eInsProv && eInsProv.code === '23505' && /proveedores_pkey/i.test(String(eInsProv.constraint || eInsProv.message || ''))) {
+                                await pool.query(`
+                                    SELECT setval(
+                                        pg_get_serial_sequence('public.proveedores', 'id'),
+                                        COALESCE((SELECT MAX(id) FROM public.proveedores), 1),
+                                        true
+                                    )
+                                `);
+                                const insProvRetry = await pool.query(`
+                                    INSERT INTO public.proveedores (nombre, contacto, telefono)
+                                    VALUES ($1, $2, $3)
+                                    RETURNING id, nombre, contacto, telefono
+                                `, paramsProv);
+                                proveedorDb = insProvRetry.rows[0];
+                            } else {
+                                throw eInsProv;
+                            }
+                        }
+                    }
+                    crmWhatsappDb.invalidarCacheCategoriasCrm();
+                } catch (eProv) {
+                    console.warn('⚠️ [CRM-WA-TRIAGE] No se pudo crear/vincular proveedores:', eProv.message);
+                }
+            }
+        } else if (circuito === 'CONSULTA_MINORISTA') {
+            nuevaCategoria = 'CONSULTA_MINORISTA';
+            nuevoModo = 'SILENCIADO_PIZARRA';
+            nuevoFrente = 'AUTO';
+            especialistaSiguiente = 'PROSPECTO_WEB_CALIFICACION';
+        } else if (circuito === 'PERSONAL' || circuito === 'IGNORADO_BOT') {
+            nuevaCategoria = circuito;
+            nuevoModo = 'OCULTO';
+            nuevoEsperando = false;
+            nuevoNoLeidos = 0;
+            especialistaSiguiente = 'LIBRE_NO_COMERCIAL';
+        }
+
+        const nomApodoValido = nombreInterlocutor
+            ? whatsappIdentidadHelper.validarApodoConfirmadoWa(nombreInterlocutor, { nombreComercio: comercioOEmpresa })
+            : '';
+        const nuevoApodo = nomApodoValido || actual.apodo_preferido || null;
+        const memTrato = (actual.memoria_trato_json && typeof actual.memoria_trato_json === 'object')
+            ? { ...actual.memoria_trato_json }
+            : {};
+        if (nomApodoValido) {
+            memTrato.apodo = nomApodoValido;
+            memTrato.apodo_origen = 'triage_confirmado';
+            memTrato.detectado_en = new Date().toISOString();
+        }
+
+        const nuevoTriageJson = {
+            ...triagePrev,
+            nombre_interlocutor: nombreInterlocutor || triagePrev.nombre_interlocutor || '',
+            comercio_o_empresa: comercioOEmpresa || triagePrev.comercio_o_empresa || '',
+            origen_contacto: origenContacto || triagePrev.origen_contacto || '',
+            zona_o_localidad: zonaOLocalidad || triagePrev.zona_o_localidad || '',
+            intencion_resumen: notaExtra || triagePrev.intencion_resumen || '',
+            circuito_sugerido: circuito,
+            circuito_confirmado: circuito,
+            confianza_encauce: 'ALTA',
+            encauzado_en: new Date().toISOString(),
+            ...(prospectoBunker ? { prospecto_bunker_id: prospectoBunker.id, codigo_prospecto: prospectoBunker.codigo_prospecto } : {}),
+            ...(proveedorDb ? { proveedor_id: proveedorDb.id, proveedor_nombre: proveedorDb.nombre } : {})
+        };
+
+        const updRes = await pool.query(`
+            UPDATE public.crm_whatsapp_chats
+            SET categoria_contacto = $2,
+                categoria_manual = true,
+                modo_privacidad = $3,
+                frente_activo = $4,
+                esperando_respuesta = $5,
+                no_leidos = $6,
+                etiqueta_crm = $7,
+                cliente_nombre = COALESCE(NULLIF($8, ''), cliente_nombre),
+                contacto_nombre = COALESCE(NULLIF($9, ''), contacto_nombre),
+                apodo_preferido = $10,
+                memoria_trato_json = $11::jsonb,
+                nota_rapida = $12,
+                nodo_captacion_json = $13::jsonb,
+                triage_recepcion_json = $14::jsonb,
+                updated_at = NOW()
+            WHERE id = $1
+            RETURNING *
+        `, [
+            chatPk,
+            nuevaCategoria,
+            nuevoModo,
+            nuevoFrente,
+            nuevoEsperando,
+            nuevoNoLeidos,
+            nuevaEtiqueta,
+            comercioOEmpresa || null,
+            nombreInterlocutor || null,
+            nuevoApodo,
+            JSON.stringify(memTrato),
+            nuevaNotaRapida,
+            JSON.stringify(nodoJson),
+            JSON.stringify(nuevoTriageJson)
+        ]);
+
+        if (typeof crmWhatsappDb.invalidarCacheCategoriasCrm === 'function') {
+            crmWhatsappDb.invalidarCacheCategoriasCrm();
+        }
+
+        res.json({
+            success: true,
+            chat: updRes.rows[0],
+            prospecto_bunker: prospectoBunker,
+            proveedor: proveedorDb,
+            especialista_siguiente: especialistaSiguiente
+        });
+    } catch (error) {
+        console.error('❌ [CRM-WA-HUB] Error en encauzar-triage:', error.message);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+/**
  * POST /api/crm/whatsapp/sincronizar
  * Dispara la sincronización bajo demanda de los chats recientes desde WhatsApp Web (puerto 3004)
  * y re-cruza todos los teléfonos contra bunker_clientes.
@@ -3926,21 +4254,25 @@ router.post('/crm/whatsapp/sincronizar', async (req, res) => {
     try {
         await crmWhatsappDb.asegurarTablasCrmWhatsapp();
         const rematch = await crmWhatsappDb.rematchearChatsConBunker();
+        const entornoWa = obtenerInfoEntornoWhatsappCrm();
 
-        let syncRemoto = { success: false, message: 'No conectado' };
-        try {
-            const response = await fetch('http://127.0.0.1:3004/facturacion/whatsapp/sincronizar-chats', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(req.body || {})
-            });
-            syncRemoto = await response.json();
-        } catch (errFetch) {
-            console.warn('⚠️ [CRM-WA-HUB] Microservicio 3004 no respondió a sincronizar-chats:', errFetch.message);
+        let syncRemoto = { success: false, message: entornoWa.modo_laboratorio ? entornoWa.mensaje_entorno : 'No conectado' };
+        if (!entornoWa.modo_laboratorio) {
+            try {
+                const response = await fetch('http://127.0.0.1:3004/facturacion/whatsapp/sincronizar-chats', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(req.body || {})
+                });
+                syncRemoto = await response.json();
+            } catch (errFetch) {
+                console.warn('⚠️ [CRM-WA-HUB] Microservicio 3004 no respondió a sincronizar-chats:', errFetch.message);
+            }
         }
 
         res.json({
             success: true,
+            entorno_wa: entornoWa,
             rematch,
             sync: syncRemoto
         });
@@ -5499,7 +5831,8 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
                 ? pool.query(`
                     SELECT id, chat_id, bunker_cliente_id, codigo_bunker_cliente, telefono_normalizado,
                            cliente_nombre, contacto_nombre, pushname_wa, rol_operativo, contacto_cargo,
-                           apodo_preferido, memoria_trato_json, categoria_contacto, frente_activo, nodo_captacion_json
+                           apodo_preferido, memoria_trato_json, categoria_contacto, frente_activo,
+                           nodo_captacion_json, triage_recepcion_json
                     FROM public.crm_whatsapp_chats
                     WHERE id = $1
                     LIMIT 1
@@ -5612,11 +5945,14 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             }
         }
 
-        const categoriaEfectiva = String(body.categoriaContacto || chatRowDb?.categoria_contacto || (effectiveCliId > 0 ? 'CLIENTE_BUNKER' : 'PROSPECTO')).trim().toUpperCase();
+        const categoriaEfectiva = String(body.categoriaContacto || chatRowDb?.categoria_contacto || (effectiveCliId > 0 ? 'CLIENTE_BUNKER' : 'NUEVO_SIN_CLASIFICAR')).trim().toUpperCase();
         const frenteEfectivo = String(body.frenteActivo || chatRowDb?.frente_activo || 'AUTO').trim().toUpperCase();
         const nodoCaptacionEfectivo = (body.nodoCaptacionJson && typeof body.nodoCaptacionJson === 'object')
             ? body.nodoCaptacionJson
             : (chatRowDb?.nodo_captacion_json && typeof chatRowDb.nodo_captacion_json === 'object' ? chatRowDb.nodo_captacion_json : {});
+        const triagePrevioDb = (chatRowDb?.triage_recepcion_json && typeof chatRowDb.triage_recepcion_json === 'object')
+            ? { ...chatRowDb.triage_recepcion_json }
+            : {};
 
         // Contexto Bandeja Web + Preventa/Prospectos (solo lectura, protegido si la tabla no existe)
         let contextoWebProspecto = null;
@@ -5743,7 +6079,11 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             ]);
         }
 
-        const esExternoOFueraB2B = correEspecialistaNodos || esProveedorOPersonal;
+        const esRecepcionTriageAuto = !correEspecialistaNodos && !esProveedorOPersonal && (
+            agenteObjNorm === 'RECEPCION_TRIAGE_INICIAL'
+            || (agenteObjNorm === 'AUTO' && (categoriaEfectiva === 'NUEVO_SIN_CLASIFICAR' || (categoriaEfectiva === 'SIN_CLASIFICAR' && !effectiveCliId)))
+        );
+        const esExternoOFueraB2B = correEspecialistaNodos || esProveedorOPersonal || esRecepcionTriageAuto;
         const tipoAccesoPortal = esExternoOFueraB2B
             ? 'NO_APLICA_NODO'
             : (accesoPortal?.tipo_acceso_portal
@@ -5856,8 +6196,31 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             nodoExistenteContacto,
             contextoNodosPrecalculado: detNodos,
             contextoWebProspecto,
+            triagePrevio: triagePrevioDb,
             forzarRecalculo: Boolean(body.forzarRecalculo)
         });
+
+        let triagePersistido = Object.keys(triagePrevioDb).length > 0 ? triagePrevioDb : null;
+        if (chatIdNum > 0 && resultado?.triage_detectado && !effectiveCliId) {
+            const detT = resultado.triage_detectado;
+            const mergedTriage = {
+                ...triagePrevioDb,
+                nombre_interlocutor: detT.nombre_interlocutor || triagePrevioDb.nombre_interlocutor || '',
+                comercio_o_empresa: detT.comercio_o_empresa || triagePrevioDb.comercio_o_empresa || '',
+                origen_contacto: detT.origen_contacto || triagePrevioDb.origen_contacto || '',
+                zona_o_localidad: detT.zona_o_localidad || triagePrevioDb.zona_o_localidad || '',
+                intencion_resumen: detT.intencion_resumen || triagePrevioDb.intencion_resumen || '',
+                circuito_sugerido: triagePrevioDb.circuito_confirmado || (detT.circuito_sugerido !== 'INDETERMINADO' ? detT.circuito_sugerido : (triagePrevioDb.circuito_sugerido || 'INDETERMINADO')),
+                confianza_encauce: triagePrevioDb.circuito_confirmado ? 'ALTA' : (detT.confianza_encauce || triagePrevioDb.confianza_encauce || 'BAJA'),
+                faltan_datos_clave: Array.isArray(detT.faltan_datos_clave) ? detT.faltan_datos_clave : (triagePrevioDb.faltan_datos_clave || []),
+                actualizado_en: new Date().toISOString()
+            };
+            triagePersistido = mergedTriage;
+            await pool.query(
+                `UPDATE public.crm_whatsapp_chats SET triage_recepcion_json = $2::jsonb WHERE id = $1`,
+                [chatIdNum, JSON.stringify(mergedTriage)]
+            ).catch(() => {});
+        }
 
         if (resultado && typeof resultado === 'object') {
             resultado._chat_id_razonado = chatIdNum || null;
@@ -5909,6 +6272,7 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             success: true,
             razonamiento: resultado,
             identidad_interlocutor: identidadResuelta,
+            triage_recepcion: triagePersistido || resultado?.triage_detectado || null,
             nodos_referencia: nodosReferencia || undefined,
             contexto_nodos: detNodos,
             contexto_web_prospecto: contextoWebProspecto || undefined,

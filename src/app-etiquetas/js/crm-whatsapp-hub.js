@@ -50,13 +50,24 @@
     const GESTOS_ENVIO_RAPIDO_LAMDA = ['👍🏼', '🙋🏽‍♂️', '👌🏼', '✅', '🙏🏼', 'Dale!', 'Gracias!'];
 
     const CATEGORIAS_CONTACTO_UI = {
-        CLIENTE_BUNKER: { label: '🏢 Cliente Búnker', corto: '🏢 Cliente', bg: '#dcfce7', color: '#166534', border: '#86efac' },
-        PROSPECTO:      { label: '🌱 Prospecto',      corto: '🌱 Prospecto', bg: '#e0f2fe', color: '#0369a1', border: '#7dd3fc' },
-        PROSPECTO_NODO: { label: '🌐 Prospecto Nodo', corto: '🌐 Prosp. Nodo', bg: '#ede9fe', color: '#5b21b6', border: '#c4b5fd' },
-        PROVEEDOR:      { label: '🚚 Proveedor',      corto: '🚚 Proveedor', bg: '#fef3c7', color: '#92400e', border: '#fcd34d' },
-        PERSONAL:       { label: '🔒 Personal',       corto: '🔒 Personal',  bg: '#f1f5f9', color: '#475569', border: '#cbd5e1' },
-        IGNORADO_BOT:   { label: '🚫 Ignorar / Bot',  corto: '🚫 Bot',       bg: '#fee2e2', color: '#991b1b', border: '#fca5a5' },
-        SIN_CLASIFICAR: { label: '❓ Sin clasificar', corto: '❓ Otro',      bg: '#f8fafc', color: '#475569', border: '#cbd5e1' }
+        NUEVO_SIN_CLASIFICAR: { label: '🆕 Nuevo sin clasificar', corto: '🆕 Nuevo',      bg: '#fef3c7', color: '#b45309', border: '#f59e0b' },
+        CLIENTE_BUNKER:       { label: '🏢 Cliente Búnker',       corto: '🏢 Cliente',    bg: '#dcfce7', color: '#166534', border: '#86efac' },
+        PROSPECTO:            { label: '🌱 Prospecto',            corto: '🌱 Prospecto',  bg: '#e0f2fe', color: '#0369a1', border: '#7dd3fc' },
+        PROSPECTO_NODO:       { label: '🌐 Prospecto Nodo',       corto: '🌐 Prosp. Nodo',bg: '#ede9fe', color: '#5b21b6', border: '#c4b5fd' },
+        PROVEEDOR:            { label: '🚚 Proveedor',            corto: '🚚 Proveedor',  bg: '#fef3c7', color: '#92400e', border: '#fcd34d' },
+        CONSULTA_MINORISTA:   { label: '🛍️ Minorista',            corto: '🛍️ Minorista',  bg: '#fce7f3', color: '#9d174d', border: '#f9a8d4' },
+        PERSONAL:             { label: '🔒 Personal',             corto: '🔒 Personal',   bg: '#f1f5f9', color: '#475569', border: '#cbd5e1' },
+        IGNORADO_BOT:         { label: '🚫 Ignorar / Bot',        corto: '🚫 Bot',        bg: '#fee2e2', color: '#991b1b', border: '#fca5a5' },
+        SIN_CLASIFICAR:       { label: '❓ Sin clasificar',       corto: '❓ Otro',       bg: '#f8fafc', color: '#475569', border: '#cbd5e1' }
+    };
+
+    const CIRCUITOS_TRIAGE_UI = {
+        PROSPECTO_B2B:      { label: '🏢 Mayorista B2B', bg: '#e0f2fe', color: '#0369a1', border: '#7dd3fc' },
+        PROSPECTO_NODO:     { label: '🌐 Tienda / Nodo', bg: '#ede9fe', color: '#5b21b6', border: '#c4b5fd' },
+        PROVEEDOR:          { label: '🚚 Proveedor',     bg: '#fef3c7', color: '#92400e', border: '#fcd34d' },
+        CONSULTA_MINORISTA: { label: '🛍️ Minorista',     bg: '#fce7f3', color: '#9d174d', border: '#f9a8d4' },
+        PERSONAL:           { label: '🔒 Personal',      bg: '#f1f5f9', color: '#475569', border: '#cbd5e1' },
+        IGNORADO_BOT:       { label: '🚫 Ignorar',       bg: '#fee2e2', color: '#991b1b', border: '#fca5a5' }
     };
 
     const ETAPAS_CAPTACION_NODO_UI = {
@@ -77,6 +88,10 @@
     function esAgenteExternoLibreHubWa(codigo) {
         const c = String(codigo || '').trim().toUpperCase();
         return c === 'PROVEEDOR_COMPRAS' || c === 'LIBRE_NO_COMERCIAL';
+    }
+
+    function esAgenteRecepcionTriageHubWa(codigo) {
+        return String(codigo || '').trim().toUpperCase() === 'RECEPCION_TRIAGE_INICIAL';
     }
 
     function crearEstadoEnvioProgresoVacioWa() {
@@ -3463,6 +3478,10 @@
             const data = await res.json();
             if (data && data.success) {
                 estadoConsola.contadores = data.contadores || estadoConsola.contadores;
+                if (data.entorno_wa) {
+                    estadoConsola.entornoWa = data.entorno_wa;
+                    renderizarBadgeEntornoWhatsappTopbar();
+                }
                 actualizarBadgeHeaderWhatsapp(estadoConsola.contadores.clientes_sin_responder || 0);
                 return data;
             }
@@ -3836,8 +3855,11 @@
                     <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;">
                         <span style="font-size: 1.2rem; flex-shrink: 0;">💬</span>
                         <div style="min-width: 0;">
-                            <div style="font-weight: 800; font-size: 0.94rem; letter-spacing: 0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">WhatsApp LAMDA — Consola Comercial & CRM</div>
-                            <div style="font-size: 0.7rem; color: #bbf7d0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Espejo WhatsApp · Copiloto Híbrido Búnker</div>
+                            <div style="font-weight: 800; font-size: 0.94rem; letter-spacing: 0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display:flex; align-items:center; gap:8px;">
+                                <span>WhatsApp LAMDA — Consola Comercial &amp; CRM</span>
+                                <span id="wa-hub-env-badge" style="display:none;"></span>
+                            </div>
+                            <div id="wa-hub-env-subtitle" style="font-size: 0.7rem; color: #bbf7d0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Espejo WhatsApp · Copiloto Híbrido Búnker</div>
                         </div>
                     </div>
                     <div style="display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; flex-shrink: 0;">
@@ -4070,10 +4092,34 @@
         }
     }
 
+    function renderizarBadgeEntornoWhatsappTopbar() {
+        const badge = document.getElementById('wa-hub-env-badge');
+        const sub = document.getElementById('wa-hub-env-subtitle');
+        const ent = estadoConsola.entornoWa || null;
+        if (!badge || !ent) return;
+        if (ent.modo_laboratorio) {
+            badge.style.display = 'inline-flex';
+            badge.style.cssText = 'display:inline-flex; align-items:center; gap:4px; background:#fef3c7; color:#92400e; border:1px solid #f59e0b; padding:1px 7px; border-radius:999px; font-size:0.65rem; font-weight:800; white-space:nowrap;';
+            badge.title = ent.mensaje_entorno || 'Recepción QR en vivo exclusivamente en Producción';
+            badge.textContent = `🧪 Laboratorio (${ent.db_name || 'etiquetas_pruebas'})`;
+            if (sub) {
+                sub.style.color = '#fde68a';
+                sub.textContent = 'Recepción QR en vivo únicamente en Producción (logistica.lamdaser.com)';
+            }
+        } else {
+            badge.style.display = 'none';
+            if (sub) {
+                sub.style.color = '#bbf7d0';
+                sub.textContent = 'Espejo WhatsApp en vivo · Copiloto Híbrido Búnker';
+            }
+        }
+    }
+
     function actualizarContadoresTabsUiWa(contadores) {
         if (!contadores) return;
         estadoConsola.contadoresTabs = {
             por_atender: Number(contadores.por_atender ?? estadoConsola.contadoresTabs.por_atender ?? 0),
+            nuevos_sin_clasificar: Number(contadores.nuevos_sin_clasificar ?? estadoConsola.contadoresTabs.nuevos_sin_clasificar ?? 0),
             clientes: Number(contadores.clientes ?? estadoConsola.contadoresTabs.clientes ?? 0),
             nodos: Number(contadores.nodos ?? estadoConsola.contadoresTabs.nodos ?? 0),
             otros: Number(contadores.otros ?? estadoConsola.contadoresTabs.otros ?? 0)
@@ -4131,11 +4177,14 @@
         } else if (estadoConsola.filtroActivo === 'OTROS') {
             bar.style.display = 'flex';
             const act = estadoConsola.subfiltroOtros || 'TODOS';
+            const cntNuevos = Number(estadoConsola.contadoresTabs?.nuevos_sin_clasificar || 0);
             const chips = [
                 { id: 'TODOS', label: 'Todos' },
+                { id: 'NUEVO_SIN_CLASIFICAR', label: `🆕 Nuevos${cntNuevos > 0 ? ` (${cntNuevos})` : ''}` },
                 { id: 'PROSPECTO', label: '🌱 Prospectos' },
                 { id: 'PROSPECTO_NODO', label: '🌐 Prosp. Nodo' },
                 { id: 'PROVEEDOR', label: '🚚 Proveedores' },
+                { id: 'CONSULTA_MINORISTA', label: '🛍️ Minoristas' },
                 { id: 'PERSONAL_BOTS', label: '🔒 Personal / Bots' }
             ];
             bar.innerHTML = chips.map(ch => `
@@ -4206,6 +4255,9 @@
 
         const renderFilaEntranteBandeja = (it, esProgramadoFuturo = false) => {
             const cod = it.codigo_bunker_cliente ? `<span class="wa-badge-num-bunker">#${escaparHtml(it.codigo_bunker_cliente)}</span>` : '';
+            const badgeCatBandeja = it.categoria_contacto === 'NUEVO_SIN_CLASIFICAR'
+                ? `<span style="background:#fef3c7; color:#b45309; border:1px solid #f59e0b; font-size:0.65rem; font-weight:800; padding:1px 6px; border-radius:999px;">🆕 Nuevo sin clasificar</span>`
+                : '';
             const nom = escaparHtml(it.cliente_nombre || it.contacto_nombre || 'Cliente');
             const prev = escaparHtml(formatearPreviewUnaLineaWa(it.ultimo_mensaje_texto || 'Mensaje recibido'));
             const hace = formatearTiempoRelativo(it.ultimo_mensaje_at);
@@ -4215,15 +4267,16 @@
             const badgeNl = esProgramadoFuturo
                 ? `<span style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;">⏳ Posicionado ${escaparHtml(horaProgTxt)}</span>`
                 : (it.postergado_motivo
-                    ? `<span style="background:#f59e0b; color:#fff; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;" title="Prometiste retomar esta conversación">⏳ Prometido retomar</span>`
+                    ? `<span style="background:#f5f3ff; color:#6d28d9; border:1px solid #c4b5fd; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;" title="Prometiste retomar esta conversación">⏳ Prometido retomar</span>`
                     : (it.no_leidos > 0
                         ? `<span style="background:#16a34a; color:#fff; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;">${it.no_leidos}</span>`
                         : `<span style="background:#0284c7; color:#fff; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;">●</span>`));
             return `
-                <div class="wa-bandeja-entrante-row" style="${it.postergado_motivo ? 'border-left: 3.5px solid #f59e0b; background: #fffdf7;' : ''}" onclick="window.seleccionarChatConsola(${Number(it.id)}, true)">
+                <div class="wa-bandeja-entrante-row" style="${it.categoria_contacto === 'NUEVO_SIN_CLASIFICAR' ? 'border-left: 3.5px solid #f59e0b; background: #fffbeb;' : (it.postergado_motivo ? 'border-left: 3.5px solid #f59e0b; background: #fffdf7;' : '')}" onclick="window.seleccionarChatConsola(${Number(it.id)}, true)">
                     <div style="min-width: 0; flex: 1;">
                         <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                             <strong style="font-size: 0.87rem; color: #0f172a;">${nom}</strong>
+                            ${badgeCatBandeja}
                             ${cod}
                             ${badgeNl}
                             <span style="font-size: 0.71rem; color: #15803d; font-weight: 700;">${hace}</span>
@@ -4410,6 +4463,10 @@
             const data = await res.json();
             if (data && data.success) {
                 estadoConsola.bandejaHoy = data;
+                if (data.entorno_wa) {
+                    estadoConsola.entornoWa = data.entorno_wa;
+                    renderizarBadgeEntornoWhatsappTopbar();
+                }
                 if (data.contadores_tabs) {
                     actualizarContadoresTabsUiWa(data.contadores_tabs);
                 }
@@ -4469,6 +4526,12 @@
         }
         if (cat === 'CLIENTE_BUNKER' || (chatData && chatData.bunker_cliente_id)) {
             return { filtro: 'CLIENTES', subfiltroKey: 'subfiltroClientes', subfiltro: 'TODOS' };
+        }
+        if (cat === 'NUEVO_SIN_CLASIFICAR') {
+            return { filtro: 'OTROS', subfiltroKey: 'subfiltroOtros', subfiltro: 'NUEVO_SIN_CLASIFICAR' };
+        }
+        if (cat === 'CONSULTA_MINORISTA') {
+            return { filtro: 'OTROS', subfiltroKey: 'subfiltroOtros', subfiltro: 'CONSULTA_MINORISTA' };
         }
         if (cat === 'PROSPECTO') {
             return { filtro: 'OTROS', subfiltroKey: 'subfiltroOtros', subfiltro: 'PROSPECTO' };
@@ -5480,9 +5543,9 @@
             // Orquestación del Copiloto Vivo en Columna 3 (SOLO al cambiar de chat, nunca durante polling de fondo)
             const necesitaCargarCopiloto = !mismoChat || Number(estadoConsola._asistenteChatRenderizadoId) !== chatPkNum;
             if (necesitaCargarCopiloto) {
-                const catChat = data.chat?.categoria_contacto || (data.chat?.es_cliente_bunker ? 'CLIENTE_BUNKER' : 'SIN_CLASIFICAR');
+                const catChat = data.chat?.categoria_contacto || (data.chat?.es_cliente_bunker ? 'CLIENTE_BUNKER' : 'NUEVO_SIN_CLASIFICAR');
                 const esNodosChat = esChatEnSeguimientoNodosHubWa(data.chat) || Boolean(data.contexto_nodos?.enSeguimientoNodos);
-                const esChatComercial = catChat === 'CLIENTE_BUNKER' || catChat === 'PROSPECTO' || catChat === 'PROSPECTO_NODO' || esNodosChat;
+                const esChatComercial = ['NUEVO_SIN_CLASIFICAR', 'CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO', 'PROVEEDOR', 'CONSULTA_MINORISTA'].includes(catChat) || esNodosChat;
                 const paneAsist = document.getElementById('wa-xray-pane-asistente');
 
                 if (esChatComercial) {
@@ -5783,6 +5846,9 @@
                                 ${catBtnLabel} ▾
                             </button>
                             <div id="wa-categoria-popover" class="wa-categoria-popover" role="menu">
+                                <button type="button" class="wa-categoria-item ${catActualKey === 'NUEVO_SIN_CLASIFICAR' ? 'active' : ''}" data-cat="NUEVO_SIN_CLASIFICAR" onclick="window.cambiarCategoriaRapidaWa(${chat.id}, 'NUEVO_SIN_CLASIFICAR')">
+                                    <span>🆕 Nuevo sin clasificar</span>${catActualKey === 'NUEVO_SIN_CLASIFICAR' ? '<span>✓</span>' : ''}
+                                </button>
                                 <button type="button" class="wa-categoria-item ${catActualKey === 'CLIENTE_BUNKER' ? 'active' : ''}" data-cat="CLIENTE_BUNKER" onclick="window.cambiarCategoriaRapidaWa(${chat.id}, 'CLIENTE_BUNKER')">
                                     <span>🏢 Cliente Búnker</span>${catActualKey === 'CLIENTE_BUNKER' ? '<span>✓</span>' : ''}
                                 </button>
@@ -5794,6 +5860,9 @@
                                 </button>
                                 <button type="button" class="wa-categoria-item ${catActualKey === 'PROVEEDOR' ? 'active' : ''}" data-cat="PROVEEDOR" onclick="window.cambiarCategoriaRapidaWa(${chat.id}, 'PROVEEDOR')">
                                     <span>🚚 Proveedor</span>${catActualKey === 'PROVEEDOR' ? '<span>✓</span>' : ''}
+                                </button>
+                                <button type="button" class="wa-categoria-item ${catActualKey === 'CONSULTA_MINORISTA' ? 'active' : ''}" data-cat="CONSULTA_MINORISTA" onclick="window.cambiarCategoriaRapidaWa(${chat.id}, 'CONSULTA_MINORISTA')">
+                                    <span>🛍️ Consulta Minorista</span>${catActualKey === 'CONSULTA_MINORISTA' ? '<span>✓</span>' : ''}
                                 </button>
                                 <button type="button" class="wa-categoria-item ${catActualKey === 'PERSONAL' ? 'active' : ''}" data-cat="PERSONAL" onclick="window.cambiarCategoriaRapidaWa(${chat.id}, 'PERSONAL')">
                                     <span>🔒 Personal</span>${catActualKey === 'PERSONAL' ? '<span>✓</span>' : ''}
@@ -6892,9 +6961,15 @@
                 body: JSON.stringify({ maxChats: 45, mensajesPorChat: 15 })
             });
             const data = await res.json();
+            if (data.entorno_wa) {
+                estadoConsola.entornoWa = data.entorno_wa;
+                renderizarBadgeEntornoWhatsappTopbar();
+            }
             await cargarListaChatsConsola();
             if (estadoConsola.chatActivoId) {
                 await seleccionarChatConsola(estadoConsola.chatActivoId, true);
+            } else if (estadoConsola.vistaBandejaHoy && typeof window.cargarYRenderizarBandejaHoyWa === 'function') {
+                await window.cargarYRenderizarBandejaHoyWa(false);
             }
             if (typeof window.actualizarAlertasPizarra === 'function') {
                 window.actualizarAlertasPizarra();
@@ -6902,14 +6977,20 @@
 
             if (typeof Swal !== 'undefined') {
                 const syncInfo = data.sync || {};
+                const esLab = Boolean(data.entorno_wa?.modo_laboratorio);
+                const extraNuevos = Number(syncInfo.nuevosSinClasificarDetectados || 0) > 0
+                    ? ` · ${syncInfo.nuevosSinClasificarDetectados} nuevo(s) sin clasificar`
+                    : '';
                 Swal.fire({
                     toast: true,
                     position: 'top-end',
-                    icon: syncInfo.success ? 'success' : 'info',
-                    title: syncInfo.success
-                        ? `Sincronizados ${syncInfo.chatsProcesados || 0} chats (${syncInfo.clientesDetectados || 0} clientes Búnker)`
-                        : `Cruce local completado (${data.rematch?.vinculados || 0} vinculados). WhatsApp Web: ${syncInfo.message || 'verificar conexión'}`,
-                    timer: 3500,
+                    icon: esLab ? 'info' : (syncInfo.success ? 'success' : 'info'),
+                    title: esLab
+                        ? `Laboratorio: sin conexión QR en vivo (los mensajes reales entran en logistica.lamdaser.com). Cruce local OK (${data.rematch?.vinculados || 0}).`
+                        : (syncInfo.success
+                            ? `Sincronizados ${syncInfo.chatsProcesados || 0} chats (${syncInfo.clientesDetectados || 0} clientes Búnker${extraNuevos})`
+                            : `Cruce local completado (${data.rematch?.vinculados || 0} vinculados). WhatsApp Web: ${syncInfo.message || 'verificar conexión'}`),
+                    timer: esLab ? 5200 : 3500,
                     showConfirmButton: false
                 });
             }
@@ -10584,6 +10665,12 @@
                     if (respIa.contexto_nodos) {
                         contextoNodos = respIa.contexto_nodos;
                     }
+                    if (respIa.triage_recepcion || respIa.razonamiento?.triage_detectado) {
+                        const triUpd = respIa.triage_recepcion || respIa.razonamiento.triage_detectado;
+                        if (estadoConsola.detalleActivo?.chat && Number(estadoConsola.detalleActivo.chat.id) === Number(chatId)) {
+                            estadoConsola.detalleActivo.chat.triage_recepcion_json = triUpd;
+                        }
+                    }
                     if (respIa.identidad_interlocutor && respIa.identidad_interlocutor.nombre) {
                         const origIdIa = String(respIa.identidad_interlocutor.origen || '');
                         if (origIdIa === 'autoidentificacion_chat' || origIdIa === 'vocativo_saliente_nuestro') {
@@ -10760,6 +10847,8 @@
             sugerirAdjuntarPdfCcIa,
             habilitarGestionFacturaIa,
             agenteEspecialistaActivo: razonamientoIa?.agente_utilizado || 'AUTO',
+            triageDetectado: razonamientoIa?.triage_detectado || chatObj?.triage_recepcion_json || null,
+            contextoTemporalRecepcion: razonamientoIa?.contexto_temporal_recepcion || null,
             comprobanteLeido: comprobantePrevioMismoChat,
             cargandoEspecialista: '',
             alcancePdfAdjunto: (idsPreseleccionadosInicial.length > 0 || (articulosPdfSugeridosIa || []).length > 0)
@@ -10983,9 +11072,10 @@
             `;
         }
 
-        // Píldoras de Especialistas del Motor Backend (5 Entrante + Auto / 5 Saliente — incluye Captación de Nodos)
+        // Píldoras de Especialistas del Motor Backend (incluye Recepción & Triage + Captación de Nodos)
         const esAgenteNodosUi = esAgenteNodosHubWa(agenteActivo);
         const esAgenteExternoUi = esAgenteExternoLibreHubWa(agenteActivo);
+        const esAgenteTriageUi = esAgenteRecepcionTriageHubWa(agenteActivo) || String(st.categoriaContacto || '').toUpperCase() === 'NUEVO_SIN_CLASIFICAR';
         const enSeguimientoNodosUi = Boolean(
             esAgenteNodosUi
             || st.frenteActivo === 'NODOS'
@@ -10999,7 +11089,8 @@
         const catUpper = String(st.categoriaContacto || '').toUpperCase();
         const pildoras = carril === 'ENTRANTE'
             ? [
-                { id: 'AUTO', label: '🧠 Auto', title: 'Clasificador automático del Carril Entrante (detecta Bandeja Web, Tienda Propia y Mayorista)' },
+                { id: 'AUTO', label: '🧠 Auto', title: 'Clasificador automático del Carril Entrante (detecta Recepción, Bandeja Web, Tienda Propia y Mayorista)' },
+                ...(!st.clienteId || esAgenteTriageUi ? [{ id: 'RECEPCION_TRIAGE_INICIAL', label: '🆕 Recepción', title: 'Recepción y triage de contacto nuevo en voz de Martín (nombre, origen e intención)' }] : []),
                 ...(!st.clienteId || agenteActivo === 'PROSPECTO_WEB_CALIFICACION' ? [{ id: 'PROSPECTO_WEB_CALIFICACION', label: '🌱 Prospecto Web', title: 'Calificación cálida de contactos nuevos según subgrupo en Bandeja Web' }] : []),
                 { id: 'NODOS_RESPUESTA', label: '🌐 Tienda Propia', title: 'Tienda Propia / Emprendedores (https://lamdaser.com/emprender)' },
                 { id: 'VENTAS_COTIZADOR', label: '💲 Ventas', title: 'Especialista en cotizaciones, fracciones vs. bultos y exclusiones' },
@@ -11022,6 +11113,7 @@
 
         const etiquetasEspecialistas = {
             AUTO: 'Auto',
+            RECEPCION_TRIAGE_INICIAL: 'Recepción y Triage',
             PROSPECTO_WEB_CALIFICACION: 'Prospecto Web',
             NODOS_RESPUESTA: 'Tienda Propia · Respuesta',
             NODOS_SEGUIMIENTO: 'Tienda Propia · Seguimiento',
@@ -11040,7 +11132,13 @@
         const badgeEspActivo = etiquetasEspecialistas[agenteActivo] || agenteActivo;
         const diagTxt = String(proactivo.diagnosticoEjecutivoAgente || ag1.tituloIntencion || '').trim();
 
-        const microResumenContenidoHtml = esAgenteExternoUi
+        const microResumenContenidoHtml = esAgenteTriageUi
+            ? `
+                <strong style="color:#b45309;">🆕 Nuevo sin clasificar</strong>
+                <span style="color:#cbd5e1;">·</span>
+                <span style="color:#475569; font-weight:700;">${escaparHtml(st.contextoTemporalRecepcion?.descripcion_demora || st.razonamientoIa?.contexto_temporal_recepcion?.descripcion_demora || 'Recepción inicial')}</span>
+            `
+            : (esAgenteExternoUi
             ? `
                 <strong style="color:#0f766e;">${agenteActivo === 'PROVEEDOR_COMPRAS' ? '🏭 Proveedor' : '💬 Chat Personal'}</strong>
                 <span style="color:#cbd5e1;">·</span>
@@ -11066,7 +11164,61 @@
                         <span style="color:#475569; font-weight:700;">${escaparHtml(st.perfilCadenciaDeterminista?.resumen_corto_ui || compraTxt)}</span>
                         <span style="color:#cbd5e1;">·</span>
                         ${portalTxt}
-                    `));
+                    `)));
+
+        // Tarjeta interactiva de Recepción y Encauce 1-clic para contactos desconocidos / sin clasificar
+        let bloqueTriageRecepcionHtml = '';
+        if (esAgenteTriageUi && st.chatId && !st.clienteId) {
+            const tri = st.triageDetectado || st.razonamientoIa?.triage_detectado || {};
+            const nomTri = String(tri.nombre_interlocutor || '').trim();
+            const comTri = String(tri.comercio_o_empresa || '').trim();
+            const oriTri = String(tri.origen_contacto || '').trim();
+            const zonTri = String(tri.zona_o_localidad || '').trim();
+            const intTri = String(tri.intencion_resumen || '').trim();
+            const circSug = String(tri.circuito_sugerido || 'INDETERMINADO').toUpperCase();
+            const confSug = String(tri.confianza_encauce || 'BAJA').toUpperCase();
+            const sugerenciaActiva = circSug !== 'INDETERMINADO' && (confSug === 'ALTA' || confSug === 'MEDIA');
+            const ctxTemp = st.contextoTemporalRecepcion || st.razonamientoIa?.contexto_temporal_recepcion || null;
+
+            const pillLlave = (ok, lbl, val) => `
+                <span style="display:inline-flex; align-items:center; gap:3px; padding:1.5px 6px; border-radius:999px; font-size:0.65rem; font-weight:800; background:${ok ? '#dcfce7' : '#fef3c7'}; color:${ok ? '#166534' : '#92400e'}; border:1px solid ${ok ? '#86efac' : '#fcd34d'};">
+                    ${ok ? '✓' : '?'} ${lbl}${val ? `: ${escaparHtml(val.slice(0, 26))}` : ''}
+                </span>`;
+
+            const botonesCircuito = ['PROSPECTO_B2B', 'PROSPECTO_NODO', 'PROVEEDOR', 'CONSULTA_MINORISTA', 'PERSONAL', 'IGNORADO_BOT'].map(ck => {
+                const cm = CIRCUITOS_TRIAGE_UI[ck];
+                const esSug = sugerenciaActiva && circSug === ck;
+                return `<button type="button" data-encauzar-circuito="${ck}" onclick="window.encauzarContactoTriageWa(${st.chatId}, '${ck}')" style="background:${esSug ? cm.color : cm.bg}; color:${esSug ? '#ffffff' : cm.color}; border:${esSug ? '2px solid #0f172a' : `1px solid ${cm.border}`}; border-radius:6px; padding:4px 7px; font-size:0.67rem; font-weight:800; cursor:pointer; white-space:nowrap;" title="${esSug ? 'Sugerido por el asistente según la charla' : `Encauzar a ${cm.label}`}">${esSug ? '★ ' : ''}${cm.label}</button>`;
+            }).join('');
+
+            bloqueTriageRecepcionHtml = `
+                <div id="wa-copilot-triage-card" style="background:#fffbeb; border:1.5px solid #f59e0b; border-radius:8px; padding:7px 9px; display:flex; flex-direction:column; gap:6px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+                        <strong style="font-size:0.72rem; color:#92400e;">🧭 Triage de primer contacto${sugerenciaActiva ? ` · Sugerido: ${escaparHtml(CIRCUITOS_TRIAGE_UI[circSug]?.label || circSug)}` : ''}</strong>
+                        ${ctxTemp?.tramo_demora && ctxTemp.tramo_demora !== 'EN_VIVO_INMEDIATO'
+                            ? `<span style="font-size:0.63rem; font-weight:800; background:#e0f2fe; color:#0369a1; border-radius:999px; padding:1px 6px;">⏱ ${escaparHtml(ctxTemp.descripcion_demora || '')}</span>`
+                            : ''}
+                    </div>
+                    <div style="display:flex; flex-wrap:wrap; gap:4px;">
+                        ${pillLlave(Boolean(nomTri), 'Nombre', nomTri)}
+                        ${pillLlave(Boolean(oriTri), 'Origen', oriTri)}
+                        ${pillLlave(Boolean(intTri), 'Intención', intTri)}
+                    </div>
+                    <details style="font-size:0.67rem; color:#475569;">
+                        <summary style="cursor:pointer; font-weight:800; color:#78350f; user-select:none;">✏️ Ajustar datos antes de encauzar</summary>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:5px;">
+                            <input id="wa-triage-inp-nombre" type="text" value="${escaparHtml(nomTri)}" placeholder="Nombre de la persona" style="padding:3px 6px; border:1px solid #cbd5e1; border-radius:5px; font-size:0.69rem; background:#fff;">
+                            <input id="wa-triage-inp-comercio" type="text" value="${escaparHtml(comTri)}" placeholder="Comercio / Empresa" style="padding:3px 6px; border:1px solid #cbd5e1; border-radius:5px; font-size:0.69rem; background:#fff;">
+                            <input id="wa-triage-inp-origen" type="text" value="${escaparHtml(oriTri)}" placeholder="¿Cómo llegó / quién pasó el nro?" style="padding:3px 6px; border:1px solid #cbd5e1; border-radius:5px; font-size:0.69rem; background:#fff;">
+                            <input id="wa-triage-inp-zona" type="text" value="${escaparHtml(zonTri)}" placeholder="Barrio / Ciudad" style="padding:3px 6px; border:1px solid #cbd5e1; border-radius:5px; font-size:0.69rem; background:#fff;">
+                        </div>
+                    </details>
+                    <div style="display:flex; flex-wrap:wrap; gap:4px;">
+                        ${botonesCircuito}
+                    </div>
+                </div>
+            `;
+        }
 
         // Chip de convivencia limpio cuando un Cliente Búnker en seguimiento Nodo atiende un mensaje mayorista
         const chipConvivenciaNodosHtml = (!esAgenteNodosUi && enSeguimientoNodosUi)
@@ -11157,14 +11309,15 @@
                     </div>
                 </div>
 
+                ${bloqueTriageRecepcionHtml}
                 ${chipConvivenciaNodosHtml}
                 ${avisoPedidoListaNodosHtml}
                 ${bannerSugerenciaVideoNodosHtml}
                 ${chipTratoHtml}
-                ${esAgenteNodosUi ? '' : bloqueGuardrailRolHtml}
+                ${(esAgenteNodosUi || esAgenteTriageUi) ? '' : bloqueGuardrailRolHtml}
                 ${alertaErrHtml}
-                ${esAgenteNodosUi ? '' : bloqueComprobanteHtml}
-                ${esAgenteNodosUi ? '' : bloqueGestionFacturaHtml}
+                ${(esAgenteNodosUi || esAgenteTriageUi) ? '' : bloqueComprobanteHtml}
+                ${(esAgenteNodosUi || esAgenteTriageUi) ? '' : bloqueGestionFacturaHtml}
 
                 <div id="wa-copilot-inline-stepper-host" style="display:${cargandoEsp ? 'block' : 'none'};"></div>
             </div>
@@ -11195,6 +11348,78 @@
         };
         estadoConsola._firmaDetalleChat = '';
         await window.seleccionarChatConsola(targetId, true);
+    };
+
+    window.encauzarContactoTriageWa = async function (chatPk, circuito) {
+        const st = estadoAsistenteComercialWa || {};
+        const tri = st.triageDetectado || st.razonamientoIa?.triage_detectado || {};
+        const leerVal = (id, fallback) => {
+            const el = document.getElementById(id);
+            return el ? String(el.value || '').trim() : String(fallback || '').trim();
+        };
+
+        const payload = {
+            circuito: String(circuito || '').toUpperCase(),
+            nombre_interlocutor: leerVal('wa-triage-inp-nombre', tri.nombre_interlocutor || ''),
+            comercio_o_empresa: leerVal('wa-triage-inp-comercio', tri.comercio_o_empresa || ''),
+            origen_contacto: leerVal('wa-triage-inp-origen', tri.origen_contacto || ''),
+            zona_o_localidad: leerVal('wa-triage-inp-zona', tri.zona_o_localidad || ''),
+            nota: String(tri.intencion_resumen || '').trim(),
+            crear_ficha_externa: true
+        };
+
+        try {
+            const r = await fetch(`/api/crm/whatsapp/chats/${encodeURIComponent(chatPk)}/encauzar-triage`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const data = await r.json().catch(() => ({}));
+            if (!r.ok || !data.success) {
+                throw new Error(data?.error || 'No se pudo encauzar el contacto.');
+            }
+
+            let extraMsg = '';
+            if (data.prospecto_bunker?.codigo_prospecto) {
+                extraMsg = ` · Ficha ${data.prospecto_bunker.codigo_prospecto}`;
+            } else if (data.proveedor?.nombre) {
+                extraMsg = ` · Proveedor "${data.proveedor.nombre}"`;
+            }
+
+            const meta = CIRCUITOS_TRIAGE_UI[payload.circuito] || { label: payload.circuito };
+            if (typeof Swal !== 'undefined') {
+                Swal.fire({
+                    toast: true,
+                    position: 'top-end',
+                    icon: 'success',
+                    title: `Encauzado a ${meta.label}${extraMsg}`,
+                    timer: 2800,
+                    showConfirmButton: false
+                });
+            }
+
+            estadoConsola._firmaListaChats = '';
+            estadoConsola._firmaDetalleChat = '';
+            estadoConsola._asistenteChatRenderizadoId = 0;
+            if (typeof window.actualizarAlertasPizarra === 'function') {
+                window.actualizarAlertasPizarra();
+            }
+            await cargarListaChatsConsola(false);
+            if (Number(estadoConsola.chatActivoId) === Number(chatPk)) {
+                await seleccionarChatConsola(chatPk, false);
+            }
+        } catch (err) {
+            if (typeof Swal !== 'undefined') {
+                Swal.fire({
+                    toast: true,
+                    position: 'top-end',
+                    icon: 'error',
+                    title: err.message || 'Error al encauzar contacto',
+                    timer: 3200,
+                    showConfirmButton: false
+                });
+            }
+        }
     };
 
     window.ignorarGuardrailRolCopilotoWa = function () {
@@ -11347,6 +11572,7 @@
         const agenteNorm = String(agenteCodigo || 'AUTO').toUpperCase();
         const nombresEsp = {
             AUTO: 'Auto',
+            RECEPCION_TRIAGE_INICIAL: 'Recepción y Triage',
             PROSPECTO_WEB_CALIFICACION: 'Prospecto Web',
             NODOS_RESPUESTA: 'Tienda Propia · Respuesta',
             NODOS_SEGUIMIENTO: 'Tienda Propia · Seguimiento',
@@ -11715,7 +11941,8 @@
         const agenteCol3Act = st.agenteEspecialistaActivo || resultadoMesa?.proactivo?.agenteUtilizado;
         const esModoNodosCol3 = esAgenteNodosHubWa(agenteCol3Act);
         const esExternoCol3 = esAgenteExternoLibreHubWa(agenteCol3Act);
-        const ocultarComercialCol3 = esModoNodosCol3 || esExternoCol3;
+        const esTriageCol3 = esAgenteRecepcionTriageHubWa(agenteCol3Act) || String(st.categoriaContacto || '').toUpperCase() === 'NUEVO_SIN_CLASIFICAR';
+        const ocultarComercialCol3 = esModoNodosCol3 || esExternoCol3 || esTriageCol3;
         const mostrarBannerSinLista = (st.tieneListaAsignada === false) && Boolean(st.clienteId) && !ocultarComercialCol3;
         const bannerSinListaAsignadaHtml = st.tieneListaAsignada === false
             ? `<div id="wa-asist-banner-sin-lista" style="display: ${mostrarBannerSinLista ? 'flex' : 'none'}; background: #fef2f2; border: 1.5px solid #ef4444; border-radius: 8px; padding: 6px 8px; flex-direction: column; gap: 4px;">
@@ -11766,7 +11993,7 @@
                 <button type="button" class="wa-ctx-action-btn" onclick="window.toggleGavetaProductosCol3Wa()">🛒 Cotizar producto</button>
                 ${(!st.clienteId && st.chatId) ? `<button type="button" class="wa-ctx-action-btn" onclick="window.vincularChatConClienteBunkerModal(${st.chatId})">🔗 Vincular Búnker</button>` : ''}
             `;
-        } else if (!esExternoCol3) {
+        } else if (!esExternoCol3 && !esTriageCol3) {
             const btnPortalCtx = tipoAccesoCol3 === 'ENCARGADO_ARMADOR_PENDIENTE'
                 ? `<button type="button" class="wa-ctx-action-btn" onclick="window.abrirModalHabilitarArmadorDesdeCrmWa(${Number(st.chatId || 0)})">👷 Armador</button>`
                 : (tipoAccesoCol3 === 'ENCARGADO_ARMADOR_PEDIDO'

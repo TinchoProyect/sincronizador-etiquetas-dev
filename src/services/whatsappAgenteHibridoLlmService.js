@@ -35,6 +35,7 @@ const _cacheRazonamientoHibrido = new Map();
 
 const CARRILES_AGENTES_WA = {
     ENTRANTE: [
+        'RECEPCION_TRIAGE_INICIAL',
         'PROSPECTO_WEB_CALIFICACION',
         'VENTAS_COTIZADOR',
         'COBRANZA_COMPROBANTES',
@@ -53,6 +54,16 @@ const CARRILES_AGENTES_WA = {
         'NODOS_SEGUIMIENTO'
     ]
 };
+
+const CIRCUITOS_TRIAGE_VALIDOS = new Set([
+    'INDETERMINADO',
+    'PROSPECTO_B2B',
+    'PROSPECTO_NODO',
+    'PROVEEDOR',
+    'CONSULTA_MINORISTA',
+    'PERSONAL',
+    'IGNORADO_BOT'
+]);
 
 const AGENTES_NODOS_SET = new Set(['NODOS_RESPUESTA', 'NODOS_SEGUIMIENTO']);
 const AGENTES_EXTERNOS_LIBRES_SET = new Set(['PROVEEDOR_COMPRAS', 'LIBRE_NO_COMERCIAL']);
@@ -90,10 +101,11 @@ const VERDADES_OPERATIVAS_LAMDA = [
     '   * burbuja3_cierre (1-2 lineas): pregunta cortita de opciones cerradas para destrabar ya mismo (ej: si prefiere link para envio a su direccion o coordinar horario puntual en 19 y 40, y si prefiere transferencia o sobre).'
 ].join('\n');
 
-function obtenerContextoHorarioArgentina() {
-    const ahora = new Date();
+function obtenerContextoHorarioArgentina(ahoraMs = null) {
+    const ahora = ahoraMs ? new Date(ahoraMs) : new Date();
     let horaAr = ahora.getHours();
     let fechaHoraTxt = ahora.toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' });
+    let ymdAr = '';
     try {
         const parts = new Intl.DateTimeFormat('es-AR', {
             timeZone: 'America/Argentina/Buenos_Aires',
@@ -101,11 +113,159 @@ function obtenerContextoHorarioArgentina() {
             hour12: false
         }).formatToParts(ahora);
         const hPart = parts.find(p => p.type === 'hour');
-        if (hPart) horaAr = parseInt(hPart.value, 10);
+        if (hPart) horaAr = parseInt(hPart.value, 10) % 24;
+        ymdAr = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(ahora);
     } catch (_) {}
     const franja = horaAr < 13 ? 'MAÑANA' : (horaAr < 20 ? 'TARDE' : 'NOCHE');
     const saludoObligatorio = horaAr < 13 ? 'buen día' : (horaAr < 20 ? 'buenas tardes' : 'buenas noches');
-    return { horaAr, franja, saludoObligatorio, fechaHoraTxt };
+    return { horaAr, franja, saludoObligatorio, fechaHoraTxt, ymdAr };
+}
+
+/**
+ * Calcula de forma determinista ($0 IA) cuánto tiempo pasó desde el último mensaje entrante
+ * del contacto en hora de Argentina, y qué formatos envió (texto, audio transcrito/sin transcribir, archivo/imagen).
+ */
+function calcularContextoTemporalRecepcionWa({ mensajesRecientes = [], ahoraMs = null } = {}) {
+    const refMs = Number.isFinite(Number(ahoraMs)) && Number(ahoraMs) > 0 ? Number(ahoraMs) : Date.now();
+    const ctxAhora = obtenerContextoHorarioArgentina(refMs);
+    const msgs = Array.isArray(mensajesRecientes) ? mensajesRecientes : [];
+    const entrantes = msgs.filter(m => m && !m.from_me);
+    const ultimoEntrante = entrantes.length > 0 ? entrantes[entrantes.length - 1] : null;
+
+    // Bloque entrante más reciente (msgs consecutivos del contacto sin respuesta nuestra intermedia)
+    const bloqueEntrante = [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i];
+        if (!m) continue;
+        if (m.from_me) break;
+        bloqueEntrante.unshift(m);
+    }
+    const primerBloque = bloqueEntrante.length > 0 ? bloqueEntrante[0] : ultimoEntrante;
+    const parseFechaMs = (m) => {
+        const raw = m?.fecha_mensaje || m?.creado_en || m?.fecha || null;
+        if (!raw) return 0;
+        const ts = new Date(raw).getTime();
+        return Number.isFinite(ts) ? ts : 0;
+    };
+    const ultEntMs = parseFechaMs(ultimoEntrante);
+    const priEntMs = parseFechaMs(primerBloque) || ultEntMs;
+
+    let minutosTranscurridos = 0;
+    let horasTranscurridas = 0;
+    let diasCalendarioDif = 0;
+    let tramoDemora = 'EN_VIVO_INMEDIATO';
+    let descripcionDemora = 'escribió recién';
+    let franjaEnvioContacto = ctxAhora.franja;
+
+    if (ultEntMs > 0) {
+        const diffMs = Math.max(0, refMs - ultEntMs);
+        minutosTranscurridos = Math.round(diffMs / 60000);
+        horasTranscurridas = Number((diffMs / 3600000).toFixed(1));
+
+        const ctxEnvio = obtenerContextoHorarioArgentina(ultEntMs);
+        franjaEnvioContacto = ctxEnvio.franja;
+
+        if (ctxAhora.ymdAr && ctxEnvio.ymdAr) {
+            const msHoyMed = new Date(`${ctxAhora.ymdAr}T12:00:00Z`).getTime();
+            const msEnvMed = new Date(`${ctxEnvio.ymdAr}T12:00:00Z`).getTime();
+            diasCalendarioDif = Math.max(0, Math.round((msHoyMed - msEnvMed) / 86400000));
+        } else {
+            diasCalendarioDif = Math.floor(diffMs / 86400000);
+        }
+
+        if (diasCalendarioDif >= 2) {
+            tramoDemora = 'DEMORA_VARIOS_DIAS';
+            descripcionDemora = `escribió hace ${diasCalendarioDif} días`;
+        } else if (diasCalendarioDif === 1) {
+            tramoDemora = 'DIA_SIGUIENTE';
+            descripcionDemora = `escribió ayer a la ${ctxEnvio.franja.toLowerCase()} (hace ~${Math.max(1, Math.round(horasTranscurridas))} h)`;
+        } else if (minutosTranscurridos > 30) {
+            tramoDemora = 'MISMO_DIA_HORAS_DESPUES';
+            descripcionDemora = horasTranscurridas >= 1
+                ? `escribió hoy hace ~${Math.round(horasTranscurridas)} h`
+                : `escribió hoy hace ${minutosTranscurridos} min`;
+        } else {
+            tramoDemora = 'EN_VIVO_INMEDIATO';
+            descripcionDemora = minutosTranscurridos <= 2 ? 'acaba de escribir' : `escribió hace ${minutosTranscurridos} min`;
+        }
+    }
+
+    const tieneAudioSinTranscribir = bloqueEntrante.some(m => {
+        const tipo = String(m.tipo_mensaje || '').toLowerCase();
+        const cuerpo = String(m.cuerpo || '').trim();
+        return (tipo === 'ptt' || tipo === 'audio') && (!cuerpo || cuerpo === '🎤 Mensaje de audio');
+    });
+    const tieneAudioTranscrito = bloqueEntrante.some(m => {
+        const tipo = String(m.tipo_mensaje || '').toLowerCase();
+        const cuerpo = String(m.cuerpo || '').trim();
+        return (tipo === 'ptt' || tipo === 'audio') && cuerpo.length > 0 && cuerpo !== '🎤 Mensaje de audio';
+    });
+    const adjuntos = bloqueEntrante
+        .map(m => String(m.media_filename || '').trim())
+        .filter(Boolean);
+    const tieneImagen = bloqueEntrante.some(m => String(m.tipo_mensaje || '').toLowerCase() === 'image' || String(m.cuerpo || '').trim().startsWith('📷'));
+
+    return {
+        ahora_argentina: ctxAhora.fechaHoraTxt,
+        franja_actual: ctxAhora.franja,
+        saludo_obligatorio: ctxAhora.saludoObligatorio,
+        franja_envio_contacto: franjaEnvioContacto,
+        ultimo_entrante_at: ultEntMs > 0 ? new Date(ultEntMs).toISOString() : null,
+        primer_entrante_bloque_at: priEntMs > 0 ? new Date(priEntMs).toISOString() : null,
+        minutos_transcurridos: minutosTranscurridos,
+        horas_transcurridas: horasTranscurridas,
+        dias_calendario_dif: diasCalendarioDif,
+        tramo_demora: tramoDemora,
+        descripcion_demora: descripcionDemora,
+        cantidad_entrantes_previos: entrantes.length,
+        ya_respondio_martin_antes: msgs.some(m => m && m.from_me),
+        tiene_audio_sin_transcribir: tieneAudioSinTranscribir,
+        tiene_audio_transcrito: tieneAudioTranscrito,
+        tiene_imagen: tieneImagen,
+        adjuntos
+    };
+}
+
+/**
+ * Clavija determinista específica de la voz auténtica de Martín para recepción inicial:
+ * - Aplica todas las clavijas base (sin ¿/¡, financiación, saludo acorde a hora AR)
+ * - Elimina dos puntos ":" artificiales fuera de horas (12:30) y URLs (https://)
+ * - Corrige deslices plurales corporativos a 1ra persona singular
+ */
+function aplicarClavijasVozMartinRecepcionWa(texto) {
+    let out = aplicarClavijasTextoDeterministaWa(texto);
+    if (!out) return '';
+
+    // Proteger URLs y horas (HH:MM) antes de quitar ":" artificiales
+    const protegidos = [];
+    out = out.replace(/https?:\/\/\S+|\b\d{1,2}:\d{2}\b/gi, (m) => {
+        const idx = protegidos.push(m) - 1;
+        return `__PROT_${idx}__`;
+    });
+
+    // Reemplazar ":" conversacionales por puntuación natural
+    out = out
+        .replace(/\s*:\s*(?=[A-ZÁÉÍÓÚÜÑ])/g, '. ')
+        .replace(/\s*:\s*/g, ', ')
+        .replace(/,\s*\./g, '.')
+        .replace(/\.\s*\./g, '.');
+
+    // Restaurar URLs y horas protegidas
+    out = out.replace(/__PROT_(\d+)__/g, (_, idx) => protegidos[Number(idx)] || '');
+
+    // Guardrail 1ra persona singular (evitar plural institucional frío)
+    out = out
+        .replace(/\bnos\s+dedicamos\b/gi, 'me dedico')
+        .replace(/\bfuncionamos\s+como\b/gi, 'trabajo con')
+        .replace(/\bsomos\s+mayoristas\b/gi, 'trabajo por mayor')
+        .replace(/\btrabajamos\s+por\s+mayor\b/gi, 'trabajo por mayor')
+        .replace(/\bvendemos\s+por\s+mayor\b/gi, 'vendo por mayor')
+        .replace(/\bmanejamos\s+por\s+mayor\b/gi, 'manejo por mayor')
+        .replace(/\bcontamos\s+con\b/gi, 'tengo')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+
+    return out;
 }
 
 const REGLA_NAVAJA_Y_PINGPONG_WA = [
@@ -801,6 +961,12 @@ function resolverCarrilYAgenteEspecialista({
         if (catNorm === 'PERSONAL') {
             return { carril, agente: 'LIBRE_NO_COMERCIAL' };
         }
+        if (catNorm === 'CONSULTA_MINORISTA') {
+            return { carril: 'ENTRANTE', agente: 'PROSPECTO_WEB_CALIFICACION' };
+        }
+        if (catNorm === 'NUEVO_SIN_CLASIFICAR' || (catNorm === 'SIN_CLASIFICAR' && Number(bunkerClienteId || 0) <= 0)) {
+            return { carril: 'ENTRANTE', agente: 'RECEPCION_TRIAGE_INICIAL' };
+        }
     }
 
     const subgrupoWeb = String(contextoWebProspecto?.consulta_web?.subgrupo_comercial || '').trim().toUpperCase();
@@ -919,7 +1085,9 @@ function construirPromptEspecialistaWa({
     perfilCadencia = null,
     aperturasSalientesPrevias = [],
     pideListaPreciosEnNodos = false,
-    detNodos = null
+    detNodos = null,
+    ctxTemporalRecepcion = null,
+    triagePrevio = null
 }) {
     const pideListaNodosFlag = Boolean(pideListaPreciosEnNodos || detNodos?.pideListaPreciosEnNodos);
     const bloqueNombreNoConfirmado = (!apodoConfirmadoMartin && !apodoSugerido && !esTelefonoCompartido && rolOperativo !== 'COMPARTIDO')
@@ -937,6 +1105,73 @@ function construirPromptEspecialistaWa({
     const bloqueCadenciaPrompt = (perfilCadencia && perfilCadencia.total_compras > 0)
         ? `- VÍNCULO Y CADENCIA REAL DEL CLIENTE: ${perfilCadencia.frecuencia_vinculo} (${perfilCadencia.total_compras} compras registradas${perfilCadencia.intervalo_mediano_dias ? ` · frecuencia habitual cada ~${perfilCadencia.intervalo_mediano_dias} días` : ''}${perfilCadencia.dias_desde_ultima_compra !== null ? ` · última compra hace ${perfilCadencia.dias_desde_ultima_compra} días` : ''} · estado ciclo: ${perfilCadencia.momento_ciclo}).`
         : '';
+
+    if (agente === 'RECEPCION_TRIAGE_INICIAL') {
+        const tramoDem = ctxTemporalRecepcion?.tramo_demora || 'EN_VIVO_INMEDIATO';
+        const descDem = ctxTemporalRecepcion?.descripcion_demora || 'escribió recién';
+        const saludoAct = ctxTemporalRecepcion?.saludo_obligatorio || obtenerContextoHorarioArgentina().saludoObligatorio;
+
+        return [
+            'Sos el copiloto personal de Martín (dueño de LAMDA en La Plata) respondiendo desde su WhatsApp a un contacto DESCONOCIDO / aún sin clasificar.',
+            'NO ES UN BOT NI UN FORMULARIO: escribí exactamente como Martín le contestaría a una persona real desde su celular.',
+            '',
+            'VOZ AUTÉNTICA DE MARTÍN (REGLAS INNEGOCIABLES):',
+            '- PRIMERA PERSONA SINGULAR ESTRICTA ("sí, vendo frutos secos por mayor", "trabajo por mayor", "con quién hablo", "contame quién te pasó mi número"). PROHIBIDO el plural corporativo ("nos dedicamos", "somos una empresa", "trabajamos", "nuestro equipo", "desde LAMDA").',
+            '- RIOPLATENSE NATURAL, CÁLIDO, DIRECTO Y BREVE (1 a 2 líneas por globo).',
+            '- PROHIBIDO usar signos de apertura "¿" ni "¡".',
+            '- PROHIBIDO usar dos puntos (":") en el mensaje.',
+            '- PROHIBIDO tirar links, catálogos, PDFs, precios o Cuenta Corriente en frío mientras no esté claro quién es la persona y qué perfil real tiene (salvo que Martín lo pida en instruccion_operador_prioritaria).',
+            '- Jamás presupongas a ciegas si tiene dietética, si es consumidor final, si quiere abrir tienda online o si es un proveedor ofreciendo mercadería cuando el mensaje inicial no lo deja claro.',
+            '',
+            'ADAPTACIÓN TEMPORAL REAL (OBLIGATORIA):',
+            `- Momento en que Martín responde ahora: ${ctxTemporalRecepcion?.ahora_argentina || ''} (${ctxTemporalRecepcion?.franja_actual || ''} — saludo obligatorio "${saludoAct}").`,
+            `- Antigüedad del mensaje entrante: ${descDem} (tramo ${tramoDem}).`,
+            yaHablamosHoy
+                ? '- YA HABLAMOS HOY con este contacto: NO repitas saludo inicial del día, seguí directo la charla.'
+                : (tramoDem === 'DEMORA_VARIOS_DIAS'
+                    ? `- Como pasaron varios días, arrancá con "${saludoAct}" y una media frase sobria y humana acusando recibo de la demora ("disculpá la demora, recién llego a ver tu mensaje") antes de responder.`
+                    : (tramoDem === 'DIA_SIGUIENTE'
+                        ? `- Como escribió ayer, arrancá con "${saludoAct}" (NUNCA repitas el saludo de anoche/ayer) y si suma naturalidad mencioná "recién veo tu mensaje de ayer".`
+                        : `- Arrancá natural con "${saludoAct}" si abrís conversación hoy.`)),
+            ctxTemporalRecepcion?.tiene_audio_sin_transcribir
+                ? '- ATENCIÓN: El contacto mandó un audio que aún no se pudo transcribir. Contestá con naturalidad diciéndole que ahora no lo podés escuchar o pedile si te puede contar cortito por texto (más quién es y cómo llegó a tu número).'
+                : (ctxTemporalRecepcion?.tiene_audio_transcrito ? '- El contacto mandó un audio ya transcrito en el historial; respondé concretamente a lo que dijo.' : ''),
+            Array.isArray(ctxTemporalRecepcion?.adjuntos) && ctxTemporalRecepcion.adjuntos.length > 0
+                ? `- El contacto adjuntó archivo(s) (${ctxTemporalRecepcion.adjuntos.join(', ')}); acusá recibo natural.`
+                : '',
+            bloqueNombreNoConfirmado,
+            '',
+            'OBJETIVO DINÁMICO DE LAS 3 LLAVES (NO PREGUNTES LO QUE YA DIJO):',
+            '1) Si hizo una pregunta concreta (ej. si vendés frutos secos por mayor), contestala PRIMERO de frente y cortito en 1ra persona ("Sí, vendo frutos secos y productos naturales por mayor").',
+            '2) Preguntá con naturalidad solo lo que FALTE saber de estas 3 llaves:',
+            '   a) NOMBRE: con quién habla.',
+            '   b) ORIGEN DEL CONTACTO: quién le pasó el número o cómo llegó al contacto de Martín.',
+            '   c) INTENCIÓN: qué anda buscando u ofreciendo (sin encasillarlo todavía).',
+            '3) Si en turnos anteriores ya contó alguno de esos datos (mirá "historial_reciente_whatsapp" y "triage_previo"), NO lo vuelvas a preguntar. Avanzá la charla al paso lógico según lo que dijo.',
+            '   - Si ya quedó claro que es comercio/dietética B2B: preguntale qué productos o presentaciones suele mover y en qué zona está (circuito_sugerido = "PROSPECTO_B2B", confianza_encauce = "ALTA").',
+            '   - Si ya quedó claro que ofrece mercadería o es productor/distribuidor: preguntale qué productos ofrece, origen, precios o volumen mínimo (circuito_sugerido = "PROVEEDOR", confianza_encauce = "ALTA").',
+            '   - Si ya quedó claro que busca emprender / tienda online propia: proponé contarle cómo funciona (circuito_sugerido = "PROSPECTO_NODO", confianza_encauce = "ALTA").',
+            '   - Si ya quedó claro que es consumo personal minorista: respondé con calidez aclarando que vendés por mayor e indicá que para compra chica puede mirar https://lamdaser.com/comprar (circuito_sugerido = "CONSULTA_MINORISTA", confianza_encauce = "ALTA").',
+            '',
+            'EXTRACCIÓN ESTRUCTURADA OBLIGATORIA EN "triage_detectado":',
+            '- nombre_interlocutor: solo si la persona ya se presentó o lo dijo en el chat (vacío "" si no está confirmado; jamás inventes ni copies basura del pushname).',
+            '- comercio_o_empresa: nombre del comercio, dietética, marca o empresa si lo mencionó.',
+            '- origen_contacto: quién le pasó el contacto o por dónde llegó si ya lo dijo.',
+            '- zona_o_localidad: barrio o ciudad si la mencionó.',
+            '- intencion_resumen: síntesis breve (máx 70 chars) de qué busca u ofrece.',
+            '- circuito_sugerido: INDETERMINADO, PROSPECTO_B2B, PROSPECTO_NODO, PROVEEDOR, CONSULTA_MINORISTA, PERSONAL o IGNORADO_BOT.',
+            '- confianza_encauce: BAJA (primer saludo vago), MEDIA (hay pista), ALTA (ya sabemos quién es e intención clara).',
+            '- faltan_datos_clave: array con las claves faltantes entre NOMBRE, ORIGEN_CONTACTO, INTENCION.',
+            '',
+            'OPCIONES EN "opciones_respuesta" (devolvé 3 variantes genuinamente distintas, todas en 1ra persona singular, sin ¿/¡, sin :, sin links en frío si aún es INDETERMINADO):',
+            '- Opción 1 (recomendada=true · etiqueta_corta="Recepción natural"): contesta lo puntual (si preguntó algo) + indaga las llaves que faltan en 1 o 2 líneas muy naturales.',
+            '- Opción 2 (recomendada=false · etiqueta_corta="Ping-pong corto"): variante ultra corta de 1 sola línea para abrir conversación en dos tiempos.',
+            '- Opción 3 (recomendada=false · etiqueta_corta="Ángulo directo"): variante con otro ritmo o fraseo que también invite a presentarse y contar qué necesita u ofrece.',
+            '',
+            'Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", burbuja2_pedagogica="", burbuja3_cierre="", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.',
+            bloqueAntiMolde
+        ].filter(Boolean).join('\n');
+    }
 
     if (agente === 'PROSPECTO_WEB_CALIFICACION') {
         const listaPublica = Array.isArray(nodosReferencia) && nodosReferencia.length > 0
@@ -1275,6 +1510,7 @@ async function razonarAsistenciaHibridaClienteWa({
     contextoNodosPrecalculado = null,
     contextoWebProspecto = null,
     politicaVolumenDeterminista = null,
+    triagePrevio = null,
     forzarRecalculo = false
 }) {
     const cred = obtenerModoCredencialGemini();
@@ -1351,12 +1587,16 @@ async function razonarAsistenciaHibridaClienteWa({
 
     const esAgenteNodos = esAgenteEspecialistaNodos(agenteFinal);
     const esAgenteExternoLibre = esAgenteExternoNoB2B(agenteFinal);
+    const esAgenteRecepcionTriage = agenteFinal === 'RECEPCION_TRIAGE_INICIAL';
     const esAgenteProspectoWeb = agenteFinal === 'PROSPECTO_WEB_CALIFICACION';
     const refsNodos = (esAgenteNodos || esAgenteProspectoWeb)
         ? (Array.isArray(nodosReferencia) && nodosReferencia.length > 0
             ? nodosReferencia
             : await nodosCaptacionCrm.obtenerReferenciasNodosActivos())
         : null;
+
+    const ctxHorario = obtenerContextoHorarioArgentina();
+    const ctxTemporalRecepcion = calcularContextoTemporalRecepcionWa({ mensajesRecientes });
 
     const ultMsg = mensajesRecientes.length > 0 ? mensajesRecientes[mensajesRecientes.length - 1] : null;
     const instClean = String(instruccionOperador || '').trim();
@@ -1366,11 +1606,13 @@ async function razonarAsistenciaHibridaClienteWa({
 
     const cacheKey = [
         `v${VERSION_REGLAS_ASISTENTE_WA}`,
+        ctxHorario.franja,
+        esAgenteRecepcionTriage ? ctxTemporalRecepcion.tramo_demora : '',
         clienteNombre,
         contactoNombre,
         rolNorm || '',
         subgrupoWebCtx || '',
-        esAgenteNodos ? `NODOS:${etapaNodosClean}:${perfilNodosClean}:${notaNodosClean}:${detNodos?.pideListaPreciosEnNodos ? 'LP1' : 'LP0'}` : (esAgenteProspectoWeb ? `PROSPECTO_WEB:${subgrupoWebCtx}` : (esAgenteExternoLibre ? agenteFinal : `${tipoPortalNorm}:${tieneFichaBunker ? 'B1' : 'B0'}:${echeqHabilitado ? 'E1' : 'E0'}`)),
+        esAgenteNodos ? `NODOS:${etapaNodosClean}:${perfilNodosClean}:${notaNodosClean}:${detNodos?.pideListaPreciosEnNodos ? 'LP1' : 'LP0'}` : (esAgenteRecepcionTriage ? 'TRIAGE' : (esAgenteProspectoWeb ? `PROSPECTO_WEB:${subgrupoWebCtx}` : (esAgenteExternoLibre ? agenteFinal : `${tipoPortalNorm}:${tieneFichaBunker ? 'B1' : 'B0'}:${echeqHabilitado ? 'E1' : 'E0'}`))),
         aprobadorClean,
         apodoConfirmadoClean,
         apodoEfectivo,
@@ -1427,7 +1669,9 @@ async function razonarAsistenciaHibridaClienteWa({
         perfilCadencia: (!esAgenteNodos && !esAgenteExternoLibre && !esAgenteProspectoWeb) ? perfilCadenciaEfectivo : null,
         aperturasSalientesPrevias: aperturasPreviasEfectivas,
         pideListaPreciosEnNodos: Boolean(detNodos?.pideListaPreciosEnNodos),
-        detNodos
+        detNodos,
+        ctxTemporalRecepcion,
+        triagePrevio
     });
 
     const nombreEtiquetaHistorial = apodoEfectivo
@@ -1458,6 +1702,7 @@ async function razonarAsistenciaHibridaClienteWa({
     const instMencionaProducto = instClean.length > 0 && /\b(precio|lista|coti|kilo|kg|bulto|caja|almendra|nuez|nueces|pasa|ciruela|casta[nñ]|datil|d[aá]til|higo|damasco|mix|granola|barrita|semilla|arandano|ar[aá]ndano|cereal|legumbre|avena|chia|ch[ií]a|lino|sesamo|s[eé]samo|girasol|coco|pistacho|avellana|man[ií]|harina|az[uú]car|pdf|cat[aá]logo|art[ií]culo|mercader|stock|produ|fracc)\b/i.test(instClean);
     const necesitaCatalogo = !esAgenteNodos
         && !esAgenteExternoLibre
+        && !esAgenteRecepcionTriage
         && (!esAgenteProspectoWeb || instMencionaProducto)
         && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'REACTIVACION_PORTAL' || agenteFinal === 'SEGUIMIENTO_HABITUAL' || instMencionaProducto);
 
@@ -1502,19 +1747,34 @@ async function razonarAsistenciaHibridaClienteWa({
             .map(c => `${c.codigo} | ${c.nombre} | ${c.kilos_unidad || 1}kg | stock:${Number(c.stock_disponible || 0) > 0 ? c.stock_disponible : 0}`);
     }
 
-    const necesitaHabituales = !esAgenteNodos && !esAgenteExternoLibre && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'REACTIVACION_PORTAL' || agenteFinal === 'SEGUIMIENTO_HABITUAL');
+    const necesitaHabituales = !esAgenteNodos && !esAgenteExternoLibre && !esAgenteRecepcionTriage && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'REACTIVACION_PORTAL' || agenteFinal === 'SEGUIMIENTO_HABITUAL');
     const habitualesLimpios = necesitaHabituales
         ? (Array.isArray(habitualesCliente) ? habitualesCliente : [])
             .slice(0, 10)
             .map(h => `${h.codigo || h.articulo_id || ''} | ${h.nombre || h.descripcion || ''}`)
         : [];
 
-    const incluirCuentaCorrientePayload = !esAgenteNodos && !esAgenteExternoLibre && (agenteFinal === 'COBRANZA_COMPROBANTES' || agenteFinal === 'CUENTA_CORRIENTE');
-    const incluirLogisticaPayload = !esAgenteNodos && !esAgenteExternoLibre && (agenteFinal === 'LOGISTICA_ENTREGAS' || agenteFinal === 'POST_ENTREGA' || agenteFinal === 'RECLAMO_DEVOLUCION');
-    const incluirDatosBancariosPayload = !esAgenteNodos && !esAgenteExternoLibre && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'COBRANZA_COMPROBANTES' || agenteFinal === 'CUENTA_CORRIENTE' || agenteFinal === 'LOGISTICA_ENTREGAS');
+    const incluirCuentaCorrientePayload = !esAgenteNodos && !esAgenteExternoLibre && !esAgenteRecepcionTriage && (agenteFinal === 'COBRANZA_COMPROBANTES' || agenteFinal === 'CUENTA_CORRIENTE');
+    const incluirLogisticaPayload = !esAgenteNodos && !esAgenteExternoLibre && !esAgenteRecepcionTriage && (agenteFinal === 'LOGISTICA_ENTREGAS' || agenteFinal === 'POST_ENTREGA' || agenteFinal === 'RECLAMO_DEVOLUCION');
+    const incluirDatosBancariosPayload = !esAgenteNodos && !esAgenteExternoLibre && !esAgenteRecepcionTriage && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'COBRANZA_COMPROBANTES' || agenteFinal === 'CUENTA_CORRIENTE' || agenteFinal === 'LOGISTICA_ENTREGAS');
 
-    const ctxHorario = obtenerContextoHorarioArgentina();
-    const payloadContexto = esAgenteNodos
+    const payloadContexto = esAgenteRecepcionTriage
+        ? {
+            carril_activo: carrilFinal,
+            especialista_activo: agenteFinal,
+            contexto_temporal_respuesta: ctxTemporalRecepcion,
+            ya_hablamos_hoy: yaHablamosHoy,
+            instruccion_operador_prioritaria: instClean || null,
+            interlocutor_sin_clasificar: {
+                pushname_o_agenda: contactoNombre || clienteNombre || null,
+                apodo_confirmado_por_martin: apodoConfirmadoClean || null,
+                nota_trato: notaTratoClean || null
+            },
+            triage_previo: (triagePrevio && typeof triagePrevio === 'object') ? triagePrevio : {},
+            aperturas_salientes_previas_prohibido_repetir: aperturasPreviasEfectivas.length > 0 ? aperturasPreviasEfectivas : undefined,
+            historial_reciente_whatsapp: historialFormateado
+        }
+        : (esAgenteNodos
         ? {
             carril_activo: carrilFinal,
             especialista_activo: agenteFinal,
@@ -1633,7 +1893,7 @@ async function razonarAsistenciaHibridaClienteWa({
                 articulos_habituales_cliente: habitualesLimpios.length > 0 ? habitualesLimpios : undefined,
                 historial_reciente_whatsapp: historialFormateado,
                 catalogo_bunker_codigo_nombre_kg_stock: catalogoComercialLimpio.length > 0 ? catalogoComercialLimpio : undefined
-            }));
+            })));
 
     const responseSchema = {
         type: 'OBJECT',
@@ -1679,6 +1939,30 @@ async function razonarAsistenciaHibridaClienteWa({
             burbuja3_cierre: {
                 type: 'STRING',
                 description: 'Vacío "" por defecto (sin cierres de cortesía). Solo se completa cuando tipo_burbuja2_determinista es SECUENCIA_OPERATIVA.'
+            },
+            triage_detectado: {
+                type: 'OBJECT',
+                description: 'Datos extraídos de la charla para encauzar contactos nuevos (completar siempre en RECEPCION_TRIAGE_INICIAL o contactos sin ficha)',
+                properties: {
+                    nombre_interlocutor: { type: 'STRING' },
+                    comercio_o_empresa: { type: 'STRING' },
+                    origen_contacto: { type: 'STRING' },
+                    zona_o_localidad: { type: 'STRING' },
+                    intencion_resumen: { type: 'STRING' },
+                    circuito_sugerido: { type: 'STRING', description: 'INDETERMINADO, PROSPECTO_B2B, PROSPECTO_NODO, PROVEEDOR, CONSULTA_MINORISTA, PERSONAL o IGNORADO_BOT' },
+                    confianza_encauce: { type: 'STRING', description: 'BAJA, MEDIA o ALTA' },
+                    faltan_datos_clave: { type: 'ARRAY', items: { type: 'STRING' } }
+                },
+                required: [
+                    'nombre_interlocutor',
+                    'comercio_o_empresa',
+                    'origen_contacto',
+                    'zona_o_localidad',
+                    'intencion_resumen',
+                    'circuito_sugerido',
+                    'confianza_encauce',
+                    'faltan_datos_clave'
+                ]
             },
             opciones_respuesta: {
                 type: 'ARRAY',
@@ -1734,6 +2018,7 @@ async function razonarAsistenciaHibridaClienteWa({
             'burbuja2_pedagogica',
             'perfil_nodo_demo_sugerido',
             'burbuja3_cierre',
+            'triage_detectado',
             'opciones_respuesta'
         ]
     };
@@ -1760,8 +2045,11 @@ async function razonarAsistenciaHibridaClienteWa({
         .replace(/\blogistica\.lamdaser\.com\/tienda\//gi, 'tienda.lamdaser.com/tienda/');
 
     const blindarOpcionIndividual = (optRaw, idxOpt = 0) => {
+        const limpiarTextoOpt = esAgenteRecepcionTriage
+            ? aplicarClavijasVozMartinRecepcionWa
+            : aplicarClavijasTextoDeterministaWa;
         let optB1 = podarRellenoConversacionalWa(
-            limpiarDominioTienda(aplicarClavijasTextoDeterministaWa(optRaw?.burbuja1_dialogo || ''))
+            limpiarDominioTienda(limpiarTextoOpt(optRaw?.burbuja1_dialogo || ''))
         );
         let optTipoB2 = String(optRaw?.tipo_burbuja2_determinista || 'VACIA').trim().toUpperCase();
         let optB2Ped = '';
@@ -1825,7 +2113,7 @@ async function razonarAsistenciaHibridaClienteWa({
             } else {
                 optTipoB2 = 'VACIA';
             }
-        } else if (esAgenteExternoLibre || esAgenteProspectoWeb || agenteFinal === 'SALUDO_PUNTUAL') {
+        } else if (esAgenteExternoLibre || esAgenteRecepcionTriage || esAgenteProspectoWeb || agenteFinal === 'SALUDO_PUNTUAL') {
             optTipoB2 = 'VACIA';
             optCods = [];
             optSugPdf = false;
@@ -1936,19 +2224,48 @@ async function razonarAsistenciaHibridaClienteWa({
     const codsSel = principal.codigos_articulos_seleccionados;
     const sugerirPdfFinal = principal.sugerir_adjuntar_pdf;
     const sugerirPdfCcFinal = principal.sugerir_adjuntar_pdf_cc;
-    const habilitarGestionFacturaFinal = (!esAgenteNodos && !esAgenteExternoLibre && !esAgenteProspectoWeb) && (
+    const habilitarGestionFacturaFinal = (!esAgenteNodos && !esAgenteExternoLibre && !esAgenteRecepcionTriage && !esAgenteProspectoWeb) && (
         agenteFinal === 'RECLAMO_DEVOLUCION'
         || (Boolean(parsed.habilitar_gestion_factura) && /\b(nota\s+de\s+cr[eé]dito|nc\b|refactur|anular\s+factura|reclamo)\b/i.test(instClean))
     );
-    const codsPdf = (!esAgenteNodos && !esAgenteExternoLibre && !esAgenteProspectoWeb && Array.isArray(parsed.codigos_articulos_pdf_sugeridos))
+    const codsPdf = (!esAgenteNodos && !esAgenteExternoLibre && !esAgenteRecepcionTriage && !esAgenteProspectoWeb && Array.isArray(parsed.codigos_articulos_pdf_sugeridos))
         ? parsed.codigos_articulos_pdf_sugeridos.map(c => String(c || '').trim()).filter(Boolean)
         : [];
 
+    const rawTriage = (parsed.triage_detectado && typeof parsed.triage_detectado === 'object') ? parsed.triage_detectado : null;
+    let triageDetectadoFinal = null;
+    if (rawTriage && (!tieneFichaBunker || esAgenteRecepcionTriage)) {
+        const circRaw = String(rawTriage.circuito_sugerido || 'INDETERMINADO').trim().toUpperCase();
+        const confRaw = String(rawTriage.confianza_encauce || 'BAJA').trim().toUpperCase();
+        const nomCandRaw = String(rawTriage.nombre_interlocutor || '').trim();
+        const nomValidado = whatsappIdentidadHelper.validarApodoConfirmadoWa(nomCandRaw, {
+            nombreComercio: String(rawTriage.comercio_o_empresa || '').trim()
+        });
+        const faltanArr = Array.isArray(rawTriage.faltan_datos_clave)
+            ? rawTriage.faltan_datos_clave
+                .map(x => String(x || '').trim().toUpperCase())
+                .filter(x => ['NOMBRE', 'ORIGEN_CONTACTO', 'INTENCION'].includes(x))
+            : [];
+        triageDetectadoFinal = {
+            nombre_interlocutor: nomValidado || '',
+            comercio_o_empresa: String(rawTriage.comercio_o_empresa || '').trim().slice(0, 120),
+            origen_contacto: String(rawTriage.origen_contacto || '').trim().slice(0, 180),
+            zona_o_localidad: String(rawTriage.zona_o_localidad || '').trim().slice(0, 100),
+            intencion_resumen: aplicarClavijasTextoDeterministaWa(String(rawTriage.intencion_resumen || '').trim().slice(0, 90)),
+            circuito_sugerido: CIRCUITOS_TRIAGE_VALIDOS.has(circRaw) ? circRaw : 'INDETERMINADO',
+            confianza_encauce: ['BAJA', 'MEDIA', 'ALTA'].includes(confRaw) ? confRaw : 'BAJA',
+            faltan_datos_clave: Array.from(new Set(faltanArr)),
+            actualizado_en: new Date().toISOString()
+        };
+    }
+
     const frenteUtilizadoFinal = esAgenteNodos
         ? 'NODOS'
-        : (esAgenteProspectoWeb
-            ? 'PROSPECTO_WEB'
-            : (esAgenteExternoLibre ? (agenteFinal === 'PROVEEDOR_COMPRAS' ? 'PROVEEDOR' : 'PERSONAL') : 'MAYORISTA'));
+        : (esAgenteRecepcionTriage
+            ? 'RECEPCION_TRIAGE'
+            : (esAgenteProspectoWeb
+                ? 'PROSPECTO_WEB'
+                : (esAgenteExternoLibre ? (agenteFinal === 'PROVEEDOR_COMPRAS' ? 'PROVEEDOR' : 'PERSONAL') : 'MAYORISTA')));
 
     const resultadoBlindado = {
         usando_ia_real: true,
@@ -1957,7 +2274,7 @@ async function razonarAsistenciaHibridaClienteWa({
         carril_utilizado: carrilFinal,
         agente_utilizado: agenteFinal,
         frente_utilizado: frenteUtilizadoFinal,
-        tipo_acceso_portal: (esAgenteNodos || esAgenteExternoLibre)
+        tipo_acceso_portal: (esAgenteNodos || esAgenteExternoLibre || esAgenteRecepcionTriage)
             ? 'NO_APLICA_NODO'
             : (tieneFichaBunker ? tipoPortalNorm : 'SIN_FICHA_BUNKER'),
         _usage: _ultimoUsageGemini || null,
@@ -1980,8 +2297,10 @@ async function razonarAsistenciaHibridaClienteWa({
         perfil_nodo_demo_sugerido: perfilNodoDemoFinal,
         burbuja2_demo_nodo_texto: burbuja2DemoNodoTexto,
         burbuja3_cierre: b3Final,
+        triage_detectado: triageDetectadoFinal,
+        contexto_temporal_recepcion: esAgenteRecepcionTriage ? ctxTemporalRecepcion : null,
         opciones_respuesta: opcionesBlindadas,
-        perfil_cadencia_determinista: (!esAgenteNodos && !esAgenteExternoLibre && !esAgenteProspectoWeb) ? perfilCadenciaEfectivo : null,
+        perfil_cadencia_determinista: (!esAgenteNodos && !esAgenteExternoLibre && !esAgenteRecepcionTriage && !esAgenteProspectoWeb) ? perfilCadenciaEfectivo : null,
         contexto_nodos_detectado: detNodos ? {
             es_frente_nodos: Boolean(detNodos.esFrenteNodos),
             en_seguimiento_nodos: Boolean(detNodos.enSeguimientoNodos),
@@ -2004,6 +2323,7 @@ async function razonarAsistenciaHibridaClienteWa({
 module.exports = {
     VERSION_REGLAS_ASISTENTE_WA,
     CARRILES_AGENTES_WA,
+    CIRCUITOS_TRIAGE_VALIDOS,
     AGENTES_NODOS_SET,
     AGENTES_EXTERNOS_LIBRES_SET,
     esAgenteEspecialistaNodos,
@@ -2014,6 +2334,8 @@ module.exports = {
     obtenerModoCredencialGemini,
     aplicarThinkingBudgetCeroSiFlash,
     aplicarClavijasTextoDeterministaWa,
+    aplicarClavijasVozMartinRecepcionWa,
+    calcularContextoTemporalRecepcionWa,
     podarRellenoConversacionalWa,
     construirPerfilCadenciaDeterminista,
     extraerAperturasSalientesPreviasWa,

@@ -283,6 +283,11 @@
     }
     window.esEspecialistaExternoLibreMesaWa = esEspecialistaExternoLibreMesaWa;
 
+    function esEspecialistaRecepcionTriageMesaWa(codigo) {
+        return String(codigo || '').trim().toUpperCase() === 'RECEPCION_TRIAGE_INICIAL';
+    }
+    window.esEspecialistaRecepcionTriageMesaWa = esEspecialistaRecepcionTriageMesaWa;
+
     function formatearDatosBancariosLamdaWa(tieneCuentaCorrienteHabilitada = false) {
         const lineas = [
             '🏦 *Datos bancarios LAMDA (Banco Galicia):*',
@@ -971,10 +976,12 @@
         try {
             const esObjNodos = esEspecialistaNodosMesaWa(agenteObjetivo);
             const esObjExterno = esEspecialistaExternoLibreMesaWa(agenteObjetivo);
+            const esObjTriage = esEspecialistaRecepcionTriageMesaWa(agenteObjetivo);
             const esObjProspectoWeb = agenteObjetivo === 'PROSPECTO_WEB_CALIFICACION';
             const instPideProducto = instClean.length > 0 && /\b(precio|lista|coti|kilo|kg|bulto|caja|almendra|nuez|nueces|pasa|ciruela|casta[nñ]|datil|d[aá]til|higo|damasco|mix|granola|barrita|semilla|arandano|ar[aá]ndano|cereal|legumbre|avena|chia|ch[ií]a|lino|sesamo|s[eé]samo|girasol|coco|pistacho|avellana|man[ií]|harina|az[uú]car|pdf|cat[aá]logo|art[ií]culo|mercader|stock|produ|fracc)\b/i.test(instClean);
             const enviarCatalogo = !esObjNodos
                 && !esObjExterno
+                && !esObjTriage
                 && (!esObjProspectoWeb || instPideProducto)
                 && (agenteObjetivo === 'AUTO' || agenteObjetivo === 'VENTAS_COTIZADOR' || agenteObjetivo === 'REACTIVACION_PORTAL' || agenteObjetivo === 'SEGUIMIENTO_HABITUAL' || instPideProducto);
 
@@ -996,7 +1003,7 @@
             const apodoConf = String(st?.apodoPreferido || '').trim();
             const rolOp = st?.rolOperativo || null;
             const esComp = String(rolOp || '').toUpperCase() === 'COMPARTIDO';
-            const esOmitirB2B = esObjNodos || esObjExterno;
+            const esOmitirB2B = esObjNodos || esObjExterno || esObjTriage;
 
             const r = await fetch('/api/crm/whatsapp/asistente-hibrido/razonar', {
                 method: 'POST',
@@ -1071,6 +1078,12 @@
             }
             if (data.contexto_nodos) {
                 st.contextoNodos = data.contexto_nodos;
+            }
+            if (data.triage_recepcion || raz.triage_detectado) {
+                st.triageDetectado = data.triage_recepcion || raz.triage_detectado;
+            }
+            if (raz.contexto_temporal_recepcion) {
+                st.contextoTemporalRecepcion = raz.contexto_temporal_recepcion;
             }
             if (data.identidad_interlocutor && data.identidad_interlocutor.nombre) {
                 const origId = String(data.identidad_interlocutor.origen || '');
