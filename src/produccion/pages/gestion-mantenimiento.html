@@ -1175,7 +1175,7 @@
                     </div>
 
                     <div class="info-merma" id="merma-container" style="display:none;">
-                        <strong>Análisis de Merma:</strong>
+                        <strong>Análisis de Merma / Remanente:</strong>
                         <div style="display: flex; justify-content: space-between; margin-top: 5px;">
                             <span>Peso Original:</span>
                             <span id="merma-peso-orig">0.000</span>
@@ -1186,8 +1186,14 @@
                         </div>
                         <hr style="margin: 5px 0;">
                         <div style="display: flex; justify-content: space-between; font-weight: bold; color: #d9534f;">
-                            <span>Merma/Pérdida:</span>
+                            <span id="merma-valor-label">Merma/Pérdida:</span>
                             <span id="merma-valor">0.000</span>
+                        </div>
+                        <div id="transf-remanente-wrap" style="display:none; margin-top:10px; padding:8px 10px; border-radius:6px; background:#eff6ff; border:1px solid #93c5fd; color:#1e3a8a; font-size:12.5px;">
+                            <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; font-weight:600; margin:0;">
+                                <input type="checkbox" id="transf-dejar-remanente" onchange="calcularMerma()" style="width:16px; height:16px; margin-top:2px;">
+                                <span>📌 Salida parcial: dejar los kg restantes activos en Mantenimiento para otro destino (no registrar como merma)</span>
+                            </label>
                         </div>
                     </div>
 
@@ -1318,6 +1324,10 @@
                             <input type="number" step="0.001" id="retorno-cantidad-real" class="swal2-input" style="flex: 1; margin: 0; height: 40px;" placeholder="Ej: 5.5">
                             <span style="font-weight: bold; color: #555;">kg</span>
                         </div>
+                        <label style="display:flex; align-items:flex-start; gap:8px; margin-top:10px; padding:8px 10px; border-radius:6px; background:#eff6ff; border:1px solid #93c5fd; color:#1e3a8a; font-size:12.5px; cursor:pointer; font-weight:600;">
+                            <input type="checkbox" id="retorno-dejar-remanente" style="width:16px; height:16px; margin-top:2px;">
+                            <span>📌 Salida parcial: dejar el remanente activo en Mantenimiento para otro destino</span>
+                        </label>
                     </div>
 
                     <!-- Operario Responsable -->
@@ -3893,6 +3903,9 @@
                                 📦 A Ingredientes
                             </button>`;
                         secondaryMenuItems = `
+                            <button type="button" onclick="cerrarMenusAccion(); liberarStock(null, '', ${cantidad}, 'Conversión de granel en Mantenimiento a Artículo Ventas', '${item.usuario_id || ''}', ${item.id}, '${item.ingrediente_id}')" style="color: #15803d; font-weight:700;">
+                                📦 Convertir a Artículo Búnker (Ventas)
+                            </button>
                             <button type="button" onclick="cerrarMenusAccion(); descartarStock(null, '', ${cantidad}, ${kilosUnidad}, '${item.ingrediente_id}', ${item.id})" style="color: #b91c1c;">
                                 🗑️ Descartar / Desecho
                             </button>
@@ -4188,7 +4201,9 @@
             }
         }
 
-        async function liberarStock(clienteId, articuloActivo, cantidadOriginal, motivoDefecto, usuarioOriginalId, movimientoId) {
+        async function liberarStock(clienteId, articuloActivo, cantidadOriginal, motivoDefecto, usuarioOriginalId, movimientoId, origenIngredienteId = null) {
+            const esOrigenGranel = (!articuloActivo || String(articuloActivo).trim() === '' || String(articuloActivo) === 'null')
+                && Boolean(origenIngredienteId && String(origenIngredienteId) !== 'null');
             // Extraer nombre del articulo origen y peso/cantidad para UI amigable
             let nombreArtOrigen = '';
             let realKilos = 0;
@@ -4213,7 +4228,7 @@
                         }
                     }
                     nombreArtOrigen = item.descripcion;
-                    kilosUnidad = parseFloat(item.kilos_unidad) || 1;
+                    kilosUnidad = esOrigenGranel ? 1 : (parseFloat(item.kilos_unidad) || 1);
                     
                     // Extraer kilaje real si tiene observaciones
                     let parsed = robustParseObservations(item.observaciones);
@@ -4225,14 +4240,19 @@
             
             // Fallback por si no encuentra el movimientoId
             if (!nombreArtOrigen && window.mantenimientoStockData) {
-                const origenCache = window.mantenimientoStockData.find(a => a.articulo_numero?.toString() === articuloActivo?.toString() || a.ingrediente_id?.toString() === articuloActivo?.toString());
+                const origenCache = window.mantenimientoStockData.find(a =>
+                    (!esOrigenGranel && a.articulo_numero?.toString() === articuloActivo?.toString())
+                    || (esOrigenGranel && a.ingrediente_id?.toString() === origenIngredienteId?.toString())
+                );
                 if (origenCache) {
                     nombreArtOrigen = origenCache.descripcion;
-                    kilosUnidad = parseFloat(origenCache.kilos_unidad) || 1;
+                    kilosUnidad = esOrigenGranel ? 1 : (parseFloat(origenCache.kilos_unidad) || 1);
                 }
             }
             
-            const pesoTotal = realKilos > 0 ? realKilos : (parseFloat(cantidadOriginal) * kilosUnidad);
+            const pesoTotal = esOrigenGranel
+                ? (parseFloat(cantidadOriginal) || 0)
+                : (realKilos > 0 ? realKilos : (parseFloat(cantidadOriginal) * kilosUnidad));
 
             // 1. Opciones de Responsable (obligatorio vacío inicial)
             let optionsHtml = '<option value="-1" disabled selected>Seleccione responsable (OBLIGATORIO)</option>';
@@ -4243,26 +4263,44 @@
             }
 
             // Variable local para sostener el Articulo Seleccionado en la búsqueda
-            let articuloDestinoId = articuloActivo;
+            let articuloDestinoId = esOrigenGranel ? null : articuloActivo;
+            let kilosUnidadDestinoActual = esOrigenGranel ? 1 : kilosUnidad;
             let loteOpcionesActual = null;
+            const cantInicialDest = esOrigenGranel ? 1 : (parseFloat(cantidadOriginal) || 1);
+
+            const preSelHtml = esOrigenGranel
+                ? `⚠️ <span style="color:#856404; background:#ffeeba; padding:3px 6px; border-radius:3px;">Buscá y seleccioná el Artículo Búnker (Ventas) destino.</span>`
+                : `✅ Pre-seleccionado: Art. #${articuloActivo} ${nombreArtOrigen ? '- ' + nombreArtOrigen : ''} (Original)
+                    <button type="button" style="margin-left:8px; padding:2px 5px; font-size:11px; background:red; color:white; border:none; border-radius:3px; cursor:pointer;"
+                            onclick="event.stopPropagation(); window.swalDestinoLimpiado(this);">
+                        ❌ Limpiar Selección
+                    </button>`;
 
             const inputOpcionalHtml = `
-                    <div style="margin-top: 15px; text-align: left; padding: 15px; background: #f8f9fa; border-radius: 8px; border: 1px solid #e0e0e0;">
-                        <label for="swal-buscador-art" style="font-size: 15px;"><b>Reenvasar en (Buscar Destino Ventas):</b></label><br>
-                        <input type="text" id="swal-buscador-art" class="swal2-input" autocomplete="off" placeholder="Borrar texto para buscar otro Destino..." value="${articuloActivo} ${nombreArtOrigen ? '- ' + nombreArtOrigen : ''}" style="width: 100%; margin: 8px 0; font-size: 15px; border-radius: 6px; box-sizing: border-box;">
-                        <ul id="swal-lista-articulos" style="list-style: none; padding: 0; margin: 0; max-height: 200px; overflow-y: auto; background: #fff; border: 1px solid #ccc; border-radius: 4px; display: none; text-align: left; position: absolute; width: 90%; z-index: 9999; box-shadow: 0 4px 6px rgba(0,0,0,0.1);"></ul>
-                        <div id="swal-destino-seleccionado" style="margin-top: 8px; font-weight: bold; color: #198754; font-size: 14px; background: #d1e7dd; padding: 6px 10px; border-radius: 4px; border: 1px solid #badbcc;">
-                            ✅ Pre-seleccionado: Art. #${articuloActivo} ${nombreArtOrigen ? '- ' + nombreArtOrigen : ''} (Original)
-                            <button type="button" style="margin-left:8px; padding:2px 5px; font-size:11px; background:red; color:white; border:none; border-radius:3px; cursor:pointer;"
-                                    onclick="event.stopPropagation(); window.swalDestinoLimpiado(this);">
-                                ❌ Limpiar Selección
-                            </button>
+                    <div style="margin-top: 15px; text-align: left; padding: 15px; background: #f8f9fa; border-radius: 8px; border: 1px solid #e0e0e0; position: relative;">
+                        <label for="swal-buscador-art" style="font-size: 15px;"><b>${esOrigenGranel ? 'Convertir a Artículo Búnker (Ventas):' : 'Reenvasar / Enviar a Artículo (Ventas):'}</b></label><br>
+                        <input type="text" id="swal-buscador-art" class="swal2-input" autocomplete="off" placeholder="Buscá cualquier SKU o nombre de artículo..." value="${esOrigenGranel ? '' : `${articuloActivo} ${nombreArtOrigen ? '- ' + nombreArtOrigen : ''}`}" style="width: 100%; margin: 8px 0; font-size: 15px; border-radius: 6px; box-sizing: border-box;">
+                        <ul id="swal-lista-articulos" style="list-style: none; padding: 0; margin: 0; max-height: 200px; overflow-y: auto; background: #fff; border: 1px solid #ccc; border-radius: 4px; display: none; text-align: left; position: absolute; width: 92%; z-index: 9999; box-shadow: 0 4px 6px rgba(0,0,0,0.1);"></ul>
+                        <div id="swal-destino-seleccionado" style="margin-top: 8px; font-weight: bold; color: #198754; font-size: 13.5px; background: ${esOrigenGranel ? '#fff3cd' : '#d1e7dd'}; padding: 6px 10px; border-radius: 4px; border: 1px solid ${esOrigenGranel ? '#ffe69c' : '#badbcc'};">
+                            ${preSelHtml}
                         </div>
-                        <div id="swal-conversion-box" style="display: none; margin-top: 10px; padding: 10px; background: #eff6ff; border: 1px solid #93c5fd; border-radius: 6px; font-size: 13px; color: #1e3a8a;">
-                            <div id="swal-conversion-resumen" style="font-weight: 700; margin-bottom: 6px;"></div>
-                            <label style="display: flex; align-items: center; gap: 8px; font-weight: 600;">
-                                Cant. unidades destino a acreditar en Ventas:
-                                <input type="number" id="swal-cantidad-destino" step="0.001" min="0.001" value="${cantidadOriginal}" style="width: 90px; padding: 4px 8px; border: 1px solid #60a5fa; border-radius: 4px; font-weight: 700;">
+                        <div id="swal-sug-fraccion-wrap" style="display:none; margin-top:8px;"></div>
+                        <div id="swal-conversion-box" style="display: ${esOrigenGranel ? 'none' : 'block'}; margin-top: 10px; padding: 11px 12px; background: #eff6ff; border: 1px solid #93c5fd; border-radius: 6px; font-size: 13px; color: #1e3a8a;">
+                            <div id="swal-conversion-resumen" style="font-weight: 700; margin-bottom: 8px;">⚖️ Definí exactamente cuánto sale a Ventas y cuánto se descuenta del lote:</div>
+                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: end;">
+                                <label style="display: flex; flex-direction: column; gap: 4px; font-weight: 700; font-size: 12.5px;">
+                                    Unidades exactas a ingresar en Ventas:
+                                    <input type="number" id="swal-cantidad-destino" step="0.001" min="0.001" value="${cantInicialDest}" style="width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1.5px solid #2563eb; border-radius: 5px; font-weight: 800; font-size: 14px;">
+                                </label>
+                                <label style="display: flex; flex-direction: column; gap: 4px; font-weight: 700; font-size: 12.5px;">
+                                    Kilos a descontar de Mantenimiento:
+                                    <input type="number" id="swal-kilos-consumidos" step="0.001" min="0.001" max="${(pesoTotal + 0.05).toFixed(3)}" value="${pesoTotal.toFixed(3)}" style="width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1.5px solid #60a5fa; border-radius: 5px; font-weight: 800; font-size: 14px;">
+                                </label>
+                            </div>
+                            <div id="swal-remanente-banner" style="margin-top: 9px; padding: 8px 10px; border-radius: 6px; font-size: 12.5px; background: #ecfdf5; border: 1px solid #86efac; color: #065f46; font-weight: 600;"></div>
+                            <label id="swal-cerrar-remanente-wrap" style="display:none; margin-top:7px; align-items:flex-start; gap:7px; font-size:12px; color:#92400e; cursor:pointer; font-weight:700;">
+                                <input type="checkbox" id="swal-cerrar-remanente" style="width:15px; height:15px; margin-top:1px;">
+                                <span id="swal-cerrar-remanente-txt">Cerrar el lote completo (tomar el restante como merma)</span>
                             </label>
                         </div>
                     </div>
@@ -4289,7 +4327,7 @@
                             </label>
                             <label style="display: flex; align-items: center; gap: 5px;">
                                 Cant. Etiquetas:
-                                <input type="number" id="swal-copias-zpl" value="${Math.max(1, Math.round(parseFloat(cantidadOriginal) || 1))}" min="1" style="width: 60px; padding: 4px 6px; border: 1px solid #cbd5e1; border-radius: 4px;">
+                                <input type="number" id="swal-copias-zpl" value="${Math.max(1, Math.round(cantInicialDest))}" min="1" style="width: 60px; padding: 4px 6px; border: 1px solid #cbd5e1; border-radius: 4px;">
                             </label>
                         </div>
                         <div id="swal-lote-liberar-wrap" style="margin-top: 10px;">
@@ -4305,14 +4343,14 @@
                     </div>`;
 
             const result = await Swal.fire({
-                title: '¿Enviar a Ventas (Liberar)?',
+                title: esOrigenGranel ? '📦 Convertir Granel a Artículo (Ventas)' : '¿Enviar a Ventas (Liberar)?',
                 customClass: { popup: 'swal-wide-liberar' },
                 html: `
                     <div style="background: #eef2f7; border: 1px solid #d0d7de; border-radius: 8px; padding: 15px; text-align: left; margin-bottom: 15px; font-family: sans-serif;">
-                        <div style="font-size: 14px; font-weight: bold; color: #0056b3; border-bottom: 1px solid #cfd5db; padding-bottom: 5px; margin-bottom: 8px;">📦 Origen Artículo:</div>
+                        <div style="font-size: 14px; font-weight: bold; color: #0056b3; border-bottom: 1px solid #cfd5db; padding-bottom: 5px; margin-bottom: 8px;">${esOrigenGranel ? '⚖️ Origen Ingrediente a Granel:' : '📦 Origen Artículo:'}</div>
                         <div style="font-size: 16px; color: #111; margin-bottom: 4px;"><b>Descripción:</b> ${nombreArtOrigen || 'Sin Descripción'}</div>
-                        <div style="font-size: 14px; color: #333; margin-bottom: 4px;"><b>Código Artículo / Barra:</b> #${articuloActivo}</div>
-                        <div style="font-size: 14px; color: #333;"><b>Cantidad / Peso Origen:</b> ${cantidadOriginal} u. (${pesoTotal.toFixed(2).replace('.', ',')} kg)</div>
+                        <div style="font-size: 14px; color: #333; margin-bottom: 4px;"><b>Código:</b> #${esOrigenGranel ? `Ing-${origenIngredienteId}` : articuloActivo}</div>
+                        <div style="font-size: 14px; color: #333;"><b>Saldo Disponible en Mantenimiento:</b> ${esOrigenGranel ? `${pesoTotal.toFixed(2).replace('.', ',')} kg` : `${cantidadOriginal} u. (${pesoTotal.toFixed(2).replace('.', ',')} kg)`}</div>
                     </div>
                     ${inputOpcionalHtml}
                 `,
@@ -4324,14 +4362,69 @@
                     const buscadorInput = document.getElementById('swal-buscador-art');
                     const listaResultados = document.getElementById('swal-lista-articulos');
                     const divSeleccion = document.getElementById('swal-destino-seleccionado');
+                    const sugFracWrap = document.getElementById('swal-sug-fraccion-wrap');
                     const convBox = document.getElementById('swal-conversion-box');
                     const convResumen = document.getElementById('swal-conversion-resumen');
                     const cantDestInput = document.getElementById('swal-cantidad-destino');
+                    const kilosConsInput = document.getElementById('swal-kilos-consumidos');
+                    const remBanner = document.getElementById('swal-remanente-banner');
+                    const cerrarRemWrap = document.getElementById('swal-cerrar-remanente-wrap');
+                    const cerrarRemChk = document.getElementById('swal-cerrar-remanente');
+                    const cerrarRemTxt = document.getElementById('swal-cerrar-remanente-txt');
                     const copiasInput = document.getElementById('swal-copias-zpl');
                     const modoSel = document.getElementById('swal-modo-etiqueta');
                     const loteWrap = document.getElementById('swal-lote-liberar-wrap');
                     const loteInput = document.getElementById('swal-lote-input');
                     const loteChips = document.getElementById('swal-lote-chips');
+
+                    const actualizarBannerRemanente = () => {
+                        if (!remBanner || !cantDestInput || !kilosConsInput) return;
+                        const cantDest = parseFloat(String(cantDestInput.value || '').replace(',', '.')) || 0;
+                        const kilosCons = parseFloat(String(kilosConsInput.value || '').replace(',', '.')) || 0;
+                        const remanenteKg = Math.max(0, pesoTotal - kilosCons);
+                        const cerrarCompleto = Boolean(cerrarRemChk?.checked);
+
+                        if (kilosCons > pesoTotal + 0.05) {
+                            remBanner.style.background = '#fef2f2';
+                            remBanner.style.borderColor = '#fca5a5';
+                            remBanner.style.color = '#991b1b';
+                            remBanner.textContent = `⛔ Los kilos a descontar (${kilosCons.toFixed(2)} kg) superan el saldo del lote (${pesoTotal.toFixed(2)} kg).`;
+                            if (cerrarRemWrap) cerrarRemWrap.style.display = 'none';
+                        } else if (remanenteKg > 0.02 && !cerrarCompleto) {
+                            remBanner.style.background = '#eff6ff';
+                            remBanner.style.borderColor = '#93c5fd';
+                            remBanner.style.color = '#1e3a8a';
+                            remBanner.innerHTML = `📌 <b>Salida parcial:</b> ingresan <b>${cantDest} u.</b> de <b>#${escapeHtmlMant(articuloDestinoId || '?')}</b> a Ventas y quedan <b>${remanenteKg.toFixed(2)} kg</b> activos en Mantenimiento (disponibles para enviar a Ingredientes, otro Artículo o Descarte).`;
+                            if (cerrarRemWrap) cerrarRemWrap.style.display = 'flex';
+                            if (cerrarRemTxt) cerrarRemTxt.textContent = `Cerrar el lote completo (tomar los ${remanenteKg.toFixed(2)} kg restantes como merma)`;
+                        } else {
+                            remBanner.style.background = '#ecfdf5';
+                            remBanner.style.borderColor = '#86efac';
+                            remBanner.style.color = '#065f46';
+                            remBanner.textContent = cerrarCompleto && remanenteKg > 0.02
+                                ? `⚠️ Cierre total con merma: se acreditan ${cantDest} u. de #${articuloDestinoId || '?'} en Ventas y se cierra el lote (merma ${remanenteKg.toFixed(2)} kg).`
+                                : `✅ Salida total: consume todo el saldo del lote (${pesoTotal.toFixed(2)} kg) y cierra el registro en Mantenimiento.`;
+                            if (cerrarRemWrap) cerrarRemWrap.style.display = remanenteKg > 0.02 ? 'flex' : 'none';
+                        }
+                    };
+
+                    if (cantDestInput) {
+                        cantDestInput.addEventListener('input', () => {
+                            const cant = parseFloat(String(cantDestInput.value || '').replace(',', '.')) || 0;
+                            if (kilosConsInput && cant > 0 && kilosUnidadDestinoActual > 0) {
+                                const kgCalc = Number((cant * kilosUnidadDestinoActual).toFixed(3));
+                                kilosConsInput.value = String(Math.min(pesoTotal, kgCalc));
+                            }
+                            if (copiasInput && cant > 0) copiasInput.value = Math.max(1, Math.round(cant));
+                            actualizarBannerRemanente();
+                        });
+                    }
+                    if (kilosConsInput) {
+                        kilosConsInput.addEventListener('input', actualizarBannerRemanente);
+                    }
+                    if (cerrarRemChk) {
+                        cerrarRemChk.addEventListener('change', actualizarBannerRemanente);
+                    }
 
                     const cargarOpcionesLoteParaDestino = async (destSku) => {
                         if (!movimientoId) return;
@@ -4342,16 +4435,45 @@
                             if (!d.success) return;
                             loteOpcionesActual = d;
 
-                            // Conversión visible si destino !== origen
-                            if (d.es_reenvasado_distinto && convBox && convResumen && cantDestInput) {
+                            if (destSku && convBox) {
                                 convBox.style.display = 'block';
-                                convResumen.textContent = `⚖️ Conversión por peso: ${d.cantidad_origen} u. #${d.articulo_origen.numero} (${Number(d.peso_origen_kg).toFixed(2).replace('.', ',')} kg) ➔ ${d.cantidad_destino_sugerida} u. #${d.articulo_destino.numero} (${Number(d.articulo_destino.kilos_unidad).toFixed(2).replace('.', ',')} kg/u)`;
-                                cantDestInput.value = d.cantidad_destino_sugerida;
-                                if (copiasInput) copiasInput.value = Math.max(1, Math.round(Number(d.cantidad_destino_sugerida) || 1));
-                            } else if (convBox) {
-                                convBox.style.display = 'none';
-                                if (cantDestInput) cantDestInput.value = d.cantidad_origen;
-                                if (copiasInput) copiasInput.value = Math.max(1, Math.round(Number(d.cantidad_origen) || 1));
+                                const kuDest = Number(d.articulo_destino?.kilos_unidad || kilosUnidadDestinoActual || 1);
+                                kilosUnidadDestinoActual = kuDest;
+                                const sugCant = Number(d.cantidad_destino_sugerida || 1);
+                                const kgDef = Number(Math.min(pesoTotal, sugCant * kuDest).toFixed(3));
+                                if (convResumen) {
+                                    convResumen.textContent = d.es_reenvasado_distinto || esOrigenGranel
+                                        ? `⚖️ Destino #${d.articulo_destino?.numero || destSku} (${kuDest.toFixed(2).replace('.', ',')} kg/u) sobre saldo de ${pesoTotal.toFixed(2).replace('.', ',')} kg:`
+                                        : `⚖️ Podés liberar todo o una parte exacta de #${destSku} (${kuDest.toFixed(2).replace('.', ',')} kg/u):`;
+                                }
+                                if (cantDestInput) cantDestInput.value = sugCant;
+                                if (kilosConsInput) kilosConsInput.value = kgDef > 0 ? kgDef : pesoTotal.toFixed(3);
+                                if (copiasInput) copiasInput.value = Math.max(1, Math.round(sugCant || 1));
+                                actualizarBannerRemanente();
+                            }
+
+                            if (sugFracWrap) {
+                                const sug = d.sugerencia_reclasificacion_fraccion;
+                                if (sug && (!destSku || String(destSku).toUpperCase() !== String(sug.articulo_numero).toUpperCase())) {
+                                    sugFracWrap.style.display = 'block';
+                                    sugFracWrap.innerHTML = `<button type="button" id="swal-chip-sug-fraccion" style="padding:5px 10px;border-radius:6px;border:1.5px solid #f59e0b;background:#fffbeb;color:#92400e;font-size:12px;font-weight:700;cursor:pointer;">💡 Sugerencia: ${sug.cantidad_destino} u. de #${escapeHtmlMant(sug.articulo_numero)} (${escapeHtmlMant(sug.nombre)})</button>`;
+                                    document.getElementById('swal-chip-sug-fraccion')?.addEventListener('click', () => {
+                                        articuloDestinoId = sug.articulo_numero;
+                                        kilosUnidadDestinoActual = Number(sug.kilos_unidad || 1);
+                                        if (buscadorInput) buscadorInput.value = `#${sug.articulo_numero} - ${sug.nombre}`;
+                                        if (divSeleccion) {
+                                            divSeleccion.style.background = '#d1e7dd';
+                                            divSeleccion.style.borderColor = '#badbcc';
+                                            divSeleccion.innerHTML = `✅ Destino seleccionado: <b>#${escapeHtmlMant(sug.articulo_numero)} - ${escapeHtmlMant(sug.nombre)}</b>
+                                                <button type="button" style="margin-left:8px; padding:2px 5px; font-size:11px; background:red; color:white; border:none; border-radius:3px; cursor:pointer;"
+                                                    onclick="event.stopPropagation(); window.swalDestinoLimpiado(this);">❌ Limpiar</button>`;
+                                        }
+                                        cargarOpcionesLoteParaDestino(sug.articulo_numero);
+                                    });
+                                } else {
+                                    sugFracWrap.style.display = 'none';
+                                    sugFracWrap.innerHTML = '';
+                                }
                             }
 
                             if (loteInput && !loteInput.dataset.userEdited) {
@@ -4393,6 +4515,7 @@
                             loteWrap.style.display = modoSel.value === 'SOLO_ARTICULO' ? 'none' : 'block';
                         });
                     }
+                    actualizarBannerRemanente();
                     cargarOpcionesLoteParaDestino(articuloDestinoId);
 
                     let debounceBuscador;
@@ -4428,15 +4551,19 @@
                                     
                                     li.addEventListener('click', function() {
                                         articuloDestinoId = art.codigo;
+                                        kilosUnidadDestinoActual = parseFloat(art.kilos_unidad) || 1;
                                         buscadorInput.value = `#${art.codigo} - ${art.descripcion}`;
                                         listaResultados.style.display = 'none';
-                                        divSeleccion.innerHTML = `✅ Seleccionado para Reenvasado: <b>#${art.codigo} - ${art.descripcion}</b>
+                                        divSeleccion.style.background = '#d1e7dd';
+                                        divSeleccion.style.borderColor = '#badbcc';
+                                        divSeleccion.innerHTML = `✅ Destino seleccionado: <b>#${art.codigo} - ${art.descripcion}</b>
                                         <button type="button" style="margin-left:8px; padding:2px 5px; font-size:11px; background:red; color:white; border:none; border-radius:3px; cursor:pointer;"
                                             onclick="event.stopPropagation();
                                                      window.swalDestinoLimpiado(this);">
                                             ❌ Limpiar Selección
                                         </button>`;
                                         if (loteInput) delete loteInput.dataset.userEdited;
+                                        if (cerrarRemChk) cerrarRemChk.checked = false;
                                         cargarOpcionesLoteParaDestino(art.codigo);
                                     });
                                     
@@ -4464,7 +4591,9 @@
                         articuloDestinoId = null;
                         if (convBox) convBox.style.display = 'none';
                         document.getElementById('swal-buscador-art').value = '';
-                        document.getElementById('swal-destino-seleccionado').innerHTML = `⚠️ <span style="color:#856404; background:#ffeeba; padding:3px 6px; border-radius:3px; border:1px solid #ffeeba;">Ningún destino seleccionado. Por favor, busque un artículo.</span>`;
+                        document.getElementById('swal-destino-seleccionado').style.background = '#fff3cd';
+                        document.getElementById('swal-destino-seleccionado').style.borderColor = '#ffe69c';
+                        document.getElementById('swal-destino-seleccionado').innerHTML = `⚠️ <span style="color:#856404; background:#ffeeba; padding:3px 6px; border-radius:3px;">Ningún destino seleccionado. Por favor, busque un artículo.</span>`;
                     };
                 },
                 preConfirm: () => {
@@ -4474,10 +4603,23 @@
                         return false;
                     }
                     if (!articuloDestinoId) {
-                        Swal.showValidationMessage('⚠️ Debe seleccionar un destino válido para el renvasado.');
+                        Swal.showValidationMessage('⚠️ Debe seleccionar un artículo destino válido.');
                         return false;
                     }
-                    const cantDestRaw = parseFloat(document.getElementById('swal-cantidad-destino')?.value);
+                    const cantDestRaw = parseFloat(String(document.getElementById('swal-cantidad-destino')?.value || '').replace(',', '.'));
+                    if (!(Number.isFinite(cantDestRaw) && cantDestRaw > 0)) {
+                        Swal.showValidationMessage('⚠️ Ingresá una cantidad de unidades destino mayor a cero.');
+                        return false;
+                    }
+                    const kilosConsRaw = parseFloat(String(document.getElementById('swal-kilos-consumidos')?.value || '').replace(',', '.'));
+                    if (!(Number.isFinite(kilosConsRaw) && kilosConsRaw > 0)) {
+                        Swal.showValidationMessage('⚠️ Ingresá los kilos a descontar de Mantenimiento (mayor a cero).');
+                        return false;
+                    }
+                    if (kilosConsRaw > pesoTotal + 0.05) {
+                        Swal.showValidationMessage(`⚠️ Los kilos a descontar (${kilosConsRaw.toFixed(2)} kg) no pueden superar el saldo del lote (${pesoTotal.toFixed(2)} kg).`);
+                        return false;
+                    }
                     const modoEt = document.getElementById('swal-modo-etiqueta')?.value || 'ARTICULO_Y_LOTE';
                     const loteVal = String(document.getElementById('swal-lote-input')?.value || '').trim().toUpperCase();
                     const imprimir = document.getElementById('swal-imprimir-zpl').checked;
@@ -4488,7 +4630,9 @@
                     return {
                         responsable: resp,
                         articuloDestino: articuloDestinoId,
-                        cantidadDestino: (Number.isFinite(cantDestRaw) && cantDestRaw > 0) ? cantDestRaw : null,
+                        cantidadDestino: cantDestRaw,
+                        kilosConsumidos: kilosConsRaw,
+                        cerrarLoteCompleto: Boolean(document.getElementById('swal-cerrar-remanente')?.checked),
                         imprimirZPL: imprimir,
                         modoEtiqueta: modoEt,
                         lote: loteVal,
@@ -4510,10 +4654,13 @@
                     body: JSON.stringify({
                         movimiento_id: movimientoId,
                         cliente_id: clienteId,
-                        articulo_origen: articuloActivo,
+                        articulo_origen: esOrigenGranel ? '' : articuloActivo,
+                        origen_ingrediente_id: esOrigenGranel ? origenIngredienteId : null,
                         articulo_destino: payload.articuloDestino,
                         cantidad: cantidadOriginal,
                         cantidad_destino: payload.cantidadDestino,
+                        kilos_origen_consumidos: payload.kilosConsumidos,
+                        cerrar_lote_completo: payload.cerrarLoteCompleto,
                         lote: payload.lote || null,
                         observaciones: motivoDefecto,
                         responsable: payload.responsable
@@ -4762,6 +4909,8 @@
             
             document.getElementById('retorno-ingrediente-nombre').textContent = nombreIngrediente;
             document.getElementById('retorno-cantidad-real').value = parseFloat(cantidadOriginal).toFixed(3).replace('.', ','); // Por defecto mismo peso
+            const chkRetParcial = document.getElementById('retorno-dejar-remanente');
+            if (chkRetParcial) chkRetParcial.checked = false;
 
             // Llenar operarios responsable vacio por defecto
             const selectResp = document.getElementById('retorno-responsable');
@@ -4833,7 +4982,8 @@
                         ingrediente_id: ingredienteId, 
                         cantidad_real: cantidadReal,
                         responsable: responsable,
-                        movimiento_id: movimientoId
+                        movimiento_id: movimientoId,
+                        dejar_remanente: Boolean(document.getElementById('retorno-dejar-remanente')?.checked)
                     })
                 });
 
@@ -5448,6 +5598,8 @@
                 inputKilos.dataset.factorKilos = factorKilos;
             }
             document.getElementById('transf-obs').value = '';
+            const chkTransfParcial = document.getElementById('transf-dejar-remanente');
+            if (chkTransfParcial) chkTransfParcial.checked = false;
 
             // Reset UI Buscador
             limpiarSeleccionIngrediente();
@@ -5469,20 +5621,36 @@
             const strReal = document.getElementById('transf-cantidad').value.replace(',', '.');
             const pesoReal = parseFloat(strReal) || 0;
             const merma = pesoOrig - pesoReal;
+            const remWrap = document.getElementById('transf-remanente-wrap');
+            const remChk = document.getElementById('transf-dejar-remanente');
+            const lblEl = document.getElementById('merma-valor-label');
+            const valEl = document.getElementById('merma-valor');
 
             document.getElementById('merma-peso-orig').textContent = pesoOrig.toFixed(3).replace('.', ',');
             document.getElementById('merma-peso-real').textContent = pesoReal.toFixed(3).replace('.', ',');
-            document.getElementById('merma-valor').textContent = merma.toFixed(3).replace('.', ',');
 
-            // Si hay merma significativa, mostrar en rojo o advertencia
             const container = document.getElementById('merma-container');
             container.style.display = 'block';
 
-            if (merma < 0) {
-                document.getElementById('merma-valor').style.color = 'blue'; // Ganancia? Raro pero posible
-                document.getElementById('merma-valor').textContent += ' (Ganancia stock)';
+            if (pesoReal < pesoOrig - 0.01 && remWrap) {
+                remWrap.style.display = 'block';
+            } else if (remWrap) {
+                remWrap.style.display = 'none';
+                if (remChk) remChk.checked = false;
+            }
+
+            if (remChk && remChk.checked && merma > 0.01) {
+                if (lblEl) lblEl.textContent = 'Merma / Remanente:';
+                valEl.style.color = '#1d4ed8';
+                valEl.textContent = `0,000 kg (quedan ${merma.toFixed(3).replace('.', ',')} kg en Mantenimiento)`;
+            } else if (merma < 0) {
+                if (lblEl) lblEl.textContent = 'Merma/Pérdida:';
+                valEl.style.color = 'blue';
+                valEl.textContent = `${merma.toFixed(3).replace('.', ',')} (Ganancia stock)`;
             } else {
-                document.getElementById('merma-valor').style.color = '#d9534f';
+                if (lblEl) lblEl.textContent = 'Merma/Pérdida:';
+                valEl.style.color = '#d9534f';
+                valEl.textContent = merma.toFixed(3).replace('.', ',');
             }
         }
 
@@ -5523,14 +5691,17 @@
                         responsable: responsableSeleccionado,
                         unidades_origen: unidadesOrigen,
                         origen_ingrediente_id: origenIngredienteId,
-                        movimiento_id: movimientoId
+                        movimiento_id: movimientoId,
+                        dejar_remanente: Boolean(document.getElementById('transf-dejar-remanente')?.checked)
                     })
                 });
 
                 const data = await res.json();
 
                 if (data.success) {
-                    alert(`✅ Transferencia Exitosa.\nMerma registrada: ${data.merma}`);
+                    alert(data.cerrado === false
+                        ? `✅ ${data.mensaje}`
+                        : `✅ Transferencia Exitosa.\nMerma registrada: ${data.merma}`);
                     cerrarModal('modal-transferencia');
                     cargarStock();
                     cargarHistorial();
@@ -5762,14 +5933,18 @@
                 }
 
                 const artOrig = info.articulo_origen;
+                const artActualObj = info.articulo_destino || artOrig;
+                const artActualSku = String(artActualObj?.numero || '');
+                const cantActual = Number(info.cantidad_actual_acreditada || info.cantidad_destino_sugerida || info.cantidad_origen || 1);
                 const sugFrac = info.sugerencia_reclasificacion_fraccion || null;
                 let artTarget = sugFrac
                     ? { numero: sugFrac.articulo_numero, nombre: sugFrac.nombre, codigo_barras: sugFrac.codigo_barras, kilos_unidad: sugFrac.kilos_unidad, recordar_fecha_etiqueta: false }
-                    : (info.articulo_destino || artOrig);
+                    : artActualObj;
                 let cantTarget = sugFrac
                     ? Number(sugFrac.cantidad_destino)
-                    : Number(info.cantidad_destino_sugerida || info.cantidad_origen || 1);
-                let requiereReclasificar = Boolean(sugFrac);
+                    : cantActual;
+                let requiereReclasificar = (String(artTarget?.numero || '').toUpperCase() !== artActualSku.toUpperCase())
+                    || Math.abs(cantTarget - cantActual) > 0.0005;
 
                 const defaultCopies = Math.max(1, Math.round(cantTarget));
                 const chipsHtml = (info.opciones || []).map(op => {
@@ -5799,7 +5974,7 @@
 
                 const result = await Swal.fire({
                     title: '🖨️ Imprimir Etiqueta de Artículo y Lote',
-                    width: '580px',
+                    width: '600px',
                     html: `
                         <div style="text-align:left;font-family:inherit;">
                             ${sugReclasifHtml}
@@ -5808,12 +5983,16 @@
                                     <div>
                                         <div style="font-size:11.5px;font-weight:800;color:#475569;text-transform:uppercase;">Artículo a Etiquetar (Ventas)</div>
                                         <div id="swal-hist-art-titulo" style="font-size:15px;font-weight:800;color:#0f172a;margin-top:2px;">[${escapeHtmlMant(artTarget.numero)}] ${escapeHtmlMant(artTarget.nombre)}</div>
-                                        <div id="swal-hist-art-sub" style="font-size:12.5px;color:#475569;margin-top:2px;">Código de barras: <b>${escapeHtmlMant(artTarget.codigo_barras)}</b> · Cant.: <b>${cantTarget} u.</b></div>
+                                        <div id="swal-hist-art-sub" style="font-size:12.5px;color:#475569;margin-top:2px;">Código de barras: <b>${escapeHtmlMant(artTarget.codigo_barras)}</b>${requiereReclasificar ? ' <span style="color:#b45309;font-weight:700;">(Reclasificará stock)</span>' : ''}</div>
                                     </div>
                                     <button type="button" id="swal-hist-btn-cambiar-art" style="padding:4px 8px;font-size:11.5px;border-radius:5px;border:1px solid #94a3b8;background:#fff;cursor:pointer;font-weight:700;white-space:nowrap;">✏️ Cambiar</button>
                                 </div>
+                                <div style="margin-top:8px;display:flex;align-items:center;gap:8px;font-size:12.5px;color:#1e293b;">
+                                    <label for="swal-hist-cant-destino" style="font-weight:700;">Unidades acreditadas en Ventas:</label>
+                                    <input id="swal-hist-cant-destino" type="number" step="0.001" min="0.001" value="${cantTarget}" style="width:92px;padding:4px 8px;border:1.5px solid #2563eb;border-radius:5px;font-weight:800;text-align:center;">
+                                </div>
                                 <div id="swal-hist-cambiar-wrap" style="display:none;margin-top:8px;position:relative;">
-                                    <input id="swal-hist-buscar-art" type="text" placeholder="Buscar SKU o nombre destino para reclasificar..." style="width:100%;box-sizing:border-box;padding:6px 9px;border:1px solid #60a5fa;border-radius:5px;font-size:12.5px;">
+                                    <input id="swal-hist-buscar-art" type="text" placeholder="Buscar cualquier SKU o nombre destino para reclasificar..." style="width:100%;box-sizing:border-box;padding:6px 9px;border:1px solid #60a5fa;border-radius:5px;font-size:12.5px;">
                                     <ul id="swal-hist-res-art" style="list-style:none;padding:0;margin:2px 0 0 0;max-height:150px;overflow-y:auto;background:#fff;border:1px solid #cbd5e1;border-radius:5px;display:none;"></ul>
                                 </div>
                             </div>
@@ -5833,7 +6012,7 @@
                             </div>
                             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:14px;padding-top:10px;border-top:1px solid #e2e8f0;">
                                 <label style="font-size:13px;font-weight:700;color:#1e293b;display:flex;align-items:center;gap:6px;">
-                                    Cantidad:
+                                    Copias Etiqueta:
                                     <input id="swal-hist-copias" type="number" min="1" step="1" value="${defaultCopies}" style="width:70px;padding:5px 8px;border:1px solid #94a3b8;border-radius:5px;font-weight:700;text-align:center;">
                                 </label>
                                 <label style="font-size:12.5px;color:#334155;display:flex;align-items:center;gap:6px;cursor:pointer;">
@@ -5853,6 +6032,7 @@
                         const loteInp = document.getElementById('swal-hist-lote-input');
                         const titEl = document.getElementById('swal-hist-art-titulo');
                         const subEl = document.getElementById('swal-hist-art-sub');
+                        const cantDestEl = document.getElementById('swal-hist-cant-destino');
                         const copiasEl = document.getElementById('swal-hist-copias');
                         const chkRec = document.getElementById('swal-hist-chk-reclasif');
                         const btnCambiar = document.getElementById('swal-hist-btn-cambiar-art');
@@ -5860,24 +6040,42 @@
                         const buscarInp = document.getElementById('swal-hist-buscar-art');
                         const resUl = document.getElementById('swal-hist-res-art');
 
-                        const pintarArtTarget = () => {
+                        const recalcularReclasif = () => {
+                            requiereReclasificar = (String(artTarget?.numero || '').toUpperCase() !== artActualSku.toUpperCase())
+                                || Math.abs(cantTarget - cantActual) > 0.0005;
+                        };
+
+                        const pintarArtTarget = (syncInput = true) => {
+                            recalcularReclasif();
                             titEl.textContent = `[${artTarget.numero}] ${artTarget.nombre}`;
-                            subEl.innerHTML = `Código de barras: <b>${escapeHtmlMant(artTarget.codigo_barras || artTarget.numero)}</b> · Cant.: <b>${cantTarget} u.</b>${requiereReclasificar ? ' <span style="color:#b45309;font-weight:700;">(Reclasificará stock)</span>' : ''}`;
+                            subEl.innerHTML = `Código de barras: <b>${escapeHtmlMant(artTarget.codigo_barras || artTarget.numero)}</b>${requiereReclasificar ? ' <span style="color:#b45309;font-weight:700;">(Reclasificará stock en Ventas)</span>' : ''}`;
+                            if (syncInput && cantDestEl) cantDestEl.value = cantTarget;
                             copiasEl.value = Math.max(1, Math.round(cantTarget));
                         };
+
+                        if (cantDestEl) {
+                            cantDestEl.addEventListener('input', () => {
+                                const v = parseFloat(String(cantDestEl.value || '').replace(',', '.'));
+                                if (Number.isFinite(v) && v > 0) {
+                                    cantTarget = v;
+                                    if (chkRec && sugFrac && Math.abs(v - Number(sugFrac.cantidad_destino)) > 0.0005) {
+                                        chkRec.checked = false;
+                                    }
+                                    pintarArtTarget(false);
+                                }
+                            });
+                        }
 
                         if (chkRec && sugFrac) {
                             chkRec.addEventListener('change', () => {
                                 if (chkRec.checked) {
                                     artTarget = { numero: sugFrac.articulo_numero, nombre: sugFrac.nombre, codigo_barras: sugFrac.codigo_barras, kilos_unidad: sugFrac.kilos_unidad };
                                     cantTarget = Number(sugFrac.cantidad_destino);
-                                    requiereReclasificar = true;
                                 } else {
-                                    artTarget = info.articulo_destino || artOrig;
-                                    cantTarget = Number(info.cantidad_destino_sugerida || info.cantidad_origen || 1);
-                                    requiereReclasificar = false;
+                                    artTarget = artActualObj;
+                                    cantTarget = cantActual;
                                 }
-                                pintarArtTarget();
+                                pintarArtTarget(true);
                             });
                         }
 
@@ -5900,14 +6098,18 @@
                                     const li = document.createElement('li');
                                     li.style.cssText = 'padding:6px 9px;border-bottom:1px solid #f1f5f9;cursor:pointer;font-size:12px;';
                                     li.innerHTML = `<strong>#${escapeHtmlMant(a.codigo)}</strong> - ${escapeHtmlMant(a.descripcion)}`;
-                                    li.addEventListener('click', () => {
-                                        artTarget = { numero: a.codigo, nombre: a.descripcion, codigo_barras: a.codigo_barras || a.codigo };
-                                        cantTarget = Number(info.cantidad_destino_sugerida || info.cantidad_origen || 1);
-                                        requiereReclasificar = (a.codigo.toUpperCase() !== String((info.articulo_destino || artOrig).numero).toUpperCase());
+                                    li.addEventListener('click', async () => {
+                                        artTarget = { numero: a.codigo, nombre: a.descripcion, codigo_barras: a.codigo_barras || a.codigo, kilos_unidad: parseFloat(a.kilos_unidad) || 1 };
+                                        const pesoOrig = Number(info.peso_origen_kg) || 0;
+                                        if (pesoOrig > 0 && artTarget.kilos_unidad > 0) {
+                                            cantTarget = Number((pesoOrig / artTarget.kilos_unidad).toFixed(3));
+                                        } else {
+                                            cantTarget = cantActual;
+                                        }
                                         if (chkRec) chkRec.checked = false;
                                         resUl.style.display = 'none';
                                         cambiarWrap.style.display = 'none';
-                                        pintarArtTarget();
+                                        pintarArtTarget(true);
                                     });
                                     resUl.appendChild(li);
                                 });
@@ -5928,12 +6130,19 @@
                         const modo = document.getElementById('swal-hist-modo-et').value;
                         const lote = String(document.getElementById('swal-hist-lote-input').value || '').trim().toUpperCase();
                         const copias = Math.max(1, parseInt(document.getElementById('swal-hist-copias').value, 10) || 1);
+                        const cantDestVal = parseFloat(String(document.getElementById('swal-hist-cant-destino')?.value || '').replace(',', '.'));
                         const incluirFechas = Boolean(document.getElementById('swal-hist-fechas').checked);
+                        if (!(Number.isFinite(cantDestVal) && cantDestVal > 0)) {
+                            Swal.showValidationMessage('⚠️ Ingresá una cantidad de unidades válida (mayor a 0).');
+                            return false;
+                        }
                         if ((modo === 'ARTICULO_Y_LOTE' || modo === 'SOLO_LOTE') && !lote) {
                             Swal.showValidationMessage('⚠️ Ingresá o seleccioná un código de lote.');
                             return false;
                         }
-                        return { modo, lote, copias, incluirFechas };
+                        cantTarget = cantDestVal;
+                        recalcularReclasif();
+                        return { modo, lote, copias, cantDestVal, incluirFechas };
                     }
                 });
 
@@ -5949,7 +6158,7 @@
                         body: JSON.stringify({
                             movimiento_id: movimientoId,
                             nuevo_articulo_destino: artTarget.numero,
-                            nueva_cantidad_destino: (sugFrac && artTarget.numero === sugFrac.articulo_numero) ? sugFrac.cantidad_destino : undefined,
+                            nueva_cantidad_destino: p.cantDestVal,
                             lote: p.lote || undefined
                         })
                     });

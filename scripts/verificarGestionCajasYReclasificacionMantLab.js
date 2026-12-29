@@ -56,7 +56,10 @@ async function main() {
     let snapMov448 = null;
     let snapApr = [];
     let snapLotes = [];
+    let snapIng25 = null;
     let maxSvmId = 0;
+    let maxMmId = 0;
+    let maxIngMovId = 0;
     let regla0Antes = null;
 
     try {
@@ -86,7 +89,10 @@ async function main() {
              WHERE UPPER(BTRIM(destino_id::text)) IN ('NMELCHX10', 'NMELCHX5')
                 OR UPPER(BTRIM(tipo_destino)) IN ('ARTICULO', 'BUNKER')`
         )).rows;
+        snapIng25 = (await snapClient.query(`SELECT id, stock_actual FROM public.ingredientes WHERE id = 25`)).rows[0] || null;
         maxSvmId = parseInt((await snapClient.query(`SELECT COALESCE(MAX(id), 0) AS m FROM public.stock_ventas_movimientos`)).rows[0].m, 10);
+        maxMmId = parseInt((await snapClient.query(`SELECT COALESCE(MAX(id), 0) AS m FROM public.mantenimiento_movimientos`)).rows[0].m, 10);
+        maxIngMovId = parseInt((await snapClient.query(`SELECT COALESCE(MAX(id), 0) AS m FROM public.ingredientes_movimientos`)).rows[0].m, 10);
 
         const src10Init = snapSrc.find(r => r.articulo_numero.trim().toUpperCase() === 'NMELCHX10');
         const src5Init = snapSrc.find(r => r.articulo_numero.trim().toUpperCase() === 'NMELCHX5');
@@ -247,6 +253,123 @@ async function main() {
         assert.strictEqual(cBunker10.pack_hijo_codigo, null);
         console.log(`   ✅ Caso C OK: stock intacto (${cSrc10.stock_consolidado}), es_pack=false en ambas tablas`, resC);
 
+        // ============================================================
+        // CASO D: Salidas Parciales Multi-Destino (Artículo y Granel) + Reversión
+        // ============================================================
+        console.log('\n🧪 CASO D: Salidas parciales multi-destino (11 kg -> 2x NMELCHx5 + 1 kg Ing #25)...');
+        assert(snapIng25, 'Debe existir ingrediente #25 (Nuez Mariposa Extra Light)');
+        const ing25Init = parseFloat(snapIng25.stock_actual || 0);
+        const mant10Base = parseFloat((await snapClient.query(`SELECT COALESCE(stock_mantenimiento, 0) AS sm FROM public.stock_real_consolidado WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX10'`)).rows[0].sm);
+        const stock5BaseD = parseFloat((await snapClient.query(`SELECT stock_consolidado FROM public.stock_real_consolidado WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX5'`)).rows[0].stock_consolidado);
+
+        // D1: Artículo 1.100 u. NMELCHx10 (11 kg) -> 2 bolsas NMELCHx5 (10 kg) + 1 kg a Ingrediente #25
+        const insArt = await snapClient.query(`
+            INSERT INTO public.mantenimiento_movimientos (
+                articulo_numero, cantidad, usuario, tipo_movimiento, observaciones, fecha_movimiento, estado
+            ) VALUES ('NMELCHx10', 1.100, '7', 'INGRESO', '[{"desc":"Nuez mariposa extra light","kilos":11}]', NOW(), 'CONCILIADO')
+            RETURNING id
+        `);
+        const tempArtMovId = insArt.rows[0].id;
+        await snapClient.query(`
+            UPDATE public.stock_real_consolidado
+            SET stock_mantenimiento = COALESCE(stock_mantenimiento, 0) + 1.100
+            WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX10'
+        `);
+
+        const resD1a = crearMockRes();
+        await mantenimientoCtrl.liberarStock({
+            body: {
+                movimiento_id: tempArtMovId,
+                articulo_origen: 'NMELCHx10',
+                articulo_destino: 'NMELCHx5',
+                cantidad: 1.1,
+                cantidad_destino: 2,
+                kilos_origen_consumidos: 10,
+                cerrar_lote_completo: false,
+                lote: 'L-PARCIAL-D1',
+                responsable: '7',
+                observaciones: 'Test salida parcial D1'
+            }
+        }, resD1a);
+        assert.strictEqual(resD1a.statusCode, 200, `D1a debe responder 200: ${JSON.stringify(resD1a.body)}`);
+        assert.strictEqual(resD1a.body.cerrado, false, 'D1a debe dejar el lote abierto en Mantenimiento');
+        assert.strictEqual(resD1a.body.remanente_mantenimiento, 0.1, `Remanente debe ser 0.100 u. (got ${resD1a.body.remanente_mantenimiento})`);
+
+        const d1aStock5 = parseFloat((await snapClient.query(`SELECT stock_consolidado FROM public.stock_real_consolidado WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX5'`)).rows[0].stock_consolidado);
+        const d1aMant10 = parseFloat((await snapClient.query(`SELECT stock_mantenimiento FROM public.stock_real_consolidado WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX10'`)).rows[0].stock_mantenimiento);
+        const d1aMov = (await snapClient.query(`SELECT cantidad, estado, observaciones FROM public.mantenimiento_movimientos WHERE id = $1`, [tempArtMovId])).rows[0];
+        assert.strictEqual(d1aStock5, +(stock5BaseD + 2).toFixed(2), 'NMELCHx5 debe subir +2.00');
+        assert.strictEqual(Number(d1aMant10.toFixed(3)), Number((mant10Base + 0.1).toFixed(3)), 'NMELCHx10 stock_mantenimiento debe quedar con 0.100 remanente');
+        assert.strictEqual(d1aMov.estado, 'CONCILIADO');
+        assert.strictEqual(parseFloat(d1aMov.cantidad), 0.1);
+        assert(/"kilos":1\b/.test(d1aMov.observaciones), `JSON kilos debe escalarse a 1 kg: ${d1aMov.observaciones}`);
+        console.log(`   ✅ D1a (Salida parcial a Ventas) OK: NMELCHx5=+2 (${d1aStock5}), remanente=${d1aMov.cantidad} u. (1 kg)`);
+
+        const resD1b = crearMockRes();
+        await mantenimientoCtrl.transferirAIngredientes({
+            body: {
+                movimiento_id: tempArtMovId,
+                articulo: 'NMELCHx10',
+                ingrediente_id: 25,
+                cantidad_real: 1,
+                unidades_origen: 0.1,
+                responsable: '7',
+                dejar_remanente: false,
+                observaciones: 'Remanente 1 kg a Ingrediente'
+            }
+        }, resD1b);
+        assert.strictEqual(resD1b.statusCode, 200, `D1b debe responder 200: ${JSON.stringify(resD1b.body)}`);
+        const d1bIng25 = parseFloat((await snapClient.query(`SELECT stock_actual FROM public.ingredientes WHERE id = 25`)).rows[0].stock_actual);
+        const d1bMant10 = parseFloat((await snapClient.query(`SELECT stock_mantenimiento FROM public.stock_real_consolidado WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX10'`)).rows[0].stock_mantenimiento);
+        const d1bMov = (await snapClient.query(`SELECT estado FROM public.mantenimiento_movimientos WHERE id = $1`, [tempArtMovId])).rows[0];
+        assert(Math.abs(d1bIng25 - (ing25Init + 1)) < 0.001, `Ingrediente #25 debe subir +1 kg (got ${d1bIng25})`);
+        assert.strictEqual(Number(d1bMant10.toFixed(3)), Number(mant10Base.toFixed(3)), 'NMELCHx10 stock_mantenimiento debe volver a base');
+        assert.strictEqual(d1bMov.estado, 'FINALIZADO', 'Movimiento origen debe quedar FINALIZADO al consumir el remanente');
+        console.log(`   ✅ D1b (Remanente a Ingredientes) OK: Ing#25=${d1bIng25.toFixed(3)} kg, mov=${d1bMov.estado}`);
+
+        // D2: Granel 11 kg en Mantenimiento -> 2 bolsas NMELCHx5 (10 kg) dejando 1 kg activo -> reversión exacta
+        const insIng = await snapClient.query(`
+            INSERT INTO public.mantenimiento_movimientos (
+                ingrediente_id, cantidad, usuario, tipo_movimiento, observaciones, fecha_movimiento, estado
+            ) VALUES (25, 11.000, '7', 'TRASLADO_INTERNO_INGREDIENTES', 'Test granel 11 kg', NOW(), 'PENDIENTE')
+            RETURNING id
+        `);
+        const tempIngMovId = insIng.rows[0].id;
+        const stock5BaseD2 = parseFloat((await snapClient.query(`SELECT stock_consolidado FROM public.stock_real_consolidado WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX5'`)).rows[0].stock_consolidado);
+
+        const resD2 = crearMockRes();
+        await mantenimientoCtrl.liberarStock({
+            body: {
+                movimiento_id: tempIngMovId,
+                articulo_origen: '',
+                origen_ingrediente_id: 25,
+                articulo_destino: 'NMELCHx5',
+                cantidad_destino: 2,
+                kilos_origen_consumidos: 10,
+                cerrar_lote_completo: false,
+                lote: 'L-GRANEL-D2',
+                responsable: '7'
+            }
+        }, resD2);
+        assert.strictEqual(resD2.statusCode, 200, `D2 debe responder 200: ${JSON.stringify(resD2.body)}`);
+        assert.strictEqual(resD2.body.cerrado, false);
+        assert.strictEqual(resD2.body.remanente_mantenimiento, 1);
+        const d2Stock5 = parseFloat((await snapClient.query(`SELECT stock_consolidado FROM public.stock_real_consolidado WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX5'`)).rows[0].stock_consolidado);
+        const d2Mov = (await snapClient.query(`SELECT cantidad, estado FROM public.mantenimiento_movimientos WHERE id = $1`, [tempIngMovId])).rows[0];
+        assert.strictEqual(d2Stock5, +(stock5BaseD2 + 2).toFixed(2));
+        assert.strictEqual(parseFloat(d2Mov.cantidad), 1);
+        assert.strictEqual(d2Mov.estado, 'PENDIENTE');
+        console.log(`   ✅ D2 (Granel parcial -> Artículo) OK: NMELCHx5=+2 (${d2Stock5}), remanente granel=${d2Mov.cantidad} kg`);
+
+        const resD2Rev = crearMockRes();
+        await mantenimientoCtrl.revertirMovimiento({ body: { id_movimiento: resD2.body.liberacion_id, usuario: '7' } }, resD2Rev);
+        assert.strictEqual(resD2Rev.statusCode, 200, `D2 reversión debe responder 200: ${JSON.stringify(resD2Rev.body)}`);
+        const d2RevStock5 = parseFloat((await snapClient.query(`SELECT stock_consolidado FROM public.stock_real_consolidado WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX5'`)).rows[0].stock_consolidado);
+        const d2RevMov = (await snapClient.query(`SELECT cantidad FROM public.mantenimiento_movimientos WHERE id = $1`, [tempIngMovId])).rows[0];
+        assert.strictEqual(d2RevStock5, stock5BaseD2, 'Reversión D2 debe devolver NMELCHx5 a su valor previo');
+        assert.strictEqual(parseFloat(d2RevMov.cantidad), 11, 'Reversión D2 debe restaurar granel a 11.000 kg');
+        console.log(`   ✅ D2 Reversión OK: NMELCHx5=${d2RevStock5}, granel=${d2RevMov.cantidad} kg`);
+
         // Regla N° 0
         const regla0Despues = await obtenerHashPreciosRegla0(snapClient);
         assert.deepStrictEqual(regla0Despues, regla0Antes, 'VIOLACIÓN Regla N° 0: bunker_lista_articulos WHERE lista_id <> 8 cambió!');
@@ -259,6 +382,15 @@ async function main() {
             if (maxSvmId > 0) {
                 await snapClient.query(`DELETE FROM public.stock_ventas_movimientos WHERE id > $1`, [maxSvmId]);
             }
+            if (maxIngMovId > 0) {
+                await snapClient.query(`DELETE FROM public.ingredientes_movimientos WHERE id > $1`, [maxIngMovId]);
+            }
+            if (maxMmId > 0) {
+                await snapClient.query(`DELETE FROM public.mantenimiento_movimientos WHERE id > $1`, [maxMmId]);
+            }
+            if (snapIng25) {
+                await snapClient.query(`UPDATE public.ingredientes SET stock_actual = $2 WHERE id = $1`, [snapIng25.id, snapIng25.stock_actual]);
+            }
             for (const row of snapSrc) {
                 await snapClient.query(
                     `UPDATE public.stock_real_consolidado
@@ -266,9 +398,10 @@ async function main() {
                          stock_movimientos = $3,
                          stock_ajustes = $4,
                          stock_consolidado = $5,
-                         es_pack = $6,
-                         pack_hijo_codigo = $7,
-                         ultima_actualizacion = $8
+                         stock_mantenimiento = $6,
+                         es_pack = $7,
+                         pack_hijo_codigo = $8,
+                         ultima_actualizacion = $9
                      WHERE articulo_numero = $1`,
                     [
                         row.articulo_numero,
@@ -276,6 +409,7 @@ async function main() {
                         row.stock_movimientos,
                         row.stock_ajustes,
                         row.stock_consolidado,
+                        row.stock_mantenimiento,
                         row.es_pack,
                         row.pack_hijo_codigo,
                         row.ultima_actualizacion

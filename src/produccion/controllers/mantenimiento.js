@@ -36,6 +36,7 @@ function parsearMetadatosLiberacionObs(observaciones = '') {
     const mMovOrig = obs.match(/\[MovOrigen:\s*(\d+)\]/i);
     const mReenvNuevo = obs.match(/\[REENVASADO:\s*([\d.,]+)\s*u\.\s*#([^\s\]]+)\s*->\s*([\d.,]+)\s*u\.\s*#([^\s\]]+)\]/i);
     const mReenvLegacy = !mReenvNuevo ? obs.match(/\[REENVASADO:\s*Hacia Art\.\s*#([^\s\]]+)\]/i) : null;
+    const mDesdeIng = obs.match(/\[DESDE INGREDIENTE #(\d+):\s*([\d.,]+)\s*kg\s*->\s*([\d.,]+)\s*u\.\s*#([^\s\]]+)\]/i);
     const mLote = obs.match(/\[Lote:\s*([^\]]+)\]/i);
     const sinDuplicarStock = /\[SIN DUPLICAR STOCK:/i.test(obs);
 
@@ -56,9 +57,20 @@ function parsearMetadatosLiberacionObs(observaciones = '') {
         };
     }
 
+    let desdeIngrediente = null;
+    if (mDesdeIng) {
+        desdeIngrediente = {
+            ingredienteId: parseInt(mDesdeIng[1], 10),
+            kilosOrigen: parseFloat(String(mDesdeIng[2]).replace(',', '.')) || 0,
+            cantidadDestino: parseFloat(String(mDesdeIng[3]).replace(',', '.')) || 0,
+            articuloDestino: String(mDesdeIng[4]).trim()
+        };
+    }
+
     return {
         movOrigenId: mMovOrig ? parseInt(mMovOrig[1], 10) : null,
         reenvasado,
+        desdeIngrediente,
         loteAsignado: mLote ? String(mLote[1]).trim() : null,
         sinDuplicarStock
     };
@@ -239,6 +251,117 @@ const cleanUpMaintenanceRecord = async (client, movimientoId, reason) => {
     `;
     await client.query(updateMov, [movimientoId, ` [Limpieza: ${reason}]`]);
 };
+
+/**
+ * Escala proporcionalmente el campo `kilos` dentro de un array JSON de check-in RT
+ * embebido en `observaciones`, preservando intactos el resto de los campos y texto.
+ */
+function ajustarKilosJsonObservaciones(obsText = '', factorProporcion = 1) {
+    const obs = String(obsText || '');
+    if (!obs || !Number.isFinite(factorProporcion) || factorProporcion <= 0) return obs;
+    const reArr = /\[\s*\{[\s\S]*?\}\s*\]/;
+    const match = obs.match(reArr);
+    if (!match) return obs;
+    try {
+        const arr = JSON.parse(match[0]);
+        if (!Array.isArray(arr)) return obs;
+        let modificado = false;
+        const nuevoArr = arr.map(it => {
+            if (it && typeof it === 'object' && it.kilos !== undefined && it.kilos !== null) {
+                const k = parseFloat(it.kilos);
+                if (Number.isFinite(k) && k > 0) {
+                    modificado = true;
+                    return { ...it, kilos: Math.max(0.01, Number((k * factorProporcion).toFixed(3))) };
+                }
+            }
+            return it;
+        });
+        if (!modificado) return obs;
+        return obs.replace(match[0], JSON.stringify(nuevoArr));
+    } catch (_) {
+        return obs;
+    }
+}
+
+/**
+ * Consume parcial o totalmente un movimiento activo de `mantenimiento_movimientos`
+ * manteniendo bloqueada la fila con `FOR UPDATE`.
+ */
+async function consumirOFinalizarMovimientoMantenimientoTx(client, {
+    movimientoId,
+    cantidadConsumida,
+    cerrarLoteCompleto = false,
+    motivoCierre = 'Mantenimiento -> Destino',
+    notaParcial = ''
+}) {
+    if (!movimientoId) {
+        const cant = round3Mant(parseFloat(cantidadConsumida) || 0);
+        return {
+            movOrigen: null,
+            cerrado: true,
+            cantidadBajaMantenimiento: cant,
+            cantConsumidaEfectiva: cant,
+            remanente: 0
+        };
+    }
+
+    const res = await client.query(
+        `SELECT * FROM public.mantenimiento_movimientos WHERE id = $1 FOR UPDATE`,
+        [movimientoId]
+    );
+    if (res.rows.length === 0) {
+        const err = new Error(`Movimiento de Mantenimiento #${movimientoId} no encontrado.`);
+        err.statusCode = 404;
+        throw err;
+    }
+    const mov = res.rows[0];
+    const estadoUpper = String(mov.estado || '').toUpperCase();
+    if (['FINALIZADO', 'REVERTIDO', 'ANULADO'].includes(estadoUpper)) {
+        const err = new Error(`El lote en Mantenimiento #${movimientoId} ya no está activo o fue procesado (estado: ${estadoUpper}).`);
+        err.statusCode = 409;
+        throw err;
+    }
+
+    const cantDisponible = round3Mant(parseFloat(mov.cantidad) || 0);
+    const cantSolicitada = round3Mant(parseFloat(cantidadConsumida) || 0);
+    const cantConsumir = cerrarLoteCompleto
+        ? cantDisponible
+        : Math.min(cantDisponible, cantSolicitada);
+    const remanente = round3Mant(cantDisponible - cantConsumir);
+
+    if (remanente <= 0.0005 || cerrarLoteCompleto) {
+        await cleanUpMaintenanceRecord(client, mov.id, motivoCierre);
+        return {
+            movOrigen: mov,
+            cerrado: true,
+            cantidadBajaMantenimiento: cantDisponible,
+            cantConsumidaEfectiva: cantConsumir,
+            remanente: 0
+        };
+    }
+
+    const factor = cantDisponible > 0 ? (remanente / cantDisponible) : 1;
+    let nuevaObs = ajustarKilosJsonObservaciones(String(mov.observaciones || ''), factor);
+    if (notaParcial) {
+        nuevaObs = `${nuevaObs} [Parcial: ${notaParcial}]`.trim();
+    }
+    await client.query(
+        `UPDATE public.mantenimiento_movimientos
+         SET cantidad = $1,
+             observaciones = $2,
+             fecha_movimiento = fecha_movimiento
+         WHERE id = $3`,
+        [remanente, nuevaObs, mov.id]
+    );
+
+    return {
+        movOrigen: mov,
+        cerrado: false,
+        cantidadBajaMantenimiento: cantConsumir,
+        cantConsumidaEfectiva: cantConsumir,
+        remanente
+    };
+}
 
 /**
  * Obtener stock actual en mantenimiento (Cuarentena)
@@ -1450,26 +1573,165 @@ async function confirmarConciliacion(req, res) {
 async function liberarStock(req, res) {
     const client = await pool.connect();
     try {
-        const { cliente_id, articulo_origen, articulo_destino, cantidad, cantidad_destino, observaciones, responsable, lote } = req.body;
+        const {
+            cliente_id,
+            articulo_origen,
+            origen_ingrediente_id,
+            articulo_destino,
+            cantidad,
+            cantidad_destino,
+            kilos_origen_consumidos,
+            cerrar_lote_completo,
+            observaciones,
+            responsable,
+            lote
+        } = req.body;
         // Compatibilidad hacia atrás si sólo viene 'articulo'
-        const origen = articulo_origen || req.body.articulo;
-        const destino = articulo_destino || origen;
+        const rawOrigen = articulo_origen || req.body.articulo;
+        const origenClean = (rawOrigen !== undefined && rawOrigen !== null && String(rawOrigen).trim() !== '' && String(rawOrigen).trim().toLowerCase() !== 'null')
+            ? String(rawOrigen).trim()
+            : '';
+        const ingOrigenNum = (origen_ingrediente_id !== undefined && origen_ingrediente_id !== null && String(origen_ingrediente_id).trim() !== '' && String(origen_ingrediente_id).trim().toLowerCase() !== 'null')
+            ? parseInt(String(origen_ingrediente_id).trim(), 10)
+            : null;
+        const esOrigenIngrediente = !origenClean && Number.isInteger(ingOrigenNum) && ingOrigenNum > 0;
         const usuario = responsable || (req.user ? req.user.username : 'SISTEMA');
         const loteLimpio = sanitizarCodigoLoteMant(lote);
+        const cerrarLoteFlag = Boolean(cerrar_lote_completo);
 
         if (!responsable || responsable === '-1') {
             throw new Error('Debe seleccionar obligatoriamente un responsable para enviar a ventas.');
         }
 
-        const cantidadOrigenNum = round3Mant(parseFloat(cantidad));
-        if (!(cantidadOrigenNum > 0)) {
-            throw new Error('La cantidad origen debe ser mayor a cero.');
+        let movOrigenIdNum = null;
+        if (req.body.movimiento_id) {
+            const parsedId = parseInt(String(req.body.movimiento_id).trim(), 10);
+            if (Number.isInteger(parsedId) && parsedId > 0) movOrigenIdNum = parsedId;
         }
 
         await client.query('BEGIN');
 
+        if (esOrigenIngrediente) {
+            // =========================================================================
+            // MODO B: Origen es un Ingrediente a Granel en Mantenimiento -> Artículo Ventas
+            // =========================================================================
+            if (!articulo_destino || String(articulo_destino).trim() === '') {
+                throw new Error('Debe seleccionar un Artículo Búnker (Ventas) destino para convertir el granel.');
+            }
+            const fichaDestino = await resolverFichaArticuloMant(client, articulo_destino);
+            const destinoRealNumero = fichaDestino.numero;
+            const codigoBarrasDestino = fichaDestino.codigo_barras || destinoRealNumero;
+
+            const cantidadDestinoNum = round3Mant(parseFloat(cantidad_destino));
+            if (!(cantidadDestinoNum > 0)) {
+                throw new Error('La cantidad de unidades destino debe ser mayor a cero.');
+            }
+
+            const kilosParam = parseFloat(kilos_origen_consumidos);
+            const kilosSolicitados = (Number.isFinite(kilosParam) && kilosParam > 0)
+                ? round3Mant(kilosParam)
+                : round3Mant(cantidadDestinoNum * (fichaDestino.kilos_unidad || 1));
+
+            if (!(kilosSolicitados > 0)) {
+                throw new Error('Los kilos a descontar del lote en Mantenimiento deben ser mayores a cero.');
+            }
+
+            const resConsumo = await consumirOFinalizarMovimientoMantenimientoTx(client, {
+                movimientoId: movOrigenIdNum,
+                cantidadConsumida: kilosSolicitados,
+                cerrarLoteCompleto: cerrarLoteFlag,
+                motivoCierre: 'Mantenimiento (Granel) -> Ventas',
+                notaParcial: `-${kilosSolicitados} kg -> ${cantidadDestinoNum} u. #${destinoRealNumero} (Ventas)`
+            });
+            const movOrigenRow = resConsumo.movOrigen;
+
+            let obsvAuditoria = `[DESDE INGREDIENTE #${ingOrigenNum}: ${resConsumo.cantidadBajaMantenimiento} kg -> ${cantidadDestinoNum} u. #${destinoRealNumero}] ${observaciones || 'Conversión de granel en Mantenimiento a Artículo Ventas'}`;
+            if (movOrigenIdNum) obsvAuditoria += ` [MovOrigen: ${movOrigenIdNum}]`;
+            if (loteLimpio) obsvAuditoria = upsertMarcaLoteEnObs(obsvAuditoria, loteLimpio);
+
+            // Acreditar artículo destino en stock_real_consolidado (NO toca stock_mantenimiento porque granel no vive allí)
+            const existsDest = await client.query(
+                `SELECT articulo_numero FROM public.stock_real_consolidado WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1)) LIMIT 1`,
+                [destinoRealNumero]
+            );
+            if (existsDest.rowCount === 0) {
+                await client.query(`
+                    INSERT INTO public.stock_real_consolidado (
+                        articulo_numero, descripcion, codigo_barras, kilos_unidad,
+                        stock_lomasoft, stock_movimientos, stock_ajustes, stock_consolidado, stock_mantenimiento, ultima_actualizacion
+                    ) VALUES ($1, $2, $3, $4, 0, 0, $5, $5, 0, NOW())
+                `, [destinoRealNumero, fichaDestino.nombre, codigoBarrasDestino, fichaDestino.kilos_unidad, cantidadDestinoNum]);
+            } else {
+                await client.query(`
+                    UPDATE public.stock_real_consolidado
+                    SET stock_ajustes = COALESCE(stock_ajustes, 0) + $1,
+                        stock_consolidado = COALESCE(stock_lomasoft, 0) + COALESCE(stock_movimientos, 0) + (COALESCE(stock_ajustes, 0) + $1),
+                        ultima_actualizacion = NOW()
+                    WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
+                `, [cantidadDestinoNum, destinoRealNumero]);
+            }
+
+            const libInsert = await client.query(`
+                INSERT INTO public.mantenimiento_movimientos (
+                    articulo_numero, ingrediente_id, cantidad, usuario, tipo_movimiento, observaciones, fecha_movimiento, estado,
+                    id_presupuesto_origen, id_orden_tratamiento
+                ) VALUES ($1, $2, $3, $4, 'LIBERACION', $5, NOW(), 'CONCILIADO', $6, $7)
+                RETURNING id
+            `, [
+                destinoRealNumero,
+                ingOrigenNum,
+                cantidadDestinoNum,
+                usuario,
+                obsvAuditoria,
+                movOrigenRow ? movOrigenRow.id_presupuesto_origen : null,
+                movOrigenRow ? movOrigenRow.id_orden_tratamiento : null
+            ]);
+            const liberacionId = libInsert.rows[0].id;
+
+            const usuarioIdNum = /^\d+$/.test(String(usuario || '').trim()) ? parseInt(String(usuario).trim(), 10) : null;
+            await client.query(`
+                INSERT INTO public.stock_ventas_movimientos (
+                    articulo_numero, codigo_barras, kilos, cantidad, tipo, fecha, usuario_id, origen_ingreso, observaciones
+                ) VALUES ($1, $2, 0, $3, 'REVERSION_DESDE_MANTENIMIENTO', NOW(), $4, 'mantenimiento', $5)
+            `, [
+                destinoRealNumero,
+                codigoBarrasDestino,
+                cantidadDestinoNum,
+                usuarioIdNum,
+                `Liberación Mantenimiento #${liberacionId} (desde Ingrediente #${ingOrigenNum}: ${resConsumo.cantidadBajaMantenimiento} kg)${loteLimpio ? ` - Lote: ${loteLimpio}` : ''}`
+            ]);
+
+            await client.query('COMMIT');
+            return res.json({
+                success: true,
+                liberacion_id: liberacionId,
+                ingrediente_origen: ingOrigenNum,
+                articulo_origen: null,
+                articulo_destino: destinoRealNumero,
+                kilos_origen_consumidos: resConsumo.cantidadBajaMantenimiento,
+                cantidad_origen: resConsumo.cantidadBajaMantenimiento,
+                cantidad_destino: cantidadDestinoNum,
+                cerrado: resConsumo.cerrado,
+                remanente_mantenimiento: resConsumo.remanente,
+                lote: loteLimpio || null,
+                nc_ya_reintegro_stock: false,
+                aviso_stock_previo: null,
+                message: resConsumo.cerrado
+                    ? `Se convirtieron ${resConsumo.cantidadBajaMantenimiento} kg del Ingrediente #${ingOrigenNum} en ${cantidadDestinoNum} u. de #${destinoRealNumero} (Ventas).`
+                    : `Salida parcial: ${resConsumo.cantidadBajaMantenimiento} kg convertidos en ${cantidadDestinoNum} u. de #${destinoRealNumero} (Ventas). Quedan ${resConsumo.remanente} kg activos en Mantenimiento.`
+            });
+        }
+
+        // =========================================================================
+        // MODO A: Origen es un Artículo en Mantenimiento (Total o Parcial Multi-Destino)
+        // =========================================================================
+        const destino = articulo_destino || origenClean;
+        if (!origenClean) {
+            throw new Error('Debe indicar un artículo o ingrediente de origen.');
+        }
+
         // Resolver fichas canónicas de Origen y Destino (incluyendo kilos_unidad y código de barras)
-        const fichaOrigen = await resolverFichaArticuloMant(client, origen);
+        const fichaOrigen = await resolverFichaArticuloMant(client, origenClean);
         const fichaDestino = await resolverFichaArticuloMant(client, destino);
         const origenRealNumero = fichaOrigen.numero;
         const origenBarcode = fichaOrigen.codigo_barras || '';
@@ -1477,37 +1739,45 @@ async function liberarStock(req, res) {
         const codigoBarrasDestino = fichaDestino.codigo_barras || destinoRealNumero;
         const esReenvasadoDistinto = origenRealNumero.toUpperCase() !== destinoRealNumero.toUpperCase();
 
-        let cantidadDestinoNum = cantidadOrigenNum;
-        if (esReenvasadoDistinto) {
-            const cantDestParam = parseFloat(cantidad_destino);
-            if (Number.isFinite(cantDestParam) && cantDestParam > 0) {
-                cantidadDestinoNum = round3Mant(cantDestParam);
-            } else {
-                const factorKilos = (fichaOrigen.kilos_unidad || 1) / (fichaDestino.kilos_unidad || fichaOrigen.kilos_unidad || 1);
-                cantidadDestinoNum = round3Mant(cantidadOrigenNum * factorKilos) || cantidadOrigenNum;
-            }
+        const kilosOrigenParam = parseFloat(kilos_origen_consumidos);
+        let cantidadOrigenSolicitada = 0;
+        if (Number.isFinite(kilosOrigenParam) && kilosOrigenParam > 0) {
+            cantidadOrigenSolicitada = round3Mant(kilosOrigenParam / (fichaOrigen.kilos_unidad || 1));
+        } else if (Number.isFinite(parseFloat(cantidad)) && parseFloat(cantidad) > 0) {
+            cantidadOrigenSolicitada = round3Mant(parseFloat(cantidad));
+        }
+        if (!(cantidadOrigenSolicitada > 0)) {
+            throw new Error('La cantidad origen debe ser mayor a cero.');
         }
 
-        console.log(`📦 [MANTENIMIENTO] Liberando stock para Ventas. Origen: ${cantidadOrigenNum} u. #${origenRealNumero} -> Destino: ${cantidadDestinoNum} u. #${destinoRealNumero}, Lote: ${loteLimpio || '-'}, Resp: ${usuario}`);
-
-        // Heredar vínculo del movimiento origen (presupuesto / orden de tratamiento)
-        let movOrigenRow = null;
-        let movOrigenIdNum = null;
-        if (req.body.movimiento_id) {
-            const parsedId = parseInt(String(req.body.movimiento_id).trim(), 10);
-            if (Number.isInteger(parsedId) && parsedId > 0) {
-                movOrigenIdNum = parsedId;
-                const origRes = await client.query(
-                    `SELECT id, id_presupuesto_origen, id_orden_tratamiento FROM public.mantenimiento_movimientos WHERE id = $1 LIMIT 1`,
-                    [parsedId]
-                );
-                movOrigenRow = origRes.rows[0] || null;
-            }
+        // Siempre respetar `cantidad_destino` explícita (incluso si destino === origen, ej. 2 de 3 bolsas)
+        let cantidadDestinoNum = cantidadOrigenSolicitada;
+        const cantDestParam = parseFloat(cantidad_destino);
+        if (Number.isFinite(cantDestParam) && cantDestParam > 0) {
+            cantidadDestinoNum = round3Mant(cantDestParam);
+        } else if (esReenvasadoDistinto) {
+            const factorKilos = (fichaOrigen.kilos_unidad || 1) / (fichaDestino.kilos_unidad || fichaOrigen.kilos_unidad || 1);
+            cantidadDestinoNum = round3Mant(cantidadOrigenSolicitada * factorKilos) || cantidadOrigenSolicitada;
         }
+
+        console.log(`📦 [MANTENIMIENTO] Liberando stock para Ventas. Origen: ${cantidadOrigenSolicitada} u. #${origenRealNumero} -> Destino: ${cantidadDestinoNum} u. #${destinoRealNumero}, CerrarLote=${cerrarLoteFlag}, Lote: ${loteLimpio || '-'}, Resp: ${usuario}`);
+
+        // Consumir parcial o totalmente el lote origen ANTES de asentar la liberación (con FOR UPDATE)
+        const resConsumo = await consumirOFinalizarMovimientoMantenimientoTx(client, {
+            movimientoId: movOrigenIdNum,
+            cantidadConsumida: cantidadOrigenSolicitada,
+            cerrarLoteCompleto: cerrarLoteFlag,
+            motivoCierre: 'Mantenimiento -> Ventas',
+            notaParcial: `-${cantidadOrigenSolicitada} u. -> ${cantidadDestinoNum} u. #${destinoRealNumero} (Ventas)`
+        });
+        const movOrigenRow = resConsumo.movOrigen;
+        const cantidadBajaMantenimiento = resConsumo.cantidadBajaMantenimiento;
+        const cantConsumidaEfectiva = resConsumo.cantConsumidaEfectiva;
+        const registrarMarcaReenvasado = esReenvasadoDistinto || Math.abs(cantConsumidaEfectiva - cantidadDestinoNum) > 0.0005;
 
         let obsvAuditoria = observaciones || 'Reintegro a Ventas tras Conciliacion';
-        if (esReenvasadoDistinto) {
-            obsvAuditoria = `[REENVASADO: ${cantidadOrigenNum} u. #${origenRealNumero} -> ${cantidadDestinoNum} u. #${destinoRealNumero}] ` + obsvAuditoria;
+        if (registrarMarcaReenvasado) {
+            obsvAuditoria = `[REENVASADO: ${cantConsumidaEfectiva} u. #${origenRealNumero} -> ${cantidadDestinoNum} u. #${destinoRealNumero}] ` + obsvAuditoria;
         }
         if (movOrigenIdNum) {
             obsvAuditoria += ` [MovOrigen: ${movOrigenIdNum}]`;
@@ -1566,25 +1836,25 @@ async function liberarStock(req, res) {
             }
         }
 
-        // 1. Siempre descontar stock_mantenimiento en el ORIGEN
+        // 1. Siempre descontar stock_mantenimiento en el ORIGEN por lo efectivamente consumido/cerrado
         if (ncYaReintegroStock) {
             await client.query(`
                 UPDATE public.stock_real_consolidado
                 SET stock_mantenimiento = GREATEST(0, COALESCE(stock_mantenimiento, 0) - $1),
                     ultima_actualizacion = NOW()
                 WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
-            `, [cantidadOrigenNum, origenRealNumero]);
+            `, [cantidadBajaMantenimiento, origenRealNumero]);
         } else if (!esReenvasadoDistinto) {
-            // Mismo SKU: baja mantenimiento y suma ventas en la misma fila
+            // Mismo SKU: baja mantenimiento por `cantidadBajaMantenimiento` y suma ventas por `cantidadDestinoNum`
             await client.query(`
                 UPDATE public.stock_real_consolidado
                 SET 
                     stock_mantenimiento = GREATEST(0, COALESCE(stock_mantenimiento, 0) - $1),
-                    stock_ajustes = COALESCE(stock_ajustes, 0) + $1,
-                    stock_consolidado = COALESCE(stock_lomasoft, 0) + COALESCE(stock_movimientos, 0) + (COALESCE(stock_ajustes, 0) + $1),
+                    stock_ajustes = COALESCE(stock_ajustes, 0) + $2,
+                    stock_consolidado = COALESCE(stock_lomasoft, 0) + COALESCE(stock_movimientos, 0) + (COALESCE(stock_ajustes, 0) + $2),
                     ultima_actualizacion = NOW()
-                WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
-            `, [cantidadOrigenNum, origenRealNumero]);
+                WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($3))
+            `, [cantidadBajaMantenimiento, cantidadDestinoNum, origenRealNumero]);
         } else {
             // Reenvasado a otro SKU: baja mantenimiento en ORIGEN y acredita stock sano en DESTINO
             await client.query(`
@@ -1592,7 +1862,7 @@ async function liberarStock(req, res) {
                 SET stock_mantenimiento = GREATEST(0, COALESCE(stock_mantenimiento, 0) - $1),
                     ultima_actualizacion = NOW()
                 WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
-            `, [cantidadOrigenNum, origenRealNumero]);
+            `, [cantidadBajaMantenimiento, origenRealNumero]);
 
             const existsDest = await client.query(
                 `SELECT articulo_numero FROM public.stock_real_consolidado WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1)) LIMIT 1`,
@@ -1626,25 +1896,20 @@ async function liberarStock(req, res) {
             RETURNING id
         `, [
             origenRealNumero,
-            cantidadOrigenNum,
+            cantidadBajaMantenimiento,
             usuario,
             obsvAuditoria,
             movOrigenRow ? movOrigenRow.id_presupuesto_origen : null,
             movOrigenRow ? movOrigenRow.id_orden_tratamiento : null
         ]);
         const liberacionId = libInsert.rows[0].id;
-
-        // 3. Cierre definitivo del lote en Mesa de Mantenimiento
-        if (movOrigenIdNum) {
-            await cleanUpMaintenanceRecord(client, movOrigenIdNum, "Mantenimiento -> Ventas");
-        }
         
-        // 4. Alta explícita en stock_ventas_movimientos para el DESTINO (solo si la NC no sumó antes)
+        // 3. Alta explícita en stock_ventas_movimientos para el DESTINO (solo si la NC no sumó antes)
         if (!ncYaReintegroStock) {
             try {
                 const usuarioIdNum = /^\d+$/.test(String(usuario || '').trim()) ? parseInt(String(usuario).trim(), 10) : null;
-                const obsVenta = esReenvasadoDistinto
-                    ? `Liberación Mantenimiento #${liberacionId} (reenvasado desde ${cantidadOrigenNum} u. #${origenRealNumero})${loteLimpio ? ` - Lote: ${loteLimpio}` : ''}`
+                const obsVenta = registrarMarcaReenvasado
+                    ? `Liberación Mantenimiento #${liberacionId} (reenvasado desde ${cantConsumidaEfectiva} u. #${origenRealNumero})${loteLimpio ? ` - Lote: ${loteLimpio}` : ''}`
                     : `Liberación Mantenimiento #${liberacionId}${loteLimpio ? ` - Lote: ${loteLimpio}` : ''}`;
                 await client.query(`
                     INSERT INTO public.stock_ventas_movimientos (
@@ -1657,28 +1922,32 @@ async function liberarStock(req, res) {
         }
 
         await client.query('COMMIT');
-        console.log(`✅ Stock liberado exitosamente. Lib #${liberacionId}: ${cantidadOrigenNum} u. ${origenRealNumero} -> ${cantidadDestinoNum} u. ${destinoRealNumero} (ncYaReintegro=${ncYaReintegroStock})`);
+        console.log(`✅ Stock liberado exitosamente. Lib #${liberacionId}: ${cantidadBajaMantenimiento} u. ${origenRealNumero} -> ${cantidadDestinoNum} u. ${destinoRealNumero} (cerrado=${resConsumo.cerrado}, rem=${resConsumo.remanente}, ncYaReintegro=${ncYaReintegroStock})`);
         res.json({
             success: true,
             liberacion_id: liberacionId,
             articulo_origen: origenRealNumero,
             articulo_destino: destinoRealNumero,
-            cantidad_origen: cantidadOrigenNum,
+            cantidad_origen: cantidadBajaMantenimiento,
             cantidad_destino: cantidadDestinoNum,
+            cerrado: resConsumo.cerrado,
+            remanente_mantenimiento: resConsumo.remanente,
             lote: loteLimpio || null,
             nc_ya_reintegro_stock: ncYaReintegroStock,
             aviso_stock_previo: avisoStockPrevio,
             message: avisoStockPrevio || (
-                esReenvasadoDistinto
-                    ? `Se liberó ${cantidadOrigenNum} u. de #${origenRealNumero} y se acreditaron ${cantidadDestinoNum} u. de #${destinoRealNumero} en Ventas.`
-                    : 'Se ha liberado en Mantenimiento y reintegrado a Ventas correctamente'
+                !resConsumo.cerrado
+                    ? `Salida parcial registrada: ingresaron ${cantidadDestinoNum} u. de #${destinoRealNumero} en Ventas y quedan ${resConsumo.remanente} u. (${round3Mant(resConsumo.remanente * (fichaOrigen.kilos_unidad || 1))} kg) activos en Mantenimiento.`
+                    : (registrarMarcaReenvasado
+                        ? `Se liberó ${cantidadBajaMantenimiento} u. de #${origenRealNumero} y se acreditaron ${cantidadDestinoNum} u. de #${destinoRealNumero} en Ventas.`
+                        : 'Se ha liberado en Mantenimiento y reintegrado a Ventas correctamente')
             )
         });
 
     } catch (error) {
         await client.query('ROLLBACK');
         console.error('❌ [MANTENIMIENTO] Error al liberar stock:', error.message);
-        res.status(500).json({ success: false, error: error.message });
+        res.status(error.statusCode || 500).json({ success: false, error: error.message });
     } finally {
         client.release();
     }
@@ -1694,15 +1963,16 @@ async function transferirAIngredientes(req, res) {
     const client = await pool.connect();
 
     try {
-        const { cliente_id, articulo, ingrediente_id, cantidad_real, observaciones, responsable, unidades_origen, origen_ingrediente_id } = req.body;
+        const { cliente_id, articulo, ingrediente_id, cantidad_real, observaciones, responsable, unidades_origen, origen_ingrediente_id, dejar_remanente } = req.body;
         const usuario = responsable || (req.user ? req.user.username : 'SISTEMA');
+        const esParcial = Boolean(dejar_remanente);
 
         // Permitimos que articulo_numero y origen_ingrediente_id estén vacíos para procesar items huérfanos pre-fix
         if (!ingrediente_id || !cantidad_real) {
             return res.status(400).json({ success: false, error: 'Faltan datos obligatorios (Ingrediente de Destino o Cantidad).' });
         }
 
-        console.log(`🧪 [MANTENIMIENTO -> INGREDIENTES] Iniciando transferencia. Origen: (Art: ${articulo} / Ing: ${origen_ingrediente_id}) -> Ing_Destino: ${ingrediente_id}, Resp: ${usuario}`);
+        console.log(`🧪 [MANTENIMIENTO -> INGREDIENTES] Iniciando transferencia. Origen: (Art: ${articulo} / Ing: ${origen_ingrediente_id}) -> Ing_Destino: ${ingrediente_id}, Parcial=${esParcial}, Resp: ${usuario}`);
 
         await client.query('BEGIN');
 
@@ -1740,7 +2010,6 @@ async function transferirAIngredientes(req, res) {
         } else {
             // Es un ingrediente
             if (!cantidadUnidades || cantidadUnidades <= 0) {
-                // Sacamos del historial si faltaran unidades origen
                 throw new Error(`Faltan unidades originales definidas para el ingrediente en la UI.`);
             }
             pesoTeoricoTotal = cantidadUnidades; // 1 unidad = 1 kg para granel
@@ -1748,10 +2017,33 @@ async function transferirAIngredientes(req, res) {
 
         const pesoIngreso = parseFloat(cantidad_real);
 
+        // 1b. Consumir parcial o totalmente el lote en mantenimiento_movimientos (corrige merma/remanente huérfano)
+        const movIdNum = req.body.movimiento_id ? parseInt(String(req.body.movimiento_id).trim(), 10) : null;
+        let resConsumo = { cerrado: true, cantidadBajaMantenimiento: cantidadUnidades, cantConsumidaEfectiva: cantidadUnidades, remanente: 0 };
+        if (Number.isInteger(movIdNum) && movIdNum > 0) {
+            const cantConsumirSol = esParcial
+                ? round3Mant(pesoIngreso / (kilosUnidad || 1))
+                : cantidadUnidades;
+            resConsumo = await consumirOFinalizarMovimientoMantenimientoTx(client, {
+                movimientoId: movIdNum,
+                cantidadConsumida: cantConsumirSol,
+                cerrarLoteCompleto: !esParcial,
+                motivoCierre: 'Mantenimiento -> Ingredientes',
+                notaParcial: `-${pesoIngreso.toFixed(2)} kg -> Ingrediente #${ingrediente_id}`
+            });
+        }
+
+        const cantidadBajaMantenimiento = resConsumo.cantidadBajaMantenimiento;
+        if (esParcial && !resConsumo.cerrado) {
+            pesoTeoricoTotal = round3Mant(resConsumo.cantConsumidaEfectiva * kilosUnidad);
+        }
+
         // Calculamos la MERMA/SOBRANTE (Diferencia de peso)
-        const diferencia = pesoIngreso - pesoTeoricoTotal;
+        const diferencia = (esParcial && !resConsumo.cerrado) ? 0 : (pesoIngreso - pesoTeoricoTotal);
         let deltaLabel = '';
-        if (diferencia < 0) {
+        if (esParcial && !resConsumo.cerrado) {
+            deltaLabel = '[PARCIAL: remanente sigue en Mantenimiento]';
+        } else if (diferencia < 0) {
             deltaLabel = `[MERMA: ${Math.abs(diferencia).toFixed(2)} kg]`;
         } else if (diferencia > 0) {
             deltaLabel = `[SOBRANTE: +${diferencia.toFixed(2)} kg]`;
@@ -1759,17 +2051,19 @@ async function transferirAIngredientes(req, res) {
             deltaLabel = `[EXACTO: 0.00 kg]`;
         }
 
-        console.log(`📊 Cálculo: Unidades=${cantidadUnidades}, Kilos/U=${kilosUnidad}, Teorico=${pesoTeoricoTotal}, Real=${pesoIngreso}, Delta=${diferencia}`);
+        console.log(`📊 Cálculo: BajaMant=${cantidadBajaMantenimiento}, Kilos/U=${kilosUnidad}, Teorico=${pesoTeoricoTotal}, Real=${pesoIngreso}, Delta=${diferencia}, Rem=${resConsumo.remanente}`);
 
-        // 2. DAR DE BAJA EN MANTENIMIENTO (Sustraccion Dinámica por unidades de origen)
-        const updateMantenimiento = `
-            UPDATE public.stock_real_consolidado
-            SET 
-                stock_mantenimiento = GREATEST(0, stock_mantenimiento - $2), -- Restamos únicamente la cantidad transferida iterada
-                ultima_actualizacion = NOW()
-            WHERE articulo_numero = $1
-        `;
-        await client.query(updateMantenimiento, [articuloRealNumero, cantidadUnidades]);
+        // 2. DAR DE BAJA EN MANTENIMIENTO (solo si el origen es un artículo)
+        if (articulo && articulo !== 'null' && articulo !== '') {
+            const updateMantenimiento = `
+                UPDATE public.stock_real_consolidado
+                SET 
+                    stock_mantenimiento = GREATEST(0, stock_mantenimiento - $2),
+                    ultima_actualizacion = NOW()
+                WHERE articulo_numero = $1
+            `;
+            await client.query(updateMantenimiento, [articuloRealNumero, cantidadBajaMantenimiento]);
+        }
 
         // 3. REGISTRAR MOVIMIENTO DE SALIDA (AUDITORÍA)
         const obsAdicional = observaciones ? ` | Obs: ${observaciones}` : '';
@@ -1783,7 +2077,7 @@ async function transferirAIngredientes(req, res) {
                     $1, $2, $3, 'TRANSF_INGREDIENTE', $4, NOW()
                 )
             `;
-            await client.query(insertMov, [articuloRealNumero, cantidadUnidades, usuario, obsFinal]);
+            await client.query(insertMov, [articuloRealNumero, cantidadBajaMantenimiento, usuario, obsFinal]);
         } else {
             const insertMov = `
                 INSERT INTO public.mantenimiento_movimientos (
@@ -1792,7 +2086,7 @@ async function transferirAIngredientes(req, res) {
                     $1, $2, $3, 'TRANSF_INGREDIENTE', $4, NOW()
                 )
             `;
-            await client.query(insertMov, [origen_ingrediente_id, cantidadUnidades, usuario, obsFinal]);
+            await client.query(insertMov, [origen_ingrediente_id, cantidadBajaMantenimiento, usuario, obsFinal]);
         }
 
         // 4. DAR DE ALTA EN INGREDIENTES
@@ -1808,31 +2102,23 @@ async function transferirAIngredientes(req, res) {
             throw new Error(`Ingrediente destino ${ingrediente_id} no encontrado.`);
         }
 
-        // 5. HIGIENE DE BASE DATOS
-        if (req.body.movimiento_id) {
-            await cleanUpMaintenanceRecord(client, req.body.movimiento_id, "Mantenimiento -> Ingredientes");
-        }
-
-        // Opcional: Registrar en historial de ingredientes si existe tabla. 
-        // Por ahora asumimos que el update es suficiente, o el usuario lo pedirá si falta.
-        // Pero intentaremos registrar en 'ingredientes_stock_usuarios' como 'Produccion' si se usa ese modelo
-        // Para no romper nada, nos limitamos al update simple que es lo solicitado.
-
         await client.query('COMMIT');
 
         console.log('✅ Transferencia completada exitosamente.');
         res.json({
             success: true,
-            mensaje: 'Transferencia realizada',
+            mensaje: resConsumo.cerrado ? 'Transferencia realizada' : `Salida parcial realizada. Quedan ${resConsumo.remanente} u. en Mantenimiento.`,
             deltaLabel: deltaLabel,
             merma: diferencia < 0 ? Math.abs(diferencia).toFixed(3) : (-diferencia).toFixed(3),
-            ingrediente: resIng.rows[0].nombre
+            ingrediente: resIng.rows[0].nombre,
+            cerrado: resConsumo.cerrado,
+            remanente: resConsumo.remanente
         });
 
     } catch (error) {
         await client.query('ROLLBACK');
         console.error('❌ Error en transferencia:', error);
-        res.status(500).json({ success: false, error: error.message });
+        res.status(error.statusCode || 500).json({ success: false, error: error.message });
     } finally {
         client.release();
     }
@@ -2680,6 +2966,79 @@ async function revertirMovimiento(req, res) {
         }
 
         const metaLib = parsearMetadatosLiberacionObs(mov.observaciones);
+        const usuarioIdNum = /^\d+$/.test(String(usuario || '').trim()) ? parseInt(String(usuario).trim(), 10) : null;
+
+        // Caso especial: reversión de LIBERACION generada desde un Ingrediente a Granel en Mantenimiento
+        if (metaLib.desdeIngrediente) {
+            const { ingredienteId: ingOrigId, kilosOrigen, cantidadDestino: cantDestIng, articuloDestino: artDestIng } = metaLib.desdeIngrediente;
+            const fichaDestIng = await resolverFichaArticuloMant(client, artDestIng || mov.articulo_numero);
+
+            if (!metaLib.sinDuplicarStock) {
+                await client.query(`
+                    UPDATE public.stock_real_consolidado
+                    SET stock_ajustes = COALESCE(stock_ajustes, 0) - $1,
+                        stock_consolidado = COALESCE(stock_lomasoft, 0) + COALESCE(stock_movimientos, 0) + (COALESCE(stock_ajustes, 0) - $1),
+                        ultima_actualizacion = NOW()
+                    WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
+                `, [cantDestIng, fichaDestIng.numero]);
+
+                await client.query(`
+                    INSERT INTO public.stock_ventas_movimientos (
+                        articulo_numero, codigo_barras, kilos, cantidad, tipo, fecha, usuario_id, origen_ingreso, observaciones
+                    ) VALUES ($1, $2, 0, $3, 'ANULACION_LIBERACION_MANTENIMIENTO', NOW(), $4, 'mantenimiento', $5)
+                `, [fichaDestIng.numero, fichaDestIng.codigo_barras || fichaDestIng.numero, -cantDestIng, usuarioIdNum, `Reversión de liberación granel #${mov.id}`]);
+            }
+
+            await client.query(
+                `UPDATE public.mantenimiento_movimientos SET estado = 'REVERTIDO', observaciones = COALESCE(observaciones, '') || ' [REVERTIDO]' WHERE id = $1`,
+                [id_movimiento]
+            );
+
+            let movOrigenReabiertoId = null;
+            const movOrigen = await resolverMovimientoOrigenDeLiberacion(client, mov);
+            if (movOrigen) {
+                if (String(movOrigen.estado || '').toUpperCase() !== 'FINALIZADO') {
+                    await client.query(
+                        `UPDATE public.mantenimiento_movimientos SET cantidad = COALESCE(cantidad, 0) + $1 WHERE id = $2`,
+                        [kilosOrigen, movOrigen.id]
+                    );
+                } else {
+                    await client.query(`
+                        UPDATE public.mantenimiento_movimientos
+                        SET estado = 'PENDIENTE',
+                            cantidad = $1,
+                            observaciones = BTRIM(REPLACE(COALESCE(observaciones, ''), '[Limpieza: Mantenimiento (Granel) -> Ventas]', ''))
+                        WHERE id = $2
+                    `, [kilosOrigen, movOrigen.id]);
+                }
+                movOrigenReabiertoId = movOrigen.id;
+            } else {
+                const ingFallback = await client.query(`
+                    INSERT INTO public.mantenimiento_movimientos (
+                        ingrediente_id, cantidad, usuario, tipo_movimiento, observaciones, fecha_movimiento, estado
+                    ) VALUES ($1, $2, $3, 'TRASLADO_INTERNO_INGREDIENTES', $4, NOW(), 'PENDIENTE')
+                    RETURNING id
+                `, [ingOrigId, kilosOrigen, usuario, `Reingreso por reversión de liberación granel #${id_movimiento}`]);
+                movOrigenReabiertoId = ingFallback.rows[0].id;
+            }
+
+            await client.query(`
+                INSERT INTO public.mantenimiento_movimientos (
+                    articulo_numero, ingrediente_id, cantidad, usuario, tipo_movimiento, observaciones, fecha_movimiento, estado
+                ) VALUES ($1, $2, $3, $4, 'REVERSION', $5, NOW(), 'AUTOMATICO')
+            `, [fichaDestIng.numero, ingOrigId, cantDestIng, usuario, `Reversión de liberación granel #${id_movimiento} (+${kilosOrigen} kg en mov #${movOrigenReabiertoId})`]);
+
+            await client.query('COMMIT');
+            return res.json({
+                success: true,
+                mov_origen_reabierto_id: movOrigenReabiertoId,
+                articulo_destino: fichaDestIng.numero,
+                cantidad_destino: cantDestIng,
+                kilos_restaurados: kilosOrigen,
+                message: `Liberación #${id_movimiento} revertida. Se restauraron ${kilosOrigen} kg del granel en Mantenimiento (#${movOrigenReabiertoId}).`
+            });
+        }
+
         const cantidadOrigen = round3Mant(parseFloat(mov.cantidad));
         const articuloOrigen = mov.articulo_numero;
         const fichaOrigen = await resolverFichaArticuloMant(client, articuloOrigen);
@@ -2692,13 +3051,11 @@ async function revertirMovimiento(req, res) {
         const esReenvasadoDistinto = fichaOrigen.numero.toUpperCase() !== fichaDestino.numero.toUpperCase();
 
         let cantidadDestino = cantidadOrigen;
-        if (esReenvasadoDistinto) {
-            if (metaLib.reenvasado && metaLib.reenvasado.cantidadDestino > 0) {
-                cantidadDestino = round3Mant(metaLib.reenvasado.cantidadDestino);
-            } else {
-                const factorKilos = (fichaOrigen.kilos_unidad || 1) / (fichaDestino.kilos_unidad || fichaOrigen.kilos_unidad || 1);
-                cantidadDestino = round3Mant(cantidadOrigen * factorKilos) || cantidadOrigen;
-            }
+        if (metaLib.reenvasado && metaLib.reenvasado.cantidadDestino > 0) {
+            cantidadDestino = round3Mant(metaLib.reenvasado.cantidadDestino);
+        } else if (esReenvasadoDistinto) {
+            const factorKilos = (fichaOrigen.kilos_unidad || 1) / (fichaDestino.kilos_unidad || fichaOrigen.kilos_unidad || 1);
+            cantidadDestino = round3Mant(cantidadOrigen * factorKilos) || cantidadOrigen;
         }
 
         console.log(`↩️ [MANTENIMIENTO] Revirtiendo LIBERACION #${id_movimiento}: ${cantidadOrigen} u. ${fichaOrigen.numero} <- ${cantidadDestino} u. ${fichaDestino.numero} (sinDup=${metaLib.sinDuplicarStock})`);
@@ -2706,7 +3063,7 @@ async function revertirMovimiento(req, res) {
         // 2. Revertir cambios en Stock
         const esAjusteConciliacion = /Reversi[oó]n por Conciliaci[oó]n/i.test(String(mov.observaciones || ''));
         let yaCerradoPorOtroDestino = false;
-        if (mov.id_presupuesto_origen) {
+        if (mov.id_presupuesto_origen && !metaLib.movOrigenId) {
             const resCierrePrev = await client.query(`
                 SELECT 1
                 FROM public.mantenimiento_movimientos
@@ -2730,7 +3087,6 @@ async function revertirMovimiento(req, res) {
                 WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
             `, [cantidadDestino, fichaDestino.numero]);
 
-            const usuarioIdNum = /^\d+$/.test(String(usuario || '').trim()) ? parseInt(String(usuario).trim(), 10) : null;
             await client.query(`
                 INSERT INTO public.stock_ventas_movimientos (
                     articulo_numero, codigo_barras, kilos, cantidad, tipo, fecha, usuario_id, origen_ingreso, observaciones
@@ -2754,17 +3110,34 @@ async function revertirMovimiento(req, res) {
             [id_movimiento]
         );
 
-        // 4. Reabrir el movimiento original en la Mesa de Mantenimiento para que vuelva a aparecer visible y accionable
+        // 4. Reabrir o sumar saldo al movimiento original en la Mesa de Mantenimiento
         let movOrigenReabiertoId = null;
         if (!esAjusteConciliacion && !yaCerradoPorOtroDestino) {
             const movOrigen = await resolverMovimientoOrigenDeLiberacion(client, mov);
             if (movOrigen) {
-                await client.query(`
-                    UPDATE public.mantenimiento_movimientos
-                    SET estado = 'CONCILIADO',
-                        observaciones = BTRIM(REPLACE(COALESCE(observaciones, ''), '[Limpieza: Mantenimiento -> Ventas]', ''))
-                    WHERE id = $1
-                `, [movOrigen.id]);
+                const origEstado = String(movOrigen.estado || '').toUpperCase();
+                if (origEstado !== 'FINALIZADO') {
+                    const cantActualOrig = round3Mant(parseFloat(movOrigen.cantidad) || 0);
+                    const nuevaCantOrig = round3Mant(cantActualOrig + cantidadOrigen);
+                    const factorUp = cantActualOrig > 0 ? (nuevaCantOrig / cantActualOrig) : 1;
+                    const obsUp = ajustarKilosJsonObservaciones(String(movOrigen.observaciones || ''), factorUp);
+                    await client.query(`
+                        UPDATE public.mantenimiento_movimientos
+                        SET cantidad = $1,
+                            observaciones = $2
+                        WHERE id = $3
+                    `, [nuevaCantOrig, obsUp, movOrigen.id]);
+                } else {
+                    const obsLimpiada = String(movOrigen.observaciones || '').replace('[Limpieza: Mantenimiento -> Ventas]', '').trim();
+                    const obsRestaurada = ajustarKilosJsonObservaciones(obsLimpiada, 1);
+                    await client.query(`
+                        UPDATE public.mantenimiento_movimientos
+                        SET estado = 'CONCILIADO',
+                            cantidad = $1,
+                            observaciones = $2
+                        WHERE id = $3
+                    `, [cantidadOrigen, obsRestaurada, movOrigen.id]);
+                }
                 movOrigenReabiertoId = movOrigen.id;
             } else {
                 const ingFallback = await client.query(`
@@ -2839,16 +3212,18 @@ async function obtenerOpcionesLoteMantenimiento(req, res) {
         const movOrigen = esLiberacion ? await resolverMovimientoOrigenDeLiberacion(pool, mov) : mov;
 
         const artOrigenCode = mov.articulo_numero || movOrigen?.articulo_numero || '';
-        const artDestCode = artDestOverride || (esLiberacion && metaLib.reenvasado?.articuloDestino) || artOrigenCode;
+        const artDestCode = artDestOverride || (esLiberacion && (metaLib.desdeIngrediente?.articuloDestino || metaLib.reenvasado?.articuloDestino)) || artOrigenCode;
 
         const [fichaOrigen, fichaDestino, datosEtiq] = await Promise.all([
-            resolverFichaArticuloMant(pool, artOrigenCode),
-            resolverFichaArticuloMant(pool, artDestCode),
+            artOrigenCode ? resolverFichaArticuloMant(pool, artOrigenCode) : Promise.resolve(null),
+            artDestCode ? resolverFichaArticuloMant(pool, artDestCode) : Promise.resolve(null),
             extraerDatosEtiquetaOrigen(pool, movOrigen)
         ]);
 
         const cantidadOrigen = round3Mant(parseFloat(mov.cantidad) || parseFloat(movOrigen?.cantidad) || 1);
-        const pesoOrigenKg = round3Mant(cantidadOrigen * (fichaOrigen?.kilos_unidad || 1));
+        const pesoOrigenKg = fichaOrigen
+            ? round3Mant(cantidadOrigen * (fichaOrigen.kilos_unidad || 1))
+            : round3Mant(parseFloat(mov.cantidad) || 0);
         const esDistintoSku = Boolean(fichaOrigen && fichaDestino && fichaOrigen.numero.toUpperCase() !== fichaDestino.numero.toUpperCase());
         let cantidadDestinoSugerida = cantidadOrigen;
         if (esDistintoSku) {
@@ -2857,7 +3232,13 @@ async function obtenerOpcionesLoteMantenimiento(req, res) {
             } else {
                 cantidadDestinoSugerida = round3Mant(pesoOrigenKg / (fichaDestino.kilos_unidad || 1)) || cantidadOrigen;
             }
+        } else if (!fichaOrigen && fichaDestino && mov.ingrediente_id) {
+            const rawDiv = pesoOrigenKg / (fichaDestino.kilos_unidad || 1);
+            cantidadDestinoSugerida = rawDiv >= 1 ? Math.floor(rawDiv) : round3Mant(rawDiv);
         }
+        const cantidadActualAcreditada = esLiberacion
+            ? (metaLib.desdeIngrediente?.cantidadDestino || metaLib.reenvasado?.cantidadDestino || cantidadOrigen)
+            : cantidadDestinoSugerida;
 
         const opcionesMap = new Map();
         const addOpcion = (codigoRaw, origen, etiqueta, detalle = '') => {
@@ -3079,6 +3460,7 @@ async function obtenerOpcionesLoteMantenimiento(req, res) {
             cantidad_origen: cantidadOrigen,
             peso_origen_kg: pesoOrigenKg,
             cantidad_destino_sugerida: cantidadDestinoSugerida,
+            cantidad_actual_acreditada: cantidadActualAcreditada,
             sugerencia_reclasificacion_fraccion: sugerenciaReclasificacionFraccion,
             sin_datos_etiqueta: datosEtiq.sin_datos_etiqueta,
             motivo_sin_etiqueta: datosEtiq.motivo_sin_etiqueta,
@@ -4504,7 +4886,8 @@ const anularTrasladoAgrupado = async (req, res) => {
 
 
 const retornarIngrediente = async (req, res) => {
-    const { ingrediente_id, cantidad_real } = req.body;
+    const { ingrediente_id, cantidad_real, dejar_remanente } = req.body;
+    const esParcial = Boolean(dejar_remanente);
     const usuario = req.user ? req.user.username : 'SISTEMA';
 
     let client;
@@ -4518,29 +4901,55 @@ const retornarIngrediente = async (req, res) => {
         const stockActual = ingStat.rows[0].stock_actual;
         const nombreIngrediente = ingStat.rows[0].nombre;
 
-        // Sumar todos los pendientes en mantenimiento para este ingrediente para calcular el peso original esperado
-        const currentData = await client.query(`
-            SELECT SUM(CASE 
-                WHEN tipo_movimiento IN ('INGRESO', 'TRASLADO_INTERNO_VENTAS', 'TRASLADO_INTERNO_INGREDIENTES', 'RETORNO_TRATAMIENTO') THEN cantidad 
-                WHEN tipo_movimiento IN ('LIBERACION', 'TRANSF_INGREDIENTE') THEN -cantidad
-                ELSE 0 
-            END) AS stock_mantenimiento
-            FROM public.mantenimiento_movimientos
-            WHERE ingrediente_id = $1 AND estado NOT IN ('REVERTIDO', 'FINALIZADO', 'ANULADO')
-        `, [ingrediente_id]);
+        const movIdRetNum = req.body.movimiento_id ? parseInt(String(req.body.movimiento_id).trim(), 10) : null;
+        const pesoRetornoReal = parseFloat(String(cantidad_real || '').replace(',', '.'));
+        let pesoTeoricoOrig = 0;
 
-        const pesoTeoricoOrig = parseFloat(currentData.rows[0].stock_mantenimiento || 0);
-        const pesoRetornoReal = parseFloat(cantidad_real);
+        if (Number.isInteger(movIdRetNum) && movIdRetNum > 0) {
+            const movCheck = await client.query(`SELECT cantidad FROM public.mantenimiento_movimientos WHERE id = $1`, [movIdRetNum]);
+            pesoTeoricoOrig = parseFloat(movCheck.rows[0]?.cantidad || 0);
+        } else {
+            const currentData = await client.query(`
+                SELECT SUM(CASE 
+                    WHEN tipo_movimiento IN ('INGRESO', 'TRASLADO_INTERNO_VENTAS', 'TRASLADO_INTERNO_INGREDIENTES', 'RETORNO_TRATAMIENTO') THEN cantidad 
+                    WHEN tipo_movimiento IN ('LIBERACION', 'TRANSF_INGREDIENTE') THEN -cantidad
+                    ELSE 0 
+                END) AS stock_mantenimiento
+                FROM public.mantenimiento_movimientos
+                WHERE ingrediente_id = $1 AND estado NOT IN ('REVERTIDO', 'FINALIZADO', 'ANULADO')
+            `, [ingrediente_id]);
+            pesoTeoricoOrig = parseFloat(currentData.rows[0].stock_mantenimiento || 0);
+        }
 
         if (pesoTeoricoOrig <= 0) {
             throw new Error(`El ingrediente ${ingrediente_id} no tiene stock activo en mantenimiento para devolver.`);
         }
 
-        // 1. Calculamos la Diferencia (Merma o Sobrante)
-        // Delta = Peso real que retorna - Peso teórico prestado
-        const diferencia = pesoRetornoReal - pesoTeoricoOrig;
+        // 1. Finalizar o descontar parcialmente el movimiento específico si vino movimiento_id
+        let resConsumo = { cerrado: true, remanente: 0 };
+        if (Number.isInteger(movIdRetNum) && movIdRetNum > 0) {
+            resConsumo = await consumirOFinalizarMovimientoMantenimientoTx(client, {
+                movimientoId: movIdRetNum,
+                cantidadConsumida: pesoRetornoReal,
+                cerrarLoteCompleto: !esParcial,
+                motivoCierre: 'Retorno Ingrediente a Planta',
+                notaParcial: `-${pesoRetornoReal.toFixed(2)} kg retornados a Ingrediente #${ingrediente_id}`
+            });
+        } else {
+            // Legacy fallback sin movimiento_id
+            await client.query(`
+                UPDATE public.mantenimiento_movimientos 
+                SET estado = 'FINALIZADO'
+                WHERE ingrediente_id = $1 AND estado NOT IN ('REVERTIDO', 'FINALIZADO', 'ANULADO')
+            `, [ingrediente_id]);
+        }
+
+        // 2. Calculamos la Diferencia (Merma o Sobrante)
+        const diferencia = (esParcial && !resConsumo.cerrado) ? 0 : (pesoRetornoReal - pesoTeoricoOrig);
         let deltaLabel = '';
-        if (diferencia < 0) {
+        if (esParcial && !resConsumo.cerrado) {
+            deltaLabel = '[PARCIAL: remanente sigue en Mantenimiento]';
+        } else if (diferencia < 0) {
             deltaLabel = `[MERMA: ${Math.abs(diferencia).toFixed(2)} kg]`;
         } else if (diferencia > 0) {
             deltaLabel = `[SOBRANTE: +${diferencia.toFixed(2)} kg]`;
@@ -4550,24 +4959,11 @@ const retornarIngrediente = async (req, res) => {
 
         const obsAudit = `${deltaLabel} Retorno desde Mantenimiento. Esperado: ${pesoTeoricoOrig.toFixed(2)} kg. Real: ${pesoRetornoReal.toFixed(2)} kg.`;
 
-        // 2. Insertar movimiento en ingredientes_movimientos
-        // EL TRIGGER SE ENCARGARÁ DE HACER EL UPDATE A LA TABLA INGREDIENTES AÑADIENDO ESTOS KILOS (pesoRetornoReal)
+        // 3. Insertar movimiento en ingredientes_movimientos (trigger suma stock_actual)
         await client.query(`
             INSERT INTO ingredientes_movimientos (ingrediente_id, kilos, tipo, carro_id, observaciones, fecha, stock_anterior)
             VALUES ($1, $2, 'mantenimiento', NULL, $3, NOW(), $4)
         `, [ingrediente_id, pesoRetornoReal, obsAudit, stockActual]);
-
-        // 3. Finalizar (Dar de baja) los registros en Mantenimiento preservando su observación original
-        if (req.body.movimiento_id) {
-            await cleanUpMaintenanceRecord(client, req.body.movimiento_id, "Retorno Ingrediente a Planta");
-        }
-
-        // Si no mandan movimiento_id (legacy fallback) finalizamos todo el stock pendiente de este ingrediente
-        await client.query(`
-            UPDATE public.mantenimiento_movimientos 
-            SET estado = 'FINALIZADO'
-            WHERE ingrediente_id = $1 AND estado NOT IN ('REVERTIDO', 'FINALIZADO', 'ANULADO')
-        `, [ingrediente_id]);
 
         // 4. Insertar el movimiento de salida explícito para el historial (Mantenimiento)
         const obsHistorialSalida = `${deltaLabel} Retornado a Producción (${pesoRetornoReal}kg)`;
@@ -4579,7 +4975,7 @@ const retornarIngrediente = async (req, res) => {
         `, [ingrediente_id, pesoRetornoReal, usuario, obsHistorialSalida]);
 
         await client.query('COMMIT');
-        res.json({ success: true, deltaLabel });
+        res.json({ success: true, deltaLabel, cerrado: resConsumo.cerrado, remanente: resConsumo.remanente });
 
     } catch (e) {
         if (client) await client.query('ROLLBACK');
