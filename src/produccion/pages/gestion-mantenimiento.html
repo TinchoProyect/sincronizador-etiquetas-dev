@@ -5945,6 +5945,10 @@
                     : cantActual;
                 let requiereReclasificar = (String(artTarget?.numero || '').toUpperCase() !== artActualSku.toUpperCase())
                     || Math.abs(cantTarget - cantActual) > 0.0005;
+                const recalcularReclasif = () => {
+                    requiereReclasificar = (String(artTarget?.numero || '').toUpperCase() !== artActualSku.toUpperCase())
+                        || Math.abs(cantTarget - cantActual) > 0.0005;
+                };
 
                 const defaultCopies = Math.max(1, Math.round(cantTarget));
                 const chipsHtml = (info.opciones || []).map(op => {
@@ -6039,11 +6043,6 @@
                         const cambiarWrap = document.getElementById('swal-hist-cambiar-wrap');
                         const buscarInp = document.getElementById('swal-hist-buscar-art');
                         const resUl = document.getElementById('swal-hist-res-art');
-
-                        const recalcularReclasif = () => {
-                            requiereReclasificar = (String(artTarget?.numero || '').toUpperCase() !== artActualSku.toUpperCase())
-                                || Math.abs(cantTarget - cantActual) > 0.0005;
-                        };
 
                         const pintarArtTarget = (syncInput = true) => {
                             recalcularReclasif();
