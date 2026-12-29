@@ -2466,6 +2466,55 @@ exports.lookupCuitAltaB2B = async (req, res) => {
 };
 
 /**
+ * 13a-bis. Geocodificación pública ligera para formulario opcional de mapa en Alta B2B
+ * GET /api/b2b/geocodificar?q=...
+ * GET /api/b2b/geocodificar-inverso?lat=...&lng=...
+ */
+const _geoAltaBuckets = new Map();
+function verificarRateLimitGeoAlta(req, maxPorMin = 45) {
+    const ip = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.ip || 'local').split(',')[0].trim();
+    const ahora = Date.now();
+    let b = _geoAltaBuckets.get(ip);
+    if (!b || (ahora - b.ts) > 60000) {
+        b = { ts: ahora, count: 0 };
+        if (_geoAltaBuckets.size > 1000) _geoAltaBuckets.clear();
+        _geoAltaBuckets.set(ip, b);
+    }
+    b.count += 1;
+    return b.count <= maxPorMin;
+}
+
+exports.geocodificarAltaB2B = async (req, res) => {
+    try {
+        if (!verificarRateLimitGeoAlta(req, 45)) {
+            return res.status(429).json({ ok: false, success: false, error: 'Demasiadas búsquedas seguidas. Esperá unos segundos.' });
+        }
+        const { geocodificarDireccionArgentina } = require('../services/geocoderArService');
+        const q = String(req.query.q || '').trim();
+        if (q.length < 3) {
+            return res.status(400).json({ ok: false, success: false, error: 'Ingresá al menos 3 caracteres para buscar.' });
+        }
+        const data = await geocodificarDireccionArgentina(q);
+        return res.json({ ok: true, success: true, ...data });
+    } catch (error) {
+        return res.status(error.statusCode || 500).json({ ok: false, success: false, error: error.message || 'No se pudo buscar la dirección.' });
+    }
+};
+
+exports.geocodificarInversoAltaB2B = async (req, res) => {
+    try {
+        if (!verificarRateLimitGeoAlta(req, 60)) {
+            return res.status(429).json({ ok: false, success: false, error: 'Demasiadas consultas seguidas.' });
+        }
+        const { geocodificarInversoArgentina } = require('../services/geocoderArService');
+        const data = await geocodificarInversoArgentina(req.query.lat, req.query.lng);
+        return res.json({ ok: true, success: true, ...data });
+    } catch (error) {
+        return res.status(error.statusCode || 500).json({ ok: false, success: false, error: error.message || 'No se pudo obtener la dirección.' });
+    }
+};
+
+/**
  * 13b. Pre-Alta Pública de Comercio Nuevo desde portal.lamdaser.com (Opción 1)
  * POST /api/b2b/solicitud-alta-prospecto
  */

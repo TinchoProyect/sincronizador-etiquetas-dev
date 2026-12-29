@@ -900,14 +900,23 @@
                         : '<span class="badge badge-origen-calle">📱 Calle</span>';
 
                 const cuitDigits = String(p.cuit_cuil || '').replace(/\D/g, '');
+                const dniDigits = String(p.dni || '').replace(/\D/g, '');
                 const cuitFmt = cuitDigits.length === 11
                     ? `${cuitDigits.slice(0, 2)}-${cuitDigits.slice(2, 10)}-${cuitDigits.slice(10)}`
                     : '';
+                const dniFmt = /^\d{7,8}$/.test(dniDigits)
+                    ? dniDigits.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+                    : '';
+                const docBadgeTxt = cuitFmt ? `CUIT ${cuitFmt}` : (dniFmt ? `DNI ${dniFmt}` : '');
                 const fiscalMeta = [
-                    cuitFmt ? `CUIT ${cuitFmt}` : '',
+                    docBadgeTxt,
                     p.razon_social && p.razon_social !== p.nombre_fantasia ? p.razon_social : '',
                     p.condicion_iva || ''
                 ].filter(Boolean).join(' · ');
+                const tieneMapa = p.latitud !== null && p.latitud !== undefined && p.longitud !== null && p.longitud !== undefined;
+                const horarioRecTxt = (p.horario_recepcion_desde || p.horario_recepcion_hasta)
+                    ? `${p.horario_recepcion_desde || '--:--'} a ${p.horario_recepcion_hasta || '--:--'}`
+                    : '';
                 const listaSugLabel = p.lista_precios_nombre
                     ? `Lista ${p.lista_precios_sugerida_id} · ${p.lista_precios_nombre}`
                     : (p.origen_contacto === 'PORTAL_B2B_SOLICITUD' ? 'Lista 5 · Dietetica (default)' : '');
@@ -947,6 +956,7 @@
                         <td>
                             <div>${p.direccion || '<span style="color:#94a3b8;">Sin dirección</span>'}</div>
                             ${p.zona ? `<div style="font-size:0.75rem; color:#0284c7; font-weight:700;">📍 ${p.zona}</div>` : ''}
+                            ${(tieneMapa || horarioRecTxt) ? `<div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:3px;">${tieneMapa ? '<span style="font-size:0.68rem; font-weight:700; color:#047857; background:#ecfdf5; border:1px solid #a7f3d0; padding:1px 5px; border-radius:4px;">📍 Mapa fijado</span>' : ''}${horarioRecTxt ? `<span style="font-size:0.68rem; font-weight:700; color:#4338ca; background:#eef2ff; border:1px solid #c7d2fe; padding:1px 5px; border-radius:4px;">🕒 ${escHtml(horarioRecTxt)}</span>` : ''}</div>` : ''}
                         </td>
                         <td>
                             ${p.contacto_nombre ? `<b>${p.contacto_nombre}</b> <span style="font-size:0.72rem; color:#64748b;">(${p.contacto_rol || 'Contacto'})</span>` : '-'}
@@ -1917,9 +1927,19 @@ Quedo a tu total disposición por cualquier pedido o consulta. ¡Muchas gracias!
             `).join('');
 
             const cuitDigits = String(p.cuit_cuil || '').replace(/\D/g, '');
+            const dniDigits = String(p.dni || '').replace(/\D/g, '');
             const cuitFmt = cuitDigits.length === 11
                 ? `${cuitDigits.slice(0, 2)}-${cuitDigits.slice(2, 10)}-${cuitDigits.slice(10)}`
-                : (p.cuit_cuil || 'Sin informar');
+                : (p.cuit_cuil || '');
+            const dniFmt = /^\d{7,8}$/.test(dniDigits)
+                ? dniDigits.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+                : (p.dni || '');
+            const docLabel = cuitFmt ? 'CUIT' : (dniFmt ? 'DNI' : 'Documento');
+            const docVal = cuitFmt || dniFmt || 'Sin informar';
+            const tieneMapa = p.latitud !== null && p.latitud !== undefined && p.longitud !== null && p.longitud !== undefined;
+            const horarioRecTxt = (p.horario_recepcion_desde || p.horario_recepcion_hasta)
+                ? `${p.horario_recepcion_desde || '--:--'} a ${p.horario_recepcion_hasta || '--:--'}`
+                : '';
 
             const { value: formRes, isConfirmed } = await Swal.fire({
                 title: '✅ Aprobar y habilitar Portal B2B',
@@ -1929,9 +1949,10 @@ Quedo a tu total disposición por cualquier pedido o consulta. ¡Muchas gracias!
                         <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:12px; margin-bottom:12px;">
                             <div><b>Comercio:</b> ${escHtml(p.nombre_fantasia)}</div>
                             <div><b>Contacto:</b> ${escHtml(p.contacto_nombre || '-')} · ${escHtml(formatearTelefono(p.telefono_whatsapp || ''))}</div>
-                            <div><b>CUIT:</b> ${escHtml(cuitFmt)} ${p.condicion_iva ? `· <b>${escHtml(p.condicion_iva)}</b>` : ''}</div>
+                            <div><b>${docLabel}:</b> ${escHtml(docVal)} ${p.condicion_iva ? `· <b>${escHtml(p.condicion_iva)}</b>` : ''}</div>
                             ${p.razon_social ? `<div><b>Razón Social:</b> ${escHtml(p.razon_social)}</div>` : ''}
                             <div><b>Rubro / Localidad:</b> ${escHtml(p.rubro || '-')} · ${escHtml(p.localidad || p.zona || '-')}</div>
+                            ${(p.direccion || tieneMapa || horarioRecTxt) ? `<div style="margin-top:4px; color:#0f766e;"><b>Punto de entrega:</b> ${escHtml(p.direccion || 'Pin fijado en mapa')}${tieneMapa ? ' · 📍 Mapa fijado' : ''}${horarioRecTxt ? ` · 🕒 ${escHtml(horarioRecTxt)}` : ''}</div>` : ''}
                             ${p.email ? `<div><b>Email:</b> ${escHtml(p.email)}</div>` : ''}
                         </div>
                         <label for="swal-aprobar-lista-id" style="display:block; font-weight:700; margin-bottom:6px; color:#0f172a;">
@@ -1941,7 +1962,7 @@ Quedo a tu total disposición por cualquier pedido o consulta. ¡Muchas gracias!
                             ${opcionesListas || '<option value="5" selected>Lista 5 · Dietetica (Default web)</option>'}
                         </select>
                         <p style="font-size:0.78rem; color:#64748b; margin-top:10px; margin-bottom:0;">
-                            Se creará el cliente vinculado en Búnker y en el maestro de facturación, y se habilitará su WhatsApp para ingresar por código OTP. <b>No se envía ningún mensaje automático</b> hasta que confirmes en el paso siguiente.
+                            Se creará el cliente vinculado en Búnker y en el maestro de facturación${(p.direccion || tieneMapa || horarioRecTxt) ? ' (junto con su <b>Punto de Entrega</b> en Logística)' : ''}, y se habilitará su WhatsApp para ingresar por código OTP. <b>No se envía ningún mensaje automático</b> hasta que confirmes en el paso siguiente.
                         </p>
                     </div>
                 `,

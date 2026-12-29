@@ -5262,6 +5262,66 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": "false"
+      },
+      "dni": {
+        "ordinal_position": 41,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 20,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "tipo_documento": {
+        "ordinal_position": 42,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 20,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "entre_calles": {
+        "ordinal_position": 43,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 140,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "horario_recepcion_desde": {
+        "ordinal_position": 44,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 10,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "horario_recepcion_hasta": {
+        "ordinal_position": 45,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 10,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "instrucciones_entrega": {
+        "ordinal_position": 46,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "bunker_relacion_atributo_principal": {

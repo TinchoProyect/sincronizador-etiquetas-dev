@@ -270,20 +270,27 @@ function aplicarClavijasVozMartinRecepcionWa(texto) {
 
 const REGLA_NAVAJA_Y_PINGPONG_WA = [
     'REGLA DE LA NAVAJA Y CONVERSACIÓN ESCALONADA (OBLIGATORIA EN TODAS LAS OPCIONES):',
-    '- ECONOMÍA TOTAL DE PALABRAS: Cualquier palabra o frase que, si la quitás, el mensaje se entiende igual, SOBRA y está prohibida.',
-    '- CERO PREÁMBULOS Y MULETILLAS: Prohibido escribir "me contacto para...", "te escribo cortito por si...", "quería comentarte que...", "espero que andes muy bien", "te paso a contar". Arrancá directo en el saludo + el punto.',
+    '- MEDIDA DE ORO DE MARTÍN: Cualquier palabra o frase que, si no está, el WhatsApp se entiende igual, NO TIENE QUE ESTAR. El mensaje debe ser siempre cortito, muy corto y directo.',
+    '- CERO PREÁMBULOS Y MULETILLAS: Prohibido escribir "me contacto para...", "te escribo cortito por si...", "quería comentarte que...", "te comento que...", "te cuento que...", "excelente noticia", "espero que andes muy bien", "te paso a contar". Arrancá directo en el saludo + el punto.',
     '- CERO CIERRES DE RELLENO: Prohibido agregar "cualquier cosa estamos atentos", "quedamos atentos por cualquier cosa", "quedamos a disposición", "cualquier duda escribime por acá". El mensaje termina seco en la pregunta concreta o en el dato.',
-    '- PING-PONG HUMANO (1 TURNO = 1 PASO): En WhatsApp real la gente escribe 4 o 5 palabras. No vuelques un folleto ni expliques todo de golpe. Priorizá en la Opción 1 (recomendada=true) una respuesta o pregunta corta (1 a 2 líneas) que invite al ida y vuelta.',
-    '- OPCIONES TÁCTICAS ("opciones_respuesta"): Devolvé SIEMPRE entre 2 y 3 opciones genuinamente distintas en ángulo o profundidad (ej. Opción 1 corta de ping-pong / saludo de 1 línea vs. Opción 2 con dato directo, habituales o link/PDF). Asigná etiquetas cortas claras ("etiqueta_corta", máx. 26 caracteres) para que Martín elija en 1 clic.'
+    '- PING-PONG HUMANO (1 TURNO = 1 PASO): En WhatsApp real la gente escribe pocas palabras. No vuelques un folleto ni expliques todo de golpe. Priorizá en la Opción 1 (recomendada=true) una respuesta muy corta (1 a 2 líneas) que invite al ida y vuelta.',
+    '- OPCIONES TÁCTICAS ("opciones_respuesta"): Devolvé SIEMPRE entre 2 y 3 opciones genuinamente distintas en ángulo o profundidad. Asigná etiquetas cortas claras ("etiqueta_corta", máx. 26 caracteres) para que Martín elija en 1 clic.'
 ].join('\n');
 
 /**
- * Poda determinista de cierres de compromiso/relleno y espacios redundantes.
+ * Poda determinista de aperturas y cierres de compromiso/relleno y espacios redundantes.
  * Nunca recorta si al hacerlo el mensaje quedaría vacío (< 8 caracteres).
  */
 function podarRellenoConversacionalWa(texto) {
     let s = String(texto || '').trim();
     if (!s) return '';
+
+    const regexAperturaRelleno = /^(?:(?:Excelente(?:\s+noticia)?|Genial|Buen[ií]simo|Perfecto)[!.,]\s+)?(?:Te\s+(?:comento|cuento|escribo\s+para\s+contarte)\s+que\s+|Quer[ií]a\s+(?:comentarte|contarte|avisarte)\s+que\s+|Para\s+avanzar,?\s+)/i;
+    const mIni = s.match(regexAperturaRelleno);
+    if (mIni && s.slice(mIni[0].length).trim().length >= 12) {
+        const resto = s.slice(mIni[0].length).trim();
+        s = resto.charAt(0).toUpperCase() + resto.slice(1);
+    }
 
     const regexCierreRelleno = /(?:\r?\n|\s+)(?:Cualquier\s+(?:cos(?:a|ita)|duda|consulta)\s+(?:estamos\s+atent[oa]s?|quedamos\s+atent[oa]s?|escribime(?:\s+por\s+ac[aá])?|avisame(?:\s+por\s+ac[aá])?|estamos\s+a\s+disposici[oó]n)|(?:Estoy|Quedo|Quedamos|Estamos)\s+atent[oa]s?(?:\s+(?:por|ante)\s+cualquier\s+(?:cosa|duda|consulta))?|(?:Quedo|Quedamos|Estamos)\s+a\s+(?:tu|su|entera)?\s*disposici[oó]n(?:\s+(?:por|para)\s+cualquier\s+(?:cosa|duda|consulta))?|Avisame\s+cualquier\s+(?:cosa|duda|consulta)(?:\s+que\s+tengas)?)[.!]*$/i;
 
@@ -296,6 +303,127 @@ function podarRellenoConversacionalWa(texto) {
         }
     }
     return s.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * Helper determinista de políticas comerciales y calendario para prospectos B2B.
+ * Detecta zona (Los Hornos incluso por esquina 131-167 x 52-90, Gran La Plata o Exterior),
+ * alertas de feriados de jueves (ej. 01/01 Año Nuevo / 25/12 Navidad) y etapa de calificación.
+ */
+function construirContextoPoliticaProspectoB2B({
+    ahoraMs = null,
+    historialTexto = '',
+    contextoWebProspecto = null,
+    triagePrevio = null
+} = {}) {
+    const ahora = ahoraMs ? new Date(ahoraMs) : new Date();
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Argentina/Buenos_Aires',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).formatToParts(ahora);
+    const getP = (t) => Number((parts.find(p => p.type === t) || {}).value || 0);
+    const yNow = getP('year');
+    const mNow = getP('month');
+    const dNow = getP('day');
+    const fechaArUtc = new Date(Date.UTC(yNow, mNow - 1, dNow));
+    const dowAr = fechaArUtc.getUTCDay(); // 0=dom .. 4=jue .. 6=sab
+
+    // Próximo jueves en calendario AR (0 si hoy es jueves)
+    const diffJueves = (4 - dowAr + 7) % 7;
+    const proxJueves = new Date(fechaArUtc.getTime() + diffJueves * 86400000);
+    const jMes = proxJueves.getUTCMonth() + 1;
+    const jDia = proxJueves.getUTCDate();
+    const jStr = `${String(jDia).padStart(2, '0')}/${String(jMes).padStart(2, '0')}`;
+
+    const feriadosFijos = {
+        '01/01': 'Año Nuevo',
+        '31/12': 'fin de año',
+        '25/12': 'Navidad',
+        '24/12': 'víspera de Navidad',
+        '01/05': 'el Día del Trabajador',
+        '25/05': 'el 25 de Mayo',
+        '20/06': 'el feriado del 20 de junio',
+        '09/07': 'el 9 de Julio',
+        '08/12': 'el feriado del 8 de diciembre'
+    };
+    const nombreFeriadoJueves = feriadosFijos[jStr] || '';
+    const notaCalendarioJueves = nombreFeriadoJueves
+        ? `esta semana coordinamos por ${nombreFeriadoJueves}`
+        : '';
+
+    const textoUnificado = [
+        historialTexto || '',
+        contextoWebProspecto?.consulta_web?.mensaje || '',
+        triagePrevio?.zona_o_localidad || '',
+        triagePrevio?.comercio_o_empresa || '',
+        triagePrevio?.intencion_resumen || ''
+    ].join(' ').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+    // Detectar esquinas numéricas en cuadrícula de Los Hornos (calles 131..167 x 52..90)
+    let esquinaLosHornos = '';
+    const mEsquina = textoUnificado.match(/\b(\d{2,3})\s*(?:y|esq\.?|esquina|con)\s*(\d{2,3})\b/g) || [];
+    for (const frag of mEsquina) {
+        const nums = frag.match(/\d{2,3}/g) || [];
+        if (nums.length === 2) {
+            const a = Number(nums[0]);
+            const b = Number(nums[1]);
+            const esLH = (a >= 131 && a <= 167 && b >= 52 && b <= 90)
+                || (b >= 131 && b <= 167 && a >= 52 && a <= 90);
+            if (esLH) {
+                esquinaLosHornos = `${a} y ${b}`;
+                break;
+            }
+        }
+    }
+
+    const mencionaLosHornos = /\blos\s+hornos\b/.test(textoUnificado) || Boolean(esquinaLosHornos);
+    const mencionaGranLaPlata = /\b(la\s+plata|tolosa|ringuelet|gonnet|city\s+bell|villa\s+elisa|villa\s+elvira|berisso|ensenada|olmos|romero|altos\s+de\s+san\s+lorenzo|abasto|gorina|hernandez)\b/.test(textoUnificado);
+    const mencionaFueraGlp = /\b(caba|capital\s+federal|buenos\s+aires|avellaneda|quilmes|lomas|lanus|moron|tigre|rosario|cordoba|mendoza|mar\s+del\s+plata|bahia\s+blanca|tandil|olavarria|interior|envio\s+al\s+interior|expreso|comisionista)\b/.test(textoUnificado) && !mencionaGranLaPlata && !mencionaLosHornos;
+
+    let zonaDetectada = 'SIN_ZONA';
+    let reglaReparto = 'Entrego semanalmente en La Plata y Gran La Plata; fuera de la zona coordinamos transporte.';
+    if (mencionaLosHornos) {
+        zonaDetectada = 'LOS_HORNOS';
+        reglaReparto = notaCalendarioJueves
+            ? `A Los Hornos voy todas las semanas (los jueves; ${notaCalendarioJueves}).`
+            : 'A Los Hornos voy todas las semanas, los jueves.';
+    } else if (mencionaGranLaPlata) {
+        zonaDetectada = 'GRAN_LA_PLATA';
+        reglaReparto = 'Entrego todas las semanas en el local (no fijar un día exacto salvo Los Hornos).';
+    } else if (mencionaFueraGlp) {
+        zonaDetectada = 'FUERA_GLP';
+        reglaReparto = 'Fuera de Gran La Plata coordinamos envío o transporte según localidad.';
+    }
+
+    const sgWeb = String(contextoWebProspecto?.consulta_web?.subgrupo_comercial || '').trim().toUpperCase();
+    const circPrev = String(triagePrevio?.circuito_confirmado || triagePrevio?.circuito_sugerido || '').trim().toUpperCase();
+    const diceSinCuit = /\b(no\s+tengo\s+cuit|todav[ií]a\s+no\s+tengo\s+cuit|sin\s+cuit|a[uú]n\s+no\s+tengo\s+cuit|estoy\s+tramitando\s+el\s+cuit|no\s+saqu[eé]\s+cuit)\b/.test(textoUnificado);
+    const esB2BConfirmado = sgWeb === 'MAYORISTA_B2B'
+        || circPrev === 'PROSPECTO_B2B'
+        || /\b(dietetica|dieteticas|abrir\s+un\s+local|mi\s+local|panaderia|heladeria|autoservicio|almacen|kiosco|gastronomia|pasteleria|mayorista|por\s+mayor|comercio|negocio)\b/.test(textoUnificado);
+
+    let etapaCalificacion = 'SIN_CALIFICAR_AUN';
+    if (diceSinCuit) {
+        etapaCalificacion = 'B2B_SIN_CUIT_OBJECION';
+    } else if (esB2BConfirmado && zonaDetectada !== 'SIN_ZONA') {
+        etapaCalificacion = 'B2B_CALIFICADO_CON_ZONA';
+    } else if (esB2BConfirmado) {
+        etapaCalificacion = 'B2B_FALTA_ZONA';
+    }
+
+    return {
+        etapa_calificacion: etapaCalificacion,
+        es_b2b_confirmado: esB2BConfirmado,
+        dice_sin_cuit: diceSinCuit,
+        zona_detectada: zonaDetectada,
+        esquina_los_hornos: esquinaLosHornos || null,
+        proximo_jueves_fecha: jStr,
+        nota_calendario_jueves: notaCalendarioJueves || null,
+        regla_reparto_exacta: reglaReparto,
+        url_alta_b2b: 'https://portal.lamdaser.com/?alta=1'
+    };
 }
 
 /**
@@ -1087,7 +1215,8 @@ function construirPromptEspecialistaWa({
     pideListaPreciosEnNodos = false,
     detNodos = null,
     ctxTemporalRecepcion = null,
-    triagePrevio = null
+    triagePrevio = null,
+    politicaProspectoB2B = null
 }) {
     const pideListaNodosFlag = Boolean(pideListaPreciosEnNodos || detNodos?.pideListaPreciosEnNodos);
     const bloqueNombreNoConfirmado = (!apodoConfirmadoMartin && !apodoSugerido && !esTelefonoCompartido && rolOperativo !== 'COMPARTIDO')
@@ -1182,15 +1311,19 @@ function construirPromptEspecialistaWa({
             .map(n => `  * ${n.nombre_marca}${n.barrio_zona ? ` (${n.barrio_zona})` : ''}: ${nodosCaptacionCrm.construirUrlPublicaTiendaNodo(n.slug)}`)
             .join('\n');
         const sgWeb = String(contextoWebProspecto?.consulta_web?.subgrupo_comercial || '').trim().toUpperCase();
+        const pp = politicaProspectoB2B || construirContextoPoliticaProspectoB2B({ contextoWebProspecto, triagePrevio });
 
         return [
-            'Sos el copiloto personal de Martín (LAMDA) en WhatsApp para responder consultas de personas NUEVAS (sin ficha Búnker todavía).',
-            'TONO Y REGLAS INNEGOCIABLES:',
-            '- Tono real de Martín: argentino rioplatense cercano, humano y muy breve (1 a 2 líneas por globo). CERO signos de apertura "¿" ni "¡".',
-            '- JAMÁS prometas Cuenta Corriente, eCheq ni precios inventados. JAMÁS uses jerga interna como "Nodo", "Lista 5" o "Búnker".',
+            'Sos el copiloto personal de Martín (LAMDA) en WhatsApp para responder prospectos NUEVOS (sin ficha Búnker todavía).',
+            'VOZ Y REGLAS INNEGOCIABLES:',
+            '- PRIMERA PERSONA SINGULAR de Martín ("voy", "entrego", "te habilito", "coordinamos"). PROHIBIDO el plural corporativo ("somos", "entregamos", "hacemos", "nuestro equipo", "desde LAMDA").',
+            '- Argentino rioplatense natural, directo y MUY CORTO (1 a 2 líneas máximo). CERO signos "¿" ni "¡". CERO dos puntos (":") artificiales fuera de URLs y horas.',
+            '- MEDIDA DE ORO DE MARTÍN: Cualquier palabra que si se saca el mensaje se entiende igual, NO TIENE QUE ESTAR.',
+            '- PROHIBIDO mencionar compra mínima, montos mínimos o presentaciones/bolsas salvo pregunta expresa (las ofertas ya están en la lista).',
+            '- JAMÁS prometas Cuenta Corriente, eCheq ni precios inventados. JAMÁS uses jerga interna ("Nodo", "Lista 5", "Búnker").',
             '- JAMÁS menciones tiendas en modo prueba; usá únicamente las tiendas públicas activas listadas abajo.',
             yaHablamosHoy
-                ? '- YA HABLAMOS HOY: no repitas saludo inicial, seguí directo la charla.'
+                ? '- YA HABLAMOS HOY: no repitas saludo inicial, seguí directo al punto.'
                 : '- Si abrís conversación hoy, saludá acorde a la franja horaria de Argentina indicada.',
             '- Si existe "instruccion_operador_prioritaria", obedecela con prioridad absoluta.',
             '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", burbuja3_cierre="", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.',
@@ -1199,16 +1332,43 @@ function construirPromptEspecialistaWa({
             REGLA_NAVAJA_Y_PINGPONG_WA,
             bloqueAntiMolde,
             '',
-            `SUBGRUPO ACTUAL EN BANDEJA WEB: ${sgWeb || 'SIN_DEFINIR'}`,
-            'CÓMO ARMAR LAS OPCIONES EN "opciones_respuesta" (2 opciones claras):',
-            '- Opción 1 (recomendada=true · etiqueta_corta="Calificar en corto"): Ping-pong humano de 1 a 2 líneas. Si mencionó que pasó por el lugar y no había nadie, aclará en 1 frase simple que funcionamos como depósito a puertas cerradas sin mostrador con pedidos programados. Preguntá su nombre (si no lo sabemos) y si busca para consumo personal o por mayor para comercio/emprendimiento (bolsas de 2 kg, 5 kg o bulto), SIN tirar links todavía.',
-            '- Opción 2 (recomendada=false · etiqueta_corta="Directo con accesos"): Variante corta que ya deja el acceso directo según lo que se infiera:',
-            '  * Si aún no está claro si es minorista o mayorista: mencioná breve compra minorista en https://lamdaser.com/comprar vs. alta mayorista con CUIT en https://portal.lamdaser.com.',
-            '  * Si es MAYORISTA_B2B: alta comercial con CUIT en https://portal.lamdaser.com (o rubro y zona).',
-            '  * Si es CONSUMIDOR_FINAL: compra online en https://lamdaser.com/comprar y tiendas públicas activas:',
-            tiendasTxt,
-            '  * Si es PRODUCTOR_PROVEEDOR: proveedor directo / Pool Mayorista (https://lamdaser.com/productores), preguntando qué produce, origen y volumen.',
-            '  * Si es EMPRENDER_NODO: tienda online propia con respaldo LAMDA (https://lamdaser.com/emprender) y ofrecé Tienda en Modo Prueba.'
+            VERDADES_OPERATIVAS_LAMDA,
+            '',
+            'POLÍTICA COMERCIAL EXACTA PARA PROSPECTOS B2B (CUMPLIMIENTO ESTRICTO):',
+            `- SUBGRUPO WEB: ${sgWeb || 'SIN_DEFINIR'} · ETAPA ACTUAL: ${pp.etapa_calificacion} · ZONA: ${pp.zona_detectada}`,
+            `- REGLA DE REPARTO PARA ESTE CHAT: ${pp.regla_reparto_exacta}`,
+            pp.nota_calendario_jueves ? `- ALERTA CALENDARIO JUEVES (${pp.proximo_jueves_fecha}): ${pp.nota_calendario_jueves}.` : '',
+            `- LINK ÚNICO DE ALTA MAYORISTA: ${pp.url_alta_b2b}`,
+            '- El alta se pide cargando CUIT, CUIL o mínimo DNI (si aún no tiene CUIT). Opcional en el mismo link puede marcar el mapa del local y horario de recepción.',
+            '- Si pregunta "dónde están / tienen local", aclará en 1 frase corta que trabajo con depósito cerrado sin mostrador y entrega directa.',
+            '',
+            'CÓMO ARMAR LAS OPCIONES EN "opciones_respuesta" (2 opciones muy cortas, SIN repetir preguntas ya contestadas):',
+            pp.etapa_calificacion === 'B2B_CALIFICADO_CON_ZONA'
+                ? [
+                    '- ESTE PROSPECTO YA ESTÁ CALIFICADO (NO preguntes nombre, rubro ni si es minorista/mayorista).',
+                    `- Opción 1 (recomendada=true · etiqueta_corta="Reparto + Alta B2B"): Decí en corto la regla de reparto exacta (${pp.regla_reparto_exacta}) + pasá ${pp.url_alta_b2b} aclarando que cargue CUIT, CUIL o DNI para habilitarle la lista y opcional marque mapa y horario del local.`,
+                    `- Opción 2 (recomendada=false · etiqueta_corta="Ultra corto con link"): Versión aún más corta (1 línea) con reparto y ${pp.url_alta_b2b} (CUIT/CUIL/DNI, mapa y horario opcional).`
+                ].join('\n')
+                : (pp.etapa_calificacion === 'B2B_SIN_CUIT_OBJECION'
+                    ? [
+                        '- EL PROSPECTO DIJO QUE TODAVÍA NO TIENE CUIT.',
+                        `- Opción 1 (recomendada=true · etiqueta_corta="Alta con DNI"): Respondé ultra corto en 1ra persona que no hay problema, con su DNI o CUIL ya pide el alta en ${pp.url_alta_b2b} y le habilito la lista (opcional mapa y horario).`,
+                        `- Opción 2 (recomendada=false · etiqueta_corta="DNI + reparto"): Igual de corto sumando la regla de reparto (${pp.regla_reparto_exacta}).`
+                    ].join('\n')
+                    : (pp.etapa_calificacion === 'B2B_FALTA_ZONA'
+                        ? [
+                            '- YA SABEMOS QUE ES COMERCIO/MAYORISTA, FALTA ZONA.',
+                            '- Opción 1 (recomendada=true · etiqueta_corta="Preguntar zona"): Ping-pong muy corto en 1ra persona preguntando en qué zona está el local.',
+                            `- Opción 2 (recomendada=false · etiqueta_corta="Alta directa"): Versión corta pasando ${pp.url_alta_b2b} (CUIT, CUIL o DNI; opcional mapa y horario).`
+                        ].join('\n')
+                        : [
+                            '- Opción 1 (recomendada=true · etiqueta_corta="Calificar en corto"): Ping-pong de 1 a 2 líneas preguntando solo lo que falte (nombre y si es para consumo personal o comercio). Sin links.',
+                            '- Opción 2 (recomendada=false · etiqueta_corta="Directo con accesos"):',
+                            `  * Si no está claro si es minorista o mayorista: compra minorista en https://lamdaser.com/comprar o alta mayorista con CUIT/CUIL/DNI en ${pp.url_alta_b2b}.`,
+                            `  * Si es CONSUMIDOR_FINAL: https://lamdaser.com/comprar y tiendas públicas activas:\n${tiendasTxt}`,
+                            '  * Si es PRODUCTOR_PROVEEDOR: https://lamdaser.com/productores preguntando qué produce, origen y volumen.',
+                            '  * Si es EMPRENDER_NODO: https://lamdaser.com/emprender.'
+                        ].join('\n')))
         ].filter(Boolean).join('\n');
     }
     if (agente === 'PROVEEDOR_COMPRAS') {
@@ -1650,30 +1810,6 @@ async function razonarAsistenciaHibridaClienteWa({
         }
     });
 
-    const systemInstruction = construirPromptEspecialistaWa({
-        carril: carrilFinal,
-        agente: agenteFinal,
-        apodoSugerido: apodoEfectivo,
-        apodoConfirmadoMartin: apodoConfirmadoClean,
-        notaTrato: notaTratoClean,
-        rolOperativo: rolNorm,
-        esTelefonoCompartido: esCompartidoReal,
-        tipoAccesoPortal: (esAgenteNodos || esAgenteExternoLibre) ? 'NO_APLICA_NODO' : tipoPortalNorm,
-        aprobadorNombre: aprobadorClean,
-        requiereValidacion4Digitos: Boolean(requiereValidacion4Digitos),
-        yaHablamosHoy,
-        nodosReferencia: refsNodos,
-        esProspectoSinFicha: !tieneFichaBunker && !esAgenteNodos && !esAgenteExternoLibre && !esAgenteProspectoWeb,
-        politicaVolumenDeterminista,
-        contextoWebProspecto,
-        perfilCadencia: (!esAgenteNodos && !esAgenteExternoLibre && !esAgenteProspectoWeb) ? perfilCadenciaEfectivo : null,
-        aperturasSalientesPrevias: aperturasPreviasEfectivas,
-        pideListaPreciosEnNodos: Boolean(detNodos?.pideListaPreciosEnNodos),
-        detNodos,
-        ctxTemporalRecepcion,
-        triagePrevio
-    });
-
     const nombreEtiquetaHistorial = apodoEfectivo
         || whatsappIdentidadHelper.extraerNombreSeguroDePerfilWa(contactoNombre || '', { nombreComercio: tieneFichaBunker ? clienteNombre : '' })
         || whatsappIdentidadHelper.extraerNombreSeguroDePerfilWa(clienteNombre || '', { nombreComercio: tieneFichaBunker ? clienteNombre : '' })
@@ -1697,6 +1833,39 @@ async function razonarAsistenciaHibridaClienteWa({
         }
         return `[${fecha}] ${quien}: ${cuerpoFinal}`;
     }).join('\n');
+
+    const politicaProspectoB2B = esAgenteProspectoWeb
+        ? construirContextoPoliticaProspectoB2B({
+            historialTexto: historialFormateado,
+            contextoWebProspecto,
+            triagePrevio
+        })
+        : null;
+
+    const systemInstruction = construirPromptEspecialistaWa({
+        carril: carrilFinal,
+        agente: agenteFinal,
+        apodoSugerido: apodoEfectivo,
+        apodoConfirmadoMartin: apodoConfirmadoClean,
+        notaTrato: notaTratoClean,
+        rolOperativo: rolNorm,
+        esTelefonoCompartido: esCompartidoReal,
+        tipoAccesoPortal: (esAgenteNodos || esAgenteExternoLibre) ? 'NO_APLICA_NODO' : tipoPortalNorm,
+        aprobadorNombre: aprobadorClean,
+        requiereValidacion4Digitos: Boolean(requiereValidacion4Digitos),
+        yaHablamosHoy,
+        nodosReferencia: refsNodos,
+        esProspectoSinFicha: !tieneFichaBunker && !esAgenteNodos && !esAgenteExternoLibre && !esAgenteProspectoWeb,
+        politicaVolumenDeterminista,
+        contextoWebProspecto,
+        perfilCadencia: (!esAgenteNodos && !esAgenteExternoLibre && !esAgenteProspectoWeb) ? perfilCadenciaEfectivo : null,
+        aperturasSalientesPrevias: aperturasPreviasEfectivas,
+        pideListaPreciosEnNodos: Boolean(detNodos?.pideListaPreciosEnNodos),
+        detNodos,
+        ctxTemporalRecepcion,
+        triagePrevio,
+        politicaProspectoB2B
+    });
 
     // Solo inyectar catálogo cuando el agente mayorista realmente lo necesita (y tope 25-30 items para recortar tokens/latencia)
     const instMencionaProducto = instClean.length > 0 && /\b(precio|lista|coti|kilo|kg|bulto|caja|almendra|nuez|nueces|pasa|ciruela|casta[nñ]|datil|d[aá]til|higo|damasco|mix|granola|barrita|semilla|arandano|ar[aá]ndano|cereal|legumbre|avena|chia|ch[ií]a|lino|sesamo|s[eé]samo|girasol|coco|pistacho|avellana|man[ií]|harina|az[uú]car|pdf|cat[aá]logo|art[ií]culo|mercader|stock|produ|fracc)\b/i.test(instClean);
@@ -1829,6 +1998,8 @@ async function razonarAsistenciaHibridaClienteWa({
                     nota_trato: notaTratoClean || null
                 },
                 contexto_web_prospecto: contextoWebProspecto || { consulta_web: null, prospecto_bunker: null },
+                triage_previo: (triagePrevio && typeof triagePrevio === 'object') ? triagePrevio : {},
+                politica_prospecto_determinista: politicaProspectoB2B,
                 tiendas_activas_publicas: (refsNodos || []).slice(0, 4).map(n => ({
                     nombre: n.nombre_marca,
                     zona: n.barrio_zona || '',
@@ -2045,7 +2216,7 @@ async function razonarAsistenciaHibridaClienteWa({
         .replace(/\blogistica\.lamdaser\.com\/tienda\//gi, 'tienda.lamdaser.com/tienda/');
 
     const blindarOpcionIndividual = (optRaw, idxOpt = 0) => {
-        const limpiarTextoOpt = esAgenteRecepcionTriage
+        const limpiarTextoOpt = (esAgenteRecepcionTriage || esAgenteProspectoWeb)
             ? aplicarClavijasVozMartinRecepcionWa
             : aplicarClavijasTextoDeterministaWa;
         let optB1 = podarRellenoConversacionalWa(
@@ -2336,6 +2507,7 @@ module.exports = {
     aplicarClavijasTextoDeterministaWa,
     aplicarClavijasVozMartinRecepcionWa,
     calcularContextoTemporalRecepcionWa,
+    construirContextoPoliticaProspectoB2B,
     podarRellenoConversacionalWa,
     construirPerfilCadenciaDeterminista,
     extraerAperturasSalientesPreviasWa,

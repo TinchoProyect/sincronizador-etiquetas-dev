@@ -168,6 +168,7 @@ const SQL_SELECT_BUNKER_BASE = `
            bc.cliente_nombre,
            bc.razon_social,
            bc.cuit_cuil,
+           bc.dni,
            COALESCE(NULLIF(TRIM(bc.condicion_iva), ''), NULLIF(TRIM(c.condicion_iva), '')) AS condicion_iva,
            bc.email_portal,
            bc.email_portal_nombre,
@@ -304,6 +305,26 @@ async function buscarClienteYContactosPorIdentificador(dbPool, identificadorRaw,
         );
         if (resCuit.rows.length > 0) {
             const cli = resCuit.rows[0];
+            return {
+                cliente: cli,
+                contactos: extraerContactosWhatsappAutorizados(cli.whatsapp_facturas),
+                matchPorTelefono: false,
+                contactoDirecto: null,
+                multiplesEmpresas: []
+            };
+        }
+    }
+
+    // 4b. DNI exacto (7 a 8 dígitos)
+    if ((soloDigitos.length === 7 || soloDigitos.length === 8) && !/^0+$/.test(soloDigitos)) {
+        const resDni = await dbPool.query(
+            `${SQL_SELECT_BUNKER_BASE}
+             AND REGEXP_REPLACE(COALESCE(bc.dni, ''), '[^0-9]', '', 'g') = $1
+             LIMIT 1`,
+            [soloDigitos]
+        );
+        if (resDni.rows.length > 0) {
+            const cli = resDni.rows[0];
             return {
                 cliente: cli,
                 contactos: extraerContactosWhatsappAutorizados(cli.whatsapp_facturas),
@@ -652,6 +673,20 @@ async function buscarProspectoPendientePorIdentificador(dbPool, identificadorRaw
                 [soloDigitos]
             );
             if (resCuit.rows.length > 0) return resCuit.rows[0];
+        }
+
+        if ((soloDigitos.length === 7 || soloDigitos.length === 8) && !/^0+$/.test(soloDigitos)) {
+            const resDni = await dbPool.query(
+                `SELECT id, codigo_prospecto, nombre_fantasia, razon_social, estado
+                 FROM public.bunker_prospectos
+                 WHERE activo = TRUE
+                   AND UPPER(COALESCE(estado, '')) <> 'CONVERTIDO'
+                   AND REGEXP_REPLACE(COALESCE(dni, ''), '[^0-9]', '', 'g') = $1
+                 ORDER BY id DESC
+                 LIMIT 1`,
+                [soloDigitos]
+            );
+            if (resDni.rows.length > 0) return resDni.rows[0];
         }
 
         if (soloDigitos.length >= 8 && soloDigitos.length <= 15) {

@@ -54,9 +54,10 @@ class ProspectosModel {
         await this._asegurarEsquemaFiscal();
         let query = `
             SELECT p.id, p.codigo_prospecto, p.origen_contacto, p.nombre_fantasia, p.rubro,
-                   p.direccion, p.localidad, p.zona, p.latitud, p.longitud,
+                   p.direccion, p.entre_calles, p.localidad, p.zona, p.latitud, p.longitud,
+                   p.horario_recepcion_desde, p.horario_recepcion_hasta, p.instrucciones_entrega,
                    p.contacto_nombre, p.contacto_rol, p.telefono_whatsapp, p.email,
-                   p.cuit_cuil, p.razon_social, p.condicion_iva,
+                   p.cuit_cuil, p.dni, p.tipo_documento, p.razon_social, p.condicion_iva,
                    p.estado, p.fecha_revisita, p.notas, p.lista_precios_sugerida_id,
                    p.creado_por, p.convertido_cliente_id, p.convertido_at, p.activo,
                    p.imagen_url, p.web_redes, p.id_ruta, p.orden_entrega, p.estado_ruta, p.fecha_visita_ruta,
@@ -89,6 +90,7 @@ class ProspectosModel {
                 OR LOWER(COALESCE(p.zona, '')) ILIKE $${pIndex}
                 OR LOWER(COALESCE(p.telefono_whatsapp, '')) ILIKE $${pIndex}
                 OR LOWER(COALESCE(p.cuit_cuil, '')) ILIKE $${pIndex}
+                OR LOWER(COALESCE(p.dni, '')) ILIKE $${pIndex}
                 OR LOWER(COALESCE(p.razon_social, '')) ILIKE $${pIndex}
                 OR LOWER(COALESCE(p.notas, '')) ILIKE $${pIndex}
                 OR LOWER(p.codigo_prospecto) ILIKE $${pIndex}

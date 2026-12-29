@@ -21,6 +21,7 @@ import Swal from 'sweetalert2';
 import { supabase } from '../supabaseClient';
 import { encontrarClienteB2BAsync, buscarInvitacionActivaCloud } from '../utils/clientesB2B';
 import { API_BASE_URL, esEmailSintetico } from '../utils/portalConfig';
+import AltaMapaHorarioOpcional from '../components/AltaMapaHorarioOpcional';
 
 const TIPOS_NEGOCIO_PORTAL = [
   'Dietética',
@@ -48,8 +49,31 @@ function validarCuitLocal(raw) {
 function formatearCuitDisplay(raw) {
   const d = String(raw || '').replace(/\D/g, '').slice(0, 11);
   if (d.length <= 2) return d;
+  if (d.length <= 8) return d.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
   if (d.length <= 10) return `${d.slice(0, 2)}-${d.slice(2)}`;
   return `${d.slice(0, 2)}-${d.slice(2, 10)}-${d.slice(10)}`;
+}
+
+function validarDocumentoAltaLocal(raw) {
+  const d = String(raw || '').replace(/\D/g, '').trim();
+  if (d.length === 11) {
+    return { valido: validarCuitLocal(d), tipo: 'CUIT', numero: d };
+  }
+  if ((d.length === 7 || d.length === 8) && !/^0+$/.test(d) && !/^(\d)\1+$/.test(d)) {
+    return { valido: true, tipo: 'DNI', numero: d };
+  }
+  return { valido: false, tipo: 'INVALIDO', numero: d };
+}
+
+function limpiarAltaDeUrl() {
+  try {
+    const sp = new URLSearchParams(window.location.search || '');
+    if (sp.has('alta')) {
+      sp.delete('alta');
+      const qs = sp.toString();
+      window.history.replaceState({}, document.title, `${window.location.pathname || '/'}${qs ? `?${qs}` : ''}${window.location.hash || ''}`);
+    }
+  } catch {}
 }
 
 export default function Login({ onNavigate, onLabLogin }) {
@@ -82,6 +106,14 @@ export default function Login({ onNavigate, onLabLogin }) {
     razon_social: '',
     condicion_iva: '',
     domicilio_fiscal: '',
+    direccion_entrega: '',
+    entre_calles: '',
+    latitud: null,
+    longitud: null,
+    horario_recepcion_desde: '',
+    horario_recepcion_hasta: '',
+    instrucciones_entrega: '',
+    _dir_auto: false,
     lamda_hp_b2b_9k: ''
   });
   const [cuitLookupLoading, setCuitLookupLoading] = useState(false);
@@ -123,6 +155,31 @@ export default function Login({ onNavigate, onLabLogin }) {
       }
       localStorage.removeItem('prefilled_email');
     }
+
+    // Apertura directa del formulario de Alta Mayorista vía ?alta=1
+    try {
+      const sp = new URLSearchParams(window.location.search || '');
+      const hashStr = String(window.location.hash || '');
+      const hp = hashStr.includes('?') ? new URLSearchParams(hashStr.split('?')[1]) : null;
+      const pideAlta = sp.get('alta') === '1' || (hp && hp.get('alta') === '1');
+      if (pideAlta) {
+        const telParam = sp.get('tel') || (hp && hp.get('tel')) || '';
+        const nomParam = sp.get('nombre') || (hp && hp.get('nombre')) || '';
+        const comParam = sp.get('comercio') || (hp && hp.get('comercio')) || '';
+        const rubParam = sp.get('rubro') || (hp && hp.get('rubro')) || '';
+        const locParam = sp.get('loc') || (hp && hp.get('loc')) || '';
+        setAltaForm((prev) => ({
+          ...prev,
+          telefono_whatsapp: telParam || prev.telefono_whatsapp,
+          contacto_nombre: nomParam || prev.contacto_nombre,
+          nombre_fantasia: comParam || prev.nombre_fantasia,
+          tipo_negocio: rubParam || prev.tipo_negocio,
+          localidad: locParam || prev.localidad,
+          lamda_hp_b2b_9k: ''
+        }));
+        setWaStep('SOLICITAR_ALTA');
+      }
+    } catch {}
   }, []);
 
   useEffect(() => {
@@ -216,14 +273,20 @@ export default function Login({ onNavigate, onLabLogin }) {
   };
 
   const consultarCuitPadron = async (cuitRaw) => {
-    const cuitDigits = String(cuitRaw || '').replace(/\D/g, '').trim();
-    if (cuitDigits.length < 11) {
+    const digits = String(cuitRaw || '').replace(/\D/g, '').trim();
+    if (digits.length < 7) {
       setCuitLookupState(null);
       setAltaForm((prev) => ({ ...prev, razon_social: '', condicion_iva: '', domicilio_fiscal: '' }));
       return;
     }
-    if (!validarCuitLocal(cuitDigits)) {
-      setCuitLookupState({ status: 'INVALIDO', mensaje: 'El dígito verificador del CUIT no coincide. Revisá los 11 números.' });
+    const docCheck = validarDocumentoAltaLocal(digits);
+    if (!docCheck.valido) {
+      setCuitLookupState({
+        status: 'INVALIDO',
+        mensaje: digits.length === 11
+          ? 'El dígito verificador del CUIT/CUIL no coincide. Revisá los 11 números.'
+          : 'Ingresá un CUIT/CUIL (11 dígitos) o un DNI válido (7 u 8 dígitos).'
+      });
       setAltaForm((prev) => ({ ...prev, razon_social: '', condicion_iva: '', domicilio_fiscal: '' }));
       return;
     }
@@ -231,18 +294,31 @@ export default function Login({ onNavigate, onLabLogin }) {
     setCuitLookupLoading(true);
     setCuitLookupState(null);
     try {
-      const resp = await fetch(`${API_BASE_URL}/api/b2b/lookup-cuit/${cuitDigits}`);
+      const resp = await fetch(`${API_BASE_URL}/api/b2b/lookup-cuit/${digits}`);
       const json = await resp.json();
       if (!resp.ok || !json.success) {
-        setCuitLookupState({ status: 'NO_ARCA', mensaje: 'No pudimos consultar el padrón ahora, igual podés enviar tu solicitud.' });
+        setCuitLookupState({
+          status: 'NO_ARCA',
+          mensaje: docCheck.tipo === 'DNI'
+            ? '✓ DNI válido (podrás sumar tu CUIT más adelante).'
+            : 'No pudimos consultar el padrón ahora, igual podés enviar tu solicitud.'
+        });
         return;
       }
       if (json.es_cliente_b2b_existente) {
         setCuitLookupState({
           status: 'YA_EXISTE',
-          mensaje: 'Este CUIT ya tiene una cuenta mayorista registrada en LAMDA. Escribinos por WhatsApp para vincular tu número de celular.'
+          mensaje: `Este ${docCheck.tipo === 'DNI' ? 'DNI' : 'CUIT/CUIL'} ya tiene una cuenta mayorista registrada en LAMDA. Escribinos por WhatsApp para vincular tu número de celular.`
         });
         setAltaForm((prev) => ({ ...prev, razon_social: '', condicion_iva: '', domicilio_fiscal: '' }));
+        return;
+      }
+      if (docCheck.tipo === 'DNI') {
+        setAltaForm((prev) => ({ ...prev, razon_social: '', condicion_iva: 'Consumidor Final', domicilio_fiscal: '' }));
+        setCuitLookupState({
+          status: 'OK_DNI',
+          mensaje: '✓ DNI válido. Podrás sumar tu CUIT más adelante cuando lo tengas.'
+        });
         return;
       }
       if (json.arca && json.arca.razon_social) {
@@ -260,11 +336,16 @@ export default function Login({ onNavigate, onLabLogin }) {
       } else {
         setCuitLookupState({
           status: 'NO_ARCA',
-          mensaje: 'CUIT válido. Validaremos los datos fiscales al aprobar tu solicitud.'
+          mensaje: 'CUIT/CUIL válido. Validaremos los datos fiscales al aprobar tu solicitud.'
         });
       }
     } catch (_) {
-      setCuitLookupState({ status: 'NO_ARCA', mensaje: 'CUIT válido. Validaremos los datos fiscales al aprobar tu solicitud.' });
+      setCuitLookupState({
+        status: 'NO_ARCA',
+        mensaje: docCheck.tipo === 'DNI'
+          ? '✓ DNI válido (podrás sumar tu CUIT más adelante).'
+          : 'CUIT/CUIL válido. Validaremos los datos fiscales al aprobar tu solicitud.'
+      });
     } finally {
       setCuitLookupLoading(false);
     }
@@ -296,9 +377,10 @@ export default function Login({ onNavigate, onLabLogin }) {
   const handleAltaSubmit = async (e) => {
     e.preventDefault();
     setAltaError('');
-    const cuitDigits = String(altaForm.cuit || '').replace(/\D/g, '').trim();
-    if (!validarCuitLocal(cuitDigits)) {
-      setAltaError('Ingresá un número de CUIT válido de 11 dígitos.');
+    const docDigits = String(altaForm.cuit || '').replace(/\D/g, '').trim();
+    const docCheck = validarDocumentoAltaLocal(docDigits);
+    if (!docCheck.valido) {
+      setAltaError('Ingresá un CUIT/CUIL válido (11 dígitos) o un DNI válido (7 u 8 dígitos).');
       return;
     }
     if (!altaForm.tipo_negocio) {
@@ -306,7 +388,7 @@ export default function Login({ onNavigate, onLabLogin }) {
       return;
     }
     if (cuitLookupState?.status === 'YA_EXISTE') {
-      setAltaError('Este CUIT ya tiene una cuenta activa. Usá el botón de WhatsApp para vincular tu celular.');
+      setAltaError('Este documento ya tiene una cuenta activa. Usá el botón de WhatsApp para vincular tu celular.');
       return;
     }
 
@@ -316,7 +398,8 @@ export default function Login({ onNavigate, onLabLogin }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          cuit: cuitDigits,
+          cuit: docDigits,
+          documento: docDigits,
           tipo_negocio: altaForm.tipo_negocio,
           nombre_fantasia: altaForm.nombre_fantasia.trim(),
           contacto_nombre: altaForm.contacto_nombre.trim(),
@@ -326,6 +409,13 @@ export default function Login({ onNavigate, onLabLogin }) {
           razon_social: altaForm.razon_social,
           condicion_iva: altaForm.condicion_iva,
           domicilio_fiscal: altaForm.domicilio_fiscal,
+          direccion_entrega: altaForm.direccion_entrega.trim(),
+          entre_calles: altaForm.entre_calles.trim(),
+          latitud: altaForm.latitud,
+          longitud: altaForm.longitud,
+          horario_recepcion_desde: altaForm.horario_recepcion_desde,
+          horario_recepcion_hasta: altaForm.horario_recepcion_hasta,
+          instrucciones_entrega: altaForm.instrucciones_entrega.trim(),
           lamda_hp_b2b_9k: altaForm.lamda_hp_b2b_9k
         })
       });
@@ -874,7 +964,7 @@ export default function Login({ onNavigate, onLabLogin }) {
               style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}
             >
               <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
-                Completá los datos de tu comercio. El CUIT y el tipo de negocio son obligatorios para habilitar el acceso mayorista.
+                Completá los datos de tu comercio con tu CUIT, CUIL o DNI (si todavía no tenés CUIT).
               </p>
 
               {altaError && (
@@ -908,7 +998,7 @@ export default function Login({ onNavigate, onLabLogin }) {
               />
 
               <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label" htmlFor="alta-cuit">CUIT del comercio (11 dígitos) *</label>
+                <label className="form-label" htmlFor="alta-cuit">CUIT, CUIL o DNI (mínimo DNI) *</label>
                 <div className="input-wrapper">
                   <Building2 className="input-icon" size={17} />
                   <input
@@ -919,7 +1009,7 @@ export default function Login({ onNavigate, onLabLogin }) {
                     required
                     disabled={altaSubmitting}
                     className="form-input"
-                    placeholder="20-12345678-9"
+                    placeholder="20-12345678-9 o tu DNI"
                     value={formatearCuitDisplay(altaForm.cuit)}
                     onChange={(e) => {
                       const d = e.target.value.replace(/\D/g, '').slice(0, 11);
@@ -931,7 +1021,7 @@ export default function Login({ onNavigate, onLabLogin }) {
                       }
                     }}
                     onBlur={() => {
-                      if (altaForm.cuit.length === 11 && !cuitLookupState) {
+                      if (altaForm.cuit.length >= 7 && !cuitLookupState) {
                         consultarCuitPadron(altaForm.cuit);
                       }
                     }}
@@ -939,8 +1029,25 @@ export default function Login({ onNavigate, onLabLogin }) {
                 </div>
                 {cuitLookupLoading && (
                   <span style={{ fontSize: '0.73rem', color: '#7dd3fc', marginTop: '0.25rem', display: 'block' }}>
-                    Verificando CUIT en padrón...
+                    Verificando documento...
                   </span>
+                )}
+                {cuitLookupState?.status === 'OK_DNI' && (
+                  <div
+                    data-testid="alta-dni-ok"
+                    style={{
+                      marginTop: '0.35rem',
+                      padding: '0.45rem 0.65rem',
+                      borderRadius: '8px',
+                      background: 'rgba(16, 185, 129, 0.1)',
+                      border: '1px solid rgba(16, 185, 129, 0.3)',
+                      fontSize: '0.74rem',
+                      color: '#a7f3d0',
+                      lineHeight: 1.35
+                    }}
+                  >
+                    {cuitLookupState.mensaje}
+                  </div>
                 )}
                 {cuitLookupState?.status === 'OK_ARCA' && (
                   <div
@@ -1102,6 +1209,14 @@ export default function Login({ onNavigate, onLabLogin }) {
                 </div>
               </div>
 
+              <AltaMapaHorarioOpcional
+                value={altaForm}
+                onChange={(next) => setAltaForm(next)}
+                localidadActual={altaForm.localidad}
+                onAutoLocalidad={(loc) => setAltaForm((p) => ({ ...p, localidad: p.localidad || loc }))}
+                disabled={altaSubmitting}
+              />
+
               <button
                 type="submit"
                 data-testid="alta-enviar-btn"
@@ -1124,7 +1239,7 @@ export default function Login({ onNavigate, onLabLogin }) {
 
               <button
                 type="button"
-                onClick={() => { setWaStep('IDENTIFICAR'); setAltaError(''); }}
+                onClick={() => { limpiarAltaDeUrl(); setWaStep('IDENTIFICAR'); setAltaError(''); }}
                 style={{
                   background: 'none',
                   border: 'none',
@@ -1194,7 +1309,7 @@ export default function Login({ onNavigate, onLabLogin }) {
               </a>
               <button
                 type="button"
-                onClick={() => { setWaStep('IDENTIFICAR'); setWaError(''); setAltaResultado(null); }}
+                onClick={() => { limpiarAltaDeUrl(); setWaStep('IDENTIFICAR'); setWaError(''); setAltaResultado(null); }}
                 style={{
                   background: 'none',
                   border: 'none',

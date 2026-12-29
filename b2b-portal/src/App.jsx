@@ -34,11 +34,27 @@ function esEntornoLocalLaboratorio() {
   return h === 'localhost' || h === '127.0.0.1' || h.startsWith('192.168.') || h.startsWith('10.') || h.startsWith('100.');
 }
 
+function solicitaAltaExplicitaEnUrl() {
+  if (typeof window === 'undefined') return false;
+  try {
+    const sp = new URLSearchParams(window.location.search || '');
+    if (sp.get('alta') === '1') return true;
+    const h = String(window.location.hash || '');
+    if (h.includes('?')) {
+      const hp = new URLSearchParams(h.split('?')[1]);
+      if (hp.get('alta') === '1') return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function solicitaLoginExplicitoEnUrl() {
   if (typeof window === 'undefined') return false;
   try {
     const sp = new URLSearchParams(window.location.search || '');
-    return sp.get('login') === '1';
+    return sp.get('login') === '1' || solicitaAltaExplicitaEnUrl();
   } catch {
     return false;
   }
@@ -975,7 +991,7 @@ export default function App() {
     return <RecepcionPedido path={path} onNavigate={navigateTo} />;
   }
 
-  if (!effectiveSession) {
+  if (!effectiveSession || solicitaAltaExplicitaEnUrl()) {
     return <Login onNavigate={navigateTo} onLabLogin={handleLabLogin} />;
   }
 
