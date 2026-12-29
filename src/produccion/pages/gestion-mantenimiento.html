@@ -4213,6 +4213,7 @@
 
             // Variable local para sostener el Articulo Seleccionado en la búsqueda
             let articuloDestinoId = articuloActivo;
+            let loteOpcionesActual = null;
 
             const inputOpcionalHtml = `
                     <div style="margin-top: 15px; text-align: left; padding: 15px; background: #f8f9fa; border-radius: 8px; border: 1px solid #e0e0e0;">
@@ -4226,6 +4227,13 @@
                                 ❌ Limpiar Selección
                             </button>
                         </div>
+                        <div id="swal-conversion-box" style="display: none; margin-top: 10px; padding: 10px; background: #eff6ff; border: 1px solid #93c5fd; border-radius: 6px; font-size: 13px; color: #1e3a8a;">
+                            <div id="swal-conversion-resumen" style="font-weight: 700; margin-bottom: 6px;"></div>
+                            <label style="display: flex; align-items: center; gap: 8px; font-weight: 600;">
+                                Cant. unidades destino a acreditar en Ventas:
+                                <input type="number" id="swal-cantidad-destino" step="0.001" min="0.001" value="${cantidadOriginal}" style="width: 90px; padding: 4px 8px; border: 1px solid #60a5fa; border-radius: 4px; font-weight: 700;">
+                            </label>
+                        </div>
                     </div>
 
                     <div style="margin-top: 15px; text-align: left; width: 100%; box-sizing: border-box;">
@@ -4235,13 +4243,34 @@
                         </select>
                     </div>
 
-                    <div style="margin-top: 15px; text-align: left; border: 1px solid #ced4da; padding: 10px; border-radius: 5px;">
+                    <div style="margin-top: 15px; text-align: left; border: 1px solid #ced4da; padding: 12px; border-radius: 6px; background: #fcfcfd;">
                         <label style="display: flex; align-items: center; justify-content: space-between; cursor: pointer;">
                             <b>🖨️ Imprimir Etiquetas de Ventas (Zebra)</b>
                             <input type="checkbox" id="swal-imprimir-zpl" style="width: 20px; height: 20px;" checked>
                         </label>
-                        <div style="margin-top: 10px; font-size: 13px; color: #666;">Se imprimirán etiquetas estándar con el Artículo Destino.</div>
-                        <label style="margin-top: 5px; display: block; font-size: 14px;">Cant. Etiquetas a imprimir: <input type="number" id="swal-copias-zpl" value="1" min="1" style="width: 60px;"></label>
+                        <div style="margin-top: 10px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; font-size: 13px;">
+                            <label style="display: flex; align-items: center; gap: 5px;">
+                                Modo:
+                                <select id="swal-modo-etiqueta" style="padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 4px;">
+                                    <option value="ARTICULO_Y_LOTE" selected>🏷️ Artículo + Lote (Par Zebra)</option>
+                                    <option value="SOLO_ARTICULO">📦 Solo Artículo (sin lote)</option>
+                                </select>
+                            </label>
+                            <label style="display: flex; align-items: center; gap: 5px;">
+                                Cant. Etiquetas:
+                                <input type="number" id="swal-copias-zpl" value="${Math.max(1, Math.round(parseFloat(cantidadOriginal) || 1))}" min="1" style="width: 60px; padding: 4px 6px; border: 1px solid #cbd5e1; border-radius: 4px;">
+                            </label>
+                        </div>
+                        <div id="swal-lote-liberar-wrap" style="margin-top: 10px;">
+                            <label style="display: block; font-size: 12.5px; font-weight: 700; color: #334155; margin-bottom: 4px;">Código de Lote (se guarda en el historial y sale junto al artículo):</label>
+                            <input type="text" id="swal-lote-input" placeholder="Cargando sugerencias..." style="width: 100%; box-sizing: border-box; padding: 6px 10px; border: 1px solid #94a3b8; border-radius: 5px; font-family: Consolas, monospace; font-weight: 700; text-transform: uppercase;">
+                            <div id="swal-lote-chips" style="display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px;"></div>
+                        </div>
+                        <label style="margin-top: 8px; display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: #475569; cursor: pointer;">
+                            <input type="checkbox" id="swal-incluir-fechas-zpl">
+                            Incluir fecha ENV / VTO (+8 meses)
+                        </label>
+                        <div style="margin-top: 6px; font-size: 11.5px; color: #64748b;">Si no estás en PcAlmacen, la etiqueta queda resguardada en <b>Cola Zebra Retenida</b> o podés reimprimirla luego desde el <b>Historial</b>.</div>
                     </div>`;
 
             const result = await Swal.fire({
@@ -4264,6 +4293,76 @@
                     const buscadorInput = document.getElementById('swal-buscador-art');
                     const listaResultados = document.getElementById('swal-lista-articulos');
                     const divSeleccion = document.getElementById('swal-destino-seleccionado');
+                    const convBox = document.getElementById('swal-conversion-box');
+                    const convResumen = document.getElementById('swal-conversion-resumen');
+                    const cantDestInput = document.getElementById('swal-cantidad-destino');
+                    const copiasInput = document.getElementById('swal-copias-zpl');
+                    const modoSel = document.getElementById('swal-modo-etiqueta');
+                    const loteWrap = document.getElementById('swal-lote-liberar-wrap');
+                    const loteInput = document.getElementById('swal-lote-input');
+                    const loteChips = document.getElementById('swal-lote-chips');
+
+                    const cargarOpcionesLoteParaDestino = async (destSku) => {
+                        if (!movimientoId) return;
+                        try {
+                            const url = `/api/produccion/mantenimiento/lote-opciones?movimiento_id=${encodeURIComponent(movimientoId)}${destSku ? `&articulo_destino=${encodeURIComponent(destSku)}` : ''}`;
+                            const r = await fetch(url);
+                            const d = await r.json();
+                            if (!d.success) return;
+                            loteOpcionesActual = d;
+
+                            // Conversión visible si destino !== origen
+                            if (d.es_reenvasado_distinto && convBox && convResumen && cantDestInput) {
+                                convBox.style.display = 'block';
+                                convResumen.textContent = `⚖️ Conversión por peso: ${d.cantidad_origen} u. #${d.articulo_origen.numero} (${Number(d.peso_origen_kg).toFixed(2).replace('.', ',')} kg) ➔ ${d.cantidad_destino_sugerida} u. #${d.articulo_destino.numero} (${Number(d.articulo_destino.kilos_unidad).toFixed(2).replace('.', ',')} kg/u)`;
+                                cantDestInput.value = d.cantidad_destino_sugerida;
+                                if (copiasInput) copiasInput.value = Math.max(1, Math.round(Number(d.cantidad_destino_sugerida) || 1));
+                            } else if (convBox) {
+                                convBox.style.display = 'none';
+                                if (cantDestInput) cantDestInput.value = d.cantidad_origen;
+                                if (copiasInput) copiasInput.value = Math.max(1, Math.round(Number(d.cantidad_origen) || 1));
+                            }
+
+                            if (loteInput && !loteInput.dataset.userEdited) {
+                                loteInput.value = d.lote_recomendado || d.lote_mantenimiento || '';
+                                loteInput.placeholder = d.lote_mantenimiento || 'Ej: L-3051 o LM-0450';
+                            }
+
+                            if (loteChips) {
+                                loteChips.innerHTML = '';
+                                (d.opciones || []).forEach(op => {
+                                    const btn = document.createElement('button');
+                                    btn.type = 'button';
+                                    btn.style.cssText = 'padding:3px 8px;font-size:11.5px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;cursor:pointer;font-weight:600;';
+                                    const isRec = op.codigo === d.lote_recomendado;
+                                    if (isRec) {
+                                        btn.style.borderColor = '#0284c7';
+                                        btn.style.background = '#e0f2fe';
+                                        btn.style.color = '#0369a1';
+                                    }
+                                    btn.title = op.detalle || op.etiqueta;
+                                    btn.textContent = `${op.origen === 'LOTE_MANTENIMIENTO' ? '✨ ' : (op.origen === 'LOTE_RETIRO_ORIGEN' ? '🎯 ' : '🏷️ ')}${op.codigo}`;
+                                    btn.addEventListener('click', () => {
+                                        loteInput.value = op.codigo;
+                                        loteInput.dataset.userEdited = '1';
+                                    });
+                                    loteChips.appendChild(btn);
+                                });
+                            }
+                        } catch (errLote) {
+                            console.warn('No se pudieron cargar opciones de lote:', errLote);
+                        }
+                    };
+
+                    if (loteInput) {
+                        loteInput.addEventListener('input', () => { loteInput.dataset.userEdited = '1'; });
+                    }
+                    if (modoSel && loteWrap) {
+                        modoSel.addEventListener('change', () => {
+                            loteWrap.style.display = modoSel.value === 'SOLO_ARTICULO' ? 'none' : 'block';
+                        });
+                    }
+                    cargarOpcionesLoteParaDestino(articuloDestinoId);
 
                     let debounceBuscador;
                     buscadorInput.addEventListener('keyup', function(e) {
@@ -4306,13 +4405,8 @@
                                                      window.swalDestinoLimpiado(this);">
                                             ❌ Limpiar Selección
                                         </button>`;
-                                        
-                                        // Función global atada a Window para ser visible por SweetAlert en DOM
-                                        window.swalDestinoLimpiado = (btnElement) => {
-                                            articuloDestinoId = null;
-                                            document.getElementById('swal-buscador-art').value = '';
-                                            document.getElementById('swal-destino-seleccionado').innerHTML = `⚠️ <span style="color:#856404; background:#ffeeba; padding:3px 6px; border-radius:3px; border:1px solid #ffeeba;">Ningún destino seleccionado. Por favor, busque un artículo.</span>`;
-                                        };
+                                        if (loteInput) delete loteInput.dataset.userEdited;
+                                        cargarOpcionesLoteParaDestino(art.codigo);
                                     });
                                     
                                     listaResultados.appendChild(li);
@@ -4332,11 +4426,12 @@
                         if(e.target !== buscadorInput) {
                             listaResultados.style.display = 'none';
                         }
-                    }); // <-- FIX: Restored closing brace/parenthesis
+                    });
                     
-                    // Y atamos el evento de limpiado pre-establecido (por si lo clickean de entrada)
-                    window.swalDestinoLimpiado = (btnElement) => {
+                    // Evento de limpiado pre-establecido
+                    window.swalDestinoLimpiado = () => {
                         articuloDestinoId = null;
+                        if (convBox) convBox.style.display = 'none';
                         document.getElementById('swal-buscador-art').value = '';
                         document.getElementById('swal-destino-seleccionado').innerHTML = `⚠️ <span style="color:#856404; background:#ffeeba; padding:3px 6px; border-radius:3px; border:1px solid #ffeeba;">Ningún destino seleccionado. Por favor, busque un artículo.</span>`;
                     };
@@ -4351,10 +4446,22 @@
                         Swal.showValidationMessage('⚠️ Debe seleccionar un destino válido para el renvasado.');
                         return false;
                     }
+                    const cantDestRaw = parseFloat(document.getElementById('swal-cantidad-destino')?.value);
+                    const modoEt = document.getElementById('swal-modo-etiqueta')?.value || 'ARTICULO_Y_LOTE';
+                    const loteVal = String(document.getElementById('swal-lote-input')?.value || '').trim().toUpperCase();
+                    const imprimir = document.getElementById('swal-imprimir-zpl').checked;
+                    if (imprimir && modoEt === 'ARTICULO_Y_LOTE' && !loteVal) {
+                        Swal.showValidationMessage('⚠️ Ingresá un código de lote o elegí el modo "Solo Artículo".');
+                        return false;
+                    }
                     return {
                         responsable: resp,
                         articuloDestino: articuloDestinoId,
-                        imprimirZPL: document.getElementById('swal-imprimir-zpl').checked,
+                        cantidadDestino: (Number.isFinite(cantDestRaw) && cantDestRaw > 0) ? cantDestRaw : null,
+                        imprimirZPL: imprimir,
+                        modoEtiqueta: modoEt,
+                        lote: loteVal,
+                        incluirFechas: Boolean(document.getElementById('swal-incluir-fechas-zpl')?.checked),
                         copiasZPL: document.getElementById('swal-copias-zpl').value
                     };
                 }
@@ -4369,61 +4476,58 @@
                 const res = await fetch('/api/produccion/mantenimiento/liberar', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ movimiento_id: movimientoId, cliente_id: clienteId, articulo_origen: articuloActivo,
+                    body: JSON.stringify({
+                        movimiento_id: movimientoId,
+                        cliente_id: clienteId,
+                        articulo_origen: articuloActivo,
                         articulo_destino: payload.articuloDestino,
-                        cantidad: cantidadOriginal, 
-                        observaciones: motivoDefecto, 
-                        responsable: payload.responsable 
+                        cantidad: cantidadOriginal,
+                        cantidad_destino: payload.cantidadDestino,
+                        lote: payload.lote || null,
+                        observaciones: motivoDefecto,
+                        responsable: payload.responsable
                     })
                 });
 
                 const data = await res.json();
 
                 if (data.success) {
-                    
-                    // Si pidió impresión
+                    let notaImpresion = '';
                     if (payload.imprimirZPL) {
                         try {
-                            // Construir objeto Zebra completo de destino (Resolución auditada 100% determinista vía API)
-                            let artZebra = { nombre: '' + payload.articuloDestino, numero: '' + payload.articuloDestino, codigo_barras: '0000000000000' };
-                            try {
-                                const reqArt = await fetch('/api/produccion/buscar-articulos?exact=true&q=' + encodeURIComponent(payload.articuloDestino));
-                                const resArt = await reqArt.json();
-                                if (resArt.success && resArt.articulos && resArt.articulos.length > 0) {
-                                    const artValido = resArt.articulos[0];
-                                    artZebra.nombre = artValido.descripcion;
-                                    artZebra.numero = artValido.codigo;
-                                    artZebra.codigo_barras = artValido.codigo_barras || artValido.codigo;
-                                }
-                            } catch (e) {
-                                console.error('Error resolviendo exactitud del artículo para Zebra:', e);
-                            }
-                            
-                            const resImp = await fetch('http://localhost:3000/api/imprimir', {
+                            const resImp = await fetch('/api/produccion/mantenimiento/imprimir-etiqueta-liberacion', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
                                 body: JSON.stringify({
-                                    numero: artZebra.numero,
-                                    nombre: artZebra.nombre,
-                                    codigo_barras: artZebra.codigo_barras,
-                                    articulo: artZebra,
-                                    cantidad: payload.copiasZPL || 1
+                                    movimiento_id: data.liberacion_id || null,
+                                    articulo_numero: payload.articuloDestino,
+                                    cantidad: payload.copiasZPL || 1,
+                                    modo_impresion: payload.modoEtiqueta,
+                                    lote: payload.lote || '',
+                                    incluir_fechas: payload.incluirFechas
                                 })
                             });
-                            if(!resImp.ok) throw new Error('Error al conectar con spooler Zebra local.');
-                        } catch(errImp) {
+                            const dataImp = await resImp.json();
+                            if (!resImp.ok || !dataImp.success) throw new Error(dataImp.error || 'Error al despachar etiqueta Zebra.');
+                            const mode = dataImp.print_result?.mode || '';
+                            if (mode === 'LIBERADA_PARA_IMPRIMIR' || mode === 'IMPRESA_DIRECTA') {
+                                notaImpresion = ' 🖨️ Etiqueta enviada directo a la Zebra de PcAlmacen.';
+                            } else if (mode === 'PENDIENTE_CONFIRMACION_GALPON') {
+                                notaImpresion = ' ⏳ Etiqueta resguardada en Cola Zebra Retenida (también podés reimprimirla desde Historial).';
+                            } else if (mode === 'BLOQUEADA_LABORATORIO') {
+                                notaImpresion = ' 🛠️ Etiqueta simulada en Modo Laboratorio.';
+                            }
+                        } catch (errImp) {
                             console.error('Error Zebra:', errImp);
-                            Swal.fire('Atención', 'Stock liberado y reenvasado a ventas, pero la impresora Zebra no respondió. Genera la etiqueta manual desde el módulo interno.', 'warning');
+                            notaImpresion = ' ⚠️ No se pudo enviar la etiqueta automáticamente; podés reimprimirla desde el botón 🖨️ Etiqueta del Historial.';
                         }
                     }
 
-                    const msgExitoLib = data.aviso_stock_previo
-                        ? data.aviso_stock_previo
-                        : 'Stock reenvasado transferido a Ventas exitosamente.';
+                    const msgExitoLib = (data.aviso_stock_previo || data.message || 'Stock reenvasado transferido a Ventas exitosamente.') + notaImpresion;
                     Swal.fire('¡Éxito!', msgExitoLib, 'success').then(() => {
                         setTimeout(() => {
-                            cargarStock(); 
-                            cargarHistorial(); 
+                            cargarStock();
+                            cargarHistorial();
                         }, 200);
                     });
                 } else {
@@ -5447,11 +5551,15 @@
                     // Lógica para acciones (Revertir / Imprimir)
                     let accionCell = '<div style="display:flex; justify-content:flex-end; gap:5px;">';
 
-                    // Botón Revertir (Solo Liberaciones no revertidas)
+                    // Botones para Liberaciones no revertidas: Imprimir Etiqueta (Artículo + Lote) y Revertir
                     if (mov.tipo_movimiento === 'LIBERACION' && mov.estado !== 'REVERTIDO') {
                         accionCell += `
-                            <button class="btn-conciliar" style="padding: 2px 6px; font-size: 0.75em; background-color: #ffc107; color: #000;" 
-                                onclick="revertirAccion('${mov.id}', '${mov.articulo_numero}')" title="Deshacer Movimiento">
+                            <button class="btn-conciliar" style="padding: 3px 8px; font-size: 0.78em; background-color: #0284c7; color: #fff; font-weight: 700;"
+                                onclick="abrirModalImprimirEtiquetaLiberacion(${mov.id})" title="Imprimir etiqueta de artículo y lote">
+                                🖨️ Etiqueta
+                            </button>
+                            <button class="btn-conciliar" style="padding: 3px 7px; font-size: 0.78em; background-color: #ffc107; color: #000;" 
+                                onclick="revertirAccion('${mov.id}', '${mov.articulo_numero}')" title="Deshacer Movimiento y devolver a Mantenimiento">
                                 ↩️
                             </button>
                          `;
@@ -5482,15 +5590,23 @@
 
                     accionCell += '</div>';
 
+                    const esReenvasadoHist = mov.tipo_movimiento === 'LIBERACION' && mov.articulo_destino_numero && mov.articulo_destino_numero !== mov.articulo_numero;
+                    const loteBadgeHist = mov.lote_asignado
+                        ? ` <span style="display:inline-block;margin-left:4px;padding:1px 6px;border-radius:999px;font-size:0.74em;font-weight:700;background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;">🏷️ ${escapeHtmlMant(mov.lote_asignado)}</span>`
+                        : '';
+                    const destinoInfoHist = esReenvasadoHist
+                        ? `<br><small style="color:#0369a1;font-weight:700;">➔ ${escapeHtmlMant(mov.cantidad_destino)} u. #${escapeHtmlMant(mov.articulo_destino_numero)}</small>`
+                        : '';
+
                     const row = document.createElement('tr');
                     row.innerHTML = `
                         <td>${new Date(mov.fecha_movimiento).toLocaleString()}</td>
-                        <td><strong>${mov.articulo_nombre || mov.articulo_numero}</strong>${mov.articulo_numero ? `<br><small style="color:#666;">${mov.articulo_numero}</small>` : ''}</td>
+                        <td><strong>${escapeHtmlMant(mov.articulo_nombre || mov.articulo_numero)}</strong>${mov.articulo_numero ? `<br><small style="color:#666;">${escapeHtmlMant(mov.articulo_numero)}</small>` : ''}${destinoInfoHist}${loteBadgeHist}</td>
                         <td><span class="status-badge ${badgeClass}">${mov.tipo_movimiento}</span></td>
                         <td><strong>${parseFloat(mov.cantidad).toFixed(3).replace('.', ',')}</strong></td>
-                        <td>${mov.usuario}</td>
+                        <td>${escapeHtmlMant(mov.usuario)}</td>
                         <td style="font-style: italic; color: #666;">
-                            ${mov.observaciones || '-'}
+                            ${escapeHtmlMant(mov.observaciones || '-')}
                             <div style="float: right; margin-left: 10px;">${accionCell}</div>
                         </td>
                     `;
@@ -5540,6 +5656,142 @@
                 alert('❌ Error al revertir: ' + error.message);
             }
         }
+
+        async function abrirModalImprimirEtiquetaLiberacion(movimientoId) {
+            try {
+                Swal.fire({ title: 'Consultando artículo y lotes...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+                const res = await fetch(`/api/produccion/mantenimiento/lote-opciones?movimiento_id=${encodeURIComponent(movimientoId)}`);
+                const info = await res.json();
+                if (!res.ok || !info.success) {
+                    throw new Error(info.error || 'No se pudieron obtener los datos del movimiento.');
+                }
+
+                const artDest = info.articulo_destino || info.articulo_origen;
+                const defaultCopies = Math.max(1, Math.round(Number(info.cantidad_destino_sugerida || info.cantidad_origen || 1)));
+                const chipsHtml = (info.opciones || []).map(op => {
+                    const isRec = op.codigo === info.lote_recomendado;
+                    const icon = op.origen === 'LOTE_MANTENIMIENTO' ? '✨ ' : (op.origen === 'LOTE_RETIRO_ORIGEN' ? '🎯 ' : '🏷️ ');
+                    return `<button type="button" class="swal-hist-lote-chip" data-lote="${escapeHtmlMant(op.codigo)}"
+                        title="${escapeHtmlMant(op.detalle || op.etiqueta)}"
+                        style="padding:4px 9px;font-size:12px;border-radius:999px;cursor:pointer;font-weight:700;border:1px solid ${isRec ? '#0284c7' : '#cbd5e1'};background:${isRec ? '#e0f2fe' : '#fff'};color:${isRec ? '#0369a1' : '#0f172a'};">
+                        ${icon}${escapeHtmlMant(op.etiqueta)}
+                    </button>`;
+                }).join('');
+
+                const notaEtiqueta = info.sin_datos_etiqueta
+                    ? `<div style="margin-top:6px;font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:6px 9px;">⚠️ El bulto ingresó sin etiqueta${info.motivo_sin_etiqueta ? ` (${escapeHtmlMant(info.motivo_sin_etiqueta)})` : ''}. Se sugiere <b>${escapeHtmlMant(info.lote_mantenimiento)}</b> o elegir un lote de producción reciente.</div>`
+                    : (info.numero_lote_informado
+                        ? `<div style="margin-top:6px;font-size:12px;color:#065f46;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:6px;padding:6px 9px;">🎯 Lote informado en retiro: <b>${escapeHtmlMant(info.numero_lote_informado)}</b> → recomendado <b>${escapeHtmlMant(info.lote_recomendado)}</b></div>`
+                        : '');
+
+                const result = await Swal.fire({
+                    title: '🖨️ Imprimir Etiqueta de Artículo y Lote',
+                    width: '560px',
+                    html: `
+                        <div style="text-align:left;font-family:inherit;">
+                            <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;margin-bottom:12px;">
+                                <div style="font-size:11.5px;font-weight:800;color:#475569;text-transform:uppercase;">Artículo Destino (Ventas)</div>
+                                <div style="font-size:15px;font-weight:800;color:#0f172a;margin-top:2px;">[${escapeHtmlMant(artDest.numero)}] ${escapeHtmlMant(artDest.nombre)}</div>
+                                <div style="font-size:12.5px;color:#475569;margin-top:2px;">Código de barras: <b>${escapeHtmlMant(artDest.codigo_barras)}</b> · Cant. destino: <b>${info.cantidad_destino_sugerida} u.</b></div>
+                                ${info.es_reenvasado_distinto ? `<div style="font-size:12px;color:#0369a1;margin-top:3px;font-weight:700;">Reenvasado desde ${info.cantidad_origen} u. #${escapeHtmlMant(info.articulo_origen.numero)}</div>` : ''}
+                            </div>
+                            ${notaEtiqueta}
+                            <div style="margin-top:12px;">
+                                <label style="display:block;font-size:13px;font-weight:700;color:#1e293b;margin-bottom:4px;">Modo de Impresión Zebra</label>
+                                <select id="swal-hist-modo-et" style="width:100%;padding:8px 10px;border:1px solid #94a3b8;border-radius:6px;font-size:13.5px;font-weight:600;">
+                                    <option value="ARTICULO_Y_LOTE" selected>🏷️ Artículo + Etiqueta de Lote (Par doble columna)</option>
+                                    <option value="SOLO_ARTICULO">📦 Solo Etiqueta de Artículo (sin lote)</option>
+                                    <option value="SOLO_LOTE">🔖 Solo Etiqueta de Lote</option>
+                                </select>
+                            </div>
+                            <div id="swal-hist-lote-section" style="margin-top:12px;">
+                                <label style="display:block;font-size:13px;font-weight:700;color:#1e293b;margin-bottom:4px;">Código de Lote</label>
+                                <input id="swal-hist-lote-input" type="text" value="${escapeHtmlMant(info.lote_recomendado || info.lote_mantenimiento || '')}" style="width:100%;box-sizing:border-box;padding:8px 10px;border:1.5px solid #0284c7;border-radius:6px;font-family:Consolas,monospace;font-size:14px;font-weight:800;text-transform:uppercase;">
+                                <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">${chipsHtml}</div>
+                            </div>
+                            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:14px;padding-top:10px;border-top:1px solid #e2e8f0;">
+                                <label style="font-size:13px;font-weight:700;color:#1e293b;display:flex;align-items:center;gap:6px;">
+                                    Cantidad:
+                                    <input id="swal-hist-copias" type="number" min="1" step="1" value="${defaultCopies}" style="width:70px;padding:5px 8px;border:1px solid #94a3b8;border-radius:5px;font-weight:700;text-align:center;">
+                                </label>
+                                <label style="font-size:12.5px;color:#334155;display:flex;align-items:center;gap:6px;cursor:pointer;">
+                                    <input id="swal-hist-fechas" type="checkbox" ${artDest.recordar_fecha_etiqueta ? 'checked' : ''}>
+                                    Incluir ENV / VTO (+8 meses)
+                                </label>
+                            </div>
+                        </div>
+                    `,
+                    showCancelButton: true,
+                    confirmButtonText: '🖨️ Imprimir Ahora',
+                    cancelButtonText: 'Cancelar',
+                    confirmButtonColor: '#0284c7',
+                    didOpen: () => {
+                        const modoSel = document.getElementById('swal-hist-modo-et');
+                        const loteSec = document.getElementById('swal-hist-lote-section');
+                        const loteInp = document.getElementById('swal-hist-lote-input');
+                        modoSel.addEventListener('change', () => {
+                            loteSec.style.display = modoSel.value === 'SOLO_ARTICULO' ? 'none' : 'block';
+                        });
+                        document.querySelectorAll('.swal-hist-lote-chip').forEach(btn => {
+                            btn.addEventListener('click', () => {
+                                loteInp.value = btn.dataset.lote || '';
+                            });
+                        });
+                    },
+                    preConfirm: () => {
+                        const modo = document.getElementById('swal-hist-modo-et').value;
+                        const lote = String(document.getElementById('swal-hist-lote-input').value || '').trim().toUpperCase();
+                        const copias = Math.max(1, parseInt(document.getElementById('swal-hist-copias').value, 10) || 1);
+                        const incluirFechas = Boolean(document.getElementById('swal-hist-fechas').checked);
+                        if ((modo === 'ARTICULO_Y_LOTE' || modo === 'SOLO_LOTE') && !lote) {
+                            Swal.showValidationMessage('⚠️ Ingresá o seleccioná un código de lote.');
+                            return false;
+                        }
+                        return { modo, lote, copias, incluirFechas };
+                    }
+                });
+
+                if (!result.isConfirmed) return;
+                const p = result.value;
+
+                Swal.fire({ title: 'Enviando a Zebra...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+                const impRes = await fetch('/api/produccion/mantenimiento/imprimir-etiqueta-liberacion', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        movimiento_id: movimientoId,
+                        articulo_numero: artDest.numero,
+                        cantidad: p.copias,
+                        modo_impresion: p.modo,
+                        lote: p.lote,
+                        incluir_fechas: p.incluirFechas
+                    })
+                });
+                const impData = await impRes.json();
+                if (!impRes.ok || !impData.success) {
+                    throw new Error(impData.error || 'Error al imprimir la etiqueta.');
+                }
+
+                const mode = impData.print_result?.mode || '';
+                let titulo = '🖨️ Orden Enviada';
+                let mensaje = `Se enviaron ${p.copias} etiqueta(s) de [${artDest.numero}]${impData.lote_guardado ? ` · Lote ${impData.lote_guardado}` : ''}.`;
+                if (mode === 'PENDIENTE_CONFIRMACION_GALPON') {
+                    titulo = '⏳ Retenida en Cola Zebra';
+                    mensaje += ' Como esta estación no es PcAlmacen, quedó lista en 🖨️ Cola Zebra Retenida para confirmarla en el depósito.';
+                } else if (mode === 'BLOQUEADA_LABORATORIO') {
+                    titulo = '🛠️ Simulada en Laboratorio';
+                    mensaje += ' En Modo Laboratorio no se dispara la Zebra física.';
+                } else {
+                    mensaje += ' Impresión enviada directo a la Zebra de PcAlmacen.';
+                }
+                await Swal.fire(titulo, mensaje, 'success');
+                cargarHistorial();
+            } catch (error) {
+                console.error(error);
+                Swal.fire('Error', 'No se pudo imprimir la etiqueta: ' + error.message, 'error');
+            }
+        }
+        window.abrirModalImprimirEtiquetaLiberacion = abrirModalImprimirEtiquetaLiberacion;
 
         async function imprimirEtiquetaHistorial(ingDataEncoded) {
             try {
