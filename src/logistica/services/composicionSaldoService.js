@@ -10,6 +10,10 @@
  */
 
 const { pool } = require('../config/database');
+const {
+  resolverFechaValorRetiroNotaCredito,
+  obtenerDevolucionesPendientesNCCliente
+} = require('../../shared/devolucionFechaValorHelper');
 
 const UMBRAL_MINIMO_FACTURACION_FINANCIACION = 500.00;
 const VENTANA_CIERRE_REMANENTE_DIAS = 4;
@@ -711,6 +715,54 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
     }
   }
 
+  // Pre-resolver Notas de Crédito (Fecha Valor Retiro + factura asociada) y ordenar financieramente
+  const debitosPorComprobanteId = new Map();
+  for (const m of movs) {
+    if (m.tipo_movimiento === 'DEBITO' && m.comprobante_id) {
+      debitosPorComprobanteId.set(String(m.comprobante_id), m);
+    }
+  }
+  for (const m of movs) {
+    if (m.es_apertura) {
+      m._ordenFinancieroMs = Number.NEGATIVE_INFINITY;
+      continue;
+    }
+    const baseMs = new Date(m.fecha_movimiento || m.creado_en).getTime();
+    m._ordenFinancieroMs = Number.isFinite(baseMs) ? baseMs : 0;
+    if (m.tipo_movimiento === 'CREDITO' && m.tipo_comprobante === 'NOTA_CREDITO') {
+      try {
+        const infoFechaValor = await resolverFechaValorRetiroNotaCredito(db, {
+          facturaId: m.comprobante_id,
+          presupuestoId: m.presupuesto_id,
+          fechaEmisionFallback: m.fecha_movimiento,
+          metadatosExistentes: m.metadatos
+        });
+        m._infoFechaValorRetiro = infoFechaValor;
+        m._facturaAsociadaId = infoFechaValor.factura_asociada_id || null;
+        if (infoFechaValor.fecha_valor_retiro) {
+          let tsEf = infoFechaValor.fecha_valor_retiro.getTime();
+          if (m._facturaAsociadaId && debitosPorComprobanteId.has(String(m._facturaAsociadaId))) {
+            const movAsoc = debitosPorComprobanteId.get(String(m._facturaAsociadaId));
+            const tsAsoc = new Date(movAsoc.fecha_movimiento || movAsoc.creado_en).getTime();
+            if (Number.isFinite(tsAsoc) && tsEf <= tsAsoc) {
+              tsEf = tsAsoc + 1;
+            }
+          }
+          m._ordenFinancieroMs = tsEf;
+        }
+      } catch (errNcFv) {
+        console.warn('⚠️ [COMPOSICION-SALDO] Advertencia resolviendo fecha_valor_retiro NC:', errNcFv.message);
+      }
+    }
+  }
+  movs.sort((a, b) => {
+    if (a.es_apertura && !b.es_apertura) return -1;
+    if (!a.es_apertura && b.es_apertura) return 1;
+    const diff = (a._ordenFinancieroMs || 0) - (b._ordenFinancieroMs || 0);
+    if (diff !== 0) return diff;
+    return (Number(a.id) || 0) - (Number(b.id) || 0);
+  });
+
   // --- MOTOR FIFO DETERMINISTA CON IMPUTACIÓN PROPORCIONAL CAPITAL + FINANCIACIÓN ---
   const debitosAbiertos = [];
   const pagosConFinanciacion = [];
@@ -784,7 +836,11 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
 
     } else if (m.tipo_movimiento === 'CREDITO') {
       let creditoRestante = monto;
-      const fechaCred = new Date(m.fecha_movimiento || m.creado_en);
+      const esNotaCredito = (m.tipo_comprobante === 'NOTA_CREDITO');
+      const fechaFiscalMov = new Date(m.fecha_movimiento || m.creado_en);
+      const fechaCred = (esNotaCredito && m._infoFechaValorRetiro?.fecha_valor_retiro)
+        ? m._infoFechaValorRetiro.fecha_valor_retiro
+        : fechaFiscalMov;
       ultimaFechaCredito = fechaCred;
 
       // CASO ESPECIAL 1: Movimiento de crédito separado que cancela específicamente el Interés de Financiación
@@ -928,8 +984,8 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
       const esNotaCreditoOAjuste = ['NOTA_CREDITO', 'AJUSTE_REDONDEO', 'AJUSTE_AUTOMATICO', 'AJUSTE_MANUAL', 'AJUSTE_APERTURA'].includes(m.tipo_comprobante);
 
       // A) Si es Nota de Crédito con factura asociada directa, imputar prioritariamente a esa factura (100% capital)
-      let facturaAsociadaId = null;
-      if (m.comprobante_id) {
+      let facturaAsociadaId = esNotaCredito ? (m._facturaAsociadaId || null) : null;
+      if (m.comprobante_id && !esNotaCredito) {
         const ncRes = await db.query(
           `SELECT factura_asociada_id FROM public.factura_facturas WHERE id = $1`,
           [m.comprobante_id]
@@ -949,6 +1005,13 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
         tipo_comprobante: m.tipo_comprobante,
         codigo_sobre: meta?.codigo_sobre || null,
         fecha_pago: fechaCred.toISOString(),
+        ...(esNotaCredito ? {
+          es_nota_credito: true,
+          fecha_emision_fiscal: fechaFiscalMov.toISOString(),
+          fecha_valor_retiro: fechaCred.toISOString(),
+          tipo_fecha_valor_retiro: m._infoFechaValorRetiro?.tipo_fecha_valor_retiro || 'FECHA_EMISION_NC',
+          detalle_fecha_valor_retiro: m._infoFechaValorRetiro?.detalle || null
+        } : {}),
         monto_pago_total: Math.round(monto * 100) / 100,
         capital_cancelado_total: 0,
         financiacion_neta_cancelada: 0,
@@ -974,6 +1037,33 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
             debitoAsociado.monto_pendiente = 0;
             debitoAsociado.fecha_cancelacion = fechaCred;
           }
+          const diasAlRetiro = Math.max(0, Math.round((aFechaCalendarioAR(fechaCred) - aFechaCalendarioAR(debitoAsociado.punto_cero)) / (1000 * 60 * 60 * 24)));
+          const detItemAsoc = {
+            debito_mov_id: debitoAsociado.mov_id,
+            comprobante_id: debitoAsociado.comprobante_id,
+            comprobante_descripcion: debitoAsociado.descripcion,
+            dias_al_pago: diasAlRetiro,
+            es_nota_credito: true,
+            imputacion_directa_factura_asociada: true,
+            fecha_valor_retiro: fechaCred.toISOString(),
+            fecha_emision_fiscal: fechaFiscalMov.toISOString(),
+            tipo_fecha_valor_retiro: m._infoFechaValorRetiro?.tipo_fecha_valor_retiro || 'FECHA_EMISION_NC',
+            con_financiacion: false,
+            con_financiacion_bonificada: false,
+            monto_total_aplicado: Math.round(aplicar * 100) / 100,
+            capital_cancelado: Math.round(aplicar * 100) / 100,
+            financiacion_neta_cancelada: 0,
+            financiacion_iva_cancelada: 0,
+            financiacion_con_iva_cancelada: 0,
+            capital_remanente_comprobante: debitoAsociado.monto_pendiente
+          };
+          debitoAsociado.pagos_aplicados.push({
+            ...detItemAsoc,
+            pago_mov_id: m.id,
+            fecha_pago: fechaCred.toISOString(),
+            codigo_sobre: null
+          });
+          desgloseEstePago.detalles_comprobantes.push(detItemAsoc);
         }
       }
 
@@ -1016,7 +1106,7 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
           if (d.monto_pendiente <= 0.005) {
             d.monto_pendiente = 0;
             d.fecha_cancelacion = fechaCred;
-            if (esFacturaComercial && esPostVigencia && diasAlPago > diasTopeSinComodin && diasAlPago <= diasTopeComodin && usadosEnAnio < cupoCortesiasAnual) {
+            if (!esNotaCredito && esFacturaComercial && esPostVigencia && diasAlPago > diasTopeSinComodin && diasAlPago <= diasTopeComodin && usadosEnAnio < cupoCortesiasAnual) {
               comodinesUsadosPorAnio[anioPago] = usadosEnAnio + 1;
               d.uso_comodin_efectivo = true;
               d.numero_comodin_anio = usadosEnAnio + 1;
@@ -1048,6 +1138,12 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
             comprobante_id: d.comprobante_id,
             comprobante_descripcion: d.descripcion,
             dias_al_pago: diasAlPago,
+            ...(esNotaCredito ? {
+              es_nota_credito: true,
+              fecha_valor_retiro: fechaCred.toISOString(),
+              fecha_emision_fiscal: fechaFiscalMov.toISOString(),
+              tipo_fecha_valor_retiro: m._infoFechaValorRetiro?.tipo_fecha_valor_retiro || 'FECHA_EMISION_NC'
+            } : {}),
             con_financiacion: false,
             con_financiacion_bonificada: finBonifConIva > 0,
             monto_total_aplicado: Math.round(aplicar * 100) / 100,
@@ -1330,6 +1426,27 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
   // El saldo de capital real pendiente es sumaPendiente (si no hay saldo a favor)
   const saldoFinal = capasPendientes.length > 0 ? sumaPendiente : saldoContableTabla;
 
+  // Devoluciones físicas activas en Mantenimiento pendientes de Nota de Crédito (resguardo preventivo)
+  let devolucionesPendientesNc = {
+    tiene_pendientes: false,
+    cantidad_items: 0,
+    tiene_monto_estimado: false,
+    monto_estimado_total_con_iva: 0,
+    saldo_capital_estimado_post_nc: Math.round(Math.max(0, saldoFinal) * 100) / 100,
+    items: []
+  };
+  if (opciones.omitirDevolucionesPendientes !== true) {
+    try {
+      devolucionesPendientesNc = await obtenerDevolucionesPendientesNCCliente(db, {
+        codigoBunkerCliente: cc.codigo_bunker_cliente,
+        lomasSoftId: cc.lomas_soft_id,
+        saldoActual: saldoFinal
+      });
+    } catch (errDevPend) {
+      console.warn('⚠️ [COMPOSICION-SALDO] Advertencia consultando devoluciones pendientes NC:', errDevPend.message);
+    }
+  }
+
   // Si la cuenta no tiene deuda (está al día o tiene saldo a favor)
   if (saldoFinal <= 0.005 && capasPendientes.length === 0) {
     return {
@@ -1371,6 +1488,7 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
       condicion_comercial: 'AL_DIA_OPTIMO',
       capas: [],
       comprobantes_cancelados: comprobantesCancelados,
+      devoluciones_pendientes_nc: devolucionesPendientesNc,
       texto_whatsapp_composicion: ''
     };
   }
@@ -1490,6 +1608,7 @@ async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
     condicion_comercial_texto: condicionComercialTexto,
     capas: capasPendientes,
     comprobantes_cancelados: comprobantesCancelados,
+    devoluciones_pendientes_nc: devolucionesPendientesNc,
     texto_whatsapp_composicion: textoWhatsapp
   };
 }
@@ -1786,6 +1905,14 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool, opciones = 
     financiacion_iva_cancelada: financiacionIvaCancelada,
     financiacion_con_iva_cancelada: financiacionConIvaCancelada,
     tiene_financiacion_imputada: financiacionConIvaCancelada > 0,
+    devoluciones_pendientes_nc: comp.devoluciones_pendientes_nc || {
+      tiene_pendientes: false,
+      cantidad_items: 0,
+      tiene_monto_estimado: false,
+      monto_estimado_total_con_iva: 0,
+      saldo_capital_estimado_post_nc: saldoCapitalActual,
+      items: []
+    },
     detalles_comprobantes: detallesComprobantes
   };
 }

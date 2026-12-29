@@ -820,6 +820,28 @@ async function abrirModalAuditoria(codigoSobre) {
                         totalCapitalCancelado = Math.round((totalCapitalCancelado + disponible) * 100) / 100;
                     }
 
+                    const devPendSobre = salvavidasSimCliente?.devoluciones_pendientes_nc || null;
+                    const bannerDevPendSobreHtml = (devPendSobre && devPendSobre.tiene_pendientes && Array.isArray(devPendSobre.items) && devPendSobre.items.length > 0)
+                        ? (() => {
+                            const itemsHtml = devPendSobre.items.map(it => {
+                                const fRet = it.fecha_retiro ? new Date(it.fecha_retiro).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', day: '2-digit', month: '2-digit', year: 'numeric' }) : '-';
+                                const estTxt = (it.monto_estimado_con_iva !== null && Number(it.monto_estimado_con_iva) > 0) ? ` (~${formatCurrency(Number(it.monto_estimado_con_iva))})` : '';
+                                const skuTxt = it.articulo_numero ? `[${it.articulo_numero}] ` : '';
+                                return `<div style="font-size:0.75rem;color:#78350f;">• <strong>${skuTxt}${it.descripcion || 'Mercadería'}</strong> × ${it.cantidad} u. · Retiro: ${fRet}${estTxt}</div>`;
+                            }).join('');
+                            const totEstSobre = Number(devPendSobre.monto_estimado_total_con_iva || 0) > 0
+                                ? ` · NC est.: ${formatCurrency(Number(devPendSobre.monto_estimado_total_con_iva))}`
+                                : '';
+                            return `
+                                <div style="background:#fffbeb;border:1.5px solid #f59e0b;border-radius:7px;padding:8px 10px;margin-bottom:8px;">
+                                    <div style="font-size:0.77rem;font-weight:800;color:#92400e;margin-bottom:3px;">📦 Devolución en Mantenimiento pendiente de NC${totEstSobre}</div>
+                                    ${itemsHtml}
+                                    <div style="font-size:0.71rem;color:#92400e;margin-top:3px;">Emití la Nota de Crédito antes de liquidar financiación sobre este sobre.</div>
+                                </div>
+                            `;
+                        })()
+                        : '';
+
                     if (totalInteresCancelado > 0.01) {
                         const d0 = detallesComp[0] || {};
                         const cupoComSobre = reglas.cupo_cortesias_anual ?? 3;
@@ -843,6 +865,7 @@ async function abrirModalAuditoria(codigoSobre) {
                         };
 
                         boxImputacion.innerHTML = `
+                            ${bannerDevPendSobreHtml}
                             <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #7c3aed; border-radius: 8px; padding: 10px 12px; font-size: 0.81rem;">
                                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
                                     <span style="font-weight: 800; color: #0f172a;">Imputación del sobre (${formatCurrency(montoSim)})</span>
@@ -891,13 +914,14 @@ async function abrirModalAuditoria(codigoSobre) {
                             </div>
                         ` : '';
                         boxImputacion.innerHTML = `
+                            ${bannerDevPendSobreHtml}
                             ${antiSobreBanner}
                             <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; padding: 8px 12px; font-size: 0.79rem; color: #166534;">
                                 ✅ <strong>Imputación 100% a Capital Facturado (${formatCurrency(montoSim)}):</strong> El cliente no registra cargos de financiación devengados sobre este pago${sobre.fecha_creacion ? ` (evaluado a fecha del sobre: ${new Date(sobre.fecha_creacion).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })})` : ''}.
                             </div>
                         `;
                     } else {
-                        boxImputacion.innerHTML = '';
+                        boxImputacion.innerHTML = bannerDevPendSobreHtml;
                     }
                 }
             };

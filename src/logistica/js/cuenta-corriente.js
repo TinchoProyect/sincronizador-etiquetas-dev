@@ -595,6 +595,9 @@ document.addEventListener('DOMContentLoaded', () => {
             // Cargar presupuestos Puesto 007 pendientes
             cargarPresupuestosPendientes007(cuentaId);
 
+            // Limpiar banner preventivo de devoluciones antes de recargar
+            actualizarBannerDevolucionesPendientesCC(null);
+
             // Cargar composición de saldo y factor tiempo (Punto Cero Logístico)
             cargarComposicionSaldo(cuentaId);
 
@@ -610,6 +613,95 @@ document.addEventListener('DOMContentLoaded', () => {
                     </td>
                 </tr>
             `;
+        }
+    }
+
+    // --- RESGUARDO PREVENTIVO: DEVOLUCIONES FÍSICAS EN MANTENIMIENTO PENDIENTES DE NOTA DE CRÉDITO ---
+    function formatearFechaCortaAR(val) {
+        if (!val) return '-';
+        const d = new Date(val);
+        if (isNaN(d.getTime())) return '-';
+        return d.toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', day: '2-digit', month: '2-digit', year: 'numeric' });
+    }
+
+    function escapeHtmlCC(str) {
+        return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function renderizarBannerDevolucionesPendientesNC(devInfo, { compacto = false } = {}) {
+        if (!devInfo || !devInfo.tiene_pendientes || !Array.isArray(devInfo.items) || devInfo.items.length === 0) {
+            return '';
+        }
+        const urlMantRaw = 'http://localhost:3002/pages/gestion-mantenimiento.html';
+        const urlFacRaw = 'http://localhost:3004/pages/facturas.html';
+        const urlMant = typeof window.LAMDA_RESOLVE_URL === 'function' ? window.LAMDA_RESOLVE_URL(urlMantRaw) : urlMantRaw;
+        const urlFac = typeof window.LAMDA_RESOLVE_URL === 'function' ? window.LAMDA_RESOLVE_URL(urlFacRaw) : urlFacRaw;
+        const cant = devInfo.items.length;
+        const tieneEst = Number(devInfo.monto_estimado_total_con_iva || 0) > 0;
+        const totalEstStr = formatCurrency(Number(devInfo.monto_estimado_total_con_iva || 0));
+        const postNcStr = formatCurrency(Number(devInfo.saldo_capital_estimado_post_nc || 0));
+
+        const filas = devInfo.items.map(it => {
+            const skuTxt = it.articulo_numero ? `[${escapeHtmlCC(it.articulo_numero)}] ` : '';
+            const descTxt = escapeHtmlCC(it.descripcion || 'Mercadería en calificación');
+            const fRet = formatearFechaCortaAR(it.fecha_retiro);
+            const cantTxt = Number(it.cantidad || 0).toLocaleString('es-AR', { maximumFractionDigits: 3 });
+            const origTxt = it.factura_origen_label ? ` · s/ ${escapeHtmlCC(it.factura_origen_label)}` : '';
+            const estTxt = (it.monto_estimado_con_iva !== null && it.monto_estimado_con_iva !== undefined && Number(it.monto_estimado_con_iva) > 0)
+                ? `<strong style="color:#92400e;">~${formatCurrency(Number(it.monto_estimado_con_iva))}</strong>`
+                : `<span style="color:#64748b;">A definir</span>`;
+            const esBorrador = it.estado_nc === 'BORRADOR_EN_FACTURACION';
+            const badgeEstado = esBorrador
+                ? `<a href="${urlFac}" target="_blank" style="background:#dbeafe;color:#1e40af;border:1px solid #93c5fd;padding:1px 7px;border-radius:999px;font-size:${compacto ? '10px' : '0.78em'};font-weight:700;text-decoration:none;white-space:nowrap;">Borrador NC #${it.nc_borrador_id || ''} pend. CAE ↗</a>`
+                : `<a href="${urlMant}" target="_blank" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:1px 7px;border-radius:999px;font-size:${compacto ? '10px' : '0.78em'};font-weight:700;text-decoration:none;white-space:nowrap;">Pend. generar NC en Mant. ↗</a>`;
+
+            return `
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;background:#ffffff;border:1px solid #fcd34d;border-radius:6px;padding:${compacto ? '5px 8px' : '7px 10px'};font-size:${compacto ? '11.2px' : '0.88em'};color:#1e293b;">
+                    <div style="min-width:0;">
+                        <strong>${skuTxt}${descTxt}</strong> × ${cantTxt} u.
+                        <span style="color:#64748b;font-size:0.92em;"> · Retiro Hoja de Ruta: <strong>${fRet}</strong>${origTxt}</span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        ${estTxt}
+                        ${badgeEstado}
+                    </div>
+                </div>
+            `;
+        }).join('');
+
+        return `
+            <div style="background:#fffbeb;border:2px solid #f59e0b;border-radius:8px;padding:${compacto ? '9px 11px' : '12px 16px'};color:#78350f;${compacto ? 'margin-bottom:12px;' : ''}">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+                    <div style="font-weight:800;font-size:${compacto ? '12px' : '0.96em'};color:#92400e;">
+                        📦 Devolución retirada en Hoja de Ruta pendiente de Nota de Crédito (${cant} ${cant === 1 ? 'ítem' : 'ítems'})
+                    </div>
+                    ${tieneEst ? `<span style="font-size:${compacto ? '11px' : '0.85em'};font-weight:700;color:#78350f;background:#fde68a;padding:2px 8px;border-radius:999px;">NC est. c/IVA: ${totalEstStr} · Saldo post-NC est.: ${postNcStr}</span>` : ''}
+                </div>
+                <div style="display:flex;flex-direction:column;gap:5px;">
+                    ${filas}
+                </div>
+                <div style="font-size:${compacto ? '10.6px' : '0.82em'};color:#92400e;margin-top:6px;line-height:1.35;">
+                    Emití la Nota de Crédito antes de liquidar financiación para no computar Servicio de Financiación sobre mercadería ya retirada.
+                </div>
+            </div>
+        `;
+    }
+
+    function actualizarBannerDevolucionesPendientesCC(devInfo) {
+        const el = document.getElementById('cc-devoluciones-pendientes-banner');
+        if (!el) return;
+        const html = renderizarBannerDevolucionesPendientesNC(devInfo, { compacto: false });
+        if (!html) {
+            el.style.display = 'none';
+            el.innerHTML = '';
+        } else {
+            el.innerHTML = html;
+            el.style.display = 'block';
         }
     }
 
@@ -634,6 +726,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const comp = data.data;
             window.currentComposicionSaldo = comp;
+            actualizarBannerDevolucionesPendientesCC(comp.devoluciones_pendientes_nc);
 
             // Actualizar mini chips en la card de saldo consolidado
             const containerMini = document.getElementById('cc-composicion-deuda-container');
@@ -757,6 +850,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const sim = json.data;
             window.currentSalvavidasSimulacion = sim;
+            if (sim.devoluciones_pendientes_nc) {
+                actualizarBannerDevolucionesPendientesCC(sim.devoluciones_pendientes_nc);
+            }
 
             card.style.display = 'block';
 
@@ -1621,6 +1717,16 @@ document.addEventListener('DOMContentLoaded', () => {
                     metaMovAccion = {};
                 }
             }
+            let badgeFechaValorRetiroHtml = '';
+            if (esNC && metaMovAccion && metaMovAccion.fecha_valor_retiro) {
+                const diaFiscal = new Date(mov.fecha_movimiento).toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+                const diaRetiro = new Date(metaMovAccion.fecha_valor_retiro).toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+                if (diaRetiro && diaFiscal && diaRetiro !== diaFiscal) {
+                    const retiroFmt = formatearFechaCortaAR(metaMovAccion.fecha_valor_retiro);
+                    const titRet = escapeHtmlCC(metaMovAccion.detalle_fecha_valor_retiro || 'Fecha efectiva de retiro en Hoja de Ruta usada por Salvavidas/FIFO');
+                    badgeFechaValorRetiroHtml = `<div style="margin-top:3px;"><span title="${titRet}" style="display:inline-flex;align-items:center;gap:4px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:1px 7px;border-radius:999px;font-size:0.76em;font-weight:700;">🚚 Fecha valor retiro: ${retiroFmt}</span></div>`;
+                }
+            }
             const esCompensacionNodo = mov.tipo_comprobante === 'COMPENSACION_NODO';
             const esReversionCompNodo = mov.tipo_comprobante === 'REVERSION_COMPENSACION_NODO';
             const esLiquidacionNodo = mov.tipo_comprobante === 'LIQUIDACION_NODO' || mov.tipo_comprobante === 'LIQUIDACION_NODO_PAGO';
@@ -1681,7 +1787,7 @@ document.addEventListener('DOMContentLoaded', () => {
             tr.innerHTML = `
                 <td style="text-align: center;"><input type="checkbox" class="chk-mov-select" data-id="${mov.id}" style="cursor: pointer; width: 15px; height: 15px; accent-color: #25d366;"></td>
                 <td style="color: #475569; font-size: 0.9em;">${fechaStr}</td>
-                <td style="font-weight: 600;">${descText}</td>
+                <td style="font-weight: 600;">${descText}${badgeFechaValorRetiroHtml}</td>
                 <td>${badgeComprobante}</td>
                 <td style="text-align: right;" class="monto-debito">${esDebito ? `+${debitoStr}` : '-'}</td>
                 <td style="text-align: right;" class="monto-credito">${!esDebito ? `-${creditoStr}` : '-'}</td>
@@ -1968,10 +2074,16 @@ document.addEventListener('DOMContentLoaded', () => {
             </div>
         ` : '';
 
+        const devPendCobroHtml = renderizarBannerDevolucionesPendientesNC(
+            simActual?.devoluciones_pendientes_nc || compActual?.devoluciones_pendientes_nc,
+            { compacto: true }
+        );
+
         Swal.fire({
             title: '💵 Registrar Cobro / Pago Recibido',
             html: `
                 <div style="text-align: left; font-family: sans-serif; font-size: 0.95em;">
+                    ${devPendCobroHtml}
                     ${sobresAvisoHtml}
                     <div style="margin-bottom: 12px;">
                         <label style="display:block; font-weight:600; margin-bottom:4px;">Monto del Pago (ARS) <span style="color:red">*</span></label>

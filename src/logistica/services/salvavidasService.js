@@ -353,10 +353,21 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
     const fechaRef = fechaCorteOpt ? composicionSaldoService.normalizarFechaCorteAR(fechaCorteOpt) : new Date();
 
     // 1. Obtener composición de saldo mediante FIFO determinista
-    const comp = await composicionSaldoService.calcularComposicionSaldo(cuentaId, db, { fechaCorte: fechaCorteOpt });
+    const comp = await composicionSaldoService.calcularComposicionSaldo(cuentaId, db, {
+        fechaCorte: fechaCorteOpt,
+        omitirDevolucionesPendientes: Boolean(opciones?.omitirDevolucionesPendientes)
+    });
     if (!comp) return null;
 
     const saldoActual = comp.saldo_actual || 0;
+    const devolucionesPendientesNc = comp.devoluciones_pendientes_nc || {
+        tiene_pendientes: false,
+        cantidad_items: 0,
+        tiene_monto_estimado: false,
+        monto_estimado_total_con_iva: 0,
+        saldo_capital_estimado_post_nc: Math.round(Math.max(0, saldoActual) * 100) / 100,
+        items: []
+    };
     const reglas = await resolverReglasFinanciacion(comp.codigo, db);
     const comprobantesCancelados = comp.comprobantes_cancelados || [];
 
@@ -408,6 +419,7 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
             capas_simuladas: [],
             comprobantes_cancelados: comprobantesCancelados,
             comodines_historial: comodinesHistorial,
+            devoluciones_pendientes_nc: devolucionesPendientesNc,
             texto_whatsapp_salvavidas: '',
             texto_pdf_salvavidas: ''
         };
@@ -488,6 +500,7 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
             })),
             comprobantes_cancelados: comprobantesCancelados,
             comodines_historial: comodinesHistorial,
+            devoluciones_pendientes_nc: devolucionesPendientesNc,
             texto_whatsapp_salvavidas: '',
             texto_pdf_salvavidas: ''
         };
@@ -789,6 +802,7 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
         capas_simuladas: capasSimuladas,
         comprobantes_cancelados: comprobantesCancelados,
         comodines_historial: comodinesHistorial,
+        devoluciones_pendientes_nc: devolucionesPendientesNc,
         texto_whatsapp_salvavidas: textoWhatsapp,
         texto_pdf_salvavidas: textoPdf
     };
@@ -928,7 +942,7 @@ async function obtenerDashboardMetricasSombra(db = pool) {
     for (let i = 0; i < pendientesSimulacion.length; i += BATCH_SIZE) {
         const lote = pendientesSimulacion.slice(i, i + BATCH_SIZE);
         const simsLote = await Promise.all(
-            lote.map(item => calcularSimulacionCuenta(item.cli.cuenta_id, { persistir_sombra: false }, db))
+            lote.map(item => calcularSimulacionCuenta(item.cli.cuenta_id, { persistir_sombra: false, omitirDevolucionesPendientes: true }, db))
         );
         for (let j = 0; j < lote.length; j++) {
             resultadosSim.push({ ...lote[j], sim: simsLote[j] });

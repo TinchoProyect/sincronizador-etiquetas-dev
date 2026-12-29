@@ -1389,6 +1389,36 @@ function aplicarProyeccionEnDomModalBanco({
  * Helper único visual ("cero tablero de avión") para renderizar el selector de imputación
  * de financiación en ambos modales bancarios (sugerido y buscador universal).
  */
+function renderizarAvisoDevolucionesPendientesBanco(infoFin) {
+    if (!infoFin) return '';
+    const devPend = infoFin?.salv?.devoluciones_pendientes_nc || infoFin?.comp?.devoluciones_pendientes_nc || null;
+    if (!devPend || !devPend.tiene_pendientes || !Array.isArray(devPend.items) || devPend.items.length === 0) {
+        return '';
+    }
+    const itemsHtml = devPend.items.map(it => {
+        const fRet = it.fecha_retiro ? new Date(it.fecha_retiro).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', day: '2-digit', month: '2-digit', year: 'numeric' }) : '-';
+        const skuTxt = it.articulo_numero ? `[${it.articulo_numero}] ` : '';
+        const estTxt = (it.monto_estimado_con_iva !== null && Number(it.monto_estimado_con_iva) > 0)
+            ? ` (~${currencyFormatter.format(Number(it.monto_estimado_con_iva))})`
+            : '';
+        return `<div style="font-size: 10.6px; color: #fde68a; line-height: 1.3;">• <strong>${skuTxt}${it.descripcion || 'Mercadería'}</strong> × ${it.cantidad} u. · Retiro: ${fRet}${estTxt}</div>`;
+    }).join('');
+    const totEst = Number(devPend.monto_estimado_total_con_iva || 0) > 0
+        ? ` · NC est.: ${currencyFormatter.format(Number(devPend.monto_estimado_total_con_iva))}`
+        : '';
+    return `
+        <div style="margin-top: 8px; padding: 8px 10px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.55); border-radius: 7px; text-align: left;">
+            <div style="font-size: 11px; font-weight: 800; color: #fbbf24; margin-bottom: 3px;">
+                📦 Devolución retirada en Hoja de Ruta pendiente de NC${totEst}
+            </div>
+            ${itemsHtml}
+            <div style="font-size: 10.1px; color: #fde68a; margin-top: 3px;">
+                Emití la Nota de Crédito en Mantenimiento antes de desglosar financiación.
+            </div>
+        </div>
+    `;
+}
+
 function renderizarBloqueFinanciacionModalBanco({
     radioName,
     saldo,
@@ -1405,7 +1435,9 @@ function renderizarBloqueFinanciacionModalBanco({
     defaultModo = 'BONIFICAR',
     esUniversal = false
 }) {
-    if (esDebito || finActivaConIva <= 0.005 || !infoFin?.sim) return '';
+    if (esDebito) return '';
+    const avisoDevHtml = renderizarAvisoDevolucionesPendientesBanco(infoFin);
+    if (finActivaConIva <= 0.005 || !infoFin?.sim) return avisoDevHtml;
 
     const sim = infoFin.sim;
     const salv = infoFin.salv;
@@ -1527,6 +1559,7 @@ function renderizarBloqueFinanciacionModalBanco({
     }).join('');
 
     return `
+        ${avisoDevHtml}
         <div style="margin-top: 10px;">
             <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap;">
                 <span style="font-size: 11.4px; font-weight: 800; color: #f8fafc;">¿Cómo imputar este cobro?</span>
@@ -2358,7 +2391,7 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                                 radio.addEventListener('change', () => syncUnivProy(radio.value));
                             });
                         } else {
-                            currentSlot.innerHTML = '';
+                            currentSlot.innerHTML = renderizarAvisoDevolucionesPendientesBanco(infoFin);
                             aplicarProyeccionEnDomModalBanco({
                                 radioName: 'swal-modo-fin-banco-univ',
                                 saldoElId: 'swal-univ-saldo-resultante',

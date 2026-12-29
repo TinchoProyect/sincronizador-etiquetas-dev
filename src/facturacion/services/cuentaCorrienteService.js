@@ -8,6 +8,7 @@ const {
     resolverDestinoContableClienteBunker,
     obtenerOCrearCuentaPrincipalBunker
 } = require('../../shared/nodosCuentaUnificadaHelper');
+const { resolverFechaValorRetiroNotaCredito } = require('../../shared/devolucionFechaValorHelper');
 
 const TIPO_COMPROBANTE_MAP = {
     1: 'Factura A',
@@ -136,6 +137,34 @@ const registrarFactura = async (factura, dbClient) => {
             desc = agregarReferenciaNodoADescripcion(desc, destCuenta.nombreMarca);
         }
 
+        // Resolver "Fecha Valor Retiro" (Punto Cero Inverso) si es Nota de Crédito, sin alterar jamás la Fecha Fiscal ARCA
+        let metaRetiroNc = null;
+        if (esNotaCredito) {
+            try {
+                const infoRetiro = await resolverFechaValorRetiroNotaCredito(dbClient, {
+                    facturaId: factura.id,
+                    presupuestoId: factura.presupuesto_id,
+                    facturaAsociadaId: factura.factura_asociada_id,
+                    fechaEmisionFallback: factura.fecha_emision
+                });
+                const fechaEmisionFiscalIso = (factura.fecha_emision instanceof Date
+                    ? factura.fecha_emision.toISOString()
+                    : String(factura.fecha_emision || new Date().toISOString()));
+                metaRetiroNc = {
+                    es_nota_credito: true,
+                    factura_asociada_id: infoRetiro.factura_asociada_id || factura.factura_asociada_id || null,
+                    fecha_emision_fiscal: fechaEmisionFiscalIso,
+                    fecha_valor_retiro: infoRetiro.fecha_valor_retiro.toISOString(),
+                    tipo_fecha_valor_retiro: infoRetiro.tipo_fecha_valor_retiro,
+                    detalle_fecha_valor_retiro: infoRetiro.detalle || null,
+                    id_movimiento_mantenimiento: infoRetiro.id_movimiento_mantenimiento || null,
+                    id_orden_tratamiento: infoRetiro.id_orden_tratamiento || null
+                };
+            } catch (errRetNc) {
+                console.warn(`⚠️ [CC-VINCULACION] Advertencia resolviendo fecha_valor_retiro para NC #${factura.id}:`, errRetNc.message);
+            }
+        }
+
         if (resMovExistente.rows.length > 0) {
             const movPrevio = resMovExistente.rows[0];
             console.log(`ℹ️ [CC-VINCULACION] La factura ID ${factura.id} ya posee movimiento en CC (ID: ${movPrevio.id}, Tipo: ${movPrevio.tipo_comprobante}). Actualizando datos oficiales...`);
@@ -153,18 +182,35 @@ const registrarFactura = async (factura, dbClient) => {
                 fechaMovFinal = movPrevio.fecha_movimiento || fechaMovFinal;
             }
 
-            await dbClient.query(`
-                UPDATE public.factura_cuenta_corriente_movimientos
-                SET tipo_comprobante = $1,
-                    descripcion = $2,
-                    fecha_movimiento = $3
-                WHERE id = $4
-            `, [
-                esNotaCredito ? 'NOTA_CREDITO' : 'FACTURA',
-                descFinal,
-                fechaMovFinal,
-                movPrevio.id
-            ]);
+            if (metaRetiroNc) {
+                await dbClient.query(`
+                    UPDATE public.factura_cuenta_corriente_movimientos
+                    SET tipo_comprobante = $1,
+                        descripcion = $2,
+                        fecha_movimiento = $3,
+                        metadatos = COALESCE(metadatos, '{}'::jsonb) || $4::jsonb
+                    WHERE id = $5
+                `, [
+                    esNotaCredito ? 'NOTA_CREDITO' : 'FACTURA',
+                    descFinal,
+                    fechaMovFinal,
+                    JSON.stringify(metaRetiroNc),
+                    movPrevio.id
+                ]);
+            } else {
+                await dbClient.query(`
+                    UPDATE public.factura_cuenta_corriente_movimientos
+                    SET tipo_comprobante = $1,
+                        descripcion = $2,
+                        fecha_movimiento = $3
+                    WHERE id = $4
+                `, [
+                    esNotaCredito ? 'NOTA_CREDITO' : 'FACTURA',
+                    descFinal,
+                    fechaMovFinal,
+                    movPrevio.id
+                ]);
+            }
 
             if (metaPrev && metaPrev.es_cargo_financiacion) {
                 const idsRelacionados = [metaPrev.pago_origen_id, metaPrev.pago_interes_mov_id]
@@ -200,14 +246,19 @@ const registrarFactura = async (factura, dbClient) => {
             RETURNING id
         `;
         const fechaEmision = factura.fecha_emision || new Date();
-        const metaMovFactura = destCuenta.unificada
-            ? JSON.stringify({
+        let metaObj = null;
+        if (destCuenta.unificada) {
+            metaObj = {
                 nodo_id: destCuenta.nodoId,
                 codigo_nodo: destCuenta.codigoNodo,
                 nodo_marca: destCuenta.nombreMarca,
                 origen_subcuenta: cliente.codigo_bunker_cliente
-            })
-            : null;
+            };
+        }
+        if (metaRetiroNc) {
+            metaObj = { ...(metaObj || {}), ...metaRetiroNc };
+        }
+        const metaMovFactura = metaObj ? JSON.stringify(metaObj) : null;
         await dbClient.query(queryInsertMov, [
             ccId,
             tipoMovimiento,
