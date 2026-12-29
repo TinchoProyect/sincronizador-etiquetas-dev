@@ -2958,6 +2958,116 @@ async function obtenerOpcionesLoteMantenimiento(req, res) {
             loteRecomendado = opciones[0].codigo;
         }
 
+        // 6. Si una liberación quedó como fracción/media caja sin reenvasar (ej. 0.5 u. NMELCHx10 = 5 kg),
+        //    buscar fracción hermana en abrir_caja_aprendizaje (con respaldos deterministas Búnker)
+        let sugerenciaReclasificacionFraccion = null;
+        if (esLiberacion && !esDistintoSku && fichaOrigen && pesoOrigenKg > 0 && cantidadOrigen < 1) {
+            const { ensureTablaAprendizaje } = require('./abrirCaja');
+            const { validarCompatibilidadApertura } = require('../utils/abrirCajaValidacion');
+            await ensureTablaAprendizaje(pool).catch(() => {});
+
+            const fracRes = await pool.query(`
+                SELECT
+                    apr.codigo_unidad,
+                    apr.unidades_por_caja,
+                    COALESCE(NULLIF(BTRIM(a.nombre), ''), NULLIF(BTRIM(ba.descripcion_generada), ''), apr.codigo_unidad) AS nombre,
+                    COALESCE(NULLIF(BTRIM(a.codigo_barras), ''), NULLIF(BTRIM(src.codigo_barras), ''), NULLIF(BTRIM(ba.codigo_barras), ''), apr.codigo_unidad) AS codigo_barras,
+                    COALESCE(NULLIF(src.kilos_unidad, 0), NULLIF(ba.kilos_unidad, 0), 0) AS kilos_unidad
+                FROM public.abrir_caja_aprendizaje apr
+                LEFT JOIN public.articulos a ON UPPER(BTRIM(a.numero)) = UPPER(BTRIM(apr.codigo_unidad))
+                LEFT JOIN public.bunker_articulos ba ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(apr.codigo_unidad))
+                LEFT JOIN public.stock_real_consolidado src ON UPPER(BTRIM(src.articulo_numero)) = UPPER(BTRIM(apr.codigo_unidad))
+                WHERE UPPER(BTRIM(apr.codigo_caja)) = UPPER(BTRIM($1))
+                ORDER BY COALESCE(apr.es_canonico, false) DESC, apr.veces_usado DESC
+                LIMIT 3
+            `, [fichaOrigen.numero]);
+            for (const f of fracRes.rows) {
+                const kgHijo = parseFloat(f.kilos_unidad) || 0;
+                if (kgHijo > 0 && Math.abs((pesoOrigenKg / kgHijo) - Math.round(pesoOrigenKg / kgHijo)) < 0.05) {
+                    const cantHijo = Math.max(1, Math.round(pesoOrigenKg / kgHijo));
+                    sugerenciaReclasificacionFraccion = {
+                        articulo_numero: String(f.codigo_unidad).trim(),
+                        nombre: String(f.nombre || f.codigo_unidad).trim(),
+                        codigo_barras: String(f.codigo_barras || f.codigo_unidad).trim(),
+                        kilos_unidad: kgHijo,
+                        cantidad_destino: cantHijo
+                    };
+                    break;
+                }
+            }
+
+            // Respaldo 1: vínculo pack_hijo_codigo en bunker_articulos / stock_real_consolidado
+            if (!sugerenciaReclasificacionFraccion) {
+                const packRes = await pool.query(`
+                    SELECT COALESCE(NULLIF(BTRIM(ba.pack_hijo_codigo), ''), NULLIF(BTRIM(src.pack_hijo_codigo), '')) AS pack_hijo_codigo
+                    FROM (SELECT $1::text AS code) q
+                    LEFT JOIN public.bunker_articulos ba ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(q.code))
+                    LEFT JOIN public.stock_real_consolidado src ON UPPER(BTRIM(src.articulo_numero)) = UPPER(BTRIM(q.code))
+                    LIMIT 1
+                `, [fichaOrigen.numero]);
+                const packHijoCode = packRes.rows[0]?.pack_hijo_codigo;
+                if (packHijoCode) {
+                    const fichaHijo = await resolverFichaArticuloMant(pool, packHijoCode);
+                    const kgHijo = parseFloat(fichaHijo?.kilos_unidad) || 0;
+                    if (fichaHijo && fichaHijo.numero.toUpperCase() !== fichaOrigen.numero.toUpperCase()
+                        && kgHijo > 0 && Math.abs((pesoOrigenKg / kgHijo) - Math.round(pesoOrigenKg / kgHijo)) < 0.05) {
+                        sugerenciaReclasificacionFraccion = {
+                            articulo_numero: String(fichaHijo.numero).trim(),
+                            nombre: String(fichaHijo.nombre || fichaHijo.numero).trim(),
+                            codigo_barras: String(fichaHijo.codigo_barras || fichaHijo.numero).trim(),
+                            kilos_unidad: kgHijo,
+                            cantidad_destino: Math.max(1, Math.round(pesoOrigenKg / kgHijo))
+                        };
+                    }
+                }
+            }
+
+            // Respaldo 2: hermano compatible en bunker_articulos compartiendo familia_id
+            if (!sugerenciaReclasificacionFraccion) {
+                const cajaBunkerRes = await pool.query(`
+                    SELECT articulo_id, familia_id, kilos_unidad, propiedades_dinamicas
+                    FROM public.bunker_articulos
+                    WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))
+                    LIMIT 1
+                `, [fichaOrigen.numero]);
+                const cajaBunkerRow = cajaBunkerRes.rows[0];
+                const kilosCaja = parseFloat(cajaBunkerRow?.kilos_unidad) || parseFloat(fichaOrigen.kilos_unidad) || 0;
+                if (cajaBunkerRow && cajaBunkerRow.familia_id && kilosCaja > 0) {
+                    const candRes = await pool.query(`
+                        SELECT ba.articulo_id, ba.familia_id, ba.kilos_unidad, ba.propiedades_dinamicas,
+                               COALESCE(NULLIF(BTRIM(a.nombre), ''), NULLIF(BTRIM(ba.descripcion_generada), ''), ba.articulo_id) AS nombre,
+                               COALESCE(NULLIF(BTRIM(a.codigo_barras), ''), NULLIF(BTRIM(src.codigo_barras), ''), NULLIF(BTRIM(ba.codigo_barras), ''), ba.articulo_id) AS codigo_barras
+                        FROM public.bunker_articulos ba
+                        LEFT JOIN public.articulos a ON UPPER(BTRIM(a.numero)) = UPPER(BTRIM(ba.articulo_id))
+                        LEFT JOIN public.stock_real_consolidado src ON UPPER(BTRIM(src.articulo_numero)) = UPPER(BTRIM(ba.articulo_id))
+                        WHERE ba.familia_id = $1
+                          AND UPPER(BTRIM(ba.articulo_id)) <> UPPER(BTRIM($2))
+                          AND COALESCE(ba.kilos_unidad, 0) > 0
+                          AND ba.kilos_unidad < $3
+                        ORDER BY ABS(ba.kilos_unidad - $4) ASC, ba.kilos_unidad DESC
+                    `, [cajaBunkerRow.familia_id, fichaOrigen.numero, kilosCaja, pesoOrigenKg]);
+                    for (const cand of candRes.rows) {
+                        const kgHijo = parseFloat(cand.kilos_unidad) || 0;
+                        if (kgHijo <= 0) continue;
+                        if (Math.abs((pesoOrigenKg / kgHijo) - Math.round(pesoOrigenKg / kgHijo)) >= 0.05) continue;
+                        const unidPorCaja = Math.round(kilosCaja / kgHijo);
+                        if (unidPorCaja < 2 || Math.abs((kilosCaja / kgHijo) - unidPorCaja) >= 0.05) continue;
+                        const val = validarCompatibilidadApertura(cajaBunkerRow, cand, unidPorCaja);
+                        if (val.ok) {
+                            sugerenciaReclasificacionFraccion = {
+                                articulo_numero: String(cand.articulo_id).trim(),
+                                nombre: String(cand.nombre || cand.articulo_id).trim(),
+                                codigo_barras: String(cand.codigo_barras || cand.articulo_id).trim(),
+                                kilos_unidad: kgHijo,
+                                cantidad_destino: Math.max(1, Math.round(pesoOrigenKg / kgHijo))
+                            };
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         res.json({
             success: true,
             movimiento_id: mov.id,
@@ -2969,6 +3079,7 @@ async function obtenerOpcionesLoteMantenimiento(req, res) {
             cantidad_origen: cantidadOrigen,
             peso_origen_kg: pesoOrigenKg,
             cantidad_destino_sugerida: cantidadDestinoSugerida,
+            sugerencia_reclasificacion_fraccion: sugerenciaReclasificacionFraccion,
             sin_datos_etiqueta: datosEtiq.sin_datos_etiqueta,
             motivo_sin_etiqueta: datosEtiq.motivo_sin_etiqueta,
             numero_lote_informado: datosEtiq.numero_lote_informado,
@@ -2980,6 +3091,136 @@ async function obtenerOpcionesLoteMantenimiento(req, res) {
     } catch (error) {
         console.error('❌ [MANTENIMIENTO] Error obteniendo opciones de lote:', error);
         res.status(500).json({ success: false, error: error.message });
+    }
+}
+
+/**
+ * POST /api/produccion/mantenimiento/reclasificar-liberacion
+ * Reclasifica en forma atómica el artículo/cantidad acreditado en Ventas por una `LIBERACION` existente
+ * (ej. `0.500 u. #NMELCHx10` -> `1 u. #NMELCHx5`) sin necesidad de revertir y volver a liberar.
+ */
+async function reclasificarLiberacionExistente(req, res) {
+    const client = await pool.connect();
+    try {
+        const { movimiento_id, nuevo_articulo_destino, nueva_cantidad_destino, lote } = req.body || {};
+        const movIdNum = parseInt(String(movimiento_id || ''), 10);
+        if (!Number.isInteger(movIdNum) || movIdNum <= 0) {
+            return res.status(400).json({ success: false, error: 'movimiento_id inválido.' });
+        }
+        if (!nuevo_articulo_destino || !String(nuevo_articulo_destino).trim()) {
+            return res.status(400).json({ success: false, error: 'Debe indicar nuevo_articulo_destino.' });
+        }
+
+        await client.query('BEGIN');
+
+        const mRes = await client.query(`SELECT * FROM public.mantenimiento_movimientos WHERE id = $1 FOR UPDATE`, [movIdNum]);
+        if (mRes.rows.length === 0) throw new Error('Movimiento no encontrado.');
+        const mov = mRes.rows[0];
+        if (mov.tipo_movimiento !== 'LIBERACION') throw new Error('Solo se pueden reclasificar movimientos de tipo LIBERACION.');
+        if (mov.estado === 'REVERTIDO') throw new Error('No se puede reclasificar una liberación revertida.');
+
+        const metaLib = parsearMetadatosLiberacionObs(mov.observaciones);
+        const cantidadOrigen = round3Mant(parseFloat(mov.cantidad) || 0);
+        const fichaOrigen = await resolverFichaArticuloMant(client, mov.articulo_numero);
+
+        const destAnteriorCode = metaLib.reenvasado?.articuloDestino || fichaOrigen.numero;
+        const fichaDestAnterior = await resolverFichaArticuloMant(client, destAnteriorCode);
+        const cantAnterior = metaLib.reenvasado?.cantidadDestino > 0
+            ? round3Mant(metaLib.reenvasado.cantidadDestino)
+            : (fichaDestAnterior.numero.toUpperCase() === fichaOrigen.numero.toUpperCase()
+                ? cantidadOrigen
+                : round3Mant((cantidadOrigen * fichaOrigen.kilos_unidad) / (fichaDestAnterior.kilos_unidad || 1)) || cantidadOrigen);
+
+        const fichaNuevoDest = await resolverFichaArticuloMant(client, nuevo_articulo_destino);
+        const cantNuevaParam = parseFloat(nueva_cantidad_destino);
+        const cantNueva = (Number.isFinite(cantNuevaParam) && cantNuevaParam > 0)
+            ? round3Mant(cantNuevaParam)
+            : (fichaNuevoDest.numero.toUpperCase() === fichaOrigen.numero.toUpperCase()
+                ? cantidadOrigen
+                : round3Mant((cantidadOrigen * fichaOrigen.kilos_unidad) / (fichaNuevoDest.kilos_unidad || 1)) || cantidadOrigen);
+
+        const cambioReal = fichaDestAnterior.numero.toUpperCase() !== fichaNuevoDest.numero.toUpperCase()
+            || Math.abs(cantAnterior - cantNueva) > 0.0005;
+
+        if (!metaLib.sinDuplicarStock && cambioReal) {
+            // 1. Restar stock del destino anterior
+            await client.query(`
+                UPDATE public.stock_real_consolidado
+                SET stock_ajustes = COALESCE(stock_ajustes, 0) - $1,
+                    stock_consolidado = COALESCE(stock_lomasoft, 0) + COALESCE(stock_movimientos, 0) + (COALESCE(stock_ajustes, 0) - $1),
+                    ultima_actualizacion = NOW()
+                WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
+            `, [cantAnterior, fichaDestAnterior.numero]);
+
+            // 2. Sumar stock al nuevo destino (creando fila si faltara)
+            const exNew = await client.query(
+                `SELECT articulo_numero FROM public.stock_real_consolidado WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1)) LIMIT 1`,
+                [fichaNuevoDest.numero]
+            );
+            if (exNew.rowCount === 0) {
+                await client.query(`
+                    INSERT INTO public.stock_real_consolidado (
+                        articulo_numero, descripcion, codigo_barras, kilos_unidad,
+                        stock_lomasoft, stock_movimientos, stock_ajustes, stock_consolidado, stock_mantenimiento, ultima_actualizacion
+                    ) VALUES ($1, $2, $3, $4, 0, 0, $5, $5, 0, NOW())
+                `, [fichaNuevoDest.numero, fichaNuevoDest.nombre, fichaNuevoDest.codigo_barras, fichaNuevoDest.kilos_unidad, cantNueva]);
+            } else {
+                await client.query(`
+                    UPDATE public.stock_real_consolidado
+                    SET stock_ajustes = COALESCE(stock_ajustes, 0) + $1,
+                        stock_consolidado = COALESCE(stock_lomasoft, 0) + COALESCE(stock_movimientos, 0) + (COALESCE(stock_ajustes, 0) + $1),
+                        ultima_actualizacion = NOW()
+                    WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
+                `, [cantNueva, fichaNuevoDest.numero]);
+            }
+
+            // 3. Asientos de trazabilidad en stock_ventas_movimientos
+            const usrNum = (req.user && /^\d+$/.test(String(req.user.id || ''))) ? parseInt(req.user.id, 10) : null;
+            await client.query(`
+                INSERT INTO public.stock_ventas_movimientos (
+                    articulo_numero, codigo_barras, kilos, cantidad, tipo, fecha, usuario_id, origen_ingreso, observaciones
+                ) VALUES ($1, $2, 0, $3, 'RECLASIFICACION_LIBERACION_MANTENIMIENTO', NOW(), $4, 'mantenimiento', $5)
+            `, [fichaDestAnterior.numero, fichaDestAnterior.codigo_barras, -cantAnterior, usrNum, `Reclasificación liberación #${mov.id} -> ${cantNueva} u. #${fichaNuevoDest.numero}`]);
+
+            await client.query(`
+                INSERT INTO public.stock_ventas_movimientos (
+                    articulo_numero, codigo_barras, kilos, cantidad, tipo, fecha, usuario_id, origen_ingreso, observaciones
+                ) VALUES ($1, $2, 0, $3, 'RECLASIFICACION_LIBERACION_MANTENIMIENTO', NOW(), $4, 'mantenimiento', $5)
+            `, [fichaNuevoDest.numero, fichaNuevoDest.codigo_barras, cantNueva, usrNum, `Reclasificación liberación #${mov.id} <- ${cantAnterior} u. #${fichaDestAnterior.numero}`]);
+        }
+
+        // 4. Actualizar marca [REENVASADO: ...] y [Lote: ...] en la fila LIBERACION
+        let nuevaObs = String(mov.observaciones || '')
+            .replace(/\s*\[REENVASADO:[^\]]+\]/gi, '')
+            .trim();
+        if (fichaNuevoDest.numero.toUpperCase() !== fichaOrigen.numero.toUpperCase()) {
+            nuevaObs = `[REENVASADO: ${cantidadOrigen} u. #${fichaOrigen.numero} -> ${cantNueva} u. #${fichaNuevoDest.numero}] ${nuevaObs}`.trim();
+        }
+        const loteLimpio = sanitizarCodigoLoteMant(lote);
+        if (loteLimpio) {
+            nuevaObs = upsertMarcaLoteEnObs(nuevaObs, loteLimpio);
+        }
+        await client.query(
+            `UPDATE public.mantenimiento_movimientos SET observaciones = $1 WHERE id = $2`,
+            [nuevaObs, mov.id]
+        );
+
+        await client.query('COMMIT');
+        res.json({
+            success: true,
+            cambio_stock: cambioReal && !metaLib.sinDuplicarStock,
+            articulo_anterior: fichaDestAnterior,
+            cantidad_anterior: cantAnterior,
+            articulo_destino: fichaNuevoDest,
+            cantidad_destino: cantNueva,
+            lote: loteLimpio || metaLib.loteAsignado || null
+        });
+    } catch (error) {
+        await client.query('ROLLBACK');
+        console.error('❌ [MANTENIMIENTO] Error al reclasificar liberación:', error);
+        res.status(500).json({ success: false, error: error.message });
+    } finally {
+        client.release();
     }
 }
 
@@ -5911,6 +6152,7 @@ module.exports = {
     transferirAIngredientes,
     revertirMovimiento,
     obtenerOpcionesLoteMantenimiento,
+    reclasificarLiberacionExistente,
     imprimirEtiquetaLiberacion,
     deshacerConciliacion,
     trazarFacturaOriginal,

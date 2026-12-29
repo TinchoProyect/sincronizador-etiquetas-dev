@@ -738,10 +738,336 @@ async function autoDesarmarPackSiFaltaStockTx(client, {
     };
 }
 
+/**
+ * Ejecuta el ARMADO inverso atómico de 1..N cajas cerradas a partir de unidades sueltas
+ * (`N unidades sueltas -> +K cajas cerradas`) dentro de una transacción PostgreSQL abierta (`client`).
+ * Además limpia quirúrgicamente `es_pack = true` accidental en la caja si apuntaba a la misma fracción.
+ */
+async function ejecutarArmadoCajaTx(client, {
+    codigoCaja,
+    codigoUnidad,
+    cantidadCajas = 1,
+    unidadesPorCaja,
+    usuarioId = null,
+    lote = null,
+    kilosCaja = null,
+    kilosUnidad = null,
+    referenciaPedidoCodigo = null,
+    observacionPrefijo = null,
+    saltarAprendizaje = false,
+    limpiarPackVirtualSiCoincide = true
+} = {}) {
+    await ensureTablaAprendizajeBase(client);
+
+    const cajaIn = String(codigoCaja || '').trim();
+    const unidIn = String(codigoUnidad || '').trim();
+    const cantCajas = Math.max(1, parseInt(cantidadCajas, 10) || 1);
+    const unidPorCaja = parseInt(unidadesPorCaja, 10) || 0;
+    const totalUnidades = cantCajas * unidPorCaja;
+
+    if (!cajaIn || !unidIn || totalUnidades < 1 || unidPorCaja < 1) {
+        const err = new Error('Faltan datos requeridos para armar la caja (codigo_caja, codigo_unidad, unidades_por_caja).');
+        err.statusCode = 400;
+        err.code = 'DATOS_INCOMPLETOS';
+        throw err;
+    }
+
+    if (normalizarSkuKey(cajaIn) === normalizarSkuKey(unidIn)) {
+        const err = new Error('La caja destino y la fracción origen no pueden ser el mismo artículo.');
+        err.statusCode = 400;
+        err.code = 'MISMO_ARTICULO';
+        throw err;
+    }
+
+    // 1. Validar pertenencia a Búnker y compatibilidad física (conservación exacta de kilos + atributos)
+    const bunkerCheck = await client.query(
+        `SELECT BTRIM(ba.articulo_id) AS articulo_id, ba.descripcion_generada, ba.codigo_barras,
+                ba.kilos_unidad, ba.propiedades_dinamicas,
+                COALESCE(ba.es_pack, false) AS ba_es_pack,
+                NULLIF(BTRIM(COALESCE(ba.pack_hijo_codigo, '')), '') AS ba_pack_hijo_codigo,
+                COALESCE(NULLIF(BTRIM(a.codigo_barras), ''), NULLIF(BTRIM(ba.codigo_barras), '')) AS effective_barcode
+         FROM public.bunker_articulos ba
+         LEFT JOIN public.articulos a ON UPPER(BTRIM(a.numero)) = UPPER(BTRIM(ba.articulo_id))
+         WHERE UPPER(BTRIM(ba.articulo_id)) = ANY($1::text[])`,
+        [[normalizarSkuKey(cajaIn), normalizarSkuKey(unidIn)]]
+    );
+
+    const mapaBunker = new Map();
+    for (const r of bunkerCheck.rows) mapaBunker.set(normalizarSkuKey(r.articulo_id), r);
+
+    const cajaBunkerRow = mapaBunker.get(normalizarSkuKey(cajaIn));
+    const unidBunkerRow = mapaBunker.get(normalizarSkuKey(unidIn));
+
+    if (!cajaBunkerRow) {
+        const err = new Error(`La caja ${cajaIn} no pertenece al catálogo activo de Búnker.`);
+        err.statusCode = 400;
+        err.code = 'CAJA_NO_ENCONTRADA';
+        throw err;
+    }
+    if (!unidBunkerRow) {
+        const err = new Error(`La fracción ${unidIn} no pertenece al catálogo activo de Búnker.`);
+        err.statusCode = 400;
+        err.code = 'UNIDAD_NO_ENCONTRADA';
+        throw err;
+    }
+
+    const cajaSkuExacto = cajaBunkerRow.articulo_id;
+    const unidSkuExacto = unidBunkerRow.articulo_id;
+    const unidBarcode = unidBunkerRow.effective_barcode || '';
+
+    const kilosCajaValidar = parseFloat(cajaBunkerRow.kilos_unidad) > 0
+        ? parseFloat(cajaBunkerRow.kilos_unidad)
+        : (parseFloat(kilosCaja) || 0);
+    const kilosUnidValidar = parseFloat(unidBunkerRow.kilos_unidad) > 0
+        ? parseFloat(unidBunkerRow.kilos_unidad)
+        : (parseFloat(kilosUnidad) || 0);
+
+    const validacion = validarCompatibilidadApertura(
+        { articulo_id: cajaSkuExacto, kilos_unidad: kilosCajaValidar, propiedades_dinamicas: cajaBunkerRow.propiedades_dinamicas },
+        { articulo_id: unidSkuExacto, kilos_unidad: kilosUnidValidar, propiedades_dinamicas: unidBunkerRow.propiedades_dinamicas },
+        unidPorCaja
+    );
+    if (!validacion.ok) {
+        const err = new Error(validacion.mensaje);
+        err.statusCode = 400;
+        err.code = validacion.codigo;
+        err.validacion = validacion;
+        throw err;
+    }
+
+    // 2. Bloquear ambos SKUs en stock_real_consolidado en orden determinista
+    const keysOrdenadas = [normalizarSkuKey(cajaSkuExacto), normalizarSkuKey(unidSkuExacto)].sort();
+    const lockRes = await client.query(
+        `SELECT articulo_numero, descripcion, stock_consolidado,
+                COALESCE(es_pack, false) AS es_pack,
+                NULLIF(BTRIM(COALESCE(pack_hijo_codigo, '')), '') AS pack_hijo_codigo
+         FROM public.stock_real_consolidado
+         WHERE UPPER(BTRIM(articulo_numero)) = ANY($1::text[])
+         ORDER BY UPPER(BTRIM(articulo_numero)) ASC
+         FOR UPDATE`,
+        [keysOrdenadas]
+    );
+    const stockUnidRow = lockRes.rows.find(r => normalizarSkuKey(r.articulo_numero) === normalizarSkuKey(unidSkuExacto));
+    const stockCajaRow = lockRes.rows.find(r => normalizarSkuKey(r.articulo_numero) === normalizarSkuKey(cajaSkuExacto));
+    const stockUnid = parseFloat(stockUnidRow?.stock_consolidado || 0);
+
+    if (stockUnid < totalUnidades - 1e-6) {
+        const err = new Error(`Stock insuficiente de fracción ${unidSkuExacto}. Disponible: ${stockUnid.toFixed(2)}, necesario para armar ${cantCajas} caja(s): ${totalUnidades}.`);
+        err.statusCode = 400;
+        err.code = 'STOCK_UNIDAD_INSUFICIENTE';
+        throw err;
+    }
+
+    // 3. Saneamiento quirúrgico de es_pack accidental si la caja apuntaba como pack virtual a esta misma fracción
+    let packVirtualLimpiado = false;
+    const hijoMatches = (val) => {
+        if (!val) return false;
+        const v = String(val).trim().toUpperCase();
+        return v === normalizarSkuKey(unidSkuExacto) || (unidBarcode && v === unidBarcode.toUpperCase());
+    };
+    const srcEsPackAccidental = Boolean(stockCajaRow?.es_pack) && hijoMatches(stockCajaRow?.pack_hijo_codigo);
+    const baEsPackAccidental = Boolean(cajaBunkerRow?.ba_es_pack) && hijoMatches(cajaBunkerRow?.ba_pack_hijo_codigo);
+    if (limpiarPackVirtualSiCoincide && (srcEsPackAccidental || baEsPackAccidental)) {
+        await client.query(
+            `UPDATE public.stock_real_consolidado
+             SET es_pack = FALSE,
+                 pack_hijo_codigo = NULL,
+                 ultima_actualizacion = NOW()
+             WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))`,
+            [cajaSkuExacto]
+        );
+        await client.query(
+            `UPDATE public.bunker_articulos
+             SET es_pack = FALSE,
+                 pack_hijo_codigo = NULL,
+                 pack_unidades = $2
+             WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))`,
+            [cajaSkuExacto, unidPorCaja]
+        );
+        packVirtualLimpiado = true;
+    }
+
+    const kilosCajaFinal = parseFloat(kilosCaja) > 0 ? parseFloat(kilosCaja) : (parseFloat(cajaBunkerRow.kilos_unidad) || 0);
+    const kilosUnidadFinal = parseFloat(kilosUnidad) > 0 ? parseFloat(kilosUnidad) : (parseFloat(unidBunkerRow.kilos_unidad) || 0);
+    const prefijo = observacionPrefijo ? `${String(observacionPrefijo).trim()} ` : '';
+    const loteClean = lote ? String(lote).trim() : null;
+    const obsSalida = `${prefijo}Empacadas ${totalUnidades} un. en ${cantCajas} caja(s) ${cajaSkuExacto}${loteClean ? ' - Lote: ' + loteClean : ''}${packVirtualLimpiado ? ' [Pack virtual limpiado]' : ''}`;
+    const obsEntrada = `${prefijo}Armado de ${cantCajas} caja(s) desde ${totalUnidades} un. de ${unidSkuExacto}${loteClean ? ' - Lote: ' + loteClean : ''}${packVirtualLimpiado ? ' [Pack virtual limpiado]' : ''}`;
+    const usuarioIdVal = usuarioId && Number.isInteger(Number(usuarioId)) && Number(usuarioId) > 0 ? Number(usuarioId) : null;
+    const refPedidoVal = referenciaPedidoCodigo ? String(referenciaPedidoCodigo).trim() : null;
+
+    // 4. Registrar SALIDA de unidades sueltas y ENTRADA de cajas cerradas
+    const salidaRes = await client.query(
+        `INSERT INTO public.stock_ventas_movimientos (
+            articulo_numero, codigo_barras, kilos, cantidad, tipo, origen_ingreso,
+            usuario_id, fecha, carro_id, observaciones, referencia_pedido_codigo
+         ) VALUES ($1, NULL, $2, $3, 'armado_caja_salida', $4, $5, NOW(), NULL, $6, $7)
+         RETURNING id`,
+        [unidSkuExacto, kilosUnidadFinal, -totalUnidades, cajaSkuExacto, usuarioIdVal, obsSalida, refPedidoVal]
+    );
+    const entradaRes = await client.query(
+        `INSERT INTO public.stock_ventas_movimientos (
+            articulo_numero, codigo_barras, kilos, cantidad, tipo, origen_ingreso,
+            usuario_id, fecha, carro_id, observaciones, referencia_pedido_codigo
+         ) VALUES ($1, NULL, $2, $3, 'armado_caja_entrada', $4, $5, NOW(), NULL, $6, $7)
+         RETURNING id`,
+        [cajaSkuExacto, kilosCajaFinal, cantCajas, unidSkuExacto, usuarioIdVal, obsEntrada, refPedidoVal]
+    );
+
+    // 5. Reintegrar cantidad_abierta en bunker_lotes_destinos si había cajas abiertas del mismo lote / padre
+    try {
+        await client.query('SAVEPOINT sp_lote_armado');
+        let cajasRestantes = cantCajas;
+        if (loteClean && cajasRestantes > 0) {
+            const lMatch = await client.query(
+                `SELECT d.id, COALESCE(d.cantidad_abierta, 0) AS abiertas
+                 FROM public.bunker_lotes_destinos d
+                 JOIN public.bunker_lotes_vinculos v ON d.vinculo_id = v.id
+                 WHERE (d.tipo_destino = 'ARTICULO_BUNKER' OR d.tipo_destino = 'BUNKER')
+                   AND UPPER(BTRIM(d.destino_id)) = UPPER(BTRIM($1))
+                   AND COALESCE(d.cantidad_abierta, 0) > 0
+                   AND (
+                       UPPER(BTRIM(COALESCE(v.lote_codigo_corto, ''))) = UPPER(BTRIM($2))
+                       OR UPPER(LEFT(BTRIM(COALESCE(v.lote_id_supabase, '')), 8)) = UPPER(BTRIM($2))
+                   )
+                 ORDER BY v.fecha_vinculacion DESC
+                 FOR UPDATE OF d`,
+                [cajaSkuExacto, loteClean]
+            );
+            for (const row of lMatch.rows) {
+                if (cajasRestantes <= 0) break;
+                const rest = Math.min(cajasRestantes, parseFloat(row.abiertas) || 0);
+                if (rest > 0) {
+                    await client.query(
+                        `UPDATE public.bunker_lotes_destinos SET cantidad_abierta = GREATEST(0, COALESCE(cantidad_abierta, 0) - $1) WHERE id = $2`,
+                        [rest, row.id]
+                    );
+                    cajasRestantes -= rest;
+                }
+            }
+        }
+        await client.query('RELEASE SAVEPOINT sp_lote_armado');
+    } catch (lErr) {
+        await client.query('ROLLBACK TO SAVEPOINT sp_lote_armado').catch(() => {});
+        console.warn('⚠️ [ARMADO-CAJA] Ajuste de bunker_lotes_destinos omitido:', lErr.message);
+    }
+
+    // 6. Actualizar stock_real_consolidado (-totalUnidades en fracción, +cantCajas en caja)
+    await client.query(
+        `UPDATE public.stock_real_consolidado
+         SET stock_movimientos = COALESCE(stock_movimientos, 0) - $2,
+             ultima_actualizacion = NOW()
+         WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))`,
+        [unidSkuExacto, totalUnidades]
+    );
+    await client.query(
+        `INSERT INTO public.stock_real_consolidado (
+            articulo_numero, descripcion, stock_movimientos, stock_lomasoft, stock_ajustes,
+            stock_consolidado, ultima_actualizacion
+         ) VALUES ($1, $2, $3, 0, 0, $3, NOW())
+         ON CONFLICT (articulo_numero)
+         DO UPDATE SET
+            stock_movimientos = COALESCE(public.stock_real_consolidado.stock_movimientos, 0) + $3,
+            ultima_actualizacion = NOW()`,
+        [cajaSkuExacto, cajaBunkerRow.descripcion_generada || cajaSkuExacto, cantCajas]
+    );
+
+    await recalcularStockConsolidado(client, [unidSkuExacto, cajaSkuExacto]);
+
+    // 7. Compartir aprendizaje Caja <-> Fracción
+    if (!saltarAprendizaje && validacion.ok) {
+        await client.query(
+            `INSERT INTO public.abrir_caja_aprendizaje (
+                codigo_caja, codigo_unidad, unidades_por_caja, veces_usado, ultimo_usuario_id, ultima_apertura
+             ) VALUES ($1, $2, $3, $4, $5, NOW())
+             ON CONFLICT (codigo_caja, codigo_unidad)
+             DO UPDATE SET
+                unidades_por_caja = EXCLUDED.unidades_por_caja,
+                veces_usado = public.abrir_caja_aprendizaje.veces_usado + EXCLUDED.veces_usado,
+                ultimo_usuario_id = COALESCE(EXCLUDED.ultimo_usuario_id, public.abrir_caja_aprendizaje.ultimo_usuario_id),
+                es_canonico = public.abrir_caja_aprendizaje.es_canonico,
+                ultima_apertura = NOW()`,
+            [cajaSkuExacto, unidSkuExacto, unidPorCaja, cantCajas, usuarioIdVal]
+        );
+    }
+
+    const nuevosStocksRes = await client.query(
+        `SELECT BTRIM(articulo_numero) AS articulo_numero,
+                ROUND(CAST(COALESCE(stock_consolidado, 0) AS NUMERIC), 2) AS stock_actual
+         FROM public.stock_real_consolidado
+         WHERE UPPER(BTRIM(articulo_numero)) = ANY($1::text[])`,
+        [keysOrdenadas]
+    );
+    const mapaNuevosStocks = {};
+    for (const r of nuevosStocksRes.rows) mapaNuevosStocks[r.articulo_numero] = parseFloat(r.stock_actual);
+
+    return {
+        entrada_id: entradaRes.rows[0].id,
+        salida_id: salidaRes.rows[0].id,
+        codigo_caja: cajaSkuExacto,
+        codigo_unidad: unidSkuExacto,
+        cantidad_cajas: cantCajas,
+        unidades_por_caja: unidPorCaja,
+        cantidad_unidades: totalUnidades,
+        lote: loteClean || null,
+        pack_virtual_limpiado: packVirtualLimpiado,
+        stocks_actualizados: mapaNuevosStocks,
+        validacion
+    };
+}
+
+/**
+ * Quita quirúrgicamente una marca `es_pack = true` / `pack_hijo_codigo` accidental
+ * sin mover `stock_movimientos` ni `stock_consolidado`.
+ */
+async function limpiarPackVirtualAccidentalTx(client, { codigoCaja } = {}) {
+    const cajaClean = String(codigoCaja || '').trim();
+    if (!cajaClean) {
+        const err = new Error('Debe indicar codigo_caja.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const srcRes = await client.query(
+        `UPDATE public.stock_real_consolidado
+         SET es_pack = FALSE,
+             pack_hijo_codigo = NULL,
+             ultima_actualizacion = NOW()
+         WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))
+         RETURNING articulo_numero, ROUND(CAST(COALESCE(stock_consolidado, 0) AS NUMERIC), 2) AS stock_actual`,
+        [cajaClean]
+    );
+
+    const aprRes = await client.query(
+        `SELECT unidades_por_caja FROM public.abrir_caja_aprendizaje
+         WHERE UPPER(BTRIM(codigo_caja)) = UPPER(BTRIM($1))
+         ORDER BY COALESCE(es_canonico, false) DESC, veces_usado DESC LIMIT 1`,
+        [cajaClean]
+    );
+    const keepUnid = aprRes.rows[0]?.unidades_por_caja || null;
+
+    await client.query(
+        `UPDATE public.bunker_articulos
+         SET es_pack = FALSE,
+             pack_hijo_codigo = NULL,
+             pack_unidades = COALESCE($2, pack_unidades)
+         WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))`,
+        [cajaClean, keepUnid]
+    );
+
+    return {
+        codigo_caja: srcRes.rows[0]?.articulo_numero || cajaClean,
+        stock_actual: srcRes.rows[0] ? parseFloat(srcRes.rows[0].stock_actual) : null,
+        pack_virtual_limpiado: true
+    };
+}
+
 module.exports = {
     ensureTablaAprendizajeBase,
     validarVinculoDesarmePack,
     sincronizarAprendizajeCanonicoDesdeBunker,
     ejecutarAperturaCajaTx,
+    ejecutarArmadoCajaTx,
+    limpiarPackVirtualAccidentalTx,
     autoDesarmarPackSiFaltaStockTx
 };

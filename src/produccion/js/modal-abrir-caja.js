@@ -20,7 +20,9 @@ const ModalAbrirCaja = (function () {
     let mapaPorSku = new Map();
     let aprendizajesLista = [];
     let ultimasCajasConStock = [];
+    let ultimosArmadosPosibles = [];
     let usuariosCargados = false;
+    let modoOperacion = 'ABRIR'; // 'ABRIR' | 'ARMAR'
 
     // Estado de la operación activa
     let cajaSeleccionada = null;
@@ -501,6 +503,13 @@ const ModalAbrirCaja = (function () {
             }
         });
 
+        // Botones de cambio de modo (Abrir / Armar Caja)
+        document.getElementById('ac-tab-modo-abrir')?.addEventListener('click', () => cambiarModoOperacion('ABRIR'));
+        document.getElementById('ac-tab-modo-armar')?.addEventListener('click', () => cambiarModoOperacion('ARMAR'));
+
+        // Botón quirúrgico: solo limpiar marca es_pack accidental sin mover stock
+        document.getElementById('ac-btn-limpiar-pack-solo')?.addEventListener('click', ejecutarLimpiezaPackSolo);
+
         // Botones Cambiar (Reinicio en cascada)
         document.getElementById('ac-btn-cambiar-caja')?.addEventListener('click', reiniciarACambioDeCaja);
         document.getElementById('ac-btn-cambiar-unidad')?.addEventListener('click', activarModoCambioUnidad);
@@ -660,6 +669,7 @@ const ModalAbrirCaja = (function () {
 
             aprendizajesLista = data.aprendizajes || [];
             ultimasCajasConStock = data.ultimas_cajas_con_stock || [];
+            ultimosArmadosPosibles = data.ultimos_armados_posibles || [];
 
             renderizarUltimasCajasConStock();
         } catch (error) {
@@ -711,6 +721,83 @@ const ModalAbrirCaja = (function () {
         }
     }
 
+    function actualizarBannerPackAccidental() {
+        const banner = document.getElementById('ac-banner-pack-accidental');
+        const titulo = document.getElementById('ac-banner-pack-titulo');
+        if (!banner) return;
+        const esPackAcc = Boolean(cajaSeleccionada && cajaSeleccionada.es_pack && cajaSeleccionada.pack_hijo_codigo);
+        if (!esPackAcc) {
+            banner.style.display = 'none';
+            return;
+        }
+        if (titulo) {
+            titulo.textContent = `⚠️ [${cajaSeleccionada.articulo_numero}] tiene activa la marca "Pack Virtual" (apunta a ${cajaSeleccionada.pack_hijo_codigo})`;
+        }
+        banner.style.display = 'block';
+    }
+
+    function cambiarModoOperacion(nuevoModo, opciones = {}) {
+        modoOperacion = nuevoModo === 'ARMAR' ? 'ARMAR' : 'ABRIR';
+        const btnAbrir = document.getElementById('ac-tab-modo-abrir');
+        const btnArmar = document.getElementById('ac-tab-modo-armar');
+        const p1Tit = document.getElementById('ac-paso1-titulo-texto');
+        const p2Tit = document.getElementById('ac-paso2-titulo-texto');
+        const lblCajas = document.getElementById('ac-label-cantidad-cajas');
+        const lblUltimas = document.getElementById('ac-ultimas-cajas-label');
+        const btnSolo = document.getElementById('btn-solo-abrir-caja');
+
+        if (btnAbrir && btnArmar) {
+            const act = modoOperacion === 'ABRIR' ? btnAbrir : btnArmar;
+            const ina = modoOperacion === 'ABRIR' ? btnArmar : btnAbrir;
+            act.style.background = modoOperacion === 'ABRIR' ? '#0284c7' : '#15803d';
+            act.style.borderColor = act.style.background;
+            act.style.color = '#fff';
+            ina.style.background = '#fff';
+            ina.style.borderColor = '#cbd5e1';
+            ina.style.color = '#334155';
+        }
+        if (p1Tit) p1Tit.textContent = modoOperacion === 'ARMAR' ? 'Caja Cerrada a Armar (Destino en Depósito)' : 'Caja Cerrada a Abrir (Origen en Depósito)';
+        if (p2Tit) p2Tit.textContent = modoOperacion === 'ARMAR' ? 'Fracción Búnker a Consumir y Unidades por Caja' : 'Fracción Búnker Obtenida y Unidades';
+        if (lblCajas) lblCajas.textContent = modoOperacion === 'ARMAR' ? '📦 ¿Cuántas cajas vas a armar ahora?' : '📦 ¿Cuántas cajas vas a abrir ahora?';
+        if (lblUltimas) lblUltimas.textContent = modoOperacion === 'ARMAR' ? '⚡ Cajas que podés armar ahora con fracciones en stock (1 clic):' : '⚡ Aperturas frecuentes con stock disponible (1 clic):';
+        if (btnSolo) btnSolo.textContent = modoOperacion === 'ARMAR' ? '🔒 Solo armar stock (sin etiqueta)' : '🔓 Solo mover stock (sin etiqueta)';
+
+        if (!opciones.preservarSeleccion) {
+            reiniciarACambioDeCaja();
+        } else {
+            renderizarUltimasCajasConStock();
+            actualizarBannerPackAccidental();
+            actualizarVistaPreviaConversion();
+            actualizarEstadoPasosYBotones();
+        }
+    }
+
+    async function ejecutarLimpiezaPackSolo() {
+        if (!cajaSeleccionada) return;
+        const ok = confirm(`¿Quitar SOLO la marca "Pack Virtual" de [${cajaSeleccionada.articulo_numero}] SIN modificar el stock actual?\n\nUsá esto únicamente si YA facturaste el pedido y ya descontó las bolsas sueltas.`);
+        if (!ok) return;
+        try {
+            mostrarMensaje('Quitando marca de Pack Virtual...', 'info');
+            const resp = await fetch('/api/produccion/abrir-caja/limpiar-pack-accidental', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ codigo_caja: cajaSeleccionada.articulo_numero })
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.success) throw new Error(data.error || data.detalle || 'No se pudo limpiar la marca Pack.');
+            cajaSeleccionada.es_pack = false;
+            cajaSeleccionada.pack_hijo_codigo = null;
+            const enMapa = mapaPorSku.get(cajaSeleccionada.articulo_numero);
+            if (enMapa) { enMapa.es_pack = false; enMapa.pack_hijo_codigo = null; }
+            actualizarBannerPackAccidental();
+            mostrarMensaje(`✅ ${data.mensaje}`, 'success');
+            huboAperturasEnSesion = true;
+            refrescarVistasProduccionEnFondo();
+        } catch (err) {
+            mostrarMensaje(`❌ ${err.message}`, 'error');
+        }
+    }
+
     function renderizarUltimasCajasConStock() {
         const wrap = document.getElementById('ac-ultimas-cajas-wrap');
         const lista = document.getElementById('ac-ultimas-cajas-lista');
@@ -723,6 +810,29 @@ const ModalAbrirCaja = (function () {
         }
 
         lista.innerHTML = '';
+        if (modoOperacion === 'ARMAR') {
+            if (!ultimosArmadosPosibles || ultimosArmadosPosibles.length === 0) {
+                wrap.style.display = 'none';
+                return;
+            }
+            ultimosArmadosPosibles.forEach(item => {
+                const artCaja = mapaPorSku.get(item.codigo_caja);
+                if (!artCaja) return;
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'ac-chip';
+                btn.innerHTML = `
+                    <span>${item.es_pack_virtual ? '⚠️ ' : '🔒 '}<strong>${escaparHtml(artCaja.descripcion)}</strong></span>
+                    <span style="color:#15803d; font-weight:800;">(armar hasta ${item.cajas_armables} cj)</span>
+                    <span style="color:#64748b;">← ${item.unidades_por_caja}× ${escaparHtml(item.codigo_unidad)}</span>
+                `;
+                btn.addEventListener('click', () => seleccionarCaja(artCaja));
+                lista.appendChild(btn);
+            });
+            wrap.style.display = lista.children.length > 0 ? 'block' : 'none';
+            return;
+        }
+
         if (!ultimasCajasConStock || ultimasCajasConStock.length === 0) {
             wrap.style.display = 'none';
             return;
@@ -793,10 +903,10 @@ const ModalAbrirCaja = (function () {
             return;
         }
 
-        // Auto-selección rápida si es lectura de pistola numérica pura (>= 6 dígitos) con match exacto y stock >= 1
+        // Auto-selección rápida si es lectura de pistola numérica pura (>= 6 dígitos) con match exacto
         if (/^\d{6,}$/.test(limpio)) {
             const exactoScan = buscarMatchExactoCodigo(limpio);
-            if (exactoScan && parseFloat(exactoScan.stock_actual || 0) >= 1) {
+            if (exactoScan && (modoOperacion === 'ARMAR' || parseFloat(exactoScan.stock_actual || 0) >= 1)) {
                 timerAutoScanCaja = setTimeout(() => {
                     if (document.getElementById('ac-input-omnibox-caja')?.value.trim() === limpio && !cajaSeleccionada) {
                         seleccionarCaja(exactoScan);
@@ -821,31 +931,42 @@ const ModalAbrirCaja = (function () {
             return terminos.every(t => art._bolsaBusqueda.includes(t));
         });
 
-        // Ordenar: 1° con stock >= 1 (priorizando cajas con aprendizaje o formato NxM), 2° sin stock abajo
+        // Ordenar según modo
         const setCajasAprendidas = new Set(aprendizajesLista.map(a => a.codigo_caja));
         coincidencias.sort((a, b) => {
-            const stockA = parseFloat(a.stock_actual || 0) >= 1 ? 1 : 0;
-            const stockB = parseFloat(b.stock_actual || 0) >= 1 ? 1 : 0;
-            if (stockA !== stockB) return stockB - stockA;
-
-            const aprA = setCajasAprendidas.has(a.articulo_numero) ? 1 : 0;
-            const aprB = setCajasAprendidas.has(b.articulo_numero) ? 1 : 0;
-            if (aprA !== aprB) return aprB - aprA;
-
+            if (modoOperacion === 'ARMAR') {
+                const pkA = (a.es_pack && a.pack_hijo_codigo) ? 1 : 0;
+                const pkB = (b.es_pack && b.pack_hijo_codigo) ? 1 : 0;
+                if (pkA !== pkB) return pkB - pkA;
+                const aprA = setCajasAprendidas.has(a.articulo_numero) ? 1 : 0;
+                const aprB = setCajasAprendidas.has(b.articulo_numero) ? 1 : 0;
+                if (aprA !== aprB) return aprB - aprA;
+            } else {
+                const stockA = parseFloat(a.stock_actual || 0) >= 1 ? 1 : 0;
+                const stockB = parseFloat(b.stock_actual || 0) >= 1 ? 1 : 0;
+                if (stockA !== stockB) return stockB - stockA;
+                const aprA = setCajasAprendidas.has(a.articulo_numero) ? 1 : 0;
+                const aprB = setCajasAprendidas.has(b.articulo_numero) ? 1 : 0;
+                if (aprA !== aprB) return aprB - aprA;
+            }
             return String(a.descripcion).localeCompare(String(b.descripcion), 'es', { sensitivity: 'base' });
         });
 
         const conStockCount = coincidencias.filter(c => parseFloat(c.stock_actual || 0) >= 1).length;
         if (tokensInfo) {
             const pills = terminos.map(t => `<span style="background:#e0f2fe; color:#0369a1; padding:1px 6px; border-radius:4px; font-weight:700;">${escaparHtml(t)}</span>`).join(' + ');
-            tokensInfo.innerHTML = `🔎 Filtro activo: ${pills} — <strong>${conStockCount}</strong> con stock${coincidencias.length > conStockCount ? ` (${coincidencias.length - conStockCount} en stock 0)` : ''}`;
+            tokensInfo.innerHTML = modoOperacion === 'ARMAR'
+                ? `🔎 Filtro activo: ${pills} — <strong>${coincidencias.length}</strong> caja(s) disponibles para armar`
+                : `🔎 Filtro activo: ${pills} — <strong>${conStockCount}</strong> con stock${coincidencias.length > conStockCount ? ` (${coincidencias.length - conStockCount} en stock 0)` : ''}`;
         }
 
         resultadosCajaVisibles = coincidencias.slice(0, 35);
-        indiceHighlightCaja = resultadosCajaVisibles.findIndex(a => parseFloat(a.stock_actual || 0) >= 1);
+        indiceHighlightCaja = modoOperacion === 'ARMAR'
+            ? (resultadosCajaVisibles.length > 0 ? 0 : -1)
+            : resultadosCajaVisibles.findIndex(a => parseFloat(a.stock_actual || 0) >= 1);
 
-        renderizarDropdownArticulos(dropdown, resultadosCajaVisibles, indiceHighlightCaja, true, (artElegido) => {
-            if (parseFloat(artElegido.stock_actual || 0) < 1) {
+        renderizarDropdownArticulos(dropdown, resultadosCajaVisibles, indiceHighlightCaja, modoOperacion !== 'ARMAR', (artElegido) => {
+            if (modoOperacion !== 'ARMAR' && parseFloat(artElegido.stock_actual || 0) < 1) {
                 mostrarMensaje(`⚠️ La caja "${artElegido.descripcion}" figura con stock ${parseFloat(artElegido.stock_actual || 0).toFixed(2)}. Debe tener al menos 1 caja disponible.`, 'warning');
                 return;
             }
@@ -1160,16 +1281,19 @@ const ModalAbrirCaja = (function () {
         document.getElementById('ac-caja-buscador-wrap').style.display = 'none';
         document.getElementById('ac-caja-resumen-card').style.display = 'block';
         document.getElementById('ac-resultados-caja').style.display = 'none';
+        actualizarBannerPackAccidental();
 
-        // Configurar tope de cajas a abrir según stock real entero disponible
-        const maxCajas = Math.max(1, Math.floor(parseFloat(caja.stock_actual || 1)));
+        // Configurar tope de cajas según modo
+        const maxCajas = modoOperacion === 'ARMAR'
+            ? 999
+            : Math.max(1, Math.floor(parseFloat(caja.stock_actual || 1)));
         const inputCantCajas = document.getElementById('ac-cantidad-cajas');
         if (inputCantCajas) {
             inputCantCajas.max = String(maxCajas);
             inputCantCajas.value = '1';
         }
         const hintMax = document.getElementById('ac-max-cajas-hint');
-        if (hintMax) hintMax.textContent = `Disp: ${maxCajas} caja${maxCajas === 1 ? '' : 's'}`;
+        if (hintMax) hintMax.textContent = modoOperacion === 'ARMAR' ? 'Según bolsas disp.' : `Disp: ${maxCajas} caja${maxCajas === 1 ? '' : 's'}`;
 
         // Lógica de lote: 1 lote único -> automático silencioso; >1 lotes -> pide escanear/elegir sin trabar; 0 -> consulta servidor
         if (lotesPadreActivos.length === 1) {
@@ -1379,6 +1503,7 @@ const ModalAbrirCaja = (function () {
         origenLote = 'generado';
         lotesPadreActivos = [];
         renderizarAlertaMultiLote();
+        actualizarBannerPackAccidental();
 
         document.getElementById('ac-caja-resumen-card').style.display = 'none';
         document.getElementById('ac-caja-buscador-wrap').style.display = 'block';
@@ -1429,10 +1554,20 @@ const ModalAbrirCaja = (function () {
         setTimeout(() => inputUnidad?.focus(), 60);
     }
 
+    function calcularMaxCajasPermitidas() {
+        if (!cajaSeleccionada) return 1;
+        if (modoOperacion === 'ARMAR') {
+            const unidPorCaja = parseInt(document.getElementById('abrir-caja-cantidad')?.value, 10) || 1;
+            const stockUnid = parseFloat(datosArticuloUnidad?.stock_actual || 0);
+            return Math.max(1, Math.floor(stockUnid / Math.max(1, unidPorCaja)));
+        }
+        return Math.max(1, Math.floor(parseFloat(cajaSeleccionada.stock_actual || 1)));
+    }
+
     function ajustarCantidadCajas(delta) {
         const input = document.getElementById('ac-cantidad-cajas');
         if (!input || !cajaSeleccionada) return;
-        const max = Math.max(1, Math.floor(parseFloat(cajaSeleccionada.stock_actual || 1)));
+        const max = calcularMaxCajasPermitidas();
         const actual = parseInt(input.value, 10) || 1;
         const nuevo = Math.min(max, Math.max(1, actual + delta));
         input.value = String(nuevo);
@@ -1443,7 +1578,7 @@ const ModalAbrirCaja = (function () {
     function normalizarCantidadCajasInput() {
         const input = document.getElementById('ac-cantidad-cajas');
         if (!input || !cajaSeleccionada) return;
-        const max = Math.max(1, Math.floor(parseFloat(cajaSeleccionada.stock_actual || 1)));
+        const max = calcularMaxCajasPermitidas();
         let val = parseInt(input.value, 10);
         if (isNaN(val) || val < 1) val = 1;
         if (val > max) val = max;
@@ -1454,13 +1589,22 @@ const ModalAbrirCaja = (function () {
         const preview = document.getElementById('ac-conversion-preview');
         const displayEtiquetas = document.getElementById('display-cant-etiquetas');
         const btnConfirmar = document.getElementById('btn-confirmar-caja');
+        const hintMax = document.getElementById('ac-max-cajas-hint');
 
         const cantCajas = Math.max(1, parseInt(document.getElementById('ac-cantidad-cajas')?.value, 10) || 1);
         const unidPorCaja = parseInt(document.getElementById('abrir-caja-cantidad')?.value, 10) || 0;
         const totalUnidades = cantCajas * unidPorCaja;
+        const esArmar = modoOperacion === 'ARMAR';
+
+        if (esArmar && hintMax && datosArticuloUnidad && unidPorCaja >= 1) {
+            const maxArmar = Math.floor(Math.max(0, parseFloat(datosArticuloUnidad.stock_actual || 0)) / unidPorCaja);
+            hintMax.textContent = `Armables: ${maxArmar} cj (${parseFloat(datosArticuloUnidad.stock_actual || 0).toFixed(0)} un. disp.)`;
+        }
 
         if (displayEtiquetas) {
-            if (totalUnidades > 0 && datosArticuloUnidad) {
+            if (esArmar && cajaSeleccionada && cantCajas > 0) {
+                displayEtiquetas.textContent = `${cantCajas} ${cantCajas === 1 ? 'par' : 'pares'} (${cantCajas}× Caja "${cajaSeleccionada.articulo_numero}" + ${cantCajas}× Lote "${loteActual || '...'}")`;
+            } else if (totalUnidades > 0 && datosArticuloUnidad) {
                 displayEtiquetas.textContent = `${totalUnidades} ${totalUnidades === 1 ? 'par' : 'pares'} (${totalUnidades}× Artículo "${datosArticuloUnidad.articulo_numero}" + ${totalUnidades}× Lote "${loteActual || '...'}")`;
             } else {
                 displayEtiquetas.textContent = '0 pares (Artículo + Lote)';
@@ -1468,9 +1612,15 @@ const ModalAbrirCaja = (function () {
         }
 
         if (btnConfirmar) {
-            btnConfirmar.textContent = totalUnidades > 0
-                ? `🖨️ Confirmar e Imprimir en Zebra (${totalUnidades} ${totalUnidades === 1 ? 'par' : 'pares'})`
-                : '🖨️ Confirmar e Imprimir en Zebra';
+            if (esArmar) {
+                btnConfirmar.textContent = cantCajas > 0 && unidPorCaja > 0
+                    ? `🖨️ Armar e Imprimir Caja (${cantCajas} ${cantCajas === 1 ? 'par' : 'pares'})`
+                    : '🖨️ Armar e Imprimir Caja';
+            } else {
+                btnConfirmar.textContent = totalUnidades > 0
+                    ? `🖨️ Confirmar e Imprimir en Zebra (${totalUnidades} ${totalUnidades === 1 ? 'par' : 'pares'})`
+                    : '🖨️ Confirmar e Imprimir en Zebra';
+            }
         }
 
         if (!preview) return;
@@ -1479,18 +1629,25 @@ const ModalAbrirCaja = (function () {
             return;
         }
 
-        const stockCajaRestante = Math.max(0, (parseFloat(cajaSeleccionada.stock_actual || 0) - cantCajas)).toFixed(2);
-        const stockUnidNuevo = (parseFloat(datosArticuloUnidad.stock_actual || 0) + totalUnidades).toFixed(2);
+        const stockCajaActual = parseFloat(cajaSeleccionada.stock_actual || 0);
+        const stockUnidActual = parseFloat(datosArticuloUnidad.stock_actual || 0);
+        const stockCajaNuevo = esArmar ? (stockCajaActual + cantCajas).toFixed(2) : Math.max(0, stockCajaActual - cantCajas).toFixed(2);
+        const stockUnidNuevo = esArmar ? (stockUnidActual - totalUnidades).toFixed(2) : (stockUnidActual + totalUnidades).toFixed(2);
         const validacion = validarCompatibilidadApertura(cajaSeleccionada, datosArticuloUnidad, unidPorCaja);
 
         let balanceHtml = '';
-        if (validacion.kilos_caja > 0 && validacion.kilos_unidad > 0) {
-            if (!validacion.ok) {
-                preview.style.background = '#fef2f2';
-                preview.style.borderColor = '#f87171';
-                preview.style.color = '#991b1b';
-                balanceHtml = `<div style="margin-top:5px; font-weight:800;">⛔ ${escaparHtml(validacion.mensaje)}</div>`;
-            } else if (validacion.nivel === 'warning') {
+        if (esArmar && stockUnidActual < totalUnidades - 1e-6) {
+            preview.style.background = '#fef2f2';
+            preview.style.borderColor = '#f87171';
+            preview.style.color = '#991b1b';
+            balanceHtml = `<div style="margin-top:5px; font-weight:800;">⛔ Stock insuficiente de ${escaparHtml(datosArticuloUnidad.articulo_numero)}: tenés ${stockUnidActual.toFixed(2)}, necesitás ${totalUnidades}.</div>`;
+        } else if (!validacion.ok) {
+            preview.style.background = '#fef2f2';
+            preview.style.borderColor = '#f87171';
+            preview.style.color = '#991b1b';
+            balanceHtml = `<div style="margin-top:5px; font-weight:800;">⛔ ${escaparHtml(validacion.mensaje)}</div>`;
+        } else if (validacion.kilos_caja > 0 && validacion.kilos_unidad > 0) {
+            if (validacion.nivel === 'warning') {
                 preview.style.background = '#fffbeb';
                 preview.style.borderColor = '#f59e0b';
                 preview.style.color = '#92400e';
@@ -1501,23 +1658,27 @@ const ModalAbrirCaja = (function () {
                 preview.style.color = '#14532d';
                 balanceHtml = `<div style="margin-top:5px; font-weight:700; color:#15803d;">📦 ${escaparHtml(validacion.mensaje)} ✔</div>`;
             }
-        } else if (!validacion.ok) {
-            preview.style.background = '#fef2f2';
-            preview.style.borderColor = '#f87171';
-            preview.style.color = '#991b1b';
-            balanceHtml = `<div style="margin-top:5px; font-weight:800;">⛔ ${escaparHtml(validacion.mensaje)}</div>`;
         } else {
             preview.style.background = '#f0fdf4';
             preview.style.borderColor = '#4ade80';
             preview.style.color = '#14532d';
         }
 
-        preview.innerHTML = `
-            📉 Sale: <strong>−${cantCajas} ${cantCajas === 1 ? 'caja' : 'cajas'}</strong> de <code>${escaparHtml(cajaSeleccionada.articulo_numero)}</code> (quedan ${stockCajaRestante})
-            &nbsp;&nbsp;➜&nbsp;&nbsp;
-            📈 Entra: <strong>+${totalUnidades} un.</strong> de <code>${escaparHtml(datosArticuloUnidad.articulo_numero)}</code> (pasa a ${stockUnidNuevo})
-            ${balanceHtml}
-        `;
+        if (esArmar) {
+            preview.innerHTML = `
+                📉 Consume: <strong>−${totalUnidades} un.</strong> de <code>${escaparHtml(datosArticuloUnidad.articulo_numero)}</code> (quedan ${stockUnidNuevo})
+                &nbsp;&nbsp;➜&nbsp;&nbsp;
+                📈 Arma: <strong>+${cantCajas} ${cantCajas === 1 ? 'caja' : 'cajas'}</strong> de <code>${escaparHtml(cajaSeleccionada.articulo_numero)}</code> (pasa a ${stockCajaNuevo})
+                ${balanceHtml}
+            `;
+        } else {
+            preview.innerHTML = `
+                📉 Sale: <strong>−${cantCajas} ${cantCajas === 1 ? 'caja' : 'cajas'}</strong> de <code>${escaparHtml(cajaSeleccionada.articulo_numero)}</code> (quedan ${stockCajaNuevo})
+                &nbsp;&nbsp;➜&nbsp;&nbsp;
+                📈 Entra: <strong>+${totalUnidades} un.</strong> de <code>${escaparHtml(datosArticuloUnidad.articulo_numero)}</code> (pasa a ${stockUnidNuevo})
+                ${balanceHtml}
+            `;
+        }
         preview.style.display = 'block';
     }
 
@@ -1535,7 +1696,9 @@ const ModalAbrirCaja = (function () {
         const validacionPaso2 = (tieneCaja && datosArticuloUnidad && unidPorCaja >= 1)
             ? validarCompatibilidadApertura(cajaSeleccionada, datosArticuloUnidad, unidPorCaja)
             : { ok: false };
-        const tienePaso2 = tieneCaja && Boolean(datosArticuloUnidad) && unidPorCaja >= 1 && cantCajas >= 1 && validacionPaso2.ok;
+        const stockUnidSuficiente = modoOperacion !== 'ARMAR'
+            || (Boolean(datosArticuloUnidad) && parseFloat(datosArticuloUnidad.stock_actual || 0) >= (cantCajas * unidPorCaja) - 1e-6);
+        const tienePaso2 = tieneCaja && Boolean(datosArticuloUnidad) && unidPorCaja >= 1 && cantCajas >= 1 && validacionPaso2.ok && stockUnidSuficiente;
 
         // Paso 1 visual
         if (paso1) {
@@ -1868,9 +2031,11 @@ const ModalAbrirCaja = (function () {
         if (btnSoloAbrir) btnSoloAbrir.disabled = true;
 
         try {
-            mostrarMensaje('Registrando apertura de caja y trazabilidad en Búnker...', 'info');
+            const esArmar = modoOperacion === 'ARMAR';
+            mostrarMensaje(esArmar ? 'Registrando armado de caja y trazabilidad en Búnker...' : 'Registrando apertura de caja y trazabilidad en Búnker...', 'info');
 
-            const resp = await fetch('/api/produccion/abrir-caja', {
+            const endpoint = esArmar ? '/api/produccion/abrir-caja/armar' : '/api/produccion/abrir-caja';
+            const resp = await fetch(endpoint, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -1882,16 +2047,25 @@ const ModalAbrirCaja = (function () {
                     usuario_id: usuarioId,
                     lote: lote,
                     kilos_caja: cajaSeleccionada.kilos_unidad || 0,
-                    kilos_unidad: datosArticuloUnidad.kilos_unidad || 0
+                    kilos_unidad: datosArticuloUnidad.kilos_unidad || 0,
+                    limpiar_pack_virtual: true
                 })
             });
 
             const result = await resp.json();
             if (!resp.ok || !result.success) {
-                throw new Error(result.detalle || result.error || 'Error al registrar apertura');
+                throw new Error(result.detalle || result.error || (esArmar ? 'Error al armar caja' : 'Error al registrar apertura'));
             }
 
             huboAperturasEnSesion = true;
+
+            if (esArmar && result.pack_virtual_limpiado) {
+                cajaSeleccionada.es_pack = false;
+                cajaSeleccionada.pack_hijo_codigo = null;
+                const enMapa = mapaPorSku.get(cajaSeleccionada.articulo_numero);
+                if (enMapa) { enMapa.es_pack = false; enMapa.pack_hijo_codigo = null; }
+                actualizarBannerPackAccidental();
+            }
 
             // Actualizar caché en memoria (stocks y aprendizaje) sin recargar página
             if (result.stocks_actualizados) {
@@ -1923,13 +2097,15 @@ const ModalAbrirCaja = (function () {
             let avisoImpresion = '';
             if (imprimirEnZebra) {
                 try {
-                    mostrarMensaje(`🖨️ Enviando ${totalUnidades} pares (Artículo + Lote ${lote}) a impresora Zebra...`, 'info');
-                    await enviarImpresionZebra(datosArticuloUnidad, totalUnidades, lote, incluirFechas, fechaElab, fechaVenc);
-                    avisoImpresion = ` | 🖨️ ${totalUnidades} pares impresos en Zebra`;
+                    const artEtiqueta = esArmar ? cajaSeleccionada : datosArticuloUnidad;
+                    const cantEtiqueta = esArmar ? cantCajas : totalUnidades;
+                    mostrarMensaje(`🖨️ Enviando ${cantEtiqueta} par(es) (${artEtiqueta.articulo_numero} + Lote ${lote}) a impresora Zebra...`, 'info');
+                    await enviarImpresionZebra(artEtiqueta, cantEtiqueta, lote, incluirFechas, fechaElab, fechaVenc);
+                    avisoImpresion = ` | 🖨️ ${cantEtiqueta} par(es) impresos en Zebra`;
                 } catch (printErr) {
-                    console.error('❌ [ABRIR-CAJA] Error en impresión Zebra:', printErr);
+                    console.error('❌ [GESTION-CAJAS] Error en impresión Zebra:', printErr);
                     mostrarMensaje(
-                        `✅ Stock actualizado (+${totalUnidades} un. de ${datosArticuloUnidad.articulo_numero}, Lote ${lote}), pero falló la conexión con Zebra: ${printErr.message}`,
+                        `✅ Stock actualizado (Lote ${lote}), pero falló la conexión con Zebra: ${printErr.message}`,
                         'warning'
                     );
                     refrescarVistasProduccionEnFondo();
@@ -1940,7 +2116,9 @@ const ModalAbrirCaja = (function () {
             }
 
             mostrarMensaje(
-                `✅ Apertura exitosa: −${cantCajas} caja(s) ➜ +${totalUnidades} un. de ${datosArticuloUnidad.descripcion} (Lote: ${lote})${avisoImpresion}`,
+                esArmar
+                    ? `✅ Caja armada: −${totalUnidades} un. de ${datosArticuloUnidad.articulo_numero} ➜ +${cantCajas} caja(s) de ${cajaSeleccionada.articulo_numero}${result.pack_virtual_limpiado ? ' (marca Pack virtual limpiada)' : ''} (Lote: ${lote})${avisoImpresion}`
+                    : `✅ Apertura exitosa: −${cantCajas} caja(s) ➜ +${totalUnidades} un. de ${datosArticuloUnidad.descripcion} (Lote: ${lote})${avisoImpresion}`,
                 'success'
             );
 
@@ -2144,7 +2322,19 @@ const ModalAbrirCaja = (function () {
         ]);
 
         if (articuloNumero) {
-            await prepararModoContextualDesdeFaltante(articuloNumero, datosArticulo);
+            const esCajaPadreAprendida = aprendizajesLista.some(a =>
+                String(a.codigo_caja).toUpperCase() === String(articuloNumero).toUpperCase()
+            );
+            const artCtx = mapaPorSku.get(String(articuloNumero).trim());
+            if (esCajaPadreAprendida && artCtx) {
+                cambiarModoOperacion('ARMAR', { preservarSeleccion: true });
+                await seleccionarCaja(artCtx);
+            } else {
+                cambiarModoOperacion('ABRIR', { preservarSeleccion: true });
+                await prepararModoContextualDesdeFaltante(articuloNumero, datosArticulo);
+            }
+        } else {
+            cambiarModoOperacion('ABRIR', { preservarSeleccion: true });
         }
 
         actualizarEstadoPasosYBotones();
@@ -2172,7 +2362,7 @@ window.agregarOpcionAbrirCajaAlMenu = function (menuContextual, articuloNumero, 
 
     const opcion = document.createElement('div');
     opcion.className = 'context-menu-item';
-    opcion.innerHTML = '📦 Abrir Caja';
+    opcion.innerHTML = '📦 Gestión de Cajas (Abrir / Armar)';
     opcion.style.cssText = `
         padding: 12px 16px;
         cursor: pointer;

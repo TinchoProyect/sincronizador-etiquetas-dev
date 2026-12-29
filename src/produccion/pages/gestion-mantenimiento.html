@@ -889,26 +889,57 @@
 
                         <!-- SECCIÓN 2: HISTORIAL -->
                         <div class="content-section" id="contenedor-historial" style="margin-top: 30px; display: none;">
-                            <div class="section-title">
-                                <h2>📜 Historial de Movimientos (Últimos 50)</h2>
+                            <div class="section-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+                                <h2 style="margin:0;">📜 Historial de Movimientos <small id="hist-contador" style="font-size:0.65em;color:#64748b;font-weight:600;"></small></h2>
                                 <button class="refresh-btn" onclick="cargarHistorial()">🔄 Actualizar</button>
                             </div>
 
-                            <div class="table-responsive">
-                                <table class="tabla-ingredientes">
+                            <!-- Barra de Reguladores del Historial -->
+                            <div style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:12px;">
+                                <div style="display:flex;flex-direction:column;gap:3px;flex:1;min-width:210px;">
+                                    <label for="hist-filtro-q" style="font-size:0.74rem;font-weight:700;color:#475569;text-transform:uppercase;">🔍 Buscar (artículo, SKU, lote, usuario)</label>
+                                    <input type="text" id="hist-filtro-q" oninput="renderizarHistorialFiltrado()" placeholder="Ej: NMELCH, Mix, LM-0450, Matias..." style="height:34px;padding:5px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;font-size:0.88rem;">
+                                </div>
+                                <div style="display:flex;flex-direction:column;gap:3px;min-width:175px;">
+                                    <label for="hist-filtro-tipo" style="font-size:0.74rem;font-weight:700;color:#475569;text-transform:uppercase;">Tipo de Movimiento</label>
+                                    <select id="hist-filtro-tipo" onchange="renderizarHistorialFiltrado()" style="height:34px;padding:5px 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;font-size:0.86rem;">
+                                        <option value="TODOS">Todos los tipos</option>
+                                        <option value="LIBERACION">LIBERACION (a Ventas)</option>
+                                        <option value="TRANSF_INGREDIENTE">TRANSF_INGREDIENTE</option>
+                                        <option value="EMISION_NC">EMISION_NC</option>
+                                        <option value="DESCARTE">DESCARTE</option>
+                                        <option value="TRATAMIENTO">Tratamientos (Envío/Retorno)</option>
+                                        <option value="INGRESO">Ingresos / Retiros</option>
+                                        <option value="REVERSION">REVERSION</option>
+                                    </select>
+                                </div>
+                                <div style="display:flex;flex-direction:column;gap:3px;min-width:110px;">
+                                    <label for="hist-filtro-limit" style="font-size:0.74rem;font-weight:700;color:#475569;text-transform:uppercase;">Registros</label>
+                                    <select id="hist-filtro-limit" onchange="cargarHistorial()" style="height:34px;padding:5px 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;font-size:0.86rem;">
+                                        <option value="50" selected>Últimos 50</option>
+                                        <option value="100">Últimos 100</option>
+                                        <option value="200">Últimos 200</option>
+                                    </select>
+                                </div>
+                                <button type="button" class="mant-more-btn" style="height:34px;padding:0 12px;font-weight:600;" onclick="document.getElementById('hist-filtro-q').value='';document.getElementById('hist-filtro-tipo').value='TODOS';renderizarHistorialFiltrado();">Limpiar</button>
+                            </div>
+
+                            <div class="table-responsive" style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:8px;">
+                                <table class="tabla-ingredientes" style="width:100%;table-layout:fixed;border-collapse:collapse;">
                                     <thead>
                                         <tr>
-                                            <th>Fecha</th>
-                                            <th>Artículo</th>
-                                            <th>Movimiento</th>
-                                            <th>Cantidad</th>
-                                            <th>Usuario</th>
-                                            <th>Observaciones</th>
+                                            <th style="width:112px;">Fecha</th>
+                                            <th style="width:21%;">Artículo / Lote</th>
+                                            <th style="width:128px;">Movimiento</th>
+                                            <th style="width:72px;text-align:right;">Cant.</th>
+                                            <th style="width:105px;">Usuario</th>
+                                            <th>Detalle / Trazabilidad</th>
+                                            <th style="width:142px;text-align:center;position:sticky;right:0;background:#f8fafc;box-shadow:-2px 0 4px rgba(15,23,42,0.05);z-index:2;">Acciones</th>
                                         </tr>
                                     </thead>
                                     <tbody id="tbody-historial">
                                         <tr>
-                                            <td colspan="6" class="text-center">Cargando...</td>
+                                            <td colspan="7" class="text-center">Cargando...</td>
                                         </tr>
                                     </tbody>
                                 </table>
@@ -5524,98 +5555,162 @@
             }
         }
 
+        let historialMovimientosCache = [];
+
+        function formatearObservacionesHistorialMant(mov) {
+            let txt = String(mov.observaciones || '').trim();
+            if (!txt) return '-';
+            // Resumir arrays JSON crudos [{"desc":"...","kilos":5,...}] para evitar filas kilométricas
+            txt = txt.replace(/\[\s*\{[\s\S]*?\}\s*\]/g, (jsonStr) => {
+                try {
+                    const arr = JSON.parse(jsonStr);
+                    if (!Array.isArray(arr) || arr.length === 0) return '';
+                    return arr.map(it => {
+                        const parts = [];
+                        if (it.desc) parts.push(it.desc);
+                        if (it.kilos) parts.push(`${it.kilos} kg`);
+                        if (it.bultos) parts.push(`${it.bultos} ${it.tipo_bulto || 'bulto(s)'}`);
+                        if (it.motivo) parts.push(`Motivo: ${it.motivo}`);
+                        if (it.numero_lote_informado) parts.push(`Lote retiro: ${it.numero_lote_informado}`);
+                        else if (it.sin_datos_etiqueta) parts.push('Sin etiqueta');
+                        if (it.responsable) parts.push(`Resp.: ${it.responsable}`);
+                        return parts.join(' · ');
+                    }).join(' | ');
+                } catch (_) {
+                    return jsonStr.slice(0, 120);
+                }
+            });
+            return txt.replace(/\s+/g, ' ').trim();
+        }
+
+        function renderizarHistorialFiltrado() {
+            const tbody = document.getElementById('tbody-historial');
+            if (!tbody) return;
+            const q = String(document.getElementById('hist-filtro-q')?.value || '').trim().toLowerCase();
+            const tipoSel = String(document.getElementById('hist-filtro-tipo')?.value || 'TODOS').toUpperCase();
+            const contadorEl = document.getElementById('hist-contador');
+
+            const filtrados = historialMovimientosCache.filter(mov => {
+                const t = String(mov.tipo_movimiento || '').toUpperCase();
+                if (tipoSel !== 'TODOS') {
+                    if (tipoSel === 'TRATAMIENTO') {
+                        if (!t.includes('TRATAMIENTO')) return false;
+                    } else if (tipoSel === 'INGRESO') {
+                        if (!t.startsWith('INGRESO') && !t.startsWith('RETIRO')) return false;
+                    } else if (t !== tipoSel) {
+                        return false;
+                    }
+                }
+                if (q) {
+                    const tokens = q.split(/\s+/).filter(Boolean);
+                    const bolsa = [
+                        mov.id,
+                        mov.articulo_numero,
+                        mov.articulo_nombre,
+                        mov.articulo_destino_numero,
+                        mov.articulo_destino_nombre,
+                        mov.lote_asignado,
+                        mov.tipo_movimiento,
+                        mov.usuario,
+                        mov.observaciones
+                    ].join(' ').toLowerCase();
+                    if (!tokens.every(tok => bolsa.includes(tok))) return false;
+                }
+                return true;
+            });
+
+            if (contadorEl) {
+                contadorEl.textContent = `(mostrando ${filtrados.length} de ${historialMovimientosCache.length})`;
+            }
+
+            tbody.innerHTML = '';
+            if (filtrados.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="7" class="text-center" style="padding:18px;color:#64748b;">No hay movimientos que coincidan con el filtro actual.</td></tr>';
+                return;
+            }
+
+            filtrados.forEach(mov => {
+                let badgeClass = 'badge-ajuste';
+                if (mov.tipo_movimiento === 'INGRESO') badgeClass = 'badge-ingreso';
+                if (mov.tipo_movimiento === 'LIBERACION') badgeClass = 'badge-liberacion';
+                if (mov.tipo_movimiento === 'TRANSF_INGREDIENTE') badgeClass = 'badge-transferencia';
+                if (mov.tipo_movimiento === 'DESCARTE') badgeClass = 'badge-descarte';
+                if (mov.tipo_movimiento === 'EMISION_NC') badgeClass = 'badge-transferencia';
+                if (mov.tipo_movimiento === 'REVERSION') badgeClass = 'badge-ajuste';
+
+                let accionCell = '<div style="display:flex;justify-content:center;align-items:center;gap:5px;flex-wrap:wrap;">';
+                if (mov.tipo_movimiento === 'LIBERACION' && mov.estado !== 'REVERTIDO') {
+                    accionCell += `
+                        <button class="btn-conciliar" style="padding:5px 9px;font-size:0.8em;background-color:#0284c7;color:#fff;font-weight:700;white-space:nowrap;"
+                            onclick="abrirModalImprimirEtiquetaLiberacion(${mov.id})" title="Imprimir o reclasificar etiqueta de artículo y lote">
+                            🖨️ Etiqueta
+                        </button>
+                        <button class="btn-conciliar" style="padding:5px 7px;font-size:0.8em;background-color:#ffc107;color:#000;"
+                            onclick="revertirAccion('${mov.id}', '${mov.articulo_numero}')" title="Deshacer liberación y devolver a Mantenimiento">
+                            ↩️
+                        </button>
+                    `;
+                }
+                if (mov.tipo_movimiento === 'TRANSF_INGREDIENTE' && mov.ingrediente_id) {
+                    const ingData = encodeURIComponent(JSON.stringify({
+                        id: mov.ingrediente_id,
+                        nombre: mov.ingrediente_nombre,
+                        codigo: mov.ingrediente_codigo,
+                        sector: mov.ingrediente_sector,
+                        cantidad: mov.cantidad
+                    }));
+                    accionCell += `
+                        <button class="btn-conciliar" style="padding:5px 9px;font-size:0.8em;background-color:#0f766e;color:#fff;font-weight:700;white-space:nowrap;"
+                            onclick="imprimirEtiquetaHistorial('${ingData}')" title="Imprimir Etiqueta Ingrediente">
+                            🖨️ Etiqueta
+                        </button>
+                    `;
+                }
+                if (mov.estado === 'REVERTIDO') {
+                    accionCell += '<span style="font-size:0.78em;color:#999;">🚫 Anulado</span>';
+                }
+                if (accionCell === '<div style="display:flex;justify-content:center;align-items:center;gap:5px;flex-wrap:wrap;">') {
+                    accionCell += '<span style="color:#cbd5e1;font-size:0.85em;">—</span>';
+                }
+                accionCell += '</div>';
+
+                const esReenvasadoHist = mov.tipo_movimiento === 'LIBERACION' && mov.articulo_destino_numero && mov.articulo_destino_numero !== mov.articulo_numero;
+                const loteBadgeHist = mov.lote_asignado
+                    ? `<div style="margin-top:3px;"><span style="display:inline-block;padding:1px 6px;border-radius:999px;font-size:0.73em;font-weight:700;background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;">🏷️ ${escapeHtmlMant(mov.lote_asignado)}</span></div>`
+                    : '';
+                const destinoInfoHist = esReenvasadoHist
+                    ? `<div style="font-size:0.76em;color:#0369a1;font-weight:700;margin-top:2px;">➔ ${escapeHtmlMant(mov.cantidad_destino)} u. #${escapeHtmlMant(mov.articulo_destino_numero)}</div>`
+                    : '';
+                const obsLegible = formatearObservacionesHistorialMant(mov);
+
+                const row = document.createElement('tr');
+                row.innerHTML = `
+                    <td style="font-size:0.8em;color:#334155;white-space:normal;">${new Date(mov.fecha_movimiento).toLocaleString()}</td>
+                    <td style="word-break:break-word;"><strong>${escapeHtmlMant(mov.articulo_nombre || mov.articulo_numero)}</strong>${mov.articulo_numero ? `<br><small style="color:#64748b;font-family:Consolas,monospace;">${escapeHtmlMant(mov.articulo_numero)}</small>` : ''}${destinoInfoHist}${loteBadgeHist}</td>
+                    <td style="word-break:break-word;"><span class="status-badge ${badgeClass}" style="font-size:0.72em;">${mov.tipo_movimiento}</span></td>
+                    <td style="text-align:right;font-variant-numeric:tabular-nums;"><strong>${parseFloat(mov.cantidad).toFixed(3).replace('.', ',')}</strong></td>
+                    <td style="font-size:0.82em;word-break:break-word;">${escapeHtmlMant(mov.usuario)}</td>
+                    <td style="font-size:0.8em;color:#475569;word-break:break-word;white-space:normal;line-height:1.35;">${escapeHtmlMant(obsLegible)}</td>
+                    <td style="position:sticky;right:0;background:#ffffff;box-shadow:-2px 0 4px rgba(15,23,42,0.05);text-align:center;vertical-align:middle;">${accionCell}</td>
+                `;
+                tbody.appendChild(row);
+            });
+        }
+        window.renderizarHistorialFiltrado = renderizarHistorialFiltrado;
+
         async function cargarHistorial() {
             const tbody = document.getElementById('tbody-historial');
             const ocultarAnulados = document.getElementById('chk-ocultar-anulados').checked;
+            const limitSel = document.getElementById('hist-filtro-limit')?.value || '50';
 
             try {
-                const res = await fetch(`/api/produccion/mantenimiento/historial?limit=50&ocultar_anulados=${ocultarAnulados}`);
+                const res = await fetch(`/api/produccion/mantenimiento/historial?limit=${encodeURIComponent(limitSel)}&ocultar_anulados=${ocultarAnulados}`);
                 if (!res.ok) throw new Error('Error al cargar historial');
-                const data = await res.json();
-
-                tbody.innerHTML = '';
-                if (data.length === 0) {
-                    tbody.innerHTML = '<tr><td colspan="6" class="text-center">No hay movimientos registrados.</td></tr>';
-                    return;
-                }
-
-                data.forEach(mov => {
-                    let badgeClass = 'badge-ajuste';
-                    if (mov.tipo_movimiento === 'INGRESO') badgeClass = 'badge-ingreso';
-                    if (mov.tipo_movimiento === 'LIBERACION') badgeClass = 'badge-liberacion';
-                    if (mov.tipo_movimiento === 'TRANSF_INGREDIENTE') badgeClass = 'badge-transferencia';
-                    if (mov.tipo_movimiento === 'DESCARTE') badgeClass = 'badge-descarte';
-                    if (mov.tipo_movimiento === 'EMISION_NC') badgeClass = 'badge-transferencia';
-                    if (mov.tipo_movimiento === 'REVERSION') badgeClass = 'badge-ajuste'; // Color neutro
-
-                    // Lógica para acciones (Revertir / Imprimir)
-                    let accionCell = '<div style="display:flex; justify-content:flex-end; gap:5px;">';
-
-                    // Botones para Liberaciones no revertidas: Imprimir Etiqueta (Artículo + Lote) y Revertir
-                    if (mov.tipo_movimiento === 'LIBERACION' && mov.estado !== 'REVERTIDO') {
-                        accionCell += `
-                            <button class="btn-conciliar" style="padding: 3px 8px; font-size: 0.78em; background-color: #0284c7; color: #fff; font-weight: 700;"
-                                onclick="abrirModalImprimirEtiquetaLiberacion(${mov.id})" title="Imprimir etiqueta de artículo y lote">
-                                🖨️ Etiqueta
-                            </button>
-                            <button class="btn-conciliar" style="padding: 3px 7px; font-size: 0.78em; background-color: #ffc107; color: #000;" 
-                                onclick="revertirAccion('${mov.id}', '${mov.articulo_numero}')" title="Deshacer Movimiento y devolver a Mantenimiento">
-                                ↩️
-                            </button>
-                         `;
-                    }
-
-                    // Botón Imprimir Etiqueta (Solo Transferencias con datos de ingrediente)
-                    if (mov.tipo_movimiento === 'TRANSF_INGREDIENTE' && mov.ingrediente_id) {
-                        // Encodeamos el objeto ingrediente para pasarlo a la función
-                        const ingData = encodeURIComponent(JSON.stringify({
-                            id: mov.ingrediente_id,
-                            nombre: mov.ingrediente_nombre,
-                            codigo: mov.ingrediente_codigo,
-                            sector: mov.ingrediente_sector,
-                            cantidad: mov.cantidad // Usamos la cantidad del movimiento
-                        }));
-
-                        accionCell += `
-                            <button class="btn-conciliar" style="padding: 2px 6px; font-size: 0.75em; background-color: #17a2b8; color: #fff;" 
-                                onclick="imprimirEtiquetaHistorial('${ingData}')" title="Imprimir Etiqueta Ingrediente">
-                                🖨️
-                            </button>
-                         `;
-                    }
-
-                    if (mov.estado === 'REVERTIDO') {
-                        accionCell += '<span style="font-size: 0.8em; color: #999;">🚫 Anulado</span>';
-                    }
-
-                    accionCell += '</div>';
-
-                    const esReenvasadoHist = mov.tipo_movimiento === 'LIBERACION' && mov.articulo_destino_numero && mov.articulo_destino_numero !== mov.articulo_numero;
-                    const loteBadgeHist = mov.lote_asignado
-                        ? ` <span style="display:inline-block;margin-left:4px;padding:1px 6px;border-radius:999px;font-size:0.74em;font-weight:700;background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;">🏷️ ${escapeHtmlMant(mov.lote_asignado)}</span>`
-                        : '';
-                    const destinoInfoHist = esReenvasadoHist
-                        ? `<br><small style="color:#0369a1;font-weight:700;">➔ ${escapeHtmlMant(mov.cantidad_destino)} u. #${escapeHtmlMant(mov.articulo_destino_numero)}</small>`
-                        : '';
-
-                    const row = document.createElement('tr');
-                    row.innerHTML = `
-                        <td>${new Date(mov.fecha_movimiento).toLocaleString()}</td>
-                        <td><strong>${escapeHtmlMant(mov.articulo_nombre || mov.articulo_numero)}</strong>${mov.articulo_numero ? `<br><small style="color:#666;">${escapeHtmlMant(mov.articulo_numero)}</small>` : ''}${destinoInfoHist}${loteBadgeHist}</td>
-                        <td><span class="status-badge ${badgeClass}">${mov.tipo_movimiento}</span></td>
-                        <td><strong>${parseFloat(mov.cantidad).toFixed(3).replace('.', ',')}</strong></td>
-                        <td>${escapeHtmlMant(mov.usuario)}</td>
-                        <td style="font-style: italic; color: #666;">
-                            ${escapeHtmlMant(mov.observaciones || '-')}
-                            <div style="float: right; margin-left: 10px;">${accionCell}</div>
-                        </td>
-                    `;
-                    tbody.appendChild(row);
-                });
-
+                historialMovimientosCache = await res.json();
+                renderizarHistorialFiltrado();
             } catch (error) {
                 console.error(error);
-                tbody.innerHTML = `<tr><td colspan="6" class="mensaje-error">❌ Error: ${error.message}</td></tr>`;
+                if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="mensaje-error">❌ Error: ${error.message}</td></tr>`;
             }
         }
 
@@ -5666,8 +5761,17 @@
                     throw new Error(info.error || 'No se pudieron obtener los datos del movimiento.');
                 }
 
-                const artDest = info.articulo_destino || info.articulo_origen;
-                const defaultCopies = Math.max(1, Math.round(Number(info.cantidad_destino_sugerida || info.cantidad_origen || 1)));
+                const artOrig = info.articulo_origen;
+                const sugFrac = info.sugerencia_reclasificacion_fraccion || null;
+                let artTarget = sugFrac
+                    ? { numero: sugFrac.articulo_numero, nombre: sugFrac.nombre, codigo_barras: sugFrac.codigo_barras, kilos_unidad: sugFrac.kilos_unidad, recordar_fecha_etiqueta: false }
+                    : (info.articulo_destino || artOrig);
+                let cantTarget = sugFrac
+                    ? Number(sugFrac.cantidad_destino)
+                    : Number(info.cantidad_destino_sugerida || info.cantidad_origen || 1);
+                let requiereReclasificar = Boolean(sugFrac);
+
+                const defaultCopies = Math.max(1, Math.round(cantTarget));
                 const chipsHtml = (info.opciones || []).map(op => {
                     const isRec = op.codigo === info.lote_recomendado;
                     const icon = op.origen === 'LOTE_MANTENIMIENTO' ? '✨ ' : (op.origen === 'LOTE_RETIRO_ORIGEN' ? '🎯 ' : '🏷️ ');
@@ -5684,16 +5788,34 @@
                         ? `<div style="margin-top:6px;font-size:12px;color:#065f46;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:6px;padding:6px 9px;">🎯 Lote informado en retiro: <b>${escapeHtmlMant(info.numero_lote_informado)}</b> → recomendado <b>${escapeHtmlMant(info.lote_recomendado)}</b></div>`
                         : '');
 
+                const sugReclasifHtml = sugFrac ? `
+                    <div style="margin-bottom:10px;padding:9px 11px;border-radius:8px;background:#fffbeb;border:1.5px solid #f59e0b;font-size:12.5px;color:#92400e;">
+                        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;font-weight:700;">
+                            <input id="swal-hist-chk-reclasif" type="checkbox" checked style="width:17px;height:17px;margin-top:1px;">
+                            <span>Reclasificar stock en Ventas de <b>${info.cantidad_origen} u. [${escapeHtmlMant(artOrig.numero)}]</b> (${Number(info.peso_origen_kg).toFixed(2).replace('.', ',')} kg) ➔ <b>${sugFrac.cantidad_destino} u. [${escapeHtmlMant(sugFrac.articulo_numero)}]</b> (${escapeHtmlMant(sugFrac.nombre)}) e imprimir etiqueta de la fracción.</span>
+                        </label>
+                    </div>
+                ` : '';
+
                 const result = await Swal.fire({
                     title: '🖨️ Imprimir Etiqueta de Artículo y Lote',
-                    width: '560px',
+                    width: '580px',
                     html: `
                         <div style="text-align:left;font-family:inherit;">
-                            <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;margin-bottom:12px;">
-                                <div style="font-size:11.5px;font-weight:800;color:#475569;text-transform:uppercase;">Artículo Destino (Ventas)</div>
-                                <div style="font-size:15px;font-weight:800;color:#0f172a;margin-top:2px;">[${escapeHtmlMant(artDest.numero)}] ${escapeHtmlMant(artDest.nombre)}</div>
-                                <div style="font-size:12.5px;color:#475569;margin-top:2px;">Código de barras: <b>${escapeHtmlMant(artDest.codigo_barras)}</b> · Cant. destino: <b>${info.cantidad_destino_sugerida} u.</b></div>
-                                ${info.es_reenvasado_distinto ? `<div style="font-size:12px;color:#0369a1;margin-top:3px;font-weight:700;">Reenvasado desde ${info.cantidad_origen} u. #${escapeHtmlMant(info.articulo_origen.numero)}</div>` : ''}
+                            ${sugReclasifHtml}
+                            <div id="swal-hist-art-card" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;margin-bottom:8px;">
+                                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                                    <div>
+                                        <div style="font-size:11.5px;font-weight:800;color:#475569;text-transform:uppercase;">Artículo a Etiquetar (Ventas)</div>
+                                        <div id="swal-hist-art-titulo" style="font-size:15px;font-weight:800;color:#0f172a;margin-top:2px;">[${escapeHtmlMant(artTarget.numero)}] ${escapeHtmlMant(artTarget.nombre)}</div>
+                                        <div id="swal-hist-art-sub" style="font-size:12.5px;color:#475569;margin-top:2px;">Código de barras: <b>${escapeHtmlMant(artTarget.codigo_barras)}</b> · Cant.: <b>${cantTarget} u.</b></div>
+                                    </div>
+                                    <button type="button" id="swal-hist-btn-cambiar-art" style="padding:4px 8px;font-size:11.5px;border-radius:5px;border:1px solid #94a3b8;background:#fff;cursor:pointer;font-weight:700;white-space:nowrap;">✏️ Cambiar</button>
+                                </div>
+                                <div id="swal-hist-cambiar-wrap" style="display:none;margin-top:8px;position:relative;">
+                                    <input id="swal-hist-buscar-art" type="text" placeholder="Buscar SKU o nombre destino para reclasificar..." style="width:100%;box-sizing:border-box;padding:6px 9px;border:1px solid #60a5fa;border-radius:5px;font-size:12.5px;">
+                                    <ul id="swal-hist-res-art" style="list-style:none;padding:0;margin:2px 0 0 0;max-height:150px;overflow-y:auto;background:#fff;border:1px solid #cbd5e1;border-radius:5px;display:none;"></ul>
+                                </div>
                             </div>
                             ${notaEtiqueta}
                             <div style="margin-top:12px;">
@@ -5715,7 +5837,7 @@
                                     <input id="swal-hist-copias" type="number" min="1" step="1" value="${defaultCopies}" style="width:70px;padding:5px 8px;border:1px solid #94a3b8;border-radius:5px;font-weight:700;text-align:center;">
                                 </label>
                                 <label style="font-size:12.5px;color:#334155;display:flex;align-items:center;gap:6px;cursor:pointer;">
-                                    <input id="swal-hist-fechas" type="checkbox" ${artDest.recordar_fecha_etiqueta ? 'checked' : ''}>
+                                    <input id="swal-hist-fechas" type="checkbox" ${artTarget.recordar_fecha_etiqueta ? 'checked' : ''}>
                                     Incluir ENV / VTO (+8 meses)
                                 </label>
                             </div>
@@ -5729,6 +5851,70 @@
                         const modoSel = document.getElementById('swal-hist-modo-et');
                         const loteSec = document.getElementById('swal-hist-lote-section');
                         const loteInp = document.getElementById('swal-hist-lote-input');
+                        const titEl = document.getElementById('swal-hist-art-titulo');
+                        const subEl = document.getElementById('swal-hist-art-sub');
+                        const copiasEl = document.getElementById('swal-hist-copias');
+                        const chkRec = document.getElementById('swal-hist-chk-reclasif');
+                        const btnCambiar = document.getElementById('swal-hist-btn-cambiar-art');
+                        const cambiarWrap = document.getElementById('swal-hist-cambiar-wrap');
+                        const buscarInp = document.getElementById('swal-hist-buscar-art');
+                        const resUl = document.getElementById('swal-hist-res-art');
+
+                        const pintarArtTarget = () => {
+                            titEl.textContent = `[${artTarget.numero}] ${artTarget.nombre}`;
+                            subEl.innerHTML = `Código de barras: <b>${escapeHtmlMant(artTarget.codigo_barras || artTarget.numero)}</b> · Cant.: <b>${cantTarget} u.</b>${requiereReclasificar ? ' <span style="color:#b45309;font-weight:700;">(Reclasificará stock)</span>' : ''}`;
+                            copiasEl.value = Math.max(1, Math.round(cantTarget));
+                        };
+
+                        if (chkRec && sugFrac) {
+                            chkRec.addEventListener('change', () => {
+                                if (chkRec.checked) {
+                                    artTarget = { numero: sugFrac.articulo_numero, nombre: sugFrac.nombre, codigo_barras: sugFrac.codigo_barras, kilos_unidad: sugFrac.kilos_unidad };
+                                    cantTarget = Number(sugFrac.cantidad_destino);
+                                    requiereReclasificar = true;
+                                } else {
+                                    artTarget = info.articulo_destino || artOrig;
+                                    cantTarget = Number(info.cantidad_destino_sugerida || info.cantidad_origen || 1);
+                                    requiereReclasificar = false;
+                                }
+                                pintarArtTarget();
+                            });
+                        }
+
+                        btnCambiar.addEventListener('click', () => {
+                            cambiarWrap.style.display = cambiarWrap.style.display === 'none' ? 'block' : 'none';
+                            if (cambiarWrap.style.display === 'block') buscarInp.focus();
+                        });
+
+                        let debArt;
+                        buscarInp.addEventListener('keyup', () => {
+                            clearTimeout(debArt);
+                            const q = buscarInp.value.trim();
+                            if (q.length < 2) { resUl.style.display = 'none'; return; }
+                            debArt = setTimeout(async () => {
+                                const r = await fetch(`/api/produccion/buscar-articulos?q=${encodeURIComponent(q)}`);
+                                const d = await r.json();
+                                const items = (d.articulos || []).slice(0, 10);
+                                resUl.innerHTML = '';
+                                items.forEach(a => {
+                                    const li = document.createElement('li');
+                                    li.style.cssText = 'padding:6px 9px;border-bottom:1px solid #f1f5f9;cursor:pointer;font-size:12px;';
+                                    li.innerHTML = `<strong>#${escapeHtmlMant(a.codigo)}</strong> - ${escapeHtmlMant(a.descripcion)}`;
+                                    li.addEventListener('click', () => {
+                                        artTarget = { numero: a.codigo, nombre: a.descripcion, codigo_barras: a.codigo_barras || a.codigo };
+                                        cantTarget = Number(info.cantidad_destino_sugerida || info.cantidad_origen || 1);
+                                        requiereReclasificar = (a.codigo.toUpperCase() !== String((info.articulo_destino || artOrig).numero).toUpperCase());
+                                        if (chkRec) chkRec.checked = false;
+                                        resUl.style.display = 'none';
+                                        cambiarWrap.style.display = 'none';
+                                        pintarArtTarget();
+                                    });
+                                    resUl.appendChild(li);
+                                });
+                                resUl.style.display = items.length ? 'block' : 'none';
+                            }, 250);
+                        });
+
                         modoSel.addEventListener('change', () => {
                             loteSec.style.display = modoSel.value === 'SOLO_ARTICULO' ? 'none' : 'block';
                         });
@@ -5754,13 +5940,31 @@
                 if (!result.isConfirmed) return;
                 const p = result.value;
 
-                Swal.fire({ title: 'Enviando a Zebra...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+                Swal.fire({ title: requiereReclasificar ? 'Reclasificando stock y enviando a Zebra...' : 'Enviando a Zebra...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+
+                if (requiereReclasificar) {
+                    const recRes = await fetch('/api/produccion/mantenimiento/reclasificar-liberacion', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            movimiento_id: movimientoId,
+                            nuevo_articulo_destino: artTarget.numero,
+                            nueva_cantidad_destino: (sugFrac && artTarget.numero === sugFrac.articulo_numero) ? sugFrac.cantidad_destino : undefined,
+                            lote: p.lote || undefined
+                        })
+                    });
+                    const recData = await recRes.json();
+                    if (!recRes.ok || !recData.success) {
+                        throw new Error(recData.error || 'No se pudo reclasificar el artículo en Ventas.');
+                    }
+                }
+
                 const impRes = await fetch('/api/produccion/mantenimiento/imprimir-etiqueta-liberacion', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         movimiento_id: movimientoId,
-                        articulo_numero: artDest.numero,
+                        articulo_numero: artTarget.numero,
                         cantidad: p.copias,
                         modo_impresion: p.modo,
                         lote: p.lote,
@@ -5774,10 +5978,10 @@
 
                 const mode = impData.print_result?.mode || '';
                 let titulo = '🖨️ Orden Enviada';
-                let mensaje = `Se enviaron ${p.copias} etiqueta(s) de [${artDest.numero}]${impData.lote_guardado ? ` · Lote ${impData.lote_guardado}` : ''}.`;
+                let mensaje = `${requiereReclasificar ? `✅ Stock reclasificado a [${artTarget.numero}]. ` : ''}Se enviaron ${p.copias} etiqueta(s) de [${artTarget.numero}]${impData.lote_guardado ? ` · Lote ${impData.lote_guardado}` : ''}.`;
                 if (mode === 'PENDIENTE_CONFIRMACION_GALPON') {
                     titulo = '⏳ Retenida en Cola Zebra';
-                    mensaje += ' Como esta estación no es PcAlmacen, quedó lista en 🖨️ Cola Zebra Retenida para confirmarla en el depósito.';
+                    mensaje += ' Quedó lista en 🖨️ Cola Zebra Retenida para confirmarla en PcAlmacen.';
                 } else if (mode === 'BLOQUEADA_LABORATORIO') {
                     titulo = '🛠️ Simulada en Laboratorio';
                     mensaje += ' En Modo Laboratorio no se dispara la Zebra física.';
@@ -5788,7 +5992,7 @@
                 cargarHistorial();
             } catch (error) {
                 console.error(error);
-                Swal.fire('Error', 'No se pudo imprimir la etiqueta: ' + error.message, 'error');
+                Swal.fire('Error', 'No se pudo completar la operación: ' + error.message, 'error');
             }
         }
         window.abrirModalImprimirEtiquetaLiberacion = abrirModalImprimirEtiquetaLiberacion;

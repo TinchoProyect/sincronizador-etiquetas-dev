@@ -2465,7 +2465,9 @@ const {
     obtenerSugerenciasCajas,
     buscarCajas,
     obtenerLoteSugerido,
-    registrarAperturaCaja
+    registrarAperturaCaja,
+    registrarArmadoCaja,
+    limpiarPackAccidentalCaja
 } = require('../controllers/abrirCaja');
 
 /**
@@ -2567,6 +2569,34 @@ router.post('/abrir-caja', async (req, res) => {
             error: 'Error al registrar apertura de caja',
             detalle: error.message
         });
+    }
+});
+
+/**
+ * Registrar armado inverso de caja (fracciones -> caja cerrada)
+ * POST /api/produccion/abrir-caja/armar
+ */
+router.post('/abrir-caja/armar', async (req, res) => {
+    try {
+        console.log('🔒 [ARMAR-CAJA] Ruta POST /abrir-caja/armar');
+        await registrarArmadoCaja(req, res);
+    } catch (error) {
+        console.error('❌ [ARMAR-CAJA] Error en ruta /abrir-caja/armar:', error);
+        res.status(500).json({ error: 'Error al registrar armado de caja', detalle: error.message });
+    }
+});
+
+/**
+ * Quitar marca es_pack accidental sin mover stock
+ * POST /api/produccion/abrir-caja/limpiar-pack-accidental
+ */
+router.post('/abrir-caja/limpiar-pack-accidental', async (req, res) => {
+    try {
+        console.log('🧹 [PACK-CLEAN] Ruta POST /abrir-caja/limpiar-pack-accidental');
+        await limpiarPackAccidentalCaja(req, res);
+    } catch (error) {
+        console.error('❌ [PACK-CLEAN] Error en ruta /abrir-caja/limpiar-pack-accidental:', error);
+        res.status(500).json({ error: 'Error al limpiar pack virtual', detalle: error.message });
     }
 });
 

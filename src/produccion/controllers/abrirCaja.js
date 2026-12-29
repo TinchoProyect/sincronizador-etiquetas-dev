@@ -10,7 +10,9 @@ const pool = require('../config/database');
 const { validarCompatibilidadApertura } = require('../utils/abrirCajaValidacion');
 const {
     ensureTablaAprendizajeBase,
-    ejecutarAperturaCajaTx
+    ejecutarAperturaCajaTx,
+    ejecutarArmadoCajaTx,
+    limpiarPackVirtualAccidentalTx
 } = require('../services/desarmePackService');
 const { asegurarEsquemaDesarmePack } = require('../../shared/desarmePackSchemaHelper');
 
@@ -349,11 +351,38 @@ async function obtenerCatalogoAbrirCaja(req, res) {
             if (ultimasCajasConStock.length >= 6) break;
         }
 
+        const ultimosArmadosPosibles = [];
+        const cajasArmablesVistas = new Set();
+        for (const apr of aprendizajesFinal) {
+            if (cajasArmablesVistas.has(apr.codigo_caja)) continue;
+            const cajaArt = mapaArticulos.get(apr.codigo_caja);
+            const unidArt = mapaArticulos.get(apr.codigo_unidad);
+            if (!cajaArt || !unidArt) continue;
+            const stockUnid = parseFloat(unidArt.stock_actual || 0);
+            const unidPorCj = parseInt(apr.unidades_por_caja, 10) || 0;
+            if (unidPorCj < 2 || stockUnid < unidPorCj) continue;
+            cajasArmablesVistas.add(apr.codigo_caja);
+            ultimosArmadosPosibles.push({
+                codigo_caja: apr.codigo_caja,
+                descripcion_caja: cajaArt.descripcion,
+                stock_caja: cajaArt.stock_actual,
+                es_pack_virtual: Boolean(cajaArt.es_pack && cajaArt.pack_hijo_codigo),
+                codigo_unidad: apr.codigo_unidad,
+                descripcion_unidad: unidArt.descripcion,
+                stock_unidad: stockUnid,
+                unidades_por_caja: unidPorCj,
+                cajas_armables: Math.floor(stockUnid / unidPorCj),
+                lote_padre_activo: cajaArt.lote_padre_activo || null
+            });
+            if (ultimosArmadosPosibles.length >= 6) break;
+        }
+
         res.json({
             success: true,
             articulos,
             aprendizajes: aprendizajesFinal,
-            ultimas_cajas_con_stock: ultimasCajasConStock
+            ultimas_cajas_con_stock: ultimasCajasConStock,
+            ultimos_armados_posibles: ultimosArmadosPosibles
         });
     } catch (error) {
         console.error('❌ [ABRIR-CAJA] Error al obtener catálogo Búnker:', error);
@@ -775,6 +804,106 @@ async function registrarAperturaCaja(req, res) {
     }
 }
 
+/**
+ * Registrar armado inverso de caja Búnker (fracciones sueltas -> caja cerrada)
+ * POST /api/produccion/abrir-caja/armar
+ */
+async function registrarArmadoCaja(req, res) {
+    await ensureTablaAprendizaje();
+    const client = await pool.connect();
+
+    try {
+        const {
+            codigo_caja,
+            codigo_unidad,
+            cantidad_cajas,
+            unidades_por_caja,
+            usuario_id,
+            kilos_caja,
+            kilos_unidad,
+            lote,
+            limpiar_pack_virtual
+        } = req.body || {};
+
+        if (!codigo_caja || !codigo_unidad || !unidades_por_caja || !usuario_id) {
+            return res.status(400).json({
+                success: false,
+                error: 'Faltan datos requeridos para armar la caja',
+                requeridos: ['codigo_caja', 'codigo_unidad', 'unidades_por_caja', 'usuario_id']
+            });
+        }
+
+        await client.query('BEGIN');
+        const resultado = await ejecutarArmadoCajaTx(client, {
+            codigoCaja: codigo_caja,
+            codigoUnidad: codigo_unidad,
+            cantidadCajas: Math.max(1, parseInt(cantidad_cajas, 10) || 1),
+            unidadesPorCaja: parseInt(unidades_por_caja, 10),
+            usuarioId: usuario_id,
+            lote,
+            kilosCaja: kilos_caja,
+            kilosUnidad: kilos_unidad,
+            limpiarPackVirtualSiCoincide: limpiar_pack_virtual !== false
+        });
+        await client.query('COMMIT');
+
+        res.json({
+            success: true,
+            mensaje: resultado.pack_virtual_limpiado
+                ? 'Caja armada correctamente y marca Pack virtual accidental eliminada.'
+                : 'Caja armada correctamente.',
+            movimientos: {
+                entrada_id: resultado.entrada_id,
+                salida_id: resultado.salida_id
+            },
+            cantidad_cajas: resultado.cantidad_cajas,
+            unidades_por_caja: resultado.unidades_por_caja,
+            cantidad_unidades: resultado.cantidad_unidades,
+            lote: resultado.lote || null,
+            pack_virtual_limpiado: resultado.pack_virtual_limpiado,
+            stocks_actualizados: resultado.stocks_actualizados
+        });
+    } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        if (error && error.statusCode === 400) {
+            return res.status(400).json({
+                success: false,
+                error: error.code || 'ERROR_VALIDACION',
+                detalle: error.message,
+                validacion: error.validacion || null
+            });
+        }
+        console.error('❌ [ARMAR-CAJA] Error al registrar armado:', error);
+        res.status(500).json({ success: false, error: 'Error al armar caja', detalle: error.message });
+    } finally {
+        client.release();
+    }
+}
+
+/**
+ * Quita quirúrgicamente una marca `es_pack = true` accidental sin mover stock.
+ * POST /api/produccion/abrir-caja/limpiar-pack-accidental
+ */
+async function limpiarPackAccidentalCaja(req, res) {
+    const client = await pool.connect();
+    try {
+        const { codigo_caja } = req.body || {};
+        await client.query('BEGIN');
+        const resultado = await limpiarPackVirtualAccidentalTx(client, { codigoCaja: codigo_caja });
+        await client.query('COMMIT');
+        res.json({
+            success: true,
+            mensaje: `Se quitó la marca de Pack Virtual en [${resultado.codigo_caja}] sin modificar el stock.`,
+            ...resultado
+        });
+    } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        res.status(error.statusCode || 500).json({ success: false, error: error.message });
+    } finally {
+        client.release();
+    }
+}
+
 module.exports = {
     ensureTablaAprendizaje,
     obtenerCatalogoAbrirCaja,
@@ -782,5 +911,7 @@ module.exports = {
     obtenerSugerenciasCajas,
     buscarCajas,
     obtenerLoteSugerido,
-    registrarAperturaCaja
+    registrarAperturaCaja,
+    registrarArmadoCaja,
+    limpiarPackAccidentalCaja
 };

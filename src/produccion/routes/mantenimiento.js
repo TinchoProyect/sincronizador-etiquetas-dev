@@ -17,6 +17,7 @@ router.get('/motivos-descarte', mantenimientoCtrl.getMotivosDescarte);
 router.get('/descartes', mantenimientoCtrl.getRegistroDescartes);
 router.get('/historial', mantenimientoCtrl.getHistorialMantenimiento);
 router.get('/lote-opciones', mantenimientoCtrl.obtenerOpcionesLoteMantenimiento);
+router.post('/reclasificar-liberacion', mantenimientoCtrl.reclasificarLiberacionExistente);
 router.post('/imprimir-etiqueta-liberacion', mantenimientoCtrl.imprimirEtiquetaLiberacion);
 router.get('/vigia-auditor', mantenimientoCtrl.diagnosticoVigiaAuditor);
 router.post('/transferir-ingrediente', mantenimientoCtrl.transferirAIngredientes);
