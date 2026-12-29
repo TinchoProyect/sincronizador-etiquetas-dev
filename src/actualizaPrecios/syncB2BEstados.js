@@ -154,7 +154,18 @@ function esPresupuestoInmuneACancelacionRemota(row = {}) {
   return { inmune: false, motivo: '' };
 }
 
+function esFilaLocalVencida(row) {
+  const secuencia = (row.secuencia || '').toUpperCase().trim();
+  const estadoComprobante = (row.estado || '').toUpperCase().trim();
+  return (
+    estadoComprobante === 'VENCIDO' ||
+    estadoComprobante === 'VENCIDO_STANDBY' ||
+    secuencia === 'VENCIDO'
+  );
+}
+
 function esFilaLocalEnStandby(row) {
+  if (esFilaLocalVencida(row)) return false;
   const secuencia = (row.secuencia || '').toLowerCase().trim();
   const estadoComprobante = (row.estado || '').toUpperCase().trim();
   return (
@@ -209,6 +220,12 @@ function mapLocalStatusToSupabase(row) {
     estadoComprobante === 'ENVIADO A FACTURACIÓN'
   ) {
     return 'Listo para Entregar';
+  }
+
+  // Estado Vencido (Standby expirado tras 5 días o cerrado desde Pizarra):
+  // Se persiste en Supabase como 'Pendiente' + sync_mensaje='[VENCIDO_PORTAL]...' para respetar RLS
+  if (esFilaLocalVencida(row)) {
+    return 'Pendiente';
   }
 
   // Estado Standby: Sin Confirmar / En espera de confirmación
@@ -1007,6 +1024,17 @@ async function sincronizarEstados(opts = {}) {
           created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
       );
     `);
+
+    // Vencimiento automático TTL 5 días de Standby (excluye Nodos barriales)
+    try {
+      const { vencerStandbysExpiradosAutomatico } = require('../services/standbyVencimientoService');
+      const resVenc = await vencerStandbysExpiradosAutomatico({ dbPool: localPool });
+      if (resVenc && resVenc.vencidos_count > 0) {
+        console.log(`⏱️ [SYNC-B2B-ESTADOS] ${resVenc.vencidos_count} pedido(s) Standby vencidos automáticamente (avisos WA: ${resVenc.avisos_enviados}).`);
+      }
+    } catch (eVenc) {
+      console.warn('⚠️ [SYNC-B2B-ESTADOS] Aviso corriendo vencimiento automático Standby:', eVenc.message);
+    }
     
     // Fase 1: Subir pedidos que nacieron localmente y no están en Supabase
     await subirPedidosLocales(localClient);
@@ -1245,19 +1273,33 @@ async function sincronizarEstados(opts = {}) {
         const nuevoEstadoSupabase = mapLocalStatusToSupabase(row);
         const estaFacturadoLocal = row.esta_facturado || false;
         const estaBloqueadoLocal = esPresupuestoInmuneACancelacionRemota(row).inmune;
+        const localEsVencido = esFilaLocalVencida(row);
         const localEsStandby = esFilaLocalEnStandby(row);
+        const localNotaLower = String(row.nota || '').toLowerCase();
+        const localEsArchivadoCliente = localNotaLower.includes('[archivado por cliente]');
         const syncMsgActual = String(pedido.sync_mensaje || '').trim();
+        const supaMarcadoVencido = syncMsgActual.startsWith('[VENCIDO_PORTAL]');
+        const supaMarcadoReemplazado = syncMsgActual.startsWith('[REEMPLAZADO_PORTAL]');
         const supaMarcadoStandby = syncMsgActual.startsWith('[STANDBY_PORTAL]') || syncMsgActual.startsWith('[ARCHIVADO_PORTAL]') || String(pedido.estado || '').toLowerCase().trim() === 'standby';
+
+        if (supaMarcadoReemplazado) {
+          continue;
+        }
 
         const requiereActualizarFacturado = !fallbackToNoFacturado && (pedido.facturado === null || pedido.facturado !== estaFacturadoLocal);
         const requiereActualizarBloqueo = !fallbackToNoBloqueado && (pedido.bloqueado_edicion === null || pedido.bloqueado_edicion === undefined || Boolean(pedido.bloqueado_edicion) !== estaBloqueadoLocal);
-        const requiereSincronizarTagStandby = (localEsStandby && !supaMarcadoStandby) || (!localEsStandby && supaMarcadoStandby);
+        const requiereSincronizarTagVencido = localEsVencido && !supaMarcadoVencido;
+        const requiereSincronizarTagStandby = !localEsVencido && ((localEsStandby && !supaMarcadoStandby) || (!localEsStandby && (supaMarcadoStandby || supaMarcadoVencido)));
 
-        if (pedido.estado !== nuevoEstadoSupabase || requiereActualizarFacturado || requiereActualizarBloqueo || requiereSincronizarTagStandby) {
+        if (pedido.estado !== nuevoEstadoSupabase || requiereActualizarFacturado || requiereActualizarBloqueo || requiereSincronizarTagVencido || requiereSincronizarTagStandby) {
           let nuevoSyncMensaje = undefined;
-          if (localEsStandby && !supaMarcadoStandby) {
-            nuevoSyncMensaje = `[STANDBY_PORTAL] ID Local: ${row.id}`;
-          } else if (!localEsStandby && supaMarcadoStandby) {
+          if (localEsVencido && !supaMarcadoVencido) {
+            nuevoSyncMensaje = `[VENCIDO_PORTAL] ID Local: ${row.id}`;
+          } else if (localEsStandby && !supaMarcadoStandby) {
+            nuevoSyncMensaje = localEsArchivadoCliente
+              ? `[ARCHIVADO_PORTAL] ID Local: ${row.id}`
+              : `[STANDBY_PORTAL] ID Local: ${row.id}`;
+          } else if (!localEsStandby && !localEsVencido && (supaMarcadoStandby || supaMarcadoVencido)) {
             nuevoSyncMensaje = `Pedido confirmado en preparación. ID Local: ${row.id}`;
           }
           cambiosEstadoCount++;
@@ -1327,6 +1369,8 @@ if (require.main === module) {
     asegurarClienteSombra,
     sincronizarEstados,
     mapLocalStatusToSupabase,
+    esFilaLocalVencida,
+    esFilaLocalEnStandby,
     esNodoAutorizadoParaSyncB2B,
     evaluarAusenciaLocalPedidoB2B,
     esPresupuestoInmuneACancelacionRemota,

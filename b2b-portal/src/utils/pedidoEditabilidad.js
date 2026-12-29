@@ -1,3 +1,5 @@
+export const STANDBY_TTL_DIAS_PORTAL = 5;
+
 export const ESTADOS_EDITABLES_PORTAL = [
   'borrador',
   'pendiente',
@@ -10,7 +12,60 @@ export const ESTADOS_EDITABLES_PORTAL = [
 
 const ESTADOS_CANCELADOS_PORTAL = ['cancelado', 'cancelled', 'eliminado'];
 
-export function esPedidoArchivadoPortal(pedido) {
+function obtenerTimestampReferenciaStandby(pedido) {
+  const raw = pedido?.updated_at || pedido?.fecha_pedido || null;
+  if (!raw) return NaN;
+  const ts = Date.parse(raw);
+  return Number.isFinite(ts) ? ts : NaN;
+}
+
+export function esPedidoReemplazadoPortal(pedido) {
+  const syncMsg = String(pedido?.sync_mensaje || '').toUpperCase();
+  return syncMsg.includes('[REEMPLAZADO_PORTAL]');
+}
+
+function esCandidatoBorradorStandbyOArchivado(pedido) {
+  const est = String(pedido?.estado || '').toLowerCase().trim();
+  const syncMsg = String(pedido?.sync_mensaje || '').toUpperCase();
+  const obs = String(pedido?.observaciones || '');
+  return (
+    est === 'archivado' ||
+    est === 'standby' ||
+    est === 'sin confirmar' ||
+    est === 'vencido' ||
+    syncMsg.includes('[ARCHIVADO_PORTAL]') ||
+    syncMsg.includes('[STANDBY_PORTAL]') ||
+    syncMsg.includes('[VENCIDO_PORTAL]') ||
+    obs.includes('[Archivado por cliente]')
+  );
+}
+
+export function calcularVigenciaStandbyPortal(pedido, nowMs = Date.now()) {
+  const syncMsg = String(pedido?.sync_mensaje || '').toUpperCase();
+  const est = String(pedido?.estado || '').toLowerCase().trim();
+  const marcadoVencido = syncMsg.includes('[VENCIDO_PORTAL]') || est === 'vencido';
+  const refMs = obtenerTimestampReferenciaStandby(pedido);
+  const diasTranscurridos = Number.isFinite(refMs)
+    ? Math.max(0, Math.floor((nowMs - refMs) / 86400000))
+    : 0;
+  const vencidoPorTtl = esCandidatoBorradorStandbyOArchivado(pedido) && diasTranscurridos >= STANDBY_TTL_DIAS_PORTAL;
+  const vencido = marcadoVencido || vencidoPorTtl;
+  return {
+    vencido,
+    diasTranscurridos,
+    diasRestantes: vencido ? 0 : Math.max(0, STANDBY_TTL_DIAS_PORTAL - diasTranscurridos),
+  };
+}
+
+export function esPedidoVencidoPortal(pedido, nowMs = Date.now()) {
+  if (!pedido || typeof pedido !== 'object') return false;
+  if (esPedidoReemplazadoPortal(pedido)) return false;
+  if (!esCandidatoBorradorStandbyOArchivado(pedido)) return false;
+  return calcularVigenciaStandbyPortal(pedido, nowMs).vencido;
+}
+
+export function esPedidoArchivadoPortal(pedido, nowMs = Date.now()) {
+  if (esPedidoVencidoPortal(pedido, nowMs)) return false;
   const est = String(pedido?.estado || '').toLowerCase().trim();
   const syncMsg = String(pedido?.sync_mensaje || '').toUpperCase();
   const obs = String(pedido?.observaciones || '');
@@ -21,8 +76,9 @@ export function esPedidoArchivadoPortal(pedido) {
   );
 }
 
-export function esPedidoStandbyPortal(pedido) {
-  if (esPedidoArchivadoPortal(pedido)) return false;
+export function esPedidoStandbyPortal(pedido, nowMs = Date.now()) {
+  if (esPedidoVencidoPortal(pedido, nowMs)) return false;
+  if (esPedidoArchivadoPortal(pedido, nowMs)) return false;
   const est = String(pedido?.estado || '').toLowerCase().trim();
   const syncMsg = String(pedido?.sync_mensaje || '').toUpperCase();
   return (

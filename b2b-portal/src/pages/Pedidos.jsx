@@ -9,6 +9,9 @@ import PoolTrackingStepper from '../components/PoolTrackingStepper';
 import {
   esPedidoArchivadoPortal,
   esPedidoStandbyPortal,
+  esPedidoVencidoPortal,
+  esPedidoReemplazadoPortal,
+  calcularVigenciaStandbyPortal,
   getStepIndexPedido,
   esPedidoEditableEnPortal,
   obtenerMotivoBloqueoEdicionPedido
@@ -900,23 +903,348 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
 
   const handleCheckout = () => handleGuardarOrden('CONFIRMAR');
 
-  const handleConfirmarPedidoStandby = async (pedido) => {
-    const res = await Swal.fire({
-      title: '¿Confirmar este pedido ahora?',
-      html: `El pedido <b>#${pedido.id.substring(0, 8).toUpperCase()}</b> (${formatCurrency(pedido.total)}) saldrá de Standby e ingresará a la cola oficial de preparación y despacho de LAMDA.`,
-      icon: 'question',
-      showCancelButton: true,
-      confirmButtonText: '✅ Sí, confirmar compra',
-      cancelButtonText: 'Todavía no',
-      confirmButtonColor: '#059669',
-      cancelButtonColor: 'rgba(255,255,255,0.08)',
-      background: 'hsl(222, 47%, 11%)',
-      color: 'var(--text-primary)',
-      iconColor: '#10b981'
-    });
-    if (!res.isConfirmed) return;
+  const cotizarPedidoContraCatalogoVivo = async (pedido) => {
+    const oldItems = pedido?.clientes_b2b_pedidos_items || [];
+    const { data: userLists, error: listError } = await supabase
+      .from('clientes_b2b_perfiles_listas')
+      .select('lista_id, es_principal')
+      .eq('cliente_id', profile.cliente_id);
+    if (listError) throw listError;
 
+    const listIds = (userLists || []).map(ul => ul.lista_id);
+    const listPriorityMap = new Map();
+    for (const ul of (userLists || [])) {
+      listPriorityMap.set(ul.lista_id, ul.es_principal ? 1 : 2);
+    }
+
+    const codigos = oldItems.map(it => (it.producto_codigo || '').trim()).filter(Boolean);
+    const priceMap = new Map();
+    if (listIds.length > 0 && codigos.length > 0) {
+      const { data: catalogPrices, error: catalogError } = await supabase
+        .from('clientes_b2b_catalogo_precios')
+        .select('producto_codigo, producto_descripcion, precio_final, iva_porcentaje, lista_id')
+        .in('lista_id', listIds)
+        .in('producto_codigo', codigos);
+      if (catalogError) throw catalogError;
+
+      for (const cp of catalogPrices || []) {
+        const cleanCode = (cp.producto_codigo || '').trim();
+        const existing = priceMap.get(cleanCode);
+        const currentPrice = parseFloat(cp.precio_final || 0);
+        if (!existing) {
+          priceMap.set(cleanCode, cp);
+        } else {
+          const existingPrice = parseFloat(existing.precio_final || 0);
+          const existingPriority = listPriorityMap.get(existing.lista_id) || 99;
+          const itemPriority = listPriorityMap.get(cp.lista_id) || 99;
+          if ((existingPrice <= 0 && currentPrice > 0) || (currentPrice > 0 && itemPriority < existingPriority)) {
+            priceMap.set(cleanCode, cp);
+          }
+        }
+      }
+    }
+
+    const itemsVigentes = [];
+    const itemsNoDisponibles = [];
+    const cambiosPrecio = [];
+    let totalAnterior = 0;
+    let totalActual = 0;
+
+    for (const item of oldItems) {
+      const cleanCode = (item.producto_codigo || '').trim();
+      const qty = parseFloat(item.cantidad || 0);
+      const precioAnt = parseFloat(item.precio_unitario || 0);
+      totalAnterior += precioAnt * qty;
+
+      const liveObj = priceMap.get(cleanCode);
+      const precioHoy = liveObj ? parseFloat(liveObj.precio_final || 0) : 0;
+      if (!liveObj || precioHoy <= 0) {
+        itemsNoDisponibles.push({
+          producto_codigo: cleanCode,
+          producto_descripcion: item.producto_descripcion,
+          cantidad: qty,
+          precio_anterior: precioAnt
+        });
+        continue;
+      }
+
+      totalActual += precioHoy * qty;
+      if (Math.abs(precioHoy - precioAnt) > 0.05) {
+        cambiosPrecio.push({
+          producto_codigo: cleanCode,
+          producto_descripcion: liveObj.producto_descripcion || item.producto_descripcion,
+          cantidad: qty,
+          precio_anterior: precioAnt,
+          precio_actual: precioHoy,
+          diferencia: precioHoy - precioAnt
+        });
+      }
+      itemsVigentes.push({
+        producto_codigo: cleanCode,
+        producto_descripcion: liveObj.producto_descripcion || item.producto_descripcion,
+        cantidad: qty,
+        precio_unitario: precioHoy,
+        subtotal: precioHoy * qty,
+        iva_porcentaje: liveObj.iva_porcentaje ?? item.iva_porcentaje ?? 21
+      });
+    }
+
+    return {
+      itemsVigentes,
+      itemsNoDisponibles,
+      cambiosPrecio,
+      huboCambios: cambiosPrecio.length > 0 || itemsNoDisponibles.length > 0,
+      totalAnterior,
+      totalActual,
+      diferenciaTotal: totalActual - totalAnterior
+    };
+  };
+
+  const construirHtmlComparativaCotizacion = (cotiz, codigoCorto) => {
+    const escTxt = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const partes = [];
+    if (!cotiz.huboCambios) {
+      partes.push(`<div style="background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.4);border-radius:8px;padding:10px;color:#d1fae5;margin-bottom:10px;">
+        ✅ Todos los precios de tu pedido <b>#${escTxt(codigoCorto)}</b> siguen vigentes hoy.<br/>
+        Total actual: <b>${formatCurrency(cotiz.totalActual)}</b>
+      </div>`);
+    } else {
+      if (cotiz.cambiosPrecio.length > 0) {
+        const rows = cotiz.cambiosPrecio.map(c => {
+          const colorDif = c.diferencia > 0 ? '#fca5a5' : '#86efac';
+          const signo = c.diferencia > 0 ? '+' : '';
+          return `<tr>
+            <td style="padding:5px 6px;border-bottom:1px solid #1e293b;text-align:left;">${escTxt(c.producto_descripcion)} <span style="color:#94a3b8;">(x${c.cantidad})</span></td>
+            <td style="padding:5px 6px;border-bottom:1px solid #1e293b;text-align:right;color:#94a3b8;text-decoration:line-through;">${formatCurrency(c.precio_anterior)}</td>
+            <td style="padding:5px 6px;border-bottom:1px solid #1e293b;text-align:right;font-weight:800;color:${colorDif};">${formatCurrency(c.precio_actual)} <span style="font-size:0.72rem;">(${signo}${formatCurrency(c.diferencia)})</span></td>
+          </tr>`;
+        }).join('');
+        partes.push(`<div style="max-height:190px;overflow-y:auto;border:1px solid #334155;border-radius:8px;margin-bottom:10px;">
+          <table style="width:100%;border-collapse:collapse;font-size:0.78rem;color:#e2e8f0;">
+            <thead><tr style="background:#0f172a;color:#94a3b8;">
+              <th style="padding:5px 6px;text-align:left;">Producto</th>
+              <th style="padding:5px 6px;text-align:right;">Antes</th>
+              <th style="padding:5px 6px;text-align:right;">Hoy</th>
+            </tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>`);
+      }
+      if (cotiz.itemsNoDisponibles.length > 0) {
+        const listaNd = cotiz.itemsNoDisponibles.map(it => `<li>${escTxt(it.producto_descripcion)} (x${it.cantidad})</li>`).join('');
+        partes.push(`<div style="background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.4);border-radius:8px;padding:8px 10px;color:#fde68a;font-size:0.78rem;margin-bottom:10px;text-align:left;">
+          ⚠️ No disponibles hoy (se excluyen del pedido nuevo):<ul style="margin:4px 0 0 18px;padding:0;">${listaNd}</ul>
+        </div>`);
+      }
+      partes.push(`<div style="font-size:0.86rem;color:#f8fafc;background:#0f172a;border:1px solid #334155;border-radius:8px;padding:8px 10px;">
+        Total anterior: <span style="color:#94a3b8;">${formatCurrency(cotiz.totalAnterior)}</span> → <b>Total actualizado hoy: ${formatCurrency(cotiz.totalActual)}</b>
+      </div>`);
+    }
+    return `<div style="text-align:left;font-size:0.83rem;">${partes.join('')}</div>`;
+  };
+
+  const crearPedidoNuevoDesdeCotizacion = async (pedidoViejo, cotiz) => {
+    const subtotal = cotiz.totalActual;
+    const total = subtotal;
+    const obsLimpia = limpiarObservacionesVisibles(pedidoViejo.observaciones);
+    const { data: newHeader, error: insCabErr } = await supabase
+      .from('clientes_b2b_pedidos_cabecera')
+      .insert([{
+        cliente_id: profile.cliente_id,
+        subtotal,
+        descuento: 0,
+        total,
+        observaciones: obsLimpia || `Reactivado desde #${pedidoViejo.id.substring(0, 8).toUpperCase()}`,
+        estado: 'Borrador',
+        sync_estado: 'Pendiente',
+        sync_mensaje: null,
+        es_edicion: false,
+        reemplaza_pedido_id: pedidoViejo.id
+      }])
+      .select('id')
+      .single();
+    if (insCabErr) throw insCabErr;
+
+    const itemsInsert = cotiz.itemsVigentes.map(it => ({
+      pedido_id: newHeader.id,
+      producto_codigo: it.producto_codigo,
+      producto_descripcion: it.producto_descripcion,
+      cantidad: it.cantidad,
+      precio_unitario: it.precio_unitario,
+      subtotal: it.subtotal
+    }));
+    const { error: insItErr } = await supabase.from('clientes_b2b_pedidos_items').insert(itemsInsert);
+    if (insItErr) throw insItErr;
+
+    const { error: actErr } = await supabase
+      .from('clientes_b2b_pedidos_cabecera')
+      .update({ estado: 'En Preparacion', sync_estado: 'Pendiente' })
+      .eq('id', newHeader.id);
+    if (actErr) throw actErr;
+
+    // Archivar en desuso el borrador/vencido viejo (inmutabilidad)
+    await supabase
+      .from('clientes_b2b_pedidos_cabecera')
+      .update({
+        estado: 'CANCELLED',
+        sync_estado: 'Sincronizado',
+        sync_mensaje: `[REEMPLAZADO_PORTAL] Reactivado en #${newHeader.id.substring(0, 8).toUpperCase()}`
+      })
+      .eq('id', pedidoViejo.id);
+
+    return newHeader;
+  };
+
+  const handleReactivarPedidoVencido = async (pedido) => {
+    const codigoCorto = pedido.id.substring(0, 8).toUpperCase();
+    Swal.fire({ title: 'Verificando precios vigentes...', allowOutsideClick: false, didOpen: () => Swal.showLoading(), background: 'hsl(222, 47%, 11%)', color: 'var(--text-primary)' });
     try {
+      const cotiz = await cotizarPedidoContraCatalogoVivo(pedido);
+      if (cotiz.itemsVigentes.length === 0) {
+        await Swal.fire({
+          title: 'Artículos sin disponibilidad',
+          text: 'Los productos de este pedido vencido ya no figuran activos en tu lista actual. Podés armar uno nuevo desde el catálogo.',
+          icon: 'warning',
+          confirmButtonText: 'Aceptar',
+          background: 'hsl(222, 47%, 11%)',
+          color: 'var(--text-primary)'
+        });
+        return;
+      }
+
+      const mod = await Swal.fire({
+        title: cotiz.huboCambios ? 'Reactivar con precios actualizados' : 'Reactivar pedido con precios vigentes',
+        html: construirHtmlComparativaCotizacion(cotiz, codigoCorto) +
+          `<div style="font-size:0.74rem;color:#94a3b8;margin-top:8px;">Se creará un pedido nuevo limpio y el vencido (#${codigoCorto}) quedará cerrado en desuso.</div>`,
+        icon: cotiz.huboCambios ? 'info' : 'question',
+        showCancelButton: true,
+        showDenyButton: true,
+        confirmButtonText: '✅ Confirmar como pedido nuevo',
+        denyButtonText: '🛒 Cargar al carrito',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#059669',
+        denyButtonColor: '#7c3aed',
+        cancelButtonColor: 'rgba(255,255,255,0.08)',
+        background: 'hsl(222, 47%, 11%)',
+        color: 'var(--text-primary)'
+      });
+
+      if (mod.isDenied) {
+        clearCart();
+        updateEditingOrderInfo(null);
+        for (const it of cotiz.itemsVigentes) {
+          await addToCart({
+            producto_codigo: it.producto_codigo,
+            producto_descripcion: it.producto_descripcion,
+            precio_final: it.precio_unitario,
+            iva_porcentaje: it.iva_porcentaje
+          }, it.cantidad);
+        }
+        setNota(limpiarObservacionesVisibles(pedido.observaciones));
+        Swal.fire({
+          title: 'Cargado al carrito con precios de hoy',
+          text: 'Ajustá cantidades y confirmá cuando quieras. El pedido vencido anterior no fue modificado.',
+          icon: 'success',
+          timer: 2600,
+          showConfirmButton: false,
+          background: 'hsl(222, 47%, 11%)',
+          color: 'var(--text-primary)'
+        });
+        return;
+      }
+      if (!mod.isConfirmed) return;
+
+      const newHeader = await crearPedidoNuevoDesdeCotizacion(pedido, cotiz);
+      registrarAccesoTelemetria(`🔄 Reactivó Pedido Vencido #${pedido.id} -> #${newHeader.id}`, profile);
+      await Swal.fire({
+        title: '¡Pedido reactivado!',
+        text: `Se creó la nueva orden #${newHeader.id.substring(0, 8).toUpperCase()} a precios vigentes y pasó a preparación.`,
+        icon: 'success',
+        confirmButtonText: 'Listo',
+        confirmButtonColor: 'var(--accent)',
+        background: 'hsl(222, 47%, 11%)',
+        color: 'var(--text-primary)'
+      });
+      fetchPedidos();
+    } catch (err) {
+      Swal.fire({
+        title: 'No se pudo reactivar',
+        text: err.message,
+        icon: 'error',
+        confirmButtonText: 'Aceptar',
+        background: 'hsl(222, 47%, 11%)',
+        color: 'var(--text-primary)'
+      });
+    }
+  };
+
+  const handleConfirmarPedidoStandby = async (pedido) => {
+    if (esPedidoVencidoPortal(pedido)) {
+      await handleReactivarPedidoVencido(pedido);
+      return;
+    }
+
+    const codigoCorto = pedido.id.substring(0, 8).toUpperCase();
+    Swal.fire({ title: 'Verificando precios vigentes...', allowOutsideClick: false, didOpen: () => Swal.showLoading(), background: 'hsl(222, 47%, 11%)', color: 'var(--text-primary)' });
+    try {
+      const cotiz = await cotizarPedidoContraCatalogoVivo(pedido);
+      if (cotiz.itemsVigentes.length === 0) {
+        await Swal.fire({
+          title: 'Artículos sin disponibilidad',
+          text: 'Los productos de este pedido ya no están activos en tu lista actual.',
+          icon: 'warning',
+          confirmButtonText: 'Aceptar',
+          background: 'hsl(222, 47%, 11%)',
+          color: 'var(--text-primary)'
+        });
+        return;
+      }
+
+      if (cotiz.huboCambios) {
+        const confCambio = await Swal.fire({
+          title: 'Se actualizaron precios antes de confirmar',
+          html: construirHtmlComparativaCotizacion(cotiz, codigoCorto) +
+            `<div style="font-size:0.74rem;color:#94a3b8;margin-top:8px;">Para respetar precios transparentes, se generará el pedido nuevo a valores de hoy.</div>`,
+          icon: 'warning',
+          showCancelButton: true,
+          confirmButtonText: '✅ Confirmar con precios de hoy',
+          cancelButtonText: 'Todavía no',
+          confirmButtonColor: '#059669',
+          cancelButtonColor: 'rgba(255,255,255,0.08)',
+          background: 'hsl(222, 47%, 11%)',
+          color: 'var(--text-primary)'
+        });
+        if (!confCambio.isConfirmed) return;
+        const newHeader = await crearPedidoNuevoDesdeCotizacion(pedido, cotiz);
+        registrarAccesoTelemetria(`✅ Confirmó Standby con precios actualizados #${pedido.id} -> #${newHeader.id}`, profile);
+        Swal.fire({
+          title: '¡Pedido Confirmado!',
+          text: `Orden #${newHeader.id.substring(0, 8).toUpperCase()} enviada a preparación con precios actualizados.`,
+          icon: 'success',
+          confirmButtonText: 'Listo',
+          confirmButtonColor: 'var(--accent)',
+          background: 'hsl(222, 47%, 11%)',
+          color: 'var(--text-primary)'
+        });
+        fetchPedidos();
+        return;
+      }
+
+      const res = await Swal.fire({
+        title: '¿Confirmar este pedido ahora?',
+        html: `El pedido <b>#${codigoCorto}</b> (${formatCurrency(cotiz.totalActual)}) mantiene todos los precios vigentes hoy e ingresará a la cola oficial de preparación de LAMDA.`,
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonText: '✅ Sí, confirmar compra',
+        cancelButtonText: 'Todavía no',
+        confirmButtonColor: '#059669',
+        cancelButtonColor: 'rgba(255,255,255,0.08)',
+        background: 'hsl(222, 47%, 11%)',
+        color: 'var(--text-primary)',
+        iconColor: '#10b981'
+      });
+      if (!res.isConfirmed) return;
+
       const { error: upErr } = await supabase
         .from('clientes_b2b_pedidos_cabecera')
         .update({
@@ -931,7 +1259,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
       registrarAccesoTelemetria(`✅ Confirmó Pedido desde Standby #${pedido.id}`, profile);
       Swal.fire({
         title: '¡Pedido Confirmado!',
-        text: `El pedido #${pedido.id.substring(0, 8).toUpperCase()} pasó a preparación en LAMDA.`,
+        text: `El pedido #${codigoCorto} pasó a preparación en LAMDA.`,
         icon: 'success',
         confirmButtonText: 'Listo',
         confirmButtonColor: 'var(--accent)',
@@ -1323,12 +1651,15 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
   };
 
   const pedidosNoFinalizados = pedidos.filter(p => {
+    if (esPedidoReemplazadoPortal(p)) return false;
     const est = (p.estado || '').toLowerCase().trim();
     return est !== 'cancelado' && est !== 'cancelled' && est !== 'eliminado' && getStepIndex(p.estado) !== 5;
   });
+  const pedidosVencidos = pedidosNoFinalizados.filter(p => esPedidoVencidoPortal(p));
   const pedidosStandby = pedidosNoFinalizados.filter(p => esPedidoStandbyPortal(p));
   const pedidosArchivados = pedidosNoFinalizados.filter(p => esPedidoArchivadoPortal(p));
-  const pedidosActivos = pedidosNoFinalizados.filter(p => !esPedidoStandbyPortal(p) && !esPedidoArchivadoPortal(p));
+  const pedidosActivos = pedidosNoFinalizados.filter(p => !esPedidoVencidoPortal(p) && !esPedidoStandbyPortal(p) && !esPedidoArchivadoPortal(p));
+  const pedidosArchivadosYVencidos = [...pedidosVencidos, ...pedidosArchivados];
 
   const pedidosEntregados = pedidos.filter(p => {
     const est = (p.estado || '').toLowerCase().trim();
@@ -1868,6 +2199,21 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
                         <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
                           Guardado el {new Date(ped.fecha_pedido).toLocaleDateString('es-AR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })} hs
                         </span>
+                        {(() => {
+                          const vig = calcularVigenciaStandbyPortal(ped);
+                          return (
+                            <span style={{
+                              background: vig.diasRestantes <= 1 ? 'rgba(239, 68, 68, 0.18)' : 'rgba(245, 158, 11, 0.16)',
+                              color: vig.diasRestantes <= 1 ? '#fca5a5' : '#fde68a',
+                              padding: '0.12rem 0.5rem',
+                              borderRadius: '6px',
+                              fontSize: '0.7rem',
+                              fontWeight: 700
+                            }}>
+                              {vig.diasRestantes <= 0 ? 'Vence hoy' : `Vence en ${vig.diasRestantes}d`}
+                            </span>
+                          );
+                        })()}
                       </div>
                       <div style={{ fontSize: '0.9rem', fontWeight: 800, color: '#f8fafc' }}>
                         {itemsCount} artículo{itemsCount > 1 ? 's' : ''} • Total estimado: {formatCurrency(ped.total)}
@@ -2706,15 +3052,15 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
                 <div className="empty-state" style={{ padding: '2rem 1.5rem', background: 'rgba(255,255,255,0.01)', border: '1px dashed var(--border-glass)', borderRadius: 'var(--radius-lg)' }}>
                   <Clock size={36} style={{ color: 'var(--text-muted)' }} />
                   <p className="empty-state-title" style={{ fontSize: '1rem', marginTop: '0.5rem' }}>
-                    {pedidosStandby.length > 0 || pedidosArchivados.length > 0
+                    {pedidosStandby.length > 0 || pedidosArchivadosYVencidos.length > 0
                       ? 'No tenés pedidos confirmados en preparación en este momento'
                       : 'No tienes pedidos activos'}
                   </p>
                   <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', maxWidth: '420px', margin: '0 auto' }}>
                     {pedidosStandby.length > 0
                       ? 'Tus pedidos guardados "A Confirmar" aparecen en el recuadro ámbar superior listos para confirmar o editar cuando quieras.'
-                      : (pedidosArchivados.length > 0
-                        ? 'Tenés pedidos resguardados en el desplegable de "Pedidos Archivados" aquí debajo.'
+                      : (pedidosArchivadosYVencidos.length > 0
+                        ? 'Tenés pedidos resguardados en el desplegable de "Pedidos Archivados y Vencidos" aquí debajo.'
                         : 'Todos tus pedidos han sido entregados y archivados en el listado histórico inferior.')}
                   </p>
                 </div>
@@ -3190,8 +3536,8 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
         </>
       )}
 
-      {/* ACORDEÓN DE PEDIDOS ARCHIVADOS POR EL CLIENTE */}
-      {pedidosArchivados.length > 0 && (
+      {/* ACORDEÓN DE PEDIDOS ARCHIVADOS Y VENCIDOS */}
+      {pedidosArchivadosYVencidos.length > 0 && (
         <div className="historical-accordion-container" style={{ marginTop: '2rem' }}>
           <button
             onClick={() => setIsArchivedOpen(!isArchivedOpen)}
@@ -3202,8 +3548,8 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
               alignItems: 'center',
               width: '100%',
               padding: '1.05rem 1.4rem',
-              background: 'rgba(100, 116, 139, 0.08)',
-              border: '1px solid rgba(148, 163, 184, 0.28)',
+              background: pedidosVencidos.length > 0 ? 'rgba(245, 158, 11, 0.08)' : 'rgba(100, 116, 139, 0.08)',
+              border: pedidosVencidos.length > 0 ? '1px solid rgba(245, 158, 11, 0.32)' : '1px solid rgba(148, 163, 184, 0.28)',
               borderRadius: 'var(--radius-lg)',
               color: '#e2e8f0',
               fontWeight: '700',
@@ -3212,27 +3558,33 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
               transition: 'all 0.2s ease'
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
-              <span>🗂️</span>
-              <span>Pedidos Archivados — Guardados para después ({pedidosArchivados.length})</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem', flexWrap: 'wrap' }}>
+              <span>{pedidosVencidos.length > 0 ? '⏱️' : '🗂️'}</span>
+              <span>Pedidos Archivados y Vencidos ({pedidosArchivadosYVencidos.length})</span>
+              {pedidosVencidos.length > 0 && (
+                <span style={{ background: 'rgba(245, 158, 11, 0.22)', color: '#fde68a', fontSize: '0.72rem', padding: '0.15rem 0.55rem', borderRadius: '999px', fontWeight: 800 }}>
+                  {pedidosVencidos.length} vencido{pedidosVencidos.length > 1 ? 's' : ''}
+                </span>
+              )}
             </div>
             {isArchivedOpen ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
           </button>
 
           {isArchivedOpen && (
             <div style={{ marginTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              {pedidosArchivados.map((ped) => {
+              {pedidosArchivadosYVencidos.map((ped) => {
                 const items = ped.clientes_b2b_pedidos_items || [];
                 const itemsCount = items.length;
                 const isExpanded = expandedPedidoId === ped.id;
                 const obsLimpia = limpiarObservacionesVisibles(ped.observaciones);
+                const esVencido = esPedidoVencidoPortal(ped);
 
                 return (
                   <div
                     key={ped.id}
                     style={{
                       background: '#090d16',
-                      border: '1px solid rgba(148, 163, 184, 0.28)',
+                      border: esVencido ? '1px solid rgba(245, 158, 11, 0.4)' : '1px solid rgba(148, 163, 184, 0.28)',
                       borderRadius: '12px',
                       padding: '0.9rem 1rem'
                     }}
@@ -3247,22 +3599,27 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
                       <div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.25rem', flexWrap: 'wrap' }}>
                           <span style={{
-                            background: 'rgba(100, 116, 139, 0.25)',
-                            color: '#cbd5e1',
+                            background: esVencido ? 'rgba(245, 158, 11, 0.2)' : 'rgba(100, 116, 139, 0.25)',
+                            color: esVencido ? '#fcd34d' : '#cbd5e1',
                             padding: '0.15rem 0.55rem',
                             borderRadius: '6px',
                             fontSize: '0.72rem',
                             fontWeight: 800
                           }}>
-                            🗂️ ARCHIVADO • #{ped.id.substring(0, 8).toUpperCase()}
+                            {esVencido ? '⏱️ VENCIDO' : '🗂️ ARCHIVADO'} • #{ped.id.substring(0, 8).toUpperCase()}
                           </span>
                           <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
                             Guardado el {new Date(ped.fecha_pedido).toLocaleDateString('es-AR', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })} hs
                           </span>
                         </div>
                         <div style={{ fontSize: '0.9rem', fontWeight: 800, color: '#f8fafc' }}>
-                          {itemsCount} artículo{itemsCount > 1 ? 's' : ''} • Total estimado: {formatCurrency(ped.total)}
+                          {itemsCount} artículo{itemsCount > 1 ? 's' : ''} • Total {esVencido ? 'de referencia' : 'estimado'}: {formatCurrency(ped.total)}
                         </div>
+                        {esVencido && (
+                          <div style={{ fontSize: '0.75rem', color: '#fde68a', marginTop: '0.2rem' }}>
+                            Superó los 5 días sin confirmar — reactivalo para verificar precios vigentes hoy.
+                          </div>
+                        )}
                         {obsLimpia && (
                           <div style={{ fontSize: '0.76rem', color: '#cbd5e1', marginTop: '0.2rem', fontStyle: 'italic' }}>
                             💬 "{obsLimpia}"
@@ -3271,57 +3628,80 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
                       </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-                        <button
-                          onClick={() => handleConfirmarPedidoStandby(ped)}
-                          style={{
-                            background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                            color: 'white',
-                            border: 'none',
-                            padding: '0.46rem 0.85rem',
-                            borderRadius: '8px',
-                            fontSize: '0.78rem',
-                            fontWeight: 800,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '0.3rem'
-                          }}
-                        >
-                          <Check size={14} /> Confirmar Ahora
-                        </button>
+                        {esVencido ? (
+                          <button
+                            onClick={() => handleReactivarPedidoVencido(ped)}
+                            style={{
+                              background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
+                              color: '#0f172a',
+                              border: 'none',
+                              padding: '0.46rem 0.85rem',
+                              borderRadius: '8px',
+                              fontSize: '0.78rem',
+                              fontWeight: 900,
+                              cursor: 'pointer',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '0.3rem'
+                            }}
+                          >
+                            🔄 Reactivar con precios actuales
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              onClick={() => handleConfirmarPedidoStandby(ped)}
+                              style={{
+                                background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                                color: 'white',
+                                border: 'none',
+                                padding: '0.46rem 0.85rem',
+                                borderRadius: '8px',
+                                fontSize: '0.78rem',
+                                fontWeight: 800,
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.3rem'
+                              }}
+                            >
+                              <Check size={14} /> Confirmar Ahora
+                            </button>
 
-                        <button
-                          onClick={() => handleCambiarModoStandby(ped, 'STANDBY')}
-                          style={{
-                            background: 'rgba(245, 158, 11, 0.16)',
-                            color: '#fbbf24',
-                            border: '1px solid rgba(245, 158, 11, 0.38)',
-                            padding: '0.45rem 0.75rem',
-                            borderRadius: '8px',
-                            fontSize: '0.78rem',
-                            fontWeight: 700,
-                            cursor: 'pointer'
-                          }}
-                          title="Mover a Pedidos A Confirmar (Standby)"
-                        >
-                          ⏳ Pasar a Standby
-                        </button>
+                            <button
+                              onClick={() => handleCambiarModoStandby(ped, 'STANDBY')}
+                              style={{
+                                background: 'rgba(245, 158, 11, 0.16)',
+                                color: '#fbbf24',
+                                border: '1px solid rgba(245, 158, 11, 0.38)',
+                                padding: '0.45rem 0.75rem',
+                                borderRadius: '8px',
+                                fontSize: '0.78rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                              title="Mover a Pedidos A Confirmar (Standby)"
+                            >
+                              ⏳ Pasar a Standby
+                            </button>
 
-                        <button
-                          onClick={() => handleEditarPedido(ped)}
-                          style={{
-                            background: 'rgba(124, 58, 237, 0.2)',
-                            color: '#c084fc',
-                            border: '1px solid rgba(124, 58, 237, 0.4)',
-                            padding: '0.45rem 0.75rem',
-                            borderRadius: '8px',
-                            fontSize: '0.78rem',
-                            fontWeight: 700,
-                            cursor: 'pointer'
-                          }}
-                        >
-                          ✏️ Editar
-                        </button>
+                            <button
+                              onClick={() => handleEditarPedido(ped)}
+                              style={{
+                                background: 'rgba(124, 58, 237, 0.2)',
+                                color: '#c084fc',
+                                border: '1px solid rgba(124, 58, 237, 0.4)',
+                                padding: '0.45rem 0.75rem',
+                                borderRadius: '8px',
+                                fontSize: '0.78rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              ✏️ Editar
+                            </button>
+                          </>
+                        )}
 
                         <button
                           onClick={() => toggleExpand(ped.id)}

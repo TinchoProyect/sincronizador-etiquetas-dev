@@ -1613,10 +1613,15 @@ async function actualizarAlertasPizarra({ force = false } = {}) {
             }
             const btnAviso = ps.nodo_pedido_id
               ? `<button type="button" onclick="window.abrirModalAvisoPagoVecinoNodo && window.abrirModalAvisoPagoVecinoNodo(${Number(ps.nodo_pedido_id)})" style="background:#0f766e; color:#fff; border:none; border-radius:999px; padding:2px 9px; font-size:0.72rem; font-weight:700; cursor:pointer;">📢 Avisar Pago</button>`
+              : `<button type="button" onclick="window.abrirModalVencerStandbyPizarra && window.abrirModalVencerStandbyPizarra(${Number(ps.id)})" style="background:#fff; color:#92400e; border:1px solid #f59e0b; border-radius:999px; padding:2px 9px; font-size:0.72rem; font-weight:700; cursor:pointer;" title="Marcar como vencido, archivar y opcionalmente avisar por WhatsApp">🗂️ Vencer / Archivar</button>`;
+            const diasAnt = Number(ps.dias_antiguedad ?? 0);
+            const diasRest = Number(ps.dias_restantes ?? Math.max(0, 5 - diasAnt));
+            const ttlTxt = !ps.nodo_pedido_id
+              ? ` · <span style="color:${diasRest <= 1 ? '#b91c1c' : '#92400e'}; font-weight:700;">hace ${diasAnt}d · ${diasRest === 0 ? 'vence hoy' : `vence en ${diasRest}d`}</span>`
               : '';
             return `
               <div style="font-size: 0.85rem; color: #78350f; padding: 4px 0; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; border-top: 1px dashed rgba(245, 158, 11, 0.25);">
-                <span><strong>${nomCli}</strong> <span style="color:#92400e; font-size:0.8rem;">(${ps.id_presupuesto_ext || `#${ps.id}`} · ${ps.cant_items || 0} art. · ${montoStr}${subNodo})</span></span>
+                <span><strong>${nomCli}</strong> <span style="color:#92400e; font-size:0.8rem;">(${ps.id_presupuesto_ext || `#${ps.id}`} · ${ps.cant_items || 0} art. · ${montoStr}${ttlTxt}${subNodo})</span></span>
                 <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;">
                   <span style="background: #fef3c7; border: 1px solid #fde68a; color: #92400e; padding: 1px 7px; border-radius: 999px; font-size: 0.73rem; font-weight: 700;">${tagOrigen}</span>
                   ${btnAviso}
@@ -4193,6 +4198,114 @@ window.desestimarDemanda = async function(id, pedirConfirmacion = true) {
   } catch (err) {
     console.error('Error al desestimar:', err);
     Swal.fire('Error', 'No se pudo desestimar la demanda.', 'error');
+  }
+};
+
+/**
+ * Modal Omnicanal Previo (cero wa.me/mailto:) para vencer y archivar un pedido Standby desde Pizarra.
+ */
+window.abrirModalVencerStandbyPizarra = async function(presupuestoId) {
+  const idNum = parseInt(presupuestoId, 10);
+  if (!Number.isFinite(idNum) || idNum <= 0) return;
+
+  const escH = (s) => String(s === undefined || s === null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+  try {
+    Swal.fire({ title: 'Preparando vista previa...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    const prevRes = await fetch(`/api/pizarra/standby/${idNum}/aviso-preview`);
+    const prev = await prevRes.json().catch(() => ({}));
+    if (!prevRes.ok || !prev.success) {
+      Swal.fire('Aviso', prev.error || 'No se pudo consultar este pedido.', 'warning');
+      return;
+    }
+
+    const p = prev.presupuesto || {};
+    const contactos = Array.isArray(prev.contactos_whatsapp) ? prev.contactos_whatsapp : [];
+    const tieneTel = contactos.length > 0;
+    const msgDefault = prev.mensaje_sugerido || '';
+
+    const optionsHtml = contactos.map((c, idx) => {
+      const etiq = [c.nombre || 'Contacto', c.cargo || '', `+${c.numero}`].filter(Boolean).join(' · ');
+      return `<option value="${escH(c.numero)}" ${idx === 0 ? 'selected' : ''}>${escH(etiq)}</option>`;
+    }).join('');
+
+    const mod = await Swal.fire({
+      title: '🗂️ Vencer y archivar Standby',
+      html: `
+        <div style="text-align:left; font-size:0.86rem; color:#1e293b; line-height:1.45;">
+          <div style="background:#fffbeb; border:1px solid #fcd34d; border-radius:8px; padding:8px 10px; margin-bottom:10px;">
+            <strong>${escH(p.cliente_nombre || 'Cliente')}</strong> · Pedido <strong>#${escH(p.codigo_corto || p.id)}</strong><br>
+            <span style="color:#92400e; font-size:0.8rem;">Antigüedad: ${Number(p.dias_antiguedad || 0)} día(s). Pasará a <strong>Vencido / Archivado</strong> en LAMDA y en el Portal B2B (el cliente podrá reactivarlo a precios vigentes).</span>
+          </div>
+          <label style="display:flex; align-items:center; gap:7px; font-weight:700; cursor:pointer; margin-bottom:8px;">
+            <input type="checkbox" id="swal-sb-avisar-wa" ${tieneTel ? 'checked' : ''} onchange="const w=document.getElementById('swal-sb-wa-wrap'); if(w) w.style.display=this.checked?'block':'none';">
+            Avisar al cliente por WhatsApp (motor interno :3004)
+          </label>
+          <div id="swal-sb-wa-wrap" style="display:${tieneTel ? 'block' : 'none'};">
+            ${tieneTel ? `
+              <label style="display:block; font-size:0.78rem; font-weight:700; margin-bottom:3px;">Destinatario de la ficha</label>
+              <select id="swal-sb-tel-sel" style="width:100%; padding:6px 8px; border:1px solid #cbd5e1; border-radius:7px; margin-bottom:7px; font-size:0.82rem;" onchange="const m=document.getElementById('swal-sb-tel-manual'); if(m) m.value=this.value;">
+                ${optionsHtml}
+              </select>
+            ` : ''}
+            <label style="display:block; font-size:0.78rem; font-weight:700; margin-bottom:3px;">Número WhatsApp (editable)</label>
+            <input id="swal-sb-tel-manual" type="text" value="${escH(contactos[0]?.numero || '')}" placeholder="5492215551234" style="width:100%; padding:6px 8px; border:1px solid #cbd5e1; border-radius:7px; margin-bottom:7px; font-size:0.82rem; box-sizing:border-box;">
+            <label style="display:block; font-size:0.78rem; font-weight:700; margin-bottom:3px;">Mensaje corto (editable)</label>
+            <textarea id="swal-sb-msg" rows="3" style="width:100%; padding:6px 8px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.82rem; box-sizing:border-box;">${escH(msgDefault)}</textarea>
+          </div>
+        </div>
+      `,
+      showCancelButton: true,
+      confirmButtonColor: '#d97706',
+      confirmButtonText: 'Vencer y archivar',
+      cancelButtonText: 'Cancelar',
+      preConfirm: () => ({
+        enviar_aviso_wa: Boolean(document.getElementById('swal-sb-avisar-wa')?.checked),
+        telefono_override: String(document.getElementById('swal-sb-tel-manual')?.value || '').trim(),
+        mensaje_personalizado: String(document.getElementById('swal-sb-msg')?.value || '').trim()
+      })
+    });
+    if (!mod.isConfirmed) return;
+
+    Swal.fire({ title: 'Actualizando...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    const res = await fetch(`/api/pizarra/standby/${idNum}/vencer`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(mod.value || {})
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      Swal.fire('Aviso', data.error || 'No se pudo vencer el pedido.', 'warning');
+      return;
+    }
+
+    const wa = data.aviso_wa || {};
+    let extra = '';
+    if (mod.value?.enviar_aviso_wa) {
+      if (wa.enviado) {
+        extra = wa.simulated ? ' · Aviso WA simulado (Lab)' : ` · Aviso WA enviado (${wa.destino})`;
+      } else {
+        extra = ` · Sin envío WA (${wa.motivo || wa.error || 'revisar número'})`;
+      }
+    }
+    Swal.fire({
+      toast: true,
+      position: 'top-end',
+      icon: 'success',
+      title: `Pedido vencido y archivado${extra}`,
+      showConfirmButton: false,
+      timer: 3500
+    });
+    if (typeof window.actualizarAlertasPizarra === 'function') {
+      await window.actualizarAlertasPizarra({ force: true });
+    }
+  } catch (err) {
+    console.error('Error venciendo Standby:', err);
+    Swal.fire('Error', err.message || 'No se pudo vencer el pedido.', 'error');
   }
 };
 

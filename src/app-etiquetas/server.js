@@ -535,6 +535,50 @@ router.post('/etiquetas/tratamiento', (req, res) => {
 
 let isSyncingB2B = false;
 
+// Preview del modal para vencer/archivar un pedido Standby desde Pizarra (con aviso opcional por WhatsApp)
+router.get('/pizarra/standby/:id/aviso-preview', async (req, res) => {
+  try {
+    const { obtenerPreviewAvisoStandby } = require('../services/standbyVencimientoService');
+    const resultado = await obtenerPreviewAvisoStandby(pool, req.params.id);
+    if (!resultado.ok) {
+      return res.status(resultado.status || 400).json({ success: false, error: resultado.error });
+    }
+    return res.json({ success: true, ...resultado });
+  } catch (err) {
+    console.error('❌ [PIZARRA-STANDBY] Error GET aviso-preview:', err.message);
+    return res.status(500).json({ success: false, error: 'No se pudo preparar la vista previa.' });
+  }
+});
+
+// Vencer y archivar un pedido Standby desde Pizarra (con aviso corto opcional vía motor WA interno :3004)
+router.post('/pizarra/standby/:id/vencer', async (req, res) => {
+  try {
+    const { vencerPresupuestoStandby } = require('../services/standbyVencimientoService');
+    const { triggerB2BSync } = require('../actualizaPrecios/b2bAutoSyncTrigger');
+    const body = req.body || {};
+    const resultado = await vencerPresupuestoStandby({
+      dbPool: pool,
+      presupuestoId: req.params.id,
+      motivo: 'VENCIDO_MANUAL_PIZARRA',
+      usuario: req.session?.usuario?.nombre || 'Operador Pizarra',
+      enviarAvisoWa: Boolean(body.enviar_aviso_wa),
+      telefonoOverride: String(body.telefono_override || '').trim(),
+      mensajePersonalizado: String(body.mensaje_personalizado || '').trim()
+    });
+    if (!resultado.ok) {
+      return res.status(resultado.status || 400).json({ success: false, error: resultado.error, ya_vencido_o_inexistente: Boolean(resultado.ya_vencido_o_inexistente) });
+    }
+    // Invalidar caché de Pizarra y disparar sync hacia Supabase (no bloqueante)
+    cachedResumenOperativo = null;
+    cachedResumenRapido = null;
+    try { triggerB2BSync('estados', 'Standby vencido desde Pizarra'); } catch (_) {}
+    return res.json({ success: true, ...resultado });
+  } catch (err) {
+    console.error('❌ [PIZARRA-STANDBY] Error POST vencer:', err.message);
+    return res.status(500).json({ success: false, error: 'No se pudo vencer el pedido en Standby.' });
+  }
+});
+
 // Sincronización liviana y austera: revisa únicamente si cayó algún pedido nuevo,
 // pedido en Standby o actualización/anulación de orden de compra desde el Portal B2B
 router.post('/sync-b2b-pedidos-rapido', async (req, res) => {
@@ -1334,6 +1378,8 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
         p.fecha_actualizacion,
         CASE WHEN p.agente = 'Portal B2B' THEN 'Portal B2B' ELSE 'Local' END AS origen,
         (COALESCE(p.nota, '') ILIKE '[Archivado por cliente]%') AS es_archivado_cliente,
+        FLOOR(EXTRACT(EPOCH FROM (NOW() - COALESCE(p.fecha_actualizacion, p.fecha::timestamp))) / 86400)::int AS dias_antiguedad,
+        GREATEST(0, 5 - FLOOR(EXTRACT(EPOCH FROM (NOW() - COALESCE(p.fecha_actualizacion, p.fecha::timestamp))) / 86400)::int)::int AS dias_restantes,
         npv.id AS nodo_pedido_id,
         nm.nombre_marca AS nodo_marca,
         npv.vecino_nombre,
@@ -1355,7 +1401,11 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
       WHERE p.activo = true
         AND COALESCE(p.archivado, false) = false
         AND (p.estado IN ('Sin Confirmar', 'Standby') OR p.secuencia = 'Standby')
-        AND p.fecha >= CURRENT_DATE - INTERVAL '30 days'
+        AND COALESCE(p.nota, '') NOT ILIKE '[Archivado por cliente]%'
+        AND (
+          npv.id IS NOT NULL
+          OR COALESCE(p.fecha_actualizacion, p.fecha::timestamp) >= NOW() - INTERVAL '5 days'
+        )
       GROUP BY p.id, p.id_presupuesto_ext, p.id_cliente, c.nombre, c.apellido, bc.cliente_nombre, bc.razon_social, p.agente, p.estado, p.secuencia, p.estado_logistico, p.nota, p.fecha, p.fecha_actualizacion, p.descuento, npv.id, nm.nombre_marca, npv.vecino_nombre, npv.estado_pago, npv.estado_operativo, npv.fecha_corte_ciclo_at, npv.fecha_corte_ciclo_label, npv.ciclo_vencido_sin_pago, npv.ultimo_aviso_corte_enviado_at
       ORDER BY COALESCE(p.fecha_actualizacion, p.fecha::timestamp) DESC, p.id DESC
     `;
@@ -1607,6 +1657,12 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
 // Con caché TTL de 15s + single-flight para proteger el pool de conexiones bajo polling concurrente.
 router.get('/pizarra/resumen_operativo', async (req, res) => {
   try {
+    // Barrido automático no bloqueante (con throttle interno 10m) de Standby vencidos > 5 días
+    try {
+      const { vencerStandbysExpiradosAutomatico } = require('../services/standbyVencimientoService');
+      vencerStandbysExpiradosAutomatico({ dbPool: pool }).catch(() => {});
+    } catch (_) {}
+
     const forceRefresh = req.query.force === 'true' || req.query.force === '1';
     const modoRapido = String(req.query.modo || '').trim().toLowerCase() === 'rapido';
     const ahora = Date.now();

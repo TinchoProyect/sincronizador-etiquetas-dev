@@ -112,10 +112,12 @@ async function lookupLocalIva(db, articleCode) {
 function interpretarModoPedidoPortal(pedido) {
   const syncMsg = String(pedido.sync_mensaje || '').trim();
   const estNorm = String(pedido.estado || '').trim().toLowerCase();
-  const esArchivado = syncMsg.startsWith('[ARCHIVADO_PORTAL]');
-  const esStandby = esArchivado || syncMsg.startsWith('[STANDBY_PORTAL]') || estNorm === 'standby';
-  const esConfirmacionStandby = syncMsg.startsWith('[CONFIRMADO_PORTAL]');
-  return { syncMsg, esArchivado, esStandby, esConfirmacionStandby };
+  const esVencido = syncMsg.startsWith('[VENCIDO_PORTAL]') || estNorm === 'vencido';
+  const esReemplazado = syncMsg.startsWith('[REEMPLAZADO_PORTAL]');
+  const esArchivado = !esVencido && !esReemplazado && syncMsg.startsWith('[ARCHIVADO_PORTAL]');
+  const esStandby = !esVencido && !esReemplazado && (esArchivado || syncMsg.startsWith('[STANDBY_PORTAL]') || estNorm === 'standby');
+  const esConfirmacionStandby = !esVencido && !esReemplazado && syncMsg.startsWith('[CONFIRMADO_PORTAL]');
+  return { syncMsg, esArchivado, esStandby, esConfirmacionStandby, esVencido, esReemplazado };
 }
 
 function normalizarFingerprintItems(items = []) {
@@ -264,6 +266,10 @@ async function procesarPedidosB2B(opts = {}) {
 
     for (const pedido of pedidos) {
       const modoPortal = interpretarModoPedidoPortal(pedido);
+      if (modoPortal.esVencido || modoPortal.esReemplazado) {
+        console.log(`⏭️ [SYNC-B2B-PEDIDOS] Omitiendo pedido ${pedido.id.slice(0, 8)} (${modoPortal.esReemplazado ? 'REEMPLAZADO' : 'VENCIDO'}).`);
+        continue;
+      }
       console.log(`\n📦 Procesando Pedido B2B (ID: ${pedido.id.slice(0, 8)}) para Cliente: ${pedido.cliente_id} [Standby:${modoPortal.esStandby} | Confirm:${modoPortal.esConfirmacionStandby}]`);
       
       // A) Buscar si el pedido ya existe localmente (por id_presupuesto_ext o b2b_pedidos_mapeo)
@@ -288,6 +294,13 @@ async function procesarPedidosB2B(opts = {}) {
 
         // Caso A.1: El cliente confirmó desde el Portal un pedido que estaba guardado en Standby
         if (modoPortal.esConfirmacionStandby) {
+          const estLocUp = String(existingLocal.estado || '').toUpperCase().trim();
+          const secLocUp = String(existingLocal.secuencia || '').toUpperCase().trim();
+          if (estLocUp === 'VENCIDO' || secLocUp === 'VENCIDO') {
+            console.log(`⏱️ [VENCIDO_GUARD] Bloqueada confirmación directa de presupuesto vencido #${existingLocal.id} (requiere reactivación a precios vivos).`);
+            await actualizarEstadoSupabase(pedido.id, 'Sincronizado', `[VENCIDO_PORTAL] ID Local: ${existingLocal.id}`, 'Pendiente');
+            continue;
+          }
           console.log(`▶️ [STANDBY->CONFIRMADO] Cliente confirmó Pedido B2B ${pedido.id.slice(0, 8)} (ID local #${existingLocal.id}). Activando para Producción...`);
           let notaLimpia = String(pedido.observaciones !== undefined && pedido.observaciones !== null ? pedido.observaciones : (existingLocal.nota || '')).trim();
           notaLimpia = notaLimpia.replace(/^\[Archivado por cliente\]\s*/i, '').trim();
@@ -922,6 +935,7 @@ if (require.main === module) {
     procesarPedidosB2B,
     auditarAutoCuracionOnboardingB2B,
     normalizarFingerprintItems,
-    verificarBloqueoPorReemplazoInmune
+    verificarBloqueoPorReemplazoInmune,
+    interpretarModoPedidoPortal
   };
 }
