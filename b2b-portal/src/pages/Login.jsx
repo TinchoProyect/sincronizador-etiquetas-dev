@@ -121,6 +121,9 @@ export default function Login({ onNavigate, onLabLogin }) {
   const [altaSubmitting, setAltaSubmitting] = useState(false);
   const [altaError, setAltaError] = useState('');
   const [altaResultado, setAltaResultado] = useState(null);
+  const [altaToken, setAltaToken] = useState('');
+  const [prefillCargadoNombre, setPrefillCargadoNombre] = useState('');
+  const [prefillCargando, setPrefillCargando] = useState(false);
 
   // Flujo secundario (acordeón clásico con usuario y contraseña)
   const [showPasswordLogin, setShowPasswordLogin] = useState(false);
@@ -156,13 +159,13 @@ export default function Login({ onNavigate, onLabLogin }) {
       localStorage.removeItem('prefilled_email');
     }
 
-    // Apertura directa del formulario de Alta Mayorista vía ?alta=1
+    // Apertura directa del formulario de Alta Mayorista vía ?alta=1 o ?alta=<token>
     try {
       const sp = new URLSearchParams(window.location.search || '');
       const hashStr = String(window.location.hash || '');
       const hp = hashStr.includes('?') ? new URLSearchParams(hashStr.split('?')[1]) : null;
-      const pideAlta = sp.get('alta') === '1' || (hp && hp.get('alta') === '1');
-      if (pideAlta) {
+      const altaVal = String(sp.get('alta') || (hp && hp.get('alta')) || '').trim();
+      if (altaVal) {
         const telParam = sp.get('tel') || (hp && hp.get('tel')) || '';
         const nomParam = sp.get('nombre') || (hp && hp.get('nombre')) || '';
         const comParam = sp.get('comercio') || (hp && hp.get('comercio')) || '';
@@ -178,6 +181,53 @@ export default function Login({ onNavigate, onLabLogin }) {
           lamda_hp_b2b_9k: ''
         }));
         setWaStep('SOLICITAR_ALTA');
+
+        if (altaVal !== '1' && /^[a-z0-9]{6,32}$/i.test(altaVal)) {
+          setAltaToken(altaVal);
+          setPrefillCargando(true);
+          fetch(`${API_BASE_URL}/api/b2b/solicitud-alta-prefill/${encodeURIComponent(altaVal)}`)
+            .then((r) => r.json().then((j) => ({ ok: r.ok, json: j })))
+            .then(({ ok, json }) => {
+              if (!ok || !json?.success) return;
+              if (json.ya_convertido) {
+                limpiarAltaDeUrl();
+                setWaNotice({
+                  tipo: 'EXITO',
+                  mensaje: json.mensaje || 'Tu cuenta mayorista ya fue habilitada. Ingresá directamente con tu número de WhatsApp.'
+                });
+                setWaStep('IDENTIFICAR');
+                return;
+              }
+              const pf = json.prefill;
+              if (!pf) return;
+              setAltaForm((prev) => ({
+                ...prev,
+                cuit: pf.documento || prev.cuit,
+                tipo_negocio: pf.tipo_negocio || prev.tipo_negocio,
+                nombre_fantasia: pf.nombre_fantasia || prev.nombre_fantasia,
+                contacto_nombre: pf.contacto_nombre || prev.contacto_nombre,
+                telefono_whatsapp: pf.telefono_whatsapp || prev.telefono_whatsapp,
+                localidad: pf.localidad || prev.localidad,
+                email: pf.email || prev.email,
+                direccion_entrega: pf.direccion_entrega || prev.direccion_entrega,
+                entre_calles: pf.entre_calles || prev.entre_calles,
+                latitud: pf.latitud !== null && pf.latitud !== undefined ? pf.latitud : prev.latitud,
+                longitud: pf.longitud !== null && pf.longitud !== undefined ? pf.longitud : prev.longitud,
+                horario_recepcion_desde: pf.horario_recepcion_desde || prev.horario_recepcion_desde,
+                horario_recepcion_hasta: pf.horario_recepcion_hasta || prev.horario_recepcion_hasta,
+                instrucciones_entrega: pf.instrucciones_entrega || prev.instrucciones_entrega,
+                _dir_auto: false,
+                lamda_hp_b2b_9k: ''
+              }));
+              const primerNom = String(pf.contacto_nombre || '').trim().split(/\s+/)[0] || '';
+              setPrefillCargadoNombre(primerNom);
+              if (pf.documento) {
+                setTimeout(() => consultarCuitPadron(pf.documento), 100);
+              }
+            })
+            .catch(() => {})
+            .finally(() => setPrefillCargando(false));
+        }
       }
     } catch {}
   }, []);
@@ -416,6 +466,7 @@ export default function Login({ onNavigate, onLabLogin }) {
           horario_recepcion_desde: altaForm.horario_recepcion_desde,
           horario_recepcion_hasta: altaForm.horario_recepcion_hasta,
           instrucciones_entrega: altaForm.instrucciones_entrega.trim(),
+          token_alta: altaToken || undefined,
           lamda_hp_b2b_9k: altaForm.lamda_hp_b2b_9k
         })
       });
@@ -963,9 +1014,31 @@ export default function Login({ onNavigate, onLabLogin }) {
               onSubmit={handleAltaSubmit}
               style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}
             >
-              <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
-                Completá los datos de tu comercio con tu CUIT, CUIL o DNI (si todavía no tenés CUIT).
-              </p>
+              {prefillCargando ? (
+                <div style={{ fontSize: '0.78rem', color: '#7dd3fc', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <Loader2 className="spinner" style={{ width: '14px', height: '14px' }} />
+                  <span>Cargando tus datos básicos...</span>
+                </div>
+              ) : prefillCargadoNombre ? (
+                <div
+                  data-testid="b2b-prefill-banner"
+                  style={{
+                    background: 'rgba(16, 185, 129, 0.12)',
+                    border: '1px solid rgba(52, 211, 153, 0.35)',
+                    borderRadius: '10px',
+                    padding: '0.6rem 0.8rem',
+                    fontSize: '0.8rem',
+                    color: '#d1fae5',
+                    lineHeight: 1.4
+                  }}
+                >
+                  👋 Hola <strong>{prefillCargadoNombre}</strong>, ya completamos tus datos básicos. Solo sumá tu <strong>CUIT, CUIL o DNI</strong> para habilitar tu acceso.
+                </div>
+              ) : (
+                <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                  Completá los datos de tu comercio con tu CUIT, CUIL o DNI (si todavía no tenés CUIT).
+                </p>
+              )}
 
               {altaError && (
                 <div
@@ -1124,17 +1197,16 @@ export default function Login({ onNavigate, onLabLogin }) {
               </div>
 
               <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label" htmlFor="alta-fantasia">Nombre de fantasía / comercio *</label>
+                <label className="form-label" htmlFor="alta-fantasia">Nombre del comercio <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(opcional si estás por abrir)</span></label>
                 <div className="input-wrapper">
                   <Store className="input-icon" size={17} />
                   <input
                     id="alta-fantasia"
                     data-testid="alta-fantasia-input"
                     type="text"
-                    required
                     disabled={altaSubmitting}
                     className="form-input"
-                    placeholder="Ej: Dietética Raíces"
+                    placeholder="Ej: Dietética Raíces (o dejalo vacío si aún no tiene nombre)"
                     value={altaForm.nombre_fantasia}
                     onChange={(e) => setAltaForm((p) => ({ ...p, nombre_fantasia: e.target.value }))}
                   />
@@ -1193,7 +1265,7 @@ export default function Login({ onNavigate, onLabLogin }) {
               </div>
 
               <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label" htmlFor="alta-email">Email (opcional)</label>
+                <label className="form-label" htmlFor="alta-email">Email <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(opcional — para comprobantes y avisos)</span></label>
                 <div className="input-wrapper">
                   <Mail className="input-icon" size={17} />
                   <input

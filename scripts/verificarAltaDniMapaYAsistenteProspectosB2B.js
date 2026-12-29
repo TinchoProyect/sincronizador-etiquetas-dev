@@ -186,6 +186,77 @@ async function run() {
         assert.strictEqual(ctxSinCuit.etapa_calificacion, 'B2B_SIN_CUIT_OBJECION');
         pass('Detección determinista de Los Hornos (155 y 60), feriados jueves, Tolosa y sin CUIT OK');
 
+        // 10b. Clavijas deterministas anti-"cerrado" y anti-"viaje en vano / al pedo"
+        const limpio1 = waLlm.aplicarClavijasTextoDeterministaWa('En 19 y 40 funciona nuestro depósito logístico cerrado, así te evitamos un viaje en vano.');
+        assert.ok(!/cerrado/i.test(limpio1), `No debe quedar "cerrado": ${limpio1}`);
+        assert.ok(!/viaje\s+en\s+vano/i.test(limpio1), `No debe quedar "viaje en vano": ${limpio1}`);
+        assert.ok(/dep[oó]sito\s+log[ií]stico/i.test(limpio1), `Debe conservar "depósito logístico": ${limpio1}`);
+        const limpio2 = waLlm.aplicarClavijasTextoDeterministaWa('En 19 y 40 solo tenemos depósito cerrado sin venta al público, así no te hacés un viaje al pedo.');
+        assert.ok(!/cerrado/i.test(limpio2) && !/al\s+pedo/i.test(limpio2) && !/viaje/i.test(limpio2), `Sanitización falló: ${limpio2}`);
+        pass('Clavijas deterministas limpian "cerrado", "viaje en vano" y "al pedo"');
+
+        // 10c. Link personalizado (?alta=<token>) + prefill sin exponer lista + auto-nombre comercio vacío
+        const preAlta = await b2bAlta.prepararLinkAltaPersonalizadoProspecto({
+            dbPool: pool,
+            telefonoRaw: '5492218887799',
+            contactoNombre: 'Matias Ferrara- Web',
+            mensajes: [
+                { from_me: false, cuerpo: 'Hola me voy abrir un local de dietéticas necesito lista de precios' },
+                { from_me: true, cuerpo: 'Buenas noches Matias. En que zona vas a abrir?' },
+                { from_me: false, cuerpo: 'Acá en la plata' },
+                { from_me: false, cuerpo: '155 y 60' },
+                { from_me: true, cuerpo: 'Dame un minuto Matias' }
+            ],
+            triage: { nombre_interlocutor: 'Matias', zona_o_localidad: 'La Plata (155 y 60)', comercio_o_empresa: 'Dietética' }
+        });
+        assert.ok(preAlta.token_alta_rapida && preAlta.url_alta.includes(`?alta=${preAlta.token_alta_rapida}`));
+        assert.strictEqual(preAlta.rubro, 'Dietética');
+        assert.strictEqual(Number(preAlta.lista_sugerida_id), 5);
+        assert.strictEqual(preAlta.direccion, '155 y 60');
+        assert.strictEqual(preAlta.contacto_nombre, 'Matias Ferrara');
+
+        const pfRes = await b2bAlta.obtenerPrefillAltaPorToken({ dbPool: pool, token: preAlta.token_alta_rapida, ipOrigen: '10.250.250.79' });
+        assert.strictEqual(pfRes.success, true);
+        assert.strictEqual(pfRes.ya_convertido, false);
+        assert.strictEqual(pfRes.prefill.telefono_whatsapp, '2218887799');
+        assert.strictEqual(pfRes.prefill.direccion_entrega, '155 y 60');
+        assert.strictEqual(pfRes.prefill.nombre_fantasia, '', 'No debe precargar el nombre tentativo interno en el input del comercio');
+        assert.ok(!JSON.stringify(pfRes).toLowerCase().includes('lista_precios') && !JSON.stringify(pfRes).toLowerCase().includes('lista 5'), 'Prefill público no debe filtrar lista sugerida');
+
+        // Enviar formulario usando token_alta + DNI + nombre de fantasía VACÍO
+        const altaSinNomRes = await b2bAlta.recibirSolicitudAltaProspecto({
+            dbPool: pool,
+            payload: {
+                token_alta: preAlta.token_alta_rapida,
+                documento: '39555666',
+                tipo_negocio: 'Dietética',
+                nombre_fantasia: '',
+                contacto_nombre: 'Matias Ferrara',
+                telefono_whatsapp: '2218887799',
+                localidad: 'La Plata',
+                email: 'matias-test@example.org',
+                direccion_entrega: '155 y 60'
+            },
+            ipOrigen: '10.250.250.79'
+        });
+        assert.strictEqual(altaSinNomRes.success, true);
+        assert.strictEqual(altaSinNomRes.codigo_prospecto, preAlta.codigo_prospecto, 'Debe actualizar la misma ficha del token sin duplicar');
+        await pool.query(`DELETE FROM public.bunker_prospectos WHERE id = $1`, [preAlta.prospecto_id]);
+
+        // Persistencia de modo Prospecto tras "Dame un minuto Matias" (carril SALIENTE)
+        const enrSal = waLlm.resolverCarrilYAgenteEspecialista({
+            carrilSolicitado: 'SALIENTE',
+            agenteObjetivo: 'AUTO',
+            bunkerClienteId: null,
+            categoriaContacto: 'PROSPECTO',
+            mensajesRecientes: [
+                { from_me: false, cuerpo: '155 y 60' },
+                { from_me: true, cuerpo: 'Dame un minuto Matias' }
+            ]
+        });
+        assert.strictEqual(enrSal.agente, 'PROSPECTO_WEB_CALIFICACION', `Debió mantener PROSPECTO_WEB_CALIFICACION incluso en SALIENTE, obtuve ${enrSal.agente}`);
+        pass('Pre-alta ?alta=<token>, prefill privado, auto-nombre sin fantasía y persistencia SALIENTE OK');
+
         // 11. Pruebas en vivo con Gemini Flash sobre políticas y poda extrema
         const modoCred = waLlm.obtenerModoCredencialGemini();
         if (modoCred && modoCred.disponible) {
@@ -199,20 +270,23 @@ async function run() {
                     { from_me: false, cuerpo: 'Hola me voy abrir un local de dietéticas necesito lista de precios', fecha_mensaje: '2026-12-28T22:47:55Z' },
                     { from_me: true, cuerpo: 'Buenas noches Matias. Si, somos mayoristas de frutos secos y legumbres. En que zona vas a abrir la dietetica?', fecha_mensaje: '2026-12-29T00:24:31Z' },
                     { from_me: false, cuerpo: 'Acá en la plata', fecha_mensaje: '2026-12-29T00:30:49Z' },
-                    { from_me: false, cuerpo: '155 y 60', fecha_mensaje: '2026-12-29T00:31:00Z' }
+                    { from_me: false, cuerpo: '155 y 60', fecha_mensaje: '2026-12-29T00:31:00Z' },
+                    { from_me: true, cuerpo: 'Dame un minuto Matias', fecha_mensaje: '2026-12-29T00:52:40Z' }
                 ],
+                urlAltaPersonalizada: 'https://portal.lamdaser.com/?alta=abc123def4',
                 forzarRecalculo: true
             });
             const b1 = String(r1.burbuja1_dialogo || '');
             console.log(`    [IA Matías #1]: "${b1}"`);
             console.log(`    [IA Matías #2]: "${r1.opciones_respuesta?.[1]?.burbuja1_dialogo || ''}"`);
-            assert.ok(b1.includes('portal.lamdaser.com/?alta=1'), 'Debe incluir https://portal.lamdaser.com/?alta=1');
+            assert.ok(b1.includes('portal.lamdaser.com/?alta=abc123def4'), 'Debe incluir el link personalizado ?alta=<token>');
             assert.ok(!/[¿¡]/.test(b1), 'No debe tener ¿ ni ¡');
+            assert.ok(!/cerrado|al\s+pedo|viaje\s+en\s+vano/i.test(b1), `No debe tener palabras prohibidas: ${b1}`);
             assert.ok(/jueves/i.test(b1), 'Debe mencionar jueves para Los Hornos');
             assert.ok(/dni/i.test(b1), 'Debe mencionar DNI');
             assert.ok(!/compra\s+m[ií]nima/i.test(b1), 'No debe mencionar compra mínima');
-            assert.ok(b1.length <= 280, `Respuesta demasiado larga (${b1.length} chars): ${b1}`);
-            pass('Gemini Flash: Caso Matías (155 y 60, Los Hornos) podado y alineado a políticas LAMDA');
+            assert.ok(b1.length <= 290, `Respuesta demasiado larga (${b1.length} chars): ${b1}`);
+            pass('Gemini Flash: Caso Matías tras "Dame un minuto" con link ?alta=<token>, tono fino y sin repetición');
 
             const r2 = await waLlm.razonarAsistenciaHibridaClienteWa({
                 clienteNombre: 'Matias Ferrara- Web',

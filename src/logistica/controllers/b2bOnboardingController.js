@@ -2515,6 +2515,31 @@ exports.geocodificarInversoAltaB2B = async (req, res) => {
 };
 
 /**
+ * 13a-ter. Prefill público de formulario de Alta Rápida desde link personalizado (?alta=<token>)
+ * GET /api/b2b/solicitud-alta-prefill/:token
+ */
+exports.obtenerPrefillAltaB2B = async (req, res) => {
+    try {
+        const b2bSolicitudAltaService = require('../services/b2bSolicitudAltaService');
+        const resultado = await b2bSolicitudAltaService.obtenerPrefillAltaPorToken({
+            dbPool: pool,
+            token: req.params.token,
+            ipOrigen: req.ip || req.headers['x-forwarded-for'] || ''
+        });
+        return res.json(resultado);
+    } catch (error) {
+        const status = error.statusCode || 500;
+        if (error.retryAfterSeconds) {
+            res.setHeader('Retry-After', String(error.retryAfterSeconds));
+        }
+        return res.status(status).json({
+            success: false,
+            message: error.message || 'No pudimos cargar los datos del enlace.'
+        });
+    }
+};
+
+/**
  * 13b. Pre-Alta Pública de Comercio Nuevo desde portal.lamdaser.com (Opción 1)
  * POST /api/b2b/solicitud-alta-prospecto
  */

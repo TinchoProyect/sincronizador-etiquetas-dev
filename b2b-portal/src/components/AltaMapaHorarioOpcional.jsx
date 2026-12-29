@@ -79,6 +79,8 @@ export default function AltaMapaHorarioOpcional({
   const layersRef = useRef({ calle: null, sat: null, labels: null });
   const reverseTimerRef = useRef(null);
   const ignoreNextMoveRef = useRef(false);
+  const autoGeoDoneRef = useRef(false);
+  const autoExpandedDoneRef = useRef(false);
   const onChangeRef = useRef(onChange);
   const valueRef = useRef(value);
   const onAutoLocRef = useRef(onAutoLocalidad);
@@ -208,6 +210,46 @@ export default function AltaMapaHorarioOpcional({
       cancelado = true;
     };
   }, [expanded]);
+
+  useEffect(() => {
+    const dirPrefill = String(value?.direccion_entrega || '').trim();
+    if (!autoExpandedDoneRef.current && (tienePin || dirPrefill)) {
+      autoExpandedDoneRef.current = true;
+      setExpanded(true);
+    }
+    if (dirPrefill && !searchText) {
+      setSearchText(dirPrefill);
+    }
+  }, [tienePin, value?.direccion_entrega]);
+
+  useEffect(() => {
+    if (!expanded || !mapRef.current || autoGeoDoneRef.current) return;
+    if (tienePin) {
+      autoGeoDoneRef.current = true;
+      return;
+    }
+    const dirPrefill = String(value?.direccion_entrega || '').trim();
+    if (dirPrefill.length < 4) return;
+    autoGeoDoneRef.current = true;
+    const qFinal = (localidadActual && !dirPrefill.toLowerCase().includes(localidadActual.toLowerCase()))
+      ? `${dirPrefill}, ${localidadActual}`
+      : dirPrefill;
+    fetch(`${API_BASE_URL}/api/b2b/geocodificar?q=${encodeURIComponent(qFinal)}`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (!data?.ok) return;
+        const list = Array.isArray(data.resultados) && data.resultados.length > 0
+          ? data.resultados
+          : (data.lat && data.lng ? [data] : []);
+        if (list.length > 0 && mapRef.current) {
+          const it = list[0];
+          ignoreNextMoveRef.current = true;
+          mapRef.current.setView([Number(it.lat), Number(it.lng)], 16, { animate: true });
+          setPinInfo(`Mapa centrado en ${it.resumen_corto || dirPrefill}. Movelo o tocá tu local para fijar el pin.`);
+        }
+      })
+      .catch(() => {});
+  }, [expanded, mapLoading, value?.direccion_entrega, tienePin, localidadActual]);
 
   useEffect(() => {
     return () => {

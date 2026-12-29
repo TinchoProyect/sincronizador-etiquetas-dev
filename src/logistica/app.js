@@ -271,6 +271,7 @@ app.use((req, res, next) => {
 // Endpoints públicos de Pre-Alta Comercial B2B y Onboarding/Recuperación Segura desde portal.lamdaser.com
 const b2bOnboardingPublicCtrl = require('./controllers/b2bOnboardingController');
 app.get('/api/b2b/lookup-cuit/:cuit', b2bOnboardingPublicCtrl.lookupCuitAltaB2B);
+app.get('/api/b2b/solicitud-alta-prefill/:token', b2bOnboardingPublicCtrl.obtenerPrefillAltaB2B);
 app.get('/api/b2b/geocodificar', b2bOnboardingPublicCtrl.geocodificarAltaB2B);
 app.get('/api/b2b/geocodificar-inverso', b2bOnboardingPublicCtrl.geocodificarInversoAltaB2B);
 app.post('/api/b2b/solicitud-alta-prospecto', express.json({ limit: '16kb' }), b2bOnboardingPublicCtrl.recibirSolicitudAltaProspecto);

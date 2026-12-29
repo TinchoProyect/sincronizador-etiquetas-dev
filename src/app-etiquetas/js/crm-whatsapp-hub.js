@@ -9781,6 +9781,10 @@
         const saludoBreve = st.nombreCorto ? `Hola ${st.nombreCorto}! ` : `Hola! `;
 
         const tipoAcceso = resolverTipoAccesoPortalHubWa(st);
+        if (!st.clienteId) {
+            const urlAltaTxt = st.prospectoAltaB2B?.url_alta || `${URL_PORTAL_B2B_OFICIAL}/?alta=1`;
+            return `${enCurso ? '' : saludoBreve}Te dejo el link para darte de alta con CUIT, CUIL o DNI y habilitarte la lista (ya va con tu celu cargado, y podés marcar mapa y horario) ${urlAltaTxt}`.trim();
+        }
         const delArm = st.delegacionArmador || st.estadoPortalB2B?.delegacion_armador || null;
 
         if (tipoAcceso === 'ENCARGADO_ARMADOR_PEDIDO' && delArm?.link && (st.pasoActual === 'PASO_1_PORTAL' || st.pasoActual === 'PASO_2_EXPLICAR_PORTAL')) {
@@ -10365,8 +10369,10 @@
         const rolChatParaPortal = String(chatObj?.rol_operativo || estadoConsola.detalleActivo?.chat?.rol_operativo || '').trim().toUpperCase();
         const esRolEmpleadoPortal = rolChatParaPortal === 'COMPRAS_PEDIDOS' || rolChatParaPortal === 'RECEPCION_LOCAL';
         const estadoPortalCli = estadoPortalVivo || (!esRolEmpleadoPortal && codigoBunker && mapaEstadosPortal[codigoBunker] ? mapaEstadosPortal[codigoBunker] : null);
-        const tipoAccesoPortal = estadoPortalCli?.tipo_acceso_portal
-            || (esRolEmpleadoPortal ? 'ENCARGADO_ARMADOR_PENDIENTE' : (estadoPortalCli?.ya_ingreso ? 'TITULAR_ACTIVO' : 'TITULAR_INVITACION_INICIAL'));
+        const tipoAccesoPortal = !clienteId
+            ? 'SIN_FICHA_BUNKER'
+            : (estadoPortalCli?.tipo_acceso_portal
+                || (esRolEmpleadoPortal ? 'ENCARGADO_ARMADOR_PENDIENTE' : (estadoPortalCli?.ya_ingreso ? 'TITULAR_ACTIVO' : 'TITULAR_INVITACION_INICIAL')));
         const delegacionArmador = estadoPortalCli?.delegacion_armador || null;
         const delegacionesGenericasCliente = Array.isArray(estadoPortalCli?.delegaciones_genericas_cliente) ? estadoPortalCli.delegaciones_genericas_cliente : [];
         const aprobadorSugerido = estadoPortalCli?.aprobador_sugerido || null;
@@ -10633,6 +10639,7 @@
 
         // 4b. Ejecutar razonamiento híbrido IA (2 Carriles x 10 Especialistas) sobre la base determinista
         let razonamientoIa = null;
+        let prospectoAltaB2B = null;
         let errorCriticoIa = '';
         let articulosPdfSugeridosIa = [];
         let sugerirAdjuntarPdfIa = false;
@@ -10761,6 +10768,26 @@
                     if (respIa.contexto_nodos) {
                         contextoNodos = respIa.contexto_nodos;
                     }
+                    if (respIa.prospecto_alta_b2b) {
+                        prospectoAltaB2B = respIa.prospecto_alta_b2b;
+                        if (!clienteId && Number(prospectoAltaB2B.lista_sugerida_id) > 0) {
+                            listaId = Number(prospectoAltaB2B.lista_sugerida_id);
+                            if (prospectoAltaB2B.lista_sugerida_nombre) {
+                                listaNombreInterna = String(prospectoAltaB2B.lista_sugerida_nombre);
+                            }
+                            todosArticulos = (catalogoData.articulos || [])
+                                .filter(a => esArticuloActivoEnListaWa(a, listaId))
+                                .map(a => {
+                                    const idNorm = String(a.id || a.articulo_id || a.codigo_unico || a.numero || '').trim();
+                                    const codNorm = String(a.codigo_unico || a.articulo_id || a.id || a.numero || '').trim();
+                                    const nomNorm = String(a.nombre || a.nombre_visible || a.descripcion_generada || a.descripcion || codNorm || 'Artículo').trim();
+                                    const artNorm = resolverJerarquiaB2BArticuloWa({ ...a, id: idNorm, codigo_unico: codNorm, nombre: nomNorm }, jerarquiaB2BData);
+                                    artNorm._bolsaBusqueda = obtenerBolsaBusquedaArticuloAsistenteWa(artNorm);
+                                    return artNorm;
+                                });
+                            todosArticulos = ordenarArticulosPorJerarquiaB2BWa(todosArticulos);
+                        }
+                    }
                     if (respIa.triage_recepcion || respIa.razonamiento?.triage_detectado) {
                         const triUpd = respIa.triage_recepcion || respIa.razonamiento.triage_detectado;
                         if (estadoConsola.detalleActivo?.chat && Number(estadoConsola.detalleActivo.chat.id) === Number(chatId)) {
@@ -10864,11 +10891,13 @@
             return Number(c.id) === Number(chatId);
         });
 
-        const modoLinkInicial = tipoAccesoPortal === 'ENCARGADO_ARMADOR_PEDIDO'
-            ? 'ARMADOR_PEDIDO'
-            : (tipoAccesoPortal === 'ENCARGADO_ARMADOR_PENDIENTE'
-                ? 'ARMADOR_PENDIENTE'
-                : (!yaIngresoPortal ? 'INVITACION_INICIAL' : 'PORTAL_GENERAL'));
+        const modoLinkInicial = !clienteId
+            ? 'ALTA_PROSPECTO_B2B'
+            : (tipoAccesoPortal === 'ENCARGADO_ARMADOR_PEDIDO'
+                ? 'ARMADOR_PEDIDO'
+                : (tipoAccesoPortal === 'ENCARGADO_ARMADOR_PENDIENTE'
+                    ? 'ARMADOR_PENDIENTE'
+                    : (!yaIngresoPortal ? 'INVITACION_INICIAL' : 'PORTAL_GENERAL')));
         window._contadorAperturasAsistenteWa = ((window._contadorAperturasAsistenteWa || 0) + 1) % 12;
 
         estadoAsistenteComercialWa = {
@@ -10943,6 +10972,7 @@
             sugerirAdjuntarPdfCcIa,
             habilitarGestionFacturaIa,
             agenteEspecialistaActivo: razonamientoIa?.agente_utilizado || 'AUTO',
+            prospectoAltaB2B,
             triageDetectado: razonamientoIa?.triage_detectado || chatObj?.triage_recepcion_json || null,
             contextoTemporalRecepcion: razonamientoIa?.contexto_temporal_recepcion || null,
             comprobanteLeido: comprobantePrevioMismoChat,
@@ -11187,7 +11217,7 @@
             ? [
                 { id: 'AUTO', label: '🧠 Auto', title: 'Clasificador automático del Carril Entrante (detecta Recepción, Bandeja Web, Tienda Propia y Mayorista)' },
                 ...(!st.clienteId || esAgenteTriageUi ? [{ id: 'RECEPCION_TRIAGE_INICIAL', label: '🆕 Recepción', title: 'Recepción y triage de contacto nuevo en voz de Martín (nombre, origen e intención)' }] : []),
-                ...(!st.clienteId || agenteActivo === 'PROSPECTO_WEB_CALIFICACION' ? [{ id: 'PROSPECTO_WEB_CALIFICACION', label: '🌱 Prospecto Web', title: 'Calificación cálida de contactos nuevos según subgrupo en Bandeja Web' }] : []),
+                ...(!st.clienteId || agenteActivo === 'PROSPECTO_WEB_CALIFICACION' ? [{ id: 'PROSPECTO_WEB_CALIFICACION', label: '🌱 Prospecto / Alta B2B', title: 'Calificación y link de alta mayorista precargado (CUIT/CUIL/DNI + mapa y horario)' }] : []),
                 { id: 'NODOS_RESPUESTA', label: '🌐 Tienda Propia', title: 'Tienda Propia / Emprendedores (https://lamdaser.com/emprender)' },
                 { id: 'VENTAS_COTIZADOR', label: '💲 Ventas', title: 'Especialista en cotizaciones, fracciones vs. bultos y exclusiones' },
                 { id: 'COBRANZA_COMPROBANTES', label: '💳 Cobranza', title: 'Saldo exacto, acuse de comprobante leído y CBU Galicia' },
@@ -11197,6 +11227,7 @@
                 ...(catUpper === 'PERSONAL' || agenteActivo === 'LIBRE_NO_COMERCIAL' ? [{ id: 'LIBRE_NO_COMERCIAL', label: '💬 Personal', title: 'Redacción natural sin jerga comercial' }] : [])
             ]
             : [
+                ...(!st.clienteId ? [{ id: 'PROSPECTO_WEB_CALIFICACION', label: '🌱 Prospecto / Alta B2B', title: 'Link de alta mayorista precargado (CUIT/CUIL/DNI + mapa y horario)' }] : []),
                 { id: 'NODOS_SEGUIMIENTO', label: '🌐 Tienda Propia', title: 'Seguimiento de Tienda Propia / Emprendedores (https://lamdaser.com/emprender)' },
                 { id: 'CUENTA_CORRIENTE', label: '💰 Cuenta Corriente', title: 'Gestión proactiva de saldo adaptada al tramo real (En término / Gracia / Comodín / Financiado)' },
                 { id: 'SEGUIMIENTO_HABITUAL', label: '🔁 Seguimiento', title: 'Toque semanal/quincenal a cliente activo con cadencia conocida y anti-repetición' },
@@ -12084,10 +12115,13 @@
                 ${st.clienteId ? `<button type="button" class="wa-ctx-action-btn" onclick="window.insertarLinkPuntoEntregaAsistenteWa()">📍 +Punto Entrega</button>` : ''}
                 <button type="button" class="wa-ctx-action-btn" onclick="window.explicarOperatoria3GlobosAsistenteWa()">🪜 Operatoria</button>
             `;
-        } else if (agenteCol3Act === 'PROSPECTO_WEB_CALIFICACION') {
+        } else if (agenteCol3Act === 'PROSPECTO_WEB_CALIFICACION' || (!st.clienteId && !esExternoCol3 && !esTriageCol3)) {
+            const listaNomCtx = escaparHtml(st.prospectoAltaB2B?.lista_sugerida_nombre || st.listaNombreInterna || 'Dietetica');
             accionesContextualesHtml = `
-                <button type="button" class="wa-ctx-action-btn" onclick="window.toggleGavetaProductosCol3Wa()">🛒 Cotizar producto</button>
-                ${(!st.clienteId && st.chatId) ? `<button type="button" class="wa-ctx-action-btn" onclick="window.vincularChatConClienteBunkerModal(${st.chatId})">🔗 Vincular Búnker</button>` : ''}
+                <button type="button" id="btn-wa-quick-link-alta" class="wa-ctx-action-btn" style="background:#ecfdf5; border-color:#10b981; color:#065f46; font-weight:900;" onclick="window.insertarLinkAltaProspectoEnCompositorWa()" title="Insertar link de Alta Mayorista con celular y datos básicos ya precargados">📝 +Link de Alta</button>
+                <button type="button" class="wa-ctx-action-btn" onclick="window.toggleGavetaProductosCol3Wa()">🛒 Cotizar</button>
+                <button type="button" class="wa-ctx-action-btn" onclick="const c=document.getElementById('wa-asist-com-chk-pdf'); if(c){c.checked=!c.checked; window.toggleAdjuntarPdfAsistenteWa(c.checked); window.estadoAsistenteComercialWaRef._opcionAcopladaAlChat=true; window.renderizarCapsulasCompositorUnificadoWa();}" title="Adjuntar PDF de Lista #${escaparHtml(st.listaId || 5)} (${listaNomCtx})">📄 +PDF (${listaNomCtx})</button>
+                ${(!st.clienteId && st.chatId) ? `<button type="button" class="wa-ctx-action-btn" onclick="window.vincularChatConClienteBunkerModal(${st.chatId})">🔗 Vincular existente</button>` : ''}
             `;
         } else if (!esExternoCol3 && !esTriageCol3) {
             const btnPortalCtx = tipoAccesoCol3 === 'ENCARGADO_ARMADOR_PENDIENTE'
@@ -12111,6 +12145,9 @@
             <div id="wa-asist-mesa-agentes-box" data-modo="columna3">
                 ${headerCopilotoHtml}
             </div>
+
+            <!-- Tarjeta compacta de Link de Alta Rápida / Aprobación 1-Clic para prospectos sin ficha Búnker -->
+            <div id="wa-asist-alta-prospecto-card">${(!st.clienteId && !esModoNodosCol3 && !esExternoCol3) ? renderizarTarjetaAltaProspectoCol3Wa(st) : ''}</div>
 
             <!-- Bloque 2: Tarjetas de Opciones Escaneables en 1 clic (0 textareas duplicados) -->
             <div id="wa-asist-opciones-bar" style="display: none; flex-direction: column; gap: 7px;"></div>
@@ -12220,6 +12257,7 @@
 
                     <div id="wa-asist-quick-links-bar" style="display: ${ocultarComercialCol3 ? 'none' : 'flex'}; flex-direction: column; gap: 4px;">
                         <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+                            ${!st.clienteId ? `<button type="button" onclick="window.insertarLinkAltaProspectoEnCompositorWa()" style="background:#ecfdf5; color:#065f46; border:1px solid #10b981; cursor:pointer; padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; white-space: nowrap;">📝 +Link de Alta (datos precargados)</button>` : ''}
                             <button type="button" id="btn-wa-quick-punto-entrega" onclick="window.insertarLinkPuntoEntregaAsistenteWa()" style="${st.clienteId ? 'background:#eff6ff; color:#1d4ed8; border:1px solid #93c5fd; cursor:pointer;' : 'background:#f1f5f9; color:#94a3b8; border:1px solid #cbd5e1; cursor:not-allowed;'} padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; white-space: nowrap;">📍 +Punto de Entrega</button>
                             <button type="button" id="btn-wa-quick-ensobrado" onclick="window.insertarLinkEnsobradoAsistenteWa()" style="${st.clienteId ? 'background:#ecfdf5; color:#047857; border:1px solid #6ee7b7; cursor:pointer;' : 'background:#f1f5f9; color:#94a3b8; border:1px solid #cbd5e1; cursor:not-allowed;'} padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; white-space: nowrap;">💵 +Ensobrado</button>
                             <button type="button" id="btn-wa-quick-banco" onclick="window.insertarDatosBancariosAsistenteWa()" style="background:#f8fafc; color:#0f172a; border:1px solid #cbd5e1; padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; cursor: pointer; white-space: nowrap;">🏦 +Banco</button>
@@ -13116,6 +13154,17 @@
         }
 
         const tipoAcceso = resolverTipoAccesoPortalHubWa(st);
+        if (!st.clienteId) {
+            boxCtrl.innerHTML = `
+                <span id="wa-portal-role-badge" class="wa-portal-role-badge titular-inv" title="Contacto nuevo sin ficha Búnker — corresponde enviar Link de Alta Rápida precargado">
+                    📝 Alta Rápida B2B (Lista #${escaparHtml(st.prospectoAltaB2B?.lista_sugerida_id || st.listaId || 5)})
+                </span>
+                <button type="button" onclick="window.insertarLinkAltaProspectoEnCompositorWa()" title="Insertar link de Alta Mayorista precargado" style="padding: 1.5px 6px; border-radius: 5px; font-size: 0.65rem; font-weight: 800; cursor: pointer; border: 1px solid #10b981; background: #ecfdf5; color: #065f46;">
+                    📝 +Link de Alta
+                </button>
+            `;
+            return;
+        }
         const delArm = st.delegacionArmador || st.estadoPortalB2B?.delegacion_armador || null;
         const esInv = tipoAcceso === 'TITULAR_INVITACION_INICIAL' || st.modoLink === 'INVITACION_INICIAL' || st.modoLink === 'ACTIVACION_CORTA';
         const esCol3 = document.getElementById('wa-asist-mesa-agentes-box')?.getAttribute('data-modo') === 'columna3';
@@ -14325,7 +14374,7 @@
             }, 1000);
         }
 
-        const instruccionOperatoria = 'Explicá nuestra operatoria usando obligatoriamente tipo_burbuja2_determinista="SECUENCIA_OPERATIVA" en 3 globos cortos verticales (tono cálido, respetuoso y cero sermoneo): Globo 1 aclará que en 19 y 40 funciona únicamente depósito logístico cerrado (no local al público ni mostrador fijo, para evitar viaje en vano); Globo 2 (burbuja2_pedagogica) en 2 viñetas cortas de *Entrega* (fuerte: envío directo adonde indique por link; retiro puntual en 19 y 40 solo con día y horario acordado sobre orden cerrada) y *Pago* (cero efectivo suelto en mano; Transferencia a lamda.ser.martin o Efectivo con Ensobrado previo por link); Globo 3 pregunta cerrada corta para destrabar entrega/retiro y pago ya mismo.';
+        const instruccionOperatoria = 'Explicá nuestra operatoria usando obligatoriamente tipo_burbuja2_determinista="SECUENCIA_OPERATIVA" en 3 globos cortos verticales (tono cálido, sobrio y respetuoso): Globo 1 aclará en 1 frase corta que en 19 y 40 funciona únicamente nuestro depósito logístico (sin local al público ni mostrador fijo; PROHIBIDO decir "cerrado" o "viaje en vano/al pedo"); Globo 2 (burbuja2_pedagogica) en 2 viñetas cortas de *Entrega* (envío directo adonde indique por link; retiro puntual en 19 y 40 solo coordinando día y horario antes sobre orden preparada) y *Pago* (cero efectivo suelto en mano; Transferencia a lamda.ser.martin o Efectivo con Ensobrado previo por link); Globo 3 pregunta cerrada corta para destrabar entrega/retiro y pago.';
 
         try {
             const resIa = await window.generarConIaGenerativaMesaAgentesWa(
@@ -16097,9 +16146,199 @@
         window.renderizarVistaPreviaModalPdfBunkerWa();
     };
 
+    function renderizarTarjetaAltaProspectoCol3Wa(st) {
+        if (!st || st.clienteId) return '';
+        const pa = st.prospectoAltaB2B || null;
+        const listaIdSug = Number(pa?.lista_sugerida_id || st.listaId || 5);
+        const listaNomSug = String(pa?.lista_sugerida_nombre || st.listaNombreInterna || 'Dietetica');
+        const listasOpts = (Array.isArray(st.listasDisponibles) && st.listasDisponibles.length > 0
+            ? st.listasDisponibles
+            : [{ id: listaIdSug, nombre: listaNomSug }])
+            .map(l => `<option value="${Number(l.id)}" ${Number(l.id) === listaIdSug ? 'selected' : ''}>#${Number(l.id)} ${escaparHtml(l.nombre)}</option>`)
+            .join('');
+
+        if (pa && pa.ya_cargo_datos_fiscales) {
+            const docFmt = pa.cuit_cuil ? `CUIT ${pa.cuit_cuil}` : (pa.dni ? `DNI ${pa.dni}` : 'Doc cargado');
+            const horTxt = (pa.horario_recepcion_desde || pa.horario_recepcion_hasta)
+                ? ` · 🕒 ${pa.horario_recepcion_desde || '--:--'} a ${pa.horario_recepcion_hasta || '--:--'}`
+                : '';
+            return `
+                <div style="background:#ecfdf5; border:1.5px solid #10b981; border-radius:9px; padding:7px 9px; display:flex; flex-direction:column; gap:5px; font-size:0.71rem; color:#065f46;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:5px;">
+                        <strong>✅ Datos de alta recibidos (${escaparHtml(docFmt)})</strong>
+                        <button type="button" onclick="window.refrescarEstadoAltaProspectoCol3Wa()" title="Actualizar estado" style="background:none; border:none; cursor:pointer; font-size:0.75rem;">🔄</button>
+                    </div>
+                    <div style="color:#0f172a; font-weight:600; font-size:0.68rem;">
+                        ${escaparHtml(pa.rubro || 'Dietética')}${pa.tiene_mapa ? ' · 📍 Mapa' : ''}${escaparHtml(horTxt)}
+                    </div>
+                    <div style="display:flex; align-items:center; gap:5px;">
+                        <select id="wa-alta-lista-aprob-sel" style="flex:1; min-width:0; padding:3px 5px; border-radius:6px; border:1px solid #059669; font-size:0.7rem; font-weight:700; background:#ffffff; color:#065f46;">
+                            ${listasOpts}
+                        </select>
+                        <button type="button" id="btn-wa-aprobar-alta-1clic" onclick="window.aprobarAltaProspectoDesdeCrmWa(${Number(st.chatId || 0)})" style="background:#059669; color:#ffffff; border:none; border-radius:6px; padding:4px 9px; font-size:0.69rem; font-weight:800; cursor:pointer; white-space:nowrap;">
+                            ✅ Aprobar Portal
+                        </button>
+                    </div>
+                </div>
+            `;
+        }
+
+        return `
+            <div style="background:#f0fdf4; border:1px solid #86efac; border-radius:9px; padding:6px 9px; display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:0.69rem; color:#166534;">
+                <div style="min-width:0;">
+                    <strong>📝 Alta rápida precargada</strong>
+                    <div style="font-size:0.65rem; color:#047857; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                        ${escaparHtml(pa?.rubro || 'Dietética')} → Lista #${listaIdSug} (${escaparHtml(listaNomSug)})${pa?.direccion ? ` · ${escaparHtml(pa.direccion)}` : ''}
+                    </div>
+                </div>
+                <div style="display:inline-flex; gap:4px; align-items:center; flex-shrink:0;">
+                    <button type="button" onclick="window.refrescarEstadoAltaProspectoCol3Wa()" title="Verificar si ya completó el formulario" style="background:#ffffff; border:1px solid #86efac; border-radius:5px; padding:2px 5px; font-size:0.66rem; cursor:pointer;">🔄</button>
+                </div>
+            </div>
+        `;
+    }
+
+    window.refrescarEstadoAltaProspectoCol3Wa = async function () {
+        const st = estadoAsistenteComercialWa;
+        if (!st || !st.chatId || st.clienteId) return;
+        try {
+            const r = await fetch(`/api/crm/whatsapp/chats/${encodeURIComponent(st.chatId)}/link-alta-b2b`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' }
+            });
+            const data = await r.json().catch(() => ({}));
+            if (r.ok && data.success && data.prospecto_alta_b2b) {
+                st.prospectoAltaB2B = data.prospecto_alta_b2b;
+                const box = document.getElementById('wa-asist-alta-prospecto-card');
+                if (box) box.innerHTML = renderizarTarjetaAltaProspectoCol3Wa(st);
+            }
+        } catch (_) {}
+    };
+
+    window.insertarLinkAltaProspectoEnCompositorWa = async function () {
+        const st = estadoAsistenteComercialWa;
+        const statusEl = document.getElementById('wa-asist-com-status');
+        if (!st) return;
+        const btn = document.getElementById('btn-wa-quick-link-alta');
+        const origTxt = btn ? btn.textContent : '📝 +Link de Alta';
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ Generando...'; }
+
+        try {
+            let pa = st.prospectoAltaB2B;
+            if ((!pa || !pa.url_alta) && st.chatId) {
+                const r = await fetch(`/api/crm/whatsapp/chats/${encodeURIComponent(st.chatId)}/link-alta-b2b`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' }
+                });
+                const data = await r.json().catch(() => ({}));
+                if (r.ok && data.success && data.prospecto_alta_b2b) {
+                    pa = data.prospecto_alta_b2b;
+                    st.prospectoAltaB2B = pa;
+                    const box = document.getElementById('wa-asist-alta-prospecto-card');
+                    if (box) box.innerHTML = renderizarTarjetaAltaProspectoCol3Wa(st);
+                }
+            }
+            const urlAlta = pa?.url_alta || `${URL_PORTAL_B2B_OFICIAL}/?alta=1`;
+            const inp = document.getElementById('wa-hub-input-texto');
+            const area1 = document.getElementById('wa-asist-com-textarea');
+            const actual = String(inp?.value || area1?.value || '').trim();
+
+            if (!actual) {
+                const textoCorto = `Te dejo el link para darte de alta con CUIT, CUIL o DNI y habilitarte la lista (ya va con tu celu cargado, y podés marcar mapa y horario) ${urlAlta}`;
+                if (inp) {
+                    inp.value = textoCorto;
+                    inp.rows = Math.min(6, Math.max(2, Math.ceil(textoCorto.length / 64)));
+                    inp.focus();
+                }
+                if (area1) area1.value = textoCorto;
+                if (st.chatId) window.guardarBorradorChatWa?.(st.chatId, textoCorto);
+                st._opcionAcopladaAlChat = true;
+            } else if (!actual.includes(urlAlta)) {
+                window.insertarTextoEnBurbuja2AsistenteWa(
+                    `Te dejo el link para darte de alta con CUIT, CUIL o DNI (opcional mapa y horario)\n${urlAlta}`,
+                    { patronDedup: new RegExp(urlAlta.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }
+                );
+            }
+            window.renderizarCapsulasCompositorUnificadoWa?.();
+
+            if (statusEl) {
+                statusEl.style.display = 'block';
+                statusEl.style.background = '#ecfdf5';
+                statusEl.style.borderColor = '#6ee7b7';
+                statusEl.style.color = '#065f46';
+                statusEl.innerHTML = `📝 <strong>Link de Alta precargado listo.</strong> Lista interna sugerida: #${escaparHtml(pa?.lista_sugerida_id || 5)} (${escaparHtml(pa?.lista_sugerida_nombre || 'Dietetica')}).`;
+            }
+        } catch (err) {
+            if (statusEl) {
+                statusEl.style.display = 'block';
+                statusEl.style.background = '#fef2f2';
+                statusEl.style.borderColor = '#fecaca';
+                statusEl.style.color = '#991b1b';
+                statusEl.textContent = `❌ ${err.message}`;
+            }
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = origTxt; }
+        }
+    };
+
+    window.aprobarAltaProspectoDesdeCrmWa = async function (chatIdParam) {
+        const st = estadoAsistenteComercialWa;
+        const chatPk = Number(chatIdParam || st?.chatId || estadoConsola.chatActivoId || 0);
+        if (!chatPk) return;
+        const selLista = document.getElementById('wa-alta-lista-aprob-sel');
+        const listaId = Number(selLista?.value || st?.prospectoAltaB2B?.lista_sugerida_id || 5);
+        const btn = document.getElementById('btn-wa-aprobar-alta-1clic');
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ Aprobando...'; }
+
+        try {
+            const r = await fetch(`/api/crm/whatsapp/chats/${encodeURIComponent(chatPk)}/aprobar-alta-prospecto`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    prospecto_id: st?.prospectoAltaB2B?.prospecto_id || undefined,
+                    lista_precio_id: listaId
+                })
+            });
+            const data = await r.json().catch(() => ({}));
+            if (!r.ok || !data.success) {
+                throw new Error(data.error || 'No se pudo aprobar el alta.');
+            }
+            const msgCorto = data.mensaje_confirmacion_corto || `Listo, ya te habilité la cuenta mayorista. Entrá a ${URL_PORTAL_B2B_OFICIAL} con tu celular para ver toda la lista actualizada`;
+            const inp = document.getElementById('wa-hub-input-texto');
+            if (inp) {
+                inp.value = msgCorto;
+                inp.rows = Math.min(6, Math.max(2, Math.ceil(msgCorto.length / 64)));
+                window.guardarBorradorChatWa?.(chatPk, msgCorto);
+            }
+            if (typeof Swal !== 'undefined') {
+                Swal.fire({
+                    toast: true,
+                    position: 'top-end',
+                    icon: 'success',
+                    title: `✅ Alta aprobada (${data.cliente?.codigo_bunker_cliente || 'Cliente'} · Lista #${listaId})`,
+                    timer: 3200,
+                    showConfirmButton: false
+                });
+            }
+            estadoConsola._firmaListaChats = '';
+            estadoConsola._firmaDetalleChat = '';
+            await cargarListaChatsConsola(false);
+            await seleccionarChatConsola(chatPk, false);
+        } catch (err) {
+            if (btn) { btn.disabled = false; btn.textContent = '✅ Aprobar Portal'; }
+            if (typeof Swal !== 'undefined') {
+                Swal.fire({ icon: 'error', title: 'No se pudo aprobar', text: err.message });
+            }
+        }
+    };
+
     window.insertarSoloLinkPortalEnBurbuja2Wa = function () {
         const st = estadoAsistenteComercialWa;
         if (!st) return;
+        if (!st.clienteId) {
+            window.insertarLinkAltaProspectoEnCompositorWa();
+            return;
+        }
         const tipoAcceso = resolverTipoAccesoPortalHubWa(st);
         if (tipoAcceso === 'ENCARGADO_ARMADOR_PENDIENTE') {
             window.abrirModalHabilitarArmadorDesdeCrmWa(st.chatId);

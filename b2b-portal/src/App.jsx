@@ -38,11 +38,11 @@ function solicitaAltaExplicitaEnUrl() {
   if (typeof window === 'undefined') return false;
   try {
     const sp = new URLSearchParams(window.location.search || '');
-    if (sp.get('alta') === '1') return true;
+    if (String(sp.get('alta') || '').trim()) return true;
     const h = String(window.location.hash || '');
     if (h.includes('?')) {
       const hp = new URLSearchParams(h.split('?')[1]);
-      if (hp.get('alta') === '1') return true;
+      if (String(hp.get('alta') || '').trim()) return true;
     }
     return false;
   } catch {

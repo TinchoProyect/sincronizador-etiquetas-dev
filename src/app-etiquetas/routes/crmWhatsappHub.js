@@ -6216,6 +6216,25 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             `, [chatRowDb.id, identidadResuelta.nombre, JSON.stringify(nuevaMemPersist)]).catch(() => {});
         }
 
+        // Pre-alta rápida personalizada (?alta=<token>) y lista sugerida para contactos sin ficha Búnker
+        let estadoPreAlta = null;
+        if (!effectiveCliId && !esProveedorOPersonal && !correEspecialistaNodos) {
+            try {
+                const b2bAltaSrv = require('../../logistica/services/b2bSolicitudAltaService');
+                estadoPreAlta = await b2bAltaSrv.prepararLinkAltaPersonalizadoProspecto({
+                    dbPool: pool,
+                    chatWaId: chatIdNum || null,
+                    telefonoRaw: chatRowDb?.telefono_normalizado || '',
+                    contactoNombre: body.contactoNombre || chatRowDb?.contacto_nombre || chatRowDb?.pushname_wa || '',
+                    mensajes: mensajesArr,
+                    consultaWeb: contextoWebProspecto?.consulta_web || null,
+                    triage: triagePrevioDb
+                });
+            } catch (preAltaErr) {
+                console.warn('⚠️ [CRM-WA-HUB] Aviso preparando pre-alta personalizada:', preAltaErr.message);
+            }
+        }
+
         const resultado = await agenteHibridoLlm.razonarAsistenciaHibridaClienteWa({
             clienteNombre: body.clienteNombre || chatRowDb?.cliente_nombre || '',
             contactoNombre: body.contactoNombre || chatRowDb?.contacto_nombre || chatRowDb?.pushname_wa || '',
@@ -6254,6 +6273,7 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             contextoNodosPrecalculado: detNodos,
             contextoWebProspecto,
             triagePrevio: triagePrevioDb,
+            urlAltaPersonalizada: estadoPreAlta?.url_alta || '',
             forzarRecalculo: Boolean(body.forzarRecalculo)
         });
 
@@ -6333,6 +6353,7 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             nodos_referencia: nodosReferencia || undefined,
             contexto_nodos: detNodos,
             contexto_web_prospecto: contextoWebProspecto || undefined,
+            prospecto_alta_b2b: estadoPreAlta || null,
             contexto_determinista: {
                 tramo_real: esExternoOFueraB2B ? 'NO_APLICA_NODO' : (enriquecido.estadoCuentaDeterminista?.tramo_real || 'EN_TERMINO'),
                 saldo_total: esExternoOFueraB2B ? 0 : Number(enriquecido.estadoCuentaDeterminista?.saldo_total || 0),
@@ -6445,6 +6466,146 @@ async function obtenerPdfInstructivoEnsobradoBufferWa() {
     const resPdf = await cuentaCorrienteController.obtenerRecomendacionesEnsobradoPdfBuffer();
     return Buffer.isBuffer(resPdf) ? resPdf : resPdf.buffer;
 }
+
+/**
+ * POST /api/crm/whatsapp/chats/:id/link-alta-b2b
+ * Genera o recupera en 1 clic el enlace corto personalizado (?alta=<token>) con datos precargados
+ * del chat/web y la lista sugerida interna (ej. Lista 5 Dietetica).
+ */
+router.post('/crm/whatsapp/chats/:id/link-alta-b2b', async (req, res) => {
+    try {
+        const chatPk = parseInt(req.params.id, 10) || 0;
+        if (chatPk <= 0) {
+            return res.status(400).json({ success: false, error: 'chatId inválido.' });
+        }
+        const chRes = await pool.query(`
+            SELECT id, chat_id, telefono_normalizado, contacto_nombre, pushname_wa,
+                   categoria_contacto, triage_recepcion_json, bunker_cliente_id
+            FROM public.crm_whatsapp_chats
+            WHERE id = $1
+            LIMIT 1
+        `, [chatPk]);
+        if (chRes.rowCount === 0) {
+            return res.status(404).json({ success: false, error: 'Chat no encontrado.' });
+        }
+        const chatRow = chRes.rows[0];
+        const msgsRes = await pool.query(`
+            SELECT id, from_me, tipo_mensaje, cuerpo, fecha_mensaje
+            FROM public.crm_whatsapp_mensajes
+            WHERE chat_id = $1
+            ORDER BY fecha_mensaje DESC, id DESC
+            LIMIT 20
+        `, [chatRow.chat_id]);
+        const mensajesArr = msgsRes.rows.reverse();
+
+        let consultaWeb = null;
+        const telCanon = String(chatRow.telefono_normalizado || '').replace(/\D/g, '');
+        if (telCanon.length >= 10) {
+            const wcRes = await pool.query(`
+                SELECT id, codigo_consulta, nombre, email, telefono_canonico, subgrupo_comercial, mensaje
+                FROM public.web_consultas_contacto
+                WHERE telefono_canonico = $1
+                ORDER BY created_at DESC
+                LIMIT 1
+            `, [telCanon]).catch(() => ({ rows: [] }));
+            consultaWeb = wcRes.rows[0] || null;
+        }
+
+        const b2bAltaSrv = require('../../logistica/services/b2bSolicitudAltaService');
+        const estadoPreAlta = await b2bAltaSrv.prepararLinkAltaPersonalizadoProspecto({
+            dbPool: pool,
+            chatWaId: chatRow.id,
+            telefonoRaw: chatRow.telefono_normalizado || '',
+            contactoNombre: chatRow.contacto_nombre || chatRow.pushname_wa || '',
+            mensajes: mensajesArr,
+            consultaWeb,
+            triage: (chatRow.triage_recepcion_json && typeof chatRow.triage_recepcion_json === 'object') ? chatRow.triage_recepcion_json : {}
+        });
+
+        return res.json({ success: true, prospecto_alta_b2b: estadoPreAlta });
+    } catch (error) {
+        console.error('❌ [CRM-WA-HUB] Error generando link-alta-b2b:', error.message);
+        res.status(error.statusCode || 500).json({ success: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/crm/whatsapp/chats/:id/aprobar-alta-prospecto
+ * Aprueba en 1 clic desde la consola de WhatsApp la solicitud de alta del prospecto vinculado,
+ * asignándole la lista sugerida (o elegida), vinculando el chat y devolviendo el mensaje corto listo.
+ */
+router.post('/crm/whatsapp/chats/:id/aprobar-alta-prospecto', async (req, res) => {
+    try {
+        const chatPk = parseInt(req.params.id, 10) || 0;
+        if (chatPk <= 0) {
+            return res.status(400).json({ success: false, error: 'chatId inválido.' });
+        }
+        const chRes = await pool.query(`
+            SELECT id, telefono_normalizado, contacto_nombre, pushname_wa
+            FROM public.crm_whatsapp_chats
+            WHERE id = $1
+            LIMIT 1
+        `, [chatPk]);
+        if (chRes.rowCount === 0) {
+            return res.status(404).json({ success: false, error: 'Chat no encontrado.' });
+        }
+        const chatRow = chRes.rows[0];
+        let prospectoId = parseInt(req.body?.prospecto_id || 0, 10) || 0;
+
+        if (!prospectoId) {
+            const tel10 = String(chatRow.telefono_normalizado || '').replace(/\D/g, '').slice(-10);
+            const prRes = await pool.query(`
+                SELECT id FROM public.bunker_prospectos
+                WHERE activo = TRUE
+                  AND estado <> 'CONVERTIDO'
+                  AND (
+                      chat_wa_id = $1
+                      OR ($2::text <> '' AND RIGHT(REGEXP_REPLACE(COALESCE(telefono_whatsapp, ''), '[^0-9]', '', 'g'), 10) = $2::text)
+                  )
+                ORDER BY CASE WHEN origen_contacto = 'PORTAL_B2B_SOLICITUD' THEN 0 ELSE 1 END, id DESC
+                LIMIT 1
+            `, [chatPk, tel10]);
+            prospectoId = Number(prRes.rows[0]?.id || 0);
+        }
+        if (!prospectoId) {
+            return res.status(404).json({ success: false, error: 'No se encontró una solicitud de alta pendiente para este chat.' });
+        }
+
+        const listaPrecioId = req.body?.lista_precio_id ? parseInt(req.body.lista_precio_id, 10) : null;
+        const b2bAltaSrv = require('../../logistica/services/b2bSolicitudAltaService');
+        const resAprob = await b2bAltaSrv.aprobarYHabilitarPortalProspecto({
+            dbPool: pool,
+            prospectoId,
+            listaPrecioId,
+            usuarioAprobador: req.user?.nombre || 'crm_whatsapp'
+        });
+
+        await pool.query(`
+            UPDATE public.crm_whatsapp_chats
+            SET bunker_cliente_id = $2,
+                codigo_bunker_cliente = $3,
+                cliente_nombre = $4,
+                es_cliente_bunker = TRUE,
+                categoria_contacto = 'CLIENTE_B2B',
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = $1
+        `, [chatPk, resAprob.cliente.id, resAprob.cliente.codigo_bunker_cliente, resAprob.cliente.cliente_nombre]).catch(() => {});
+
+        const { getPortalB2BUrl } = require('../../shared/portalUrlHelper');
+        const portalUrl = getPortalB2BUrl();
+        const primerNombre = String(resAprob.prospecto?.contacto_nombre || chatRow.contacto_nombre || '').trim().split(/\s+/)[0] || '';
+        const nomLimpio = /^(web|prospecto|contacto|\d+)$/i.test(primerNombre) ? '' : primerNombre;
+        const mensajeConfirmacionCorto = `Listo${nomLimpio ? ` ${nomLimpio}` : ''}, ya te habilité la cuenta mayorista. Entrá a ${portalUrl} con tu celular para ver toda la lista actualizada`;
+
+        return res.json({
+            ...resAprob,
+            mensaje_confirmacion_corto: mensajeConfirmacionCorto
+        });
+    } catch (error) {
+        console.error('❌ [CRM-WA-HUB] Error aprobando alta desde CRM WA:', error.message);
+        res.status(error.statusCode || 500).json({ success: false, error: error.message });
+    }
+});
 
 /**
  * POST /api/crm/whatsapp/clientes/:clienteId/link-punto-entrega

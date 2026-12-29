@@ -112,7 +112,9 @@ async function asegurarEsquemaSolicitudesAltaB2B(dbPool = defaultPool) {
                 ADD COLUMN IF NOT EXISTS entre_calles VARCHAR(140),
                 ADD COLUMN IF NOT EXISTS horario_recepcion_desde VARCHAR(10),
                 ADD COLUMN IF NOT EXISTS horario_recepcion_hasta VARCHAR(10),
-                ADD COLUMN IF NOT EXISTS instrucciones_entrega TEXT;
+                ADD COLUMN IF NOT EXISTS instrucciones_entrega TEXT,
+                ADD COLUMN IF NOT EXISTS token_alta_rapida VARCHAR(32),
+                ADD COLUMN IF NOT EXISTS chat_wa_id INTEGER;
 
             CREATE INDEX IF NOT EXISTS idx_bunker_prospectos_cuit_cuil
                 ON public.bunker_prospectos (cuit_cuil)
@@ -121,6 +123,10 @@ async function asegurarEsquemaSolicitudesAltaB2B(dbPool = defaultPool) {
             CREATE INDEX IF NOT EXISTS idx_bunker_prospectos_dni
                 ON public.bunker_prospectos (dni)
                 WHERE dni IS NOT NULL AND activo = TRUE;
+
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_bunker_prospectos_token_alta
+                ON public.bunker_prospectos (token_alta_rapida)
+                WHERE token_alta_rapida IS NOT NULL;
 
             CREATE TABLE IF NOT EXISTS public.portal_b2b_intentos_no_cliente (
                 id BIGSERIAL PRIMARY KEY,
@@ -515,15 +521,18 @@ async function recibirSolicitudAltaProspecto({
         throw crearHttpError(400, 'Seleccioná el tipo de negocio de tu comercio.');
     }
 
-    const nombreFantasia = String(payload.nombre_fantasia || payload.comercio || '').trim();
-    if (nombreFantasia.length < 2) {
-        throw crearHttpError(400, 'Ingresá el nombre de tu comercio o emprendimiento.');
-    }
-
     const contactoNombre = String(payload.contacto_nombre || payload.nombre_contacto || '').trim();
     if (contactoNombre.length < 2) {
         throw crearHttpError(400, 'Ingresá el nombre de la persona de contacto.');
     }
+
+    let nombreFantasia = String(payload.nombre_fantasia || payload.comercio || '').trim();
+    if (nombreFantasia.length < 2) {
+        nombreFantasia = `${tipoNegocio} - ${contactoNombre}`.slice(0, 120);
+    }
+
+    const tokenAltaRaw = String(payload.token_alta || payload.token_alta_rapida || '').trim();
+    const tokenAltaValid = /^[a-z0-9]{6,32}$/i.test(tokenAltaRaw) ? tokenAltaRaw.toLowerCase() : '';
 
     const telCanon = normalizarTelefonoCanonicoAR(payload.telefono_whatsapp || payload.telefono || '');
     if (!telCanon || telCanon.length < 10) {
@@ -621,35 +630,50 @@ async function recibirSolicitudAltaProspecto({
         if (resLista.rows[0]?.nombre) listaDefaultNombre = String(resLista.rows[0].nombre).trim();
     } catch (_) {}
 
-    // 7. Upsert idempotente en bunker_prospectos (enriquece prospectos previos de WhatsApp/Web sin duplicar)
+    // 7. Upsert idempotente en bunker_prospectos (prioriza token_alta_rapida si vino desde link precargado)
     const ultimos10 = telCanon.slice(-10);
-    const resExistProsp = esDocDni
-        ? await dbPool.query(
+    let resExistProsp = { rowCount: 0, rows: [] };
+    if (tokenAltaValid) {
+        resExistProsp = await dbPool.query(
             `SELECT *
              FROM public.bunker_prospectos
              WHERE activo = TRUE
                AND estado <> 'CONVERTIDO'
-               AND (
-                   REGEXP_REPLACE(COALESCE(dni, ''), '[^0-9]', '', 'g') = $1
-                   OR RIGHT(REGEXP_REPLACE(COALESCE(telefono_whatsapp, ''), '[^0-9]', '', 'g'), 10) = $2
-               )
+               AND LOWER(token_alta_rapida) = $1
              ORDER BY updated_at DESC
              LIMIT 1`,
-            [docCheck.numero, ultimos10]
-        )
-        : await dbPool.query(
-            `SELECT *
-             FROM public.bunker_prospectos
-             WHERE activo = TRUE
-               AND estado <> 'CONVERTIDO'
-               AND (
-                   REGEXP_REPLACE(COALESCE(cuit_cuil, ''), '[^0-9]', '', 'g') = $1
-                   OR RIGHT(REGEXP_REPLACE(COALESCE(telefono_whatsapp, ''), '[^0-9]', '', 'g'), 10) = $2
-               )
-             ORDER BY updated_at DESC
-             LIMIT 1`,
-            [docCheck.numero, ultimos10]
+            [tokenAltaValid]
         );
+    }
+    if (resExistProsp.rowCount === 0) {
+        resExistProsp = esDocDni
+            ? await dbPool.query(
+                `SELECT *
+                 FROM public.bunker_prospectos
+                 WHERE activo = TRUE
+                   AND estado <> 'CONVERTIDO'
+                   AND (
+                       REGEXP_REPLACE(COALESCE(dni, ''), '[^0-9]', '', 'g') = $1
+                       OR RIGHT(REGEXP_REPLACE(COALESCE(telefono_whatsapp, ''), '[^0-9]', '', 'g'), 10) = $2
+                   )
+                 ORDER BY updated_at DESC
+                 LIMIT 1`,
+                [docCheck.numero, ultimos10]
+            )
+            : await dbPool.query(
+                `SELECT *
+                 FROM public.bunker_prospectos
+                 WHERE activo = TRUE
+                   AND estado <> 'CONVERTIDO'
+                   AND (
+                       REGEXP_REPLACE(COALESCE(cuit_cuil, ''), '[^0-9]', '', 'g') = $1
+                       OR RIGHT(REGEXP_REPLACE(COALESCE(telefono_whatsapp, ''), '[^0-9]', '', 'g'), 10) = $2
+                   )
+                 ORDER BY updated_at DESC
+                 LIMIT 1`,
+                [docCheck.numero, ultimos10]
+            );
+    }
 
     const horarioResumen = (horarioDesde || horarioHasta)
         ? `${horarioDesde || '--:--'} a ${horarioHasta || '--:--'}`
@@ -1357,6 +1381,433 @@ async function enviarBienvenidaOmnicanal({
     };
 }
 
+/**
+ * Infiere de manera determinista los datos básicos de Pre-Alta y la lista sugerida
+ * a partir del historial de WhatsApp, consulta web y triage previo.
+ */
+function inferirDatosPreAltaDesdeContextoWa({
+    telefonoRaw = '',
+    contactoNombre = '',
+    mensajes = [],
+    consultaWeb = null,
+    triage = null,
+    prospectoExistente = null
+} = {}) {
+    const telCanon = normalizarTelefonoCanonicoAR(
+        telefonoRaw || consultaWeb?.telefono_canonico || prospectoExistente?.telefono_whatsapp || ''
+    );
+    const tel10 = telCanon.length >= 10 ? telCanon.slice(-10) : '';
+
+    const limpiarNombreContacto = (raw) => {
+        return String(raw || '')
+            .replace(/\s*[-–|]\s*web\s*$/i, '')
+            .replace(/\b\[?\s*nodo\s*\]?\b/gi, '')
+            .replace(/\bweb\b/gi, '')
+            .replace(/^\d{1,5}[\s.-]+/, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim()
+            .slice(0, 80);
+    };
+
+    const nomWeb = limpiarNombreContacto(consultaWeb?.nombre || '');
+    const nomProsp = limpiarNombreContacto(prospectoExistente?.contacto_nombre || '');
+    const nomTriage = limpiarNombreContacto(triage?.nombre_interlocutor || '');
+    const nomChat = limpiarNombreContacto(contactoNombre || '');
+    let nombreElegido = nomWeb || nomProsp || nomTriage || nomChat || '';
+    if (!nomWeb && !nomProsp && nomTriage && nomChat && nomChat.toLowerCase().startsWith(nomTriage.toLowerCase() + ' ')) {
+        nombreElegido = nomChat;
+    }
+
+    const arrMsgs = Array.isArray(mensajes) ? mensajes : [];
+    const textosEntrantes = arrMsgs
+        .filter(m => m && !m.from_me)
+        .map(m => String(m.cuerpo || '').trim())
+        .filter(Boolean);
+
+    const textoAnalisis = [
+        ...textosEntrantes,
+        consultaWeb?.mensaje || '',
+        triage?.comercio_o_empresa || '',
+        triage?.intencion_resumen || '',
+        triage?.zona_o_localidad || '',
+        prospectoExistente?.rubro || ''
+    ].join(' ');
+    const textoNorm = textoAnalisis
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+
+    // Detectar email si fue mencionado en el chat o en la web
+    let emailDetectado = sanitizarEmailReal(consultaWeb?.email || prospectoExistente?.email || '');
+    if (!emailDetectado) {
+        const mMail = textosEntrantes.join(' ').match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+        if (mMail && mMail[0]) emailDetectado = sanitizarEmailReal(mMail[0]);
+    }
+
+    // Inferencia determinista de Rubro + Lista de precios interna sugerida
+    let tipoNegocio = 'Dietética';
+    let listaSugeridaId = LISTA_PRECIOS_DEFAULT_ID; // 5 (Dietetica)
+    if (/\b(dietetica|dieteticas|herboristeria|almacen\s+natural|tienda\s+natural|frutos\s+secos|saludable|natural)\b/.test(textoNorm)) {
+        tipoNegocio = 'Dietética';
+        listaSugeridaId = 5;
+    } else if (/\b(panaderia|pasteleria|reposteria)\b/.test(textoNorm)) {
+        tipoNegocio = 'Panadería / Pastelería';
+        listaSugeridaId = 7;
+    } else if (/\b(heladeria)\b/.test(textoNorm)) {
+        tipoNegocio = 'Heladería';
+        listaSugeridaId = 7;
+    } else if (/\b(gastronomia|restaurante|resto|bar|cafeteria|cafe|catering|hotel|pizzeria|cocina)\b/.test(textoNorm)) {
+        tipoNegocio = 'Gastronomía';
+        listaSugeridaId = 7;
+    } else if (/\b(autoservicio|supermercado|minimercado|almacen|despensa|mercado)\b/.test(textoNorm)) {
+        tipoNegocio = 'Autoservicio / Supermercado';
+        listaSugeridaId = 5;
+    } else if (/\b(elaborador|fabrica|produccion)\b/.test(textoNorm)) {
+        tipoNegocio = 'Elaborador';
+        listaSugeridaId = 7;
+    } else {
+        tipoNegocio = normalizarTipoNegocio(prospectoExistente?.rubro || '') || 'Dietética';
+        listaSugeridaId = ['Panadería / Pastelería', 'Heladería', 'Gastronomía', 'Elaborador'].includes(tipoNegocio) ? 7 : 5;
+    }
+
+    // Detectar localidad y esquina / calle+altura
+    let localidad = String(prospectoExistente?.localidad || '').trim();
+    if (!localidad) {
+        if (/\blos\s+hornos\b/.test(textoNorm)) localidad = 'Los Hornos, La Plata';
+        else if (/\bcity\s+bell\b/.test(textoNorm)) localidad = 'City Bell';
+        else if (/\bgonnet\b/.test(textoNorm)) localidad = 'Gonnet';
+        else if (/\btolosa\b/.test(textoNorm)) localidad = 'Tolosa';
+        else if (/\bringuelet\b/.test(textoNorm)) localidad = 'Ringuelet';
+        else if (/\bvilla\s+elisa\b/.test(textoNorm)) localidad = 'Villa Elisa';
+        else if (/\bvilla\s+elvira\b/.test(textoNorm)) localidad = 'Villa Elvira';
+        else if (/\bberisso\b/.test(textoNorm)) localidad = 'Berisso';
+        else if (/\bensenada\b/.test(textoNorm)) localidad = 'Ensenada';
+        else if (/\bla\s+plata\b/.test(textoNorm)) localidad = 'La Plata';
+        else if (triage?.zona_o_localidad) {
+            localidad = String(triage.zona_o_localidad).replace(/\s*\([^)]*\)\s*/g, '').trim().slice(0, 80);
+        }
+    }
+
+    let direccionDetectada = String(prospectoExistente?.direccion || '').trim();
+    if (!direccionDetectada) {
+        const fuentesDir = [...textosEntrantes.slice().reverse(), String(triage?.zona_o_localidad || '')];
+        for (const f of fuentesDir) {
+            const mEsq = f.match(/\b(\d{1,3})\s*(?:y|esq\.?|esquina)\s*(\d{1,3})\b/i);
+            if (mEsq) {
+                direccionDetectada = `${mEsq[1]} y ${mEsq[2]}`;
+                const a = Number(mEsq[1]);
+                const b = Number(mEsq[2]);
+                const esLH = (a >= 131 && a <= 167 && b >= 52 && b <= 90) || (b >= 131 && b <= 167 && a >= 52 && a <= 90);
+                if (esLH && (!localidad || /^la\s+plata$/i.test(localidad))) {
+                    localidad = 'La Plata';
+                }
+                break;
+            }
+            const mCalle = f.match(/\b(?:calle|av\.?|avenida|diag\.?|diagonal)\s+\d{1,3}\s+(?:n[°º]?\s*)?\d{2,5}\b/i);
+            if (mCalle) {
+                direccionDetectada = mCalle[0].trim();
+                break;
+            }
+        }
+    }
+
+    return {
+        telefono_canonico: telCanon,
+        telefono_display: tel10 || telCanon,
+        ultimos10: tel10,
+        contacto_nombre: nombreElegido,
+        email: emailDetectado || '',
+        tipo_negocio: tipoNegocio,
+        lista_sugerida_id: listaSugeridaId,
+        localidad: localidad || '',
+        direccion: direccionDetectada || '',
+        nombre_fantasia_tentativo: nombreElegido
+            ? `${tipoNegocio} - ${nombreElegido}`.slice(0, 120)
+            : `${tipoNegocio} - Nuevo Prospecto`
+    };
+}
+
+/**
+ * Crea o actualiza de forma idempotente un link corto personalizado (?alta=<token>)
+ * con los datos básicos ya inferidos del chat de WhatsApp y la lista sugerida interna.
+ */
+async function prepararLinkAltaPersonalizadoProspecto({
+    dbPool = defaultPool,
+    chatWaId = null,
+    telefonoRaw = '',
+    contactoNombre = '',
+    mensajes = [],
+    consultaWeb = null,
+    triage = null
+} = {}) {
+    await asegurarEsquemaSolicitudesAltaB2B(dbPool);
+
+    const portalBase = String(getPortalB2BUrl() || 'https://portal.lamdaser.com').replace(/\/+$/, '');
+    const chatIdInt = Number(chatWaId || 0) > 0 ? Number(chatWaId) : null;
+
+    const telPrelim = normalizarTelefonoCanonicoAR(
+        telefonoRaw || consultaWeb?.telefono_canonico || ''
+    );
+    const ult10Prelim = telPrelim.length >= 10 ? telPrelim.slice(-10) : '';
+
+    if (!ult10Prelim && !chatIdInt) {
+        return {
+            prospecto_id: null,
+            codigo_prospecto: null,
+            token_alta_rapida: null,
+            url_alta: `${portalBase}/?alta=1`,
+            lista_sugerida_id: LISTA_PRECIOS_DEFAULT_ID,
+            lista_sugerida_nombre: 'Dietetica',
+            ya_envio_formulario: false,
+            ya_cargo_datos_fiscales: false,
+            tiene_mapa: false
+        };
+    }
+
+    // Buscar prospecto existente activo no convertido por chat_wa_id o teléfono
+    const resExist = await dbPool.query(
+        `SELECT *
+         FROM public.bunker_prospectos
+         WHERE activo = TRUE
+           AND estado <> 'CONVERTIDO'
+           AND (
+               ($1::int IS NOT NULL AND chat_wa_id = $1::int)
+               OR (
+                   $2::text <> ''
+                   AND RIGHT(REGEXP_REPLACE(COALESCE(telefono_whatsapp, ''), '[^0-9]', '', 'g'), 10) = $2::text
+               )
+           )
+         ORDER BY CASE WHEN origen_contacto = 'PORTAL_B2B_SOLICITUD' THEN 0 ELSE 1 END,
+                  updated_at DESC NULLS LAST, id DESC
+         LIMIT 1`,
+        [chatIdInt, ult10Prelim]
+    );
+
+    const prevRow = resExist.rows[0] || null;
+    const inf = inferirDatosPreAltaDesdeContextoWa({
+        telefonoRaw,
+        contactoNombre,
+        mensajes,
+        consultaWeb,
+        triage,
+        prospectoExistente: prevRow
+    });
+
+    // Verificar existencia real de la lista sugerida (fallback a Lista 5)
+    let listaIdFinal = inf.lista_sugerida_id || LISTA_PRECIOS_DEFAULT_ID;
+    let listaNombreFinal = listaIdFinal === 7 ? 'Gastronomicos' : 'Dietetica';
+    try {
+        const resLista = await dbPool.query(
+            `SELECT id, nombre FROM public.bunker_listas_precios WHERE id = $1 LIMIT 1`,
+            [listaIdFinal]
+        );
+        if (resLista.rowCount > 0) {
+            listaIdFinal = Number(resLista.rows[0].id);
+            listaNombreFinal = String(resLista.rows[0].nombre || '').trim() || listaNombreFinal;
+        } else {
+            const resL5 = await dbPool.query(
+                `SELECT id, nombre FROM public.bunker_listas_precios WHERE id = $1 LIMIT 1`,
+                [LISTA_PRECIOS_DEFAULT_ID]
+            );
+            if (resL5.rowCount > 0) {
+                listaIdFinal = Number(resL5.rows[0].id);
+                listaNombreFinal = String(resL5.rows[0].nombre || '').trim() || 'Dietetica';
+            }
+        }
+    } catch (_) {}
+
+    let prospRow = prevRow;
+    if (prospRow) {
+        let tok = String(prospRow.token_alta_rapida || '').trim();
+        if (!/^[a-z0-9]{6,32}$/i.test(tok)) {
+            tok = crypto.randomBytes(5).toString('hex');
+        }
+        const upd = await dbPool.query(
+            `UPDATE public.bunker_prospectos
+             SET token_alta_rapida = COALESCE(NULLIF(TRIM(token_alta_rapida), ''), $1),
+                 chat_wa_id = COALESCE(chat_wa_id, $2::int),
+                 contacto_nombre = COALESCE(NULLIF(TRIM(contacto_nombre), ''), NULLIF(TRIM($3), '')),
+                 rubro = COALESCE(NULLIF(TRIM(rubro), ''), NULLIF(TRIM($4), '')),
+                 localidad = COALESCE(NULLIF(TRIM(localidad), ''), NULLIF(TRIM($5), '')),
+                 zona = COALESCE(NULLIF(TRIM(zona), ''), NULLIF(TRIM($5), '')),
+                 direccion = COALESCE(NULLIF(TRIM(direccion), ''), NULLIF(TRIM($6), '')),
+                 email = COALESCE(NULLIF(TRIM(email), ''), NULLIF(TRIM($7), '')),
+                 telefono_whatsapp = COALESCE(NULLIF(TRIM(telefono_whatsapp), ''), NULLIF(TRIM($8), '')),
+                 lista_precios_sugerida_id = COALESCE(lista_precios_sugerida_id, $9::int),
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $10
+             RETURNING *`,
+            [
+                tok,
+                chatIdInt,
+                inf.contacto_nombre || null,
+                inf.tipo_negocio || null,
+                inf.localidad || null,
+                inf.direccion || null,
+                inf.email || null,
+                inf.telefono_canonico || null,
+                listaIdFinal,
+                prospRow.id
+            ]
+        );
+        prospRow = upd.rows[0];
+    } else {
+        const codigoProspecto = await ProspectosModel.generarSiguienteCodigo();
+        const tok = crypto.randomBytes(5).toString('hex');
+        const notaInit = [
+            '[Pre-alta rápida generada desde WhatsApp]',
+            inf.contacto_nombre ? `Contacto: ${inf.contacto_nombre}` : null,
+            inf.tipo_negocio ? `Rubro inferido: ${inf.tipo_negocio}` : null,
+            inf.direccion ? `Ref. dir: ${inf.direccion}` : null,
+            consultaWeb?.codigo_consulta ? `Consulta web: ${consultaWeb.codigo_consulta}` : null
+        ].filter(Boolean).join(' · ');
+
+        const ins = await dbPool.query(
+            `INSERT INTO public.bunker_prospectos (
+                codigo_prospecto, origen_contacto, nombre_fantasia, rubro,
+                direccion, localidad, zona, contacto_nombre, contacto_rol,
+                telefono_whatsapp, email, estado, notas,
+                lista_precios_sugerida_id, creado_por,
+                token_alta_rapida, chat_wa_id, activo
+            ) VALUES (
+                $1, 'WHATSAPP_PREALTA', $2, $3,
+                $4, $5, $5, $6, 'TITULAR',
+                $7, $8, 'CONTACTO_INICIAL', $9,
+                $10, 'crm_whatsapp',
+                $11, $12, TRUE
+            ) RETURNING *`,
+            [
+                codigoProspecto,
+                inf.nombre_fantasia_tentativo,
+                inf.tipo_negocio,
+                inf.direccion || null,
+                inf.localidad || null,
+                inf.contacto_nombre || null,
+                inf.telefono_canonico || null,
+                inf.email || null,
+                notaInit,
+                listaIdFinal,
+                tok,
+                chatIdInt
+            ]
+        );
+        prospRow = ins.rows[0];
+    }
+
+    // Obtener nombre real de la lista que quedó asignada en la fila
+    const listaRowId = Number(prospRow.lista_precios_sugerida_id || listaIdFinal);
+    let listaRowNombre = listaNombreFinal;
+    if (listaRowId !== listaIdFinal) {
+        try {
+            const rl = await dbPool.query(`SELECT nombre FROM public.bunker_listas_precios WHERE id = $1 LIMIT 1`, [listaRowId]);
+            if (rl.rows[0]?.nombre) listaRowNombre = String(rl.rows[0].nombre).trim();
+        } catch (_) {}
+    }
+
+    const tokenFinal = String(prospRow.token_alta_rapida || '').trim();
+    return {
+        prospecto_id: prospRow.id,
+        codigo_prospecto: prospRow.codigo_prospecto,
+        token_alta_rapida: tokenFinal,
+        url_alta: tokenFinal ? `${portalBase}/?alta=${tokenFinal}` : `${portalBase}/?alta=1`,
+        contacto_nombre: prospRow.contacto_nombre || inf.contacto_nombre || '',
+        nombre_fantasia: prospRow.nombre_fantasia || '',
+        rubro: prospRow.rubro || inf.tipo_negocio,
+        localidad: prospRow.localidad || inf.localidad || '',
+        direccion: prospRow.direccion || inf.direccion || '',
+        email: sanitizarEmailReal(prospRow.email || '') || '',
+        telefono_whatsapp: prospRow.telefono_whatsapp || inf.telefono_canonico || '',
+        lista_sugerida_id: listaRowId,
+        lista_sugerida_nombre: listaRowNombre,
+        ya_envio_formulario: prospRow.origen_contacto === 'PORTAL_B2B_SOLICITUD',
+        ya_cargo_datos_fiscales: Boolean(prospRow.cuit_cuil || prospRow.dni),
+        cuit_cuil: prospRow.cuit_cuil || null,
+        dni: prospRow.dni || null,
+        tipo_documento: prospRow.tipo_documento || null,
+        razon_social: prospRow.razon_social || null,
+        condicion_iva: prospRow.condicion_iva || null,
+        tiene_mapa: prospRow.latitud !== null && prospRow.latitud !== undefined && prospRow.longitud !== null && prospRow.longitud !== undefined,
+        horario_recepcion_desde: prospRow.horario_recepcion_desde || null,
+        horario_recepcion_hasta: prospRow.horario_recepcion_hasta || null
+    };
+}
+
+/**
+ * Consulta pública de precarga para portal.lamdaser.com/?alta=<token>
+ * - Jamás expone lista_precios_sugerida_id ni notas internas.
+ */
+async function obtenerPrefillAltaPorToken({
+    dbPool = defaultPool,
+    token = '',
+    ipOrigen = ''
+} = {}) {
+    await asegurarEsquemaSolicitudesAltaB2B(dbPool);
+
+    const ipLimpia = limpiarIp(ipOrigen);
+    const rl = verificarRateLimitEnMapa(_ipLookupRateLimitMap, ipLimpia, LOOKUP_RATE_LIMIT_MAX_REQ);
+    if (!rl.permitido) {
+        throw crearHttpError(
+            429,
+            'Realizaste demasiadas consultas seguidas. Esperá unos minutos e intentá nuevamente.',
+            { retryAfterSeconds: rl.retryAfterSeconds }
+        );
+    }
+
+    const tokClean = String(token || '').trim().toLowerCase();
+    if (!/^[a-z0-9]{6,32}$/.test(tokClean)) {
+        throw crearHttpError(400, 'Enlace de alta inválido.');
+    }
+
+    const res = await dbPool.query(
+        `SELECT token_alta_rapida, origen_contacto, estado,
+                cuit_cuil, dni, rubro, nombre_fantasia,
+                contacto_nombre, telefono_whatsapp, localidad,
+                email, direccion, entre_calles, latitud, longitud,
+                horario_recepcion_desde, horario_recepcion_hasta,
+                instrucciones_entrega
+         FROM public.bunker_prospectos
+         WHERE LOWER(token_alta_rapida) = $1
+           AND activo = TRUE
+         LIMIT 1`,
+        [tokClean]
+    );
+    if (res.rowCount === 0) {
+        throw crearHttpError(404, 'Enlace de alta no encontrado o expirado.');
+    }
+
+    const row = res.rows[0];
+    if (String(row.estado || '').toUpperCase() === 'CONVERTIDO') {
+        return {
+            success: true,
+            ya_convertido: true,
+            mensaje: 'Tu cuenta mayorista ya fue habilitada. Ingresá directamente con tu número de WhatsApp.'
+        };
+    }
+
+    const telSinPrefijo = String(row.telefono_whatsapp || '').replace(/\D/g, '').replace(/^549/, '');
+    return {
+        success: true,
+        ya_convertido: false,
+        prefill: {
+            token_alta: row.token_alta_rapida,
+            documento: row.cuit_cuil || row.dni || '',
+            tipo_negocio: row.rubro || 'Dietética',
+            nombre_fantasia: row.origen_contacto === 'WHATSAPP_PREALTA' ? '' : (row.nombre_fantasia || ''),
+            contacto_nombre: row.contacto_nombre || '',
+            telefono_whatsapp: telSinPrefijo,
+            localidad: row.localidad || '',
+            email: sanitizarEmailReal(row.email || '') || '',
+            direccion_entrega: row.direccion || '',
+            entre_calles: row.entre_calles || '',
+            latitud: row.latitud !== null && row.latitud !== undefined ? Number(row.latitud) : null,
+            longitud: row.longitud !== null && row.longitud !== undefined ? Number(row.longitud) : null,
+            horario_recepcion_desde: row.horario_recepcion_desde || '',
+            horario_recepcion_hasta: row.horario_recepcion_hasta || '',
+            instrucciones_entrega: row.instrucciones_entrega || ''
+        }
+    };
+}
+
 module.exports = {
     LISTA_PRECIOS_DEFAULT_ID,
     WHATSAPP_OPERATIVO_INTERNO,
@@ -1364,6 +1815,9 @@ module.exports = {
     asegurarEsquemaSolicitudesAltaB2B,
     validarCuitArgentino,
     validarDocumentoFiscalAlta,
+    inferirDatosPreAltaDesdeContextoWa,
+    prepararLinkAltaPersonalizadoProspecto,
+    obtenerPrefillAltaPorToken,
     normalizarTipoNegocio,
     clasificarIdentificadorLogin,
     consultarCuitParaAltaB2B,

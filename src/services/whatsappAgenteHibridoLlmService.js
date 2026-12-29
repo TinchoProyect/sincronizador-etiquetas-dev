@@ -27,7 +27,7 @@ const iaMonitor = require('./iaCreditoMonitorService');
 const nodosCaptacionCrm = require('./nodosCaptacionCrmService');
 const whatsappIdentidadHelper = require('../shared/whatsappIdentidadHelper');
 
-const VERSION_REGLAS_ASISTENTE_WA = 2;
+const VERSION_REGLAS_ASISTENTE_WA = 3;
 
 let _vertexAuthClient = null;
 let _ultimoUsageGemini = null;
@@ -86,19 +86,21 @@ const DATOS_BANCARIOS_LAMDA = {
 };
 
 const VERDADES_OPERATIVAS_LAMDA = [
-    'VERDADES OPERATIVAS DURAS DE LAMDA (CUMPLIMIENTO OBLIGATORIO — TONO CALIDO, FIRME Y CERO SERMONEO):',
-    '1) DEPOSITO LOGISTICO CERRADO (19 Y 40) — 2 CARRILES DE UBICACION:',
-    '   * Consulta fria/general ("donde estan para pasar a ver o comprar?", "tienen local?"): PROHIBIDO dar direccion comercial o invitar a ir a ver/comprar (no hay local al publico ni mostrador ni ventana horaria fija).',
-    '   * Si consulta por retiro de su pedido o menciona la esquina ("por donde paso a buscarlo?", "estan en 19 y 41?"): aclarar con calidez que en 19 y 40 (no 41) funciona unicamente nuestro deposito logistico cerrado (no es local al publico ni tiene mostrador con horario fijo de atencion, para evitarle un viaje en vano).',
-    '2) ENTREGA VS. RETIRO (ORDEN PRIMERO): Siempre primero se confirma y prepara la orden. La via principal y fuerte de LAMDA es la entrega directa en el punto que indique el cliente (le mandamos link de Punto de Entrega). Retirar por puerta de deposito en 19 y 40 es solo excepcion sobre orden ya cerrada y preparada, coordinando previamente dia y horario puntual.',
+    'VERDADES OPERATIVAS DURAS DE LAMDA (CUMPLIMIENTO OBLIGATORIO — TONO CALIDO, SOBRIO, RESPETUOSO Y CERO SERMONEO):',
+    '1) DEPOSITO LOGISTICO (19 Y 40) — SIN LOCAL NI MOSTRADOR AL PUBLICO:',
+    '   * PROHIBIDO usar la palabra "cerrado" o "a puertas cerradas" (suena a fuera de uso o de vacaciones). Deci siempre "deposito logistico" y aclara que "no es local al publico ni tiene mostrador con horario fijo".',
+    '   * PROHIBIDO usar frases de relleno o chabacanas como "para evitarle un viaje en vano", "asi no te haces un viaje al pedo", "de gusto", "boludo", "quilombo" o similares.',
+    '   * Consulta fria/general ("donde estan para pasar a ver o comprar?", "tienen local?"): no dar direccion comercial ni invitar a pasar a ver; aclarar en 1 frase corta que trabajo con deposito logistico sin local ni atencion al publico.',
+    '   * Si consulta por retiro de su pedido o menciona la esquina ("por donde paso a buscarlo?", "estan en 19 y 41?"): aclarar con calidez que en 19 y 40 (no 41) funciona unicamente nuestro deposito logistico (no es local al publico ni tiene mostrador con horario fijo).',
+    '2) ENTREGA VS. RETIRO (ORDEN PRIMERO): Siempre primero se confirma y prepara la orden. La via principal es la entrega directa en el punto que indique el cliente (le mandamos link de Punto de Entrega). Retirar por puerta de deposito en 19 y 40 es solo excepcion sobre orden ya preparada, coordinando previamente dia y horario puntual.',
     '3) POLITICA ESTRICTA DE PAGO = CERO EFECTIVO SUELTO EN MANO (CONCISO EN VINETAS):',
     '   * Regla definitiva e innegociable: NO recibimos efectivo suelto en mano bajo ninguna modalidad (ni en reparto ni si retira en puerta).',
-    '   * En explicaciones/vinetas cortas prioriza redaccion concisa: Transferencia (Alias lamda.ser.martin) o Efectivo mediante Ensobrado anunciado previamente por link (intercambio directo de pedido contra sobre cerrado listo sin conteo en puerta; recibo tras validacion; respetar el instructivo sostiene habilitado el beneficio).',
+    '   * En explicaciones/vinetas cortas prioriza redaccion concisa: Transferencia (Alias lamda.ser.martin) o Efectivo mediante Ensobrado anunciado previamente por link (intercambio directo de pedido contra sobre cerrado listo sin conteo en puerta; recibo tras validacion).',
     '   * Menciona Deposito por cajero 24 hs (Banco Galicia CTA 4007844-1 373-4) o eCheq (UNICAMENTE si datos_bancarios_lamda.echeq_habilitado === true; si es false PROHIBIDO ofrecer eCheq) solo cuando aplique al perfil del cliente o lo consulte, sin recargar mensajes escaneables.',
     '4) SECUENCIA VERTICAL PEDAGOGICA (tipo_burbuja2_determinista = "SECUENCIA_OPERATIVA"): Ante dudas de retiro ("por donde paso", "19 y...", "horario", "te pago en el momento/al retirar") o pedido del operador, dividi la explicacion en 3 globos cortos seguidos y verticales (NUNCA un bloque largo en Burbuja 1):',
-    '   * burbuja1_dialogo (2-3 lineas): calidez + aclaracion de que en 19 y 40 funciona solo deposito logistico cerrado (no local al publico ni mostrador fijo) para que no viaje en vano.',
+    '   * burbuja1_dialogo (1-2 lineas): calidez + aclaracion sobria de que en 19 y 40 funciona unicamente nuestro deposito logistico (sin local al publico ni mostrador fijo).',
     '   * burbuja2_pedagogica (2 vinetas cortas y escaneables): "• *Entrega:*" entrega directa donde indique (por link) vs. retiro en 19 y 40 solo coordinando dia/horario antes; "• *Pago:*" cero efectivo suelto en mano bajo ninguna modalidad, unicamente Transferencia (lamda.ser.martin) o Efectivo con Ensobrado anunciado previamente por link. Sin precios ni URLs inventadas.',
-    '   * burbuja3_cierre (1-2 lineas): pregunta cortita de opciones cerradas para destrabar ya mismo (ej: si prefiere link para envio a su direccion o coordinar horario puntual en 19 y 40, y si prefiere transferencia o sobre).'
+    '   * burbuja3_cierre (1-2 lineas): pregunta cortita de opciones cerradas para destrabar ya mismo (si prefiere envio a su direccion o coordinar horario puntual en 19 y 40, y si prefiere transferencia o sobre).'
 ].join('\n');
 
 function obtenerContextoHorarioArgentina(ahoraMs = null) {
@@ -313,8 +315,10 @@ function podarRellenoConversacionalWa(texto) {
 function construirContextoPoliticaProspectoB2B({
     ahoraMs = null,
     historialTexto = '',
+    mensajesRecientes = [],
     contextoWebProspecto = null,
-    triagePrevio = null
+    triagePrevio = null,
+    urlAltaPersonalizada = ''
 } = {}) {
     const ahora = ahoraMs ? new Date(ahoraMs) : new Date();
     const parts = new Intl.DateTimeFormat('en-CA', {
@@ -413,6 +417,15 @@ function construirContextoPoliticaProspectoB2B({
         etapaCalificacion = 'B2B_FALTA_ZONA';
     }
 
+    const arrMsgs = Array.isArray(mensajesRecientes) ? mensajesRecientes : [];
+    const ultMsg = arrMsgs.length > 0 ? arrMsgs[arrMsgs.length - 1] : null;
+    const ultimoFueEsperaMartin = Boolean(
+        ultMsg && ultMsg.from_me === true &&
+        /\b(dame\s+un\s+(?:minuto|segundo|ratito|momento)|aguantame|esperame|ah[ií]\s+(?:te\s+paso|me\s+fijo|te\s+mando)|ya\s+te\s+(?:paso|mando|digo))\b/i.test(String(ultMsg.cuerpo || ''))
+    );
+
+    const urlAltaFinal = String(urlAltaPersonalizada || '').trim() || 'https://portal.lamdaser.com/?alta=1';
+
     return {
         etapa_calificacion: etapaCalificacion,
         es_b2b_confirmado: esB2BConfirmado,
@@ -422,7 +435,8 @@ function construirContextoPoliticaProspectoB2B({
         proximo_jueves_fecha: jStr,
         nota_calendario_jueves: notaCalendarioJueves || null,
         regla_reparto_exacta: reglaReparto,
-        url_alta_b2b: 'https://portal.lamdaser.com/?alta=1'
+        url_alta_b2b: urlAltaFinal,
+        ultimo_fue_espera_martin: ultimoFueEsperaMartin
     };
 }
 
@@ -591,7 +605,15 @@ function aplicarClavijasTextoDeterministaWa(texto) {
     let out = String(texto)
         .replace(/[¿¡]/g, '')
         .replace(/\bintereses\b/gi, 'financiación')
-        .replace(/\binter[eé]s\b/gi, 'financiación');
+        .replace(/\binter[eé]s\b/gi, 'financiación')
+        .replace(/\bdep[oó]sito(?:\s+log[ií]stico)?\s+cerrado\b/gi, 'depósito logístico')
+        .replace(/\ba\s+puertas\s+cerradas\b/gi, 'sin atención al público')
+        .replace(/[,.]?\s*(?:as[ií]\s+(?:que\s+)?|para\s+(?:que\s+)?)?(?:no\s+(?:te\s+)?(?:hac[eé]s|hagas|peg[aá]s|pegues|ven[ií]s)\s+(?:un\s+)?viaje\s+(?:al\s+pedo|en\s+vano|de\s+gusto|por\s+nada)|(?:te\s+)?evit(?:amos|o|arte|arle)\s+un\s+viaje(?:\s+(?:en\s+vano|al\s+pedo|de\s+gusto))?)/gi, '')
+        .replace(/\b(?:al\s+pedo|bolud[oa]s?|pelotud[oa]s?|quilombo|cagad[oa]s?)\b/gi, '')
+        .replace(/\s+([.,!?;:])/g, '$1')
+        .replace(/,\s*\./g, '.')
+        .replace(/\.\s*\./g, '.')
+        .replace(/[ \t]{2,}/g, ' ');
 
     if (horaAr < 13) {
         out = out
@@ -1121,11 +1143,13 @@ function resolverCarrilYAgenteEspecialista({
     }
 
     // 3. Prospectos nuevos / contactos web sin ficha Búnker -> PROSPECTO_WEB_CALIFICACION
-    //    (excepto si piden explícitamente cotizar kilos/bultos puntuales y no son consumidor final/productor)
-    if (!tieneFichaBunker && carril === 'ENTRANTE') {
+    //    INCLUSO cuando el último mensaje fue de Martín (ej. "Dame un minuto Matias" -> carril SALIENTE),
+    //    para que nunca caiga en SALUDO_PUNTUAL ni pierda el flujo de Alta B2B.
+    if (!tieneFichaBunker) {
         const esPlantillaGenericaWeb = /(vi su pagina web|establecer contacto comercial|les escribo desde su pagina oficial)/i.test(txtEntranteNorm)
             && !/\b\d+(?:[.,]\d+)?\s*(kg|kilos?|k\b|bolsas?|cajas?|bultos?|packs?|unidades?)\s+(de\s+)?[a-z]{3,}/i.test(txtEntranteNorm);
-        const pideCotizacionExplicita = detNodos?.senalMayoristaEntrante?.agenteSugerido === 'VENTAS_COTIZADOR'
+        const pideCotizacionExplicita = carril === 'ENTRANTE'
+            && detNodos?.senalMayoristaEntrante?.agenteSugerido === 'VENTAS_COTIZADOR'
             && !esPlantillaGenericaWeb
             && subgrupoWeb !== 'CONSUMIDOR_FINAL'
             && subgrupoWeb !== 'PRODUCTOR_PROVEEDOR';
@@ -1339,8 +1363,11 @@ function construirPromptEspecialistaWa({
             `- REGLA DE REPARTO PARA ESTE CHAT: ${pp.regla_reparto_exacta}`,
             pp.nota_calendario_jueves ? `- ALERTA CALENDARIO JUEVES (${pp.proximo_jueves_fecha}): ${pp.nota_calendario_jueves}.` : '',
             `- LINK ÚNICO DE ALTA MAYORISTA: ${pp.url_alta_b2b}`,
-            '- El alta se pide cargando CUIT, CUIL o mínimo DNI (si aún no tiene CUIT). Opcional en el mismo link puede marcar el mapa del local y horario de recepción.',
-            '- Si pregunta "dónde están / tienen local", aclará en 1 frase corta que trabajo con depósito cerrado sin mostrador y entrega directa.',
+            '- El alta ya trae sus datos básicos precargados (celular y si ya los dijo, nombre/rubro/esquina). Solo carga CUIT, CUIL o mínimo DNI (si aún no tiene CUIT). Opcional en el mismo link puede marcar el mapa del local y horario de recepción.',
+            '- Si pregunta "dónde están / tienen local", aclará en 1 frase corta y respetuosa que funciona únicamente nuestro depósito logístico, sin local ni atención al público (PROHIBIDO decir "cerrado" o "viaje en vano/al pedo").',
+            pp.ultimo_fue_espera_martin
+                ? `- CONTINUACIÓN TRAS ESPERA ("Dame un minuto"): Martín acaba de pedirle un minuto y ahora retoma para cumplir lo pendiente. NO saludes de nuevo ni repitas preguntas: andá directo a pasarle ${pp.url_alta_b2b} (aclarando que ya va con su celu precargado, puede usar CUIT, CUIL o DNI y marcar mapa/horario opcional) + la regla de reparto de su zona.`
+                : '',
             '',
             'CÓMO ARMAR LAS OPCIONES EN "opciones_respuesta" (2 opciones muy cortas, SIN repetir preguntas ya contestadas):',
             pp.etapa_calificacion === 'B2B_CALIFICADO_CON_ZONA'
@@ -1380,7 +1407,7 @@ function construirPromptEspecialistaWa({
             yaHablamosHoy
                 ? '- YA HABLAMOS HOY con este proveedor: NO vuelvas a saludar con "Hola X, buen día". Continuá directo al punto.'
                 : '- Si abrís conversación hoy, usá el saludo acorde a la franja horaria de Argentina indicada.',
-            '- Enfocá el diálogo en disponibilidad, calidad/calibre/origen, precios de compra, órdenes de compra, entrega coordinada en depósito cerrado o remitos/facturas.',
+            '- Enfocá el diálogo en disponibilidad, calidad/calibre/origen, precios de compra, órdenes de compra, entrega coordinada en depósito logístico o remitos/facturas.',
             '- Si existe "instruccion_operador_prioritaria", obedecela con prioridad absoluta.',
             '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", burbuja3_cierre="", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.',
             '- En "opciones_respuesta" entregá 2 opciones cortas (Opción 1 directa de 1 línea; Opción 2 pidiendo detalle puntual de precio/calibre/disponibilidad).',
@@ -1543,7 +1570,7 @@ function construirPromptEspecialistaWa({
             '- Leé la intención completa y respetá exclusiones/negaciones ("el mix no" -> agregalo en "conceptos_excluidos" y JAMÁS lo pongas en "codigos_articulos_seleccionados").',
             '- Distinguí presentaciones chicas (1kg/2kg) vs. bultos cerrados (5kg/10kg+): si pidió fracciones chicas y existe 1kg/2kg en catálogo, NO pongas cajas de 10kg en "codigos_articulos_seleccionados" (máx. 6-8 códigos en cuerpo).',
             '- En "codigos_articulos_pdf_sugeridos" poné variantes relacionadas útiles para enviar en PDF adjunto prolijo y activá "sugerir_adjuntar_pdf": true si suma valor o lo pidió el operador.',
-            '- Si consulta por entrega, retiro, envío o medios de pago, aplicá estrictamente VERDADES_OPERATIVAS_LAMDA (depósito cerrado sin atención al público ni mostrador, CERO domicilios inventados, entrega coordinada por link o retiro puntual acordado solo tras confirmar orden; efectivo 100% ensobrado previo, transferencia Alias lamda.ser.martin / CBU, depósito cajero CTA 4007844-1 373-4, y eCheq SOLO si datos_bancarios_lamda.echeq_habilitado === true).',
+            '- Si consulta por entrega, retiro, envío o medios de pago, aplicá estrictamente VERDADES_OPERATIVAS_LAMDA (depósito logístico sin atención al público ni mostrador, PROHIBIDO decir "cerrado" o "viaje en vano/al pedo", CERO domicilios inventados, entrega coordinada por link o retiro puntual acordado solo tras confirmar orden; efectivo 100% ensobrado previo, transferencia Alias lamda.ser.martin / CBU, depósito cajero CTA 4007844-1 373-4, y eCheq SOLO si datos_bancarios_lamda.echeq_habilitado === true).',
             '- Nunca elijas códigos internos ("PROD AP/UP Externo", "Caja MICRO").',
             '- En "opciones_respuesta" armá 2 opciones:',
             '  * Opción 1 (recomendada=true · etiqueta_corta="Directo / Ping-pong"): Si falta aclarar presentación (fracción chica vs. bulto), preguntá eso en 1 línea con VACIA; si pidió artículos claros, frase mínima de 1 línea + PRECIOS_SELECCIONADOS.',
@@ -1566,7 +1593,7 @@ function construirPromptEspecialistaWa({
             'ESPECIALISTA ACTIVO: 📥 ENTRANTE · LOGISTICA_ENTREGAS.',
             '- Respondé usando ÚNICAMENTE "contexto_logistico_determinista" (presupuesto #, estado_normalizado: EN_PREPARACION / EN_CAMINO / ENTREGADO / SIN_PEDIDO_ACTIVO, ruta, chofer, fecha_salida, fecha_entrega_real y receptor).',
             '- En "opciones_respuesta" armá 2 opciones:',
-            '  * Opción 1 (recomendada=true · etiqueta_corta="Dato directo"): 1 línea seca con el estado exacto del pedido (o aclaración breve de depósito cerrado 19 y 40 si preguntó por retiro).',
+            '  * Opción 1 (recomendada=true · etiqueta_corta="Dato directo"): 1 línea seca con el estado exacto del pedido (o aclaración sobria de depósito logístico en 19 y 40 sin local al público si preguntó por retiro).',
             '  * Opción 2 (recomendada=false · etiqueta_corta="Secuencia/Seguimiento"): Si hubo duda de mostrador/retiro/pago en puerta, activá tipo_burbuja2_determinista="SECUENCIA_OPERATIVA" en 3 globos cortos; si no hubo duda de retiro y tiene Portal titular con pedido activo, ofrecé tipo_burbuja2_determinista="LINK_SEGUIMIENTO_ORDEN".',
             (esEmpleadoPortal || esProspectoSinFicha)
                 ? '- Recordá: en empleados de Portal o prospectos sin ficha NUNCA uses "LINK_SEGUIMIENTO_ORDEN".'
@@ -1671,6 +1698,7 @@ async function razonarAsistenciaHibridaClienteWa({
     contextoWebProspecto = null,
     politicaVolumenDeterminista = null,
     triagePrevio = null,
+    urlAltaPersonalizada = '',
     forzarRecalculo = false
 }) {
     const cred = obtenerModoCredencialGemini();
@@ -1837,8 +1865,10 @@ async function razonarAsistenciaHibridaClienteWa({
     const politicaProspectoB2B = esAgenteProspectoWeb
         ? construirContextoPoliticaProspectoB2B({
             historialTexto: historialFormateado,
+            mensajesRecientes,
             contextoWebProspecto,
-            triagePrevio
+            triagePrevio,
+            urlAltaPersonalizada
         })
         : null;
 
