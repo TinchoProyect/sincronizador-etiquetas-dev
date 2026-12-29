@@ -5004,6 +5004,11 @@
             const optOutBadge = c.silenciado_automaticos
                 ? `<span title="Línea personal silenciada para envíos automáticos" style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b; border-radius:4px; padding:0px 4px; font-size:0.62rem; font-weight:800; white-space:nowrap;">🔇 Sin automáticos</span>`
                 : '';
+            const badgeAltaOmniSingle = c.alta_b2b_pendiente_aprobar
+                ? `<span style="background:#dcfce7; color:#166534; border:1px solid #86efac; font-size:0.62rem; font-weight:800; padding:1px 5px; border-radius:999px; white-space:nowrap;" title="Completó formulario de alta B2B en el portal — pendiente de aprobación">🟢 Completó alta · Aprobar</span>`
+                : (c.alta_b2b_aprobada_sin_avisar
+                    ? `<span style="background:#fef9c3; color:#854d0e; border:1px solid #fde047; font-size:0.62rem; font-weight:800; padding:1px 5px; border-radius:999px; white-space:nowrap;" title="Cuenta mayorista aprobada — falta avisarle por WhatsApp">🟡 Alta aprobada · Avisar</span>`
+                    : '');
             const textoMsg = g.tieneComunicacionReal
                 ? `${c.ultimo_mensaje_from_me ? renderizarIconoAck(c.ultimo_mensaje_ack) + ' ' : ''}${escaparHtml(formatearPreviewUnaLineaWa(c.ultimo_mensaje_texto || ''))}`
                 : `<span style="color:#94a3b8; font-style:italic;">Sin comunicación registrada aún</span>`;
@@ -5028,6 +5033,7 @@
                     <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.74rem; color: #475569; gap: 4px;">
                         <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${subContacto}</span>
                         <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
+                            ${badgeAltaOmniSingle}
                             ${estadoHoyBadge}
                             ${etqBadge}
                         </div>
@@ -5165,6 +5171,11 @@
             }
         }
         if (!enVistaNodos) {
+            if (g.contactos.some(ct => ct.alta_b2b_pendiente_aprobar)) {
+                badgesTelemetria.push(`<span class="wa-kpi-chip-sm" style="background:#dcfce7; color:#166534; border:1px solid #86efac;" title="Completó formulario de alta B2B en el portal — pendiente de aprobación">🟢 Completó alta · Aprobar</span>`);
+            } else if (g.contactos.some(ct => ct.alta_b2b_aprobada_sin_avisar)) {
+                badgesTelemetria.push(`<span class="wa-kpi-chip-sm" style="background:#fef9c3; color:#854d0e; border:1px solid #fde047;" title="Cuenta mayorista aprobada — falta avisarle por WhatsApp">🟡 Alta aprobada · Avisar</span>`);
+            }
             if (Number(g.saldo_pendiente || 0) > 100) {
                 badgesTelemetria.push(`<span class="wa-kpi-chip-sm" style="background:#fef2f2; color:#b91c1c; border:1px solid #fecaca;" title="Saldo pendiente en Cuenta Corriente">💰 ${formatearMontoCortoArsWa(g.saldo_pendiente)}</span>`);
             }
@@ -5318,7 +5329,7 @@
                 subfiltroActual,
                 estadoConsola.busqueda,
                 chatsUnificados.map(c =>
-                    `${c.id}:${c.no_leidos || 0}:${c.esperando_respuesta ? 1 : 0}:${c.ultimo_mensaje_ack || 0}:${c.categoria_contacto || ''}:${c.modo_privacidad || ''}:${c.silenciado_automaticos ? 1 : 0}:${c.frente_activo || ''}:${c.nodo_captacion_json?.etapa || ''}:${c.ultimo_mensaje_at || ''}:${Math.round(Number(c.saldo_pendiente || 0))}:${String(c.ultimo_mensaje_texto || '').slice(0, 40)}`
+                    `${c.id}:${c.no_leidos || 0}:${c.esperando_respuesta ? 1 : 0}:${c.ultimo_mensaje_ack || 0}:${c.categoria_contacto || ''}:${c.modo_privacidad || ''}:${c.silenciado_automaticos ? 1 : 0}:${c.frente_activo || ''}:${c.nodo_captacion_json?.etapa || ''}:${c.alta_b2b_pendiente_aprobar ? 1 : 0}:${c.alta_b2b_aprobada_sin_avisar ? 1 : 0}:${c.ultimo_mensaje_at || ''}:${Math.round(Number(c.saldo_pendiente || 0))}:${String(c.ultimo_mensaje_texto || '').slice(0, 40)}`
                 ).join(';')
             ].join('||');
             if (silencioso && firmaListaActual === estadoConsola._firmaListaChats) {
@@ -5599,7 +5610,9 @@
                 data.chat?.etiqueta_crm || '',
                 data.chat?.nota_rapida || '',
                 Number(data.rayos_x?.cuenta_corriente?.saldo_actual || 0).toFixed(2),
-                Array.isArray(data.rayos_x?.seguimientos) ? data.rayos_x.seguimientos.length : 0
+                Array.isArray(data.rayos_x?.seguimientos) ? data.rayos_x.seguimientos.length : 0,
+                Array.isArray(data.hitos_sistema) ? data.hitos_sistema.length : 0,
+                data.delta_operativo?.codigo || ''
             ].join('|');
 
             const mismoChat = !eraOtroChat && estadoConsola.detalleActivo && estadoConsola.detalleActivo.chat && Number(estadoConsola.detalleActivo.chat.id) === chatPkNum;
@@ -5808,15 +5821,53 @@
             }
         }
 
+        const hitosSistemaRaw = Array.isArray(estadoConsola.detalleActivo?.hitos_sistema)
+            ? estadoConsola.detalleActivo.hitos_sistema.filter(h => h && h.tipo !== 'REACCION_WHATSAPP_CONTACTO')
+            : [];
+        const renderizarPastillaHitoSistemaWa = (h) => {
+            const fechaH = h.ts
+                ? new Date(h.ts).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+                : '';
+            const pal = h.nivel === 'success'
+                ? { bg: '#ecfdf5', fg: '#065f46', bd: '#a7f3d0' }
+                : (h.nivel === 'warning'
+                    ? { bg: '#fffbeb', fg: '#92400e', bd: '#fcd34d' }
+                    : { bg: '#f1f5f9', fg: '#334155', bd: '#cbd5e1' });
+            return `
+                <div style="display:flex; justify-content:center; margin:6px 0;" title="Evento interno registrado en LAMDA (no enviado por WhatsApp)">
+                    <div style="background:${pal.bg}; color:${pal.fg}; border:1px solid ${pal.bd}; border-radius:999px; padding:3px 11px; font-size:0.71rem; font-weight:700; max-width:90%; text-align:center; line-height:1.35; box-shadow:0 1px 2px rgba(15,23,42,0.04);">
+                        <span>${escaparHtml(h.icono || '⚡')}</span>
+                        ${fechaH ? `<span style="opacity:0.75; margin:0 3px;">${escaparHtml(fechaH)}</span>·` : ''}
+                        <strong>${escaparHtml(h.titulo_corto || '')}</strong>${h.detalle ? `<span style="font-weight:500; opacity:0.9;"> — ${escaparHtml(h.detalle)}</span>` : ''}
+                    </div>
+                </div>
+            `;
+        };
+        const minPrimerMsgMs = (Array.isArray(mensajes) && mensajes.length > 0 && mensajes[0]?.fecha_mensaje)
+            ? new Date(mensajes[0].fecha_mensaje).getTime() - (24 * 3600 * 1000)
+            : 0;
+        const hitosParaHilo = hitosSistemaRaw
+            .filter(h => {
+                const ms = h.ts ? new Date(h.ts).getTime() : 0;
+                return ms > 0 && (minPrimerMsgMs === 0 || ms >= minPrimerMsgMs);
+            })
+            .sort((a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime());
+        let hitosCursor = 0;
+
         let burbujasHtml = '';
-        if (!mensajes || mensajes.length === 0) {
+        if ((!mensajes || mensajes.length === 0) && hitosParaHilo.length === 0) {
             burbujasHtml = `
                 <div style="margin: auto; background: rgba(255,255,255,0.88); padding: 14px 20px; border-radius: 10px; text-align: center; color: #475569; font-size: 0.84rem; max-width: 340px;">
                     Sin mensajes guardados aún en este número.<br>Podés usar el <strong>✨ Asistente Híbrido</strong> a la derecha o escribir abajo.
                 </div>
             `;
         } else {
-            mensajes.forEach((m, idxMsg) => {
+            (mensajes || []).forEach((m, idxMsg) => {
+                const msgMs = m.fecha_mensaje ? new Date(m.fecha_mensaje).getTime() : 0;
+                while (hitosCursor < hitosParaHilo.length && msgMs > 0 && new Date(hitosParaHilo[hitosCursor].ts).getTime() <= msgMs) {
+                    burbujasHtml += renderizarPastillaHitoSistemaWa(hitosParaHilo[hitosCursor]);
+                    hitosCursor++;
+                }
                 if (idxMsg === idxInicioBloqueEntrante && cantBloqueEntrante > 0) {
                     const etiquetaBloque = chat.esperando_respuesta || parseInt(chat.no_leidos || 0, 10) > 0
                         ? `🟢 ${cantBloqueEntrante} ${cantBloqueEntrante === 1 ? 'mensaje nuevo sin leer' : 'mensajes nuevos sin leer'}`
@@ -5898,6 +5949,10 @@
                     </div>
                 `;
             });
+            while (hitosCursor < hitosParaHilo.length) {
+                burbujasHtml += renderizarPastillaHitoSistemaWa(hitosParaHilo[hitosCursor]);
+                hitosCursor++;
+            }
         }
 
         const borradorGuardado = textoEnCurso || obtenerBorradorChatWa(chat.id);
@@ -10640,6 +10695,9 @@
         // 4b. Ejecutar razonamiento híbrido IA (2 Carriles x 10 Especialistas) sobre la base determinista
         let razonamientoIa = null;
         let prospectoAltaB2B = null;
+        let omnicanalCtx = (estadoConsola.detalleActivo?.delta_operativo)
+            ? { delta_operativo: estadoConsola.detalleActivo.delta_operativo, hitos_sistema_ui: estadoConsola.detalleActivo.hitos_sistema || [] }
+            : null;
         let errorCriticoIa = '';
         let articulosPdfSugeridosIa = [];
         let sugerirAdjuntarPdfIa = false;
@@ -10767,6 +10825,15 @@
                     }
                     if (respIa.contexto_nodos) {
                         contextoNodos = respIa.contexto_nodos;
+                    }
+                    if (respIa.omnicanal) {
+                        omnicanalCtx = respIa.omnicanal;
+                        if (estadoConsola.detalleActivo && Number(estadoConsola.detalleActivo.chat?.id) === Number(chatId)) {
+                            estadoConsola.detalleActivo.delta_operativo = respIa.omnicanal.delta_operativo || null;
+                            if (Array.isArray(respIa.omnicanal.hitos_sistema_ui)) {
+                                estadoConsola.detalleActivo.hitos_sistema = respIa.omnicanal.hitos_sistema_ui;
+                            }
+                        }
                     }
                     if (respIa.prospecto_alta_b2b) {
                         prospectoAltaB2B = respIa.prospecto_alta_b2b;
@@ -10973,6 +11040,7 @@
             habilitarGestionFacturaIa,
             agenteEspecialistaActivo: razonamientoIa?.agente_utilizado || 'AUTO',
             prospectoAltaB2B,
+            omnicanal: omnicanalCtx,
             triageDetectado: razonamientoIa?.triage_detectado || chatObj?.triage_recepcion_json || null,
             contextoTemporalRecepcion: razonamientoIa?.contexto_temporal_recepcion || null,
             comprobanteLeido: comprobantePrevioMismoChat,
@@ -12138,6 +12206,11 @@
             `;
         }
 
+        const deltaOmniCol3 = st?.omnicanal?.delta_operativo || estadoConsola.detalleActivo?.delta_operativo || null;
+        const cintillaOmniHtml = (deltaOmniCol3 && deltaOmniCol3.activo && deltaOmniCol3.cintilla_copiloto)
+            ? `<div id="wa-asist-delta-omni-banner" style="background:${deltaOmniCol3.codigo === 'SOLICITUD_ALTA_RECIBIDA_FALTA_APROBAR' ? '#dcfce7' : (deltaOmniCol3.codigo === 'ALTA_APROBADA_FALTA_AVISAR_CLIENTE' ? '#fef9c3' : '#eff6ff')}; border:1px solid ${deltaOmniCol3.codigo === 'SOLICITUD_ALTA_RECIBIDA_FALTA_APROBAR' ? '#86efac' : (deltaOmniCol3.codigo === 'ALTA_APROBADA_FALTA_AVISAR_CLIENTE' ? '#fde047' : '#bfdbfe')}; color:${deltaOmniCol3.codigo === 'SOLICITUD_ALTA_RECIBIDA_FALTA_APROBAR' ? '#166534' : (deltaOmniCol3.codigo === 'ALTA_APROBADA_FALTA_AVISAR_CLIENTE' ? '#854d0e' : '#1e40af')}; border-radius:8px; padding:6px 9px; font-size:0.72rem; font-weight:700; line-height:1.35;">⚡ Novedad en sistema: ${escaparHtml(deltaOmniCol3.cintilla_copiloto)}</div>`
+            : '';
+
         paneAsist.innerHTML = `
             ${bannerSinListaAsignadaHtml}
 
@@ -12145,6 +12218,8 @@
             <div id="wa-asist-mesa-agentes-box" data-modo="columna3">
                 ${headerCopilotoHtml}
             </div>
+
+            ${cintillaOmniHtml}
 
             <!-- Tarjeta compacta de Link de Alta Rápida / Aprobación 1-Clic para prospectos sin ficha Búnker -->
             <div id="wa-asist-alta-prospecto-card">${(!st.clienteId && !esModoNodosCol3 && !esExternoCol3) ? renderizarTarjetaAltaProspectoCol3Wa(st) : ''}</div>

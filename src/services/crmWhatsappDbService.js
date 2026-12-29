@@ -669,6 +669,13 @@ async function asegurarTablasCrmWhatsapp() {
         await resguardarPrimerosContactosSinGestionIdempotente().catch(errResg => {
             console.warn('⚠️ [CRM-WHATSAPP-DB] Error resguardando primeros contactos sin gestión:', errResg.message);
         });
+        await pool.query(`
+            UPDATE public.crm_whatsapp_chats
+            SET categoria_contacto = 'CLIENTE_BUNKER',
+                updated_at = NOW()
+            WHERE categoria_contacto = 'CLIENTE_B2B'
+              AND bunker_cliente_id IS NOT NULL
+        `).catch(() => {});
     } catch (error) {
         console.error('❌ [CRM-WHATSAPP-DB] Error verificando tablas:', error.message);
     } finally {

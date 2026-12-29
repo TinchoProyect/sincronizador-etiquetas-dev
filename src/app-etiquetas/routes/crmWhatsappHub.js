@@ -12,6 +12,7 @@ const pool = require('../../usuarios/pool');
 const crmWhatsappDb = require('../../services/crmWhatsappDbService');
 const whatsappAudioTranscriber = require('../../services/whatsappAudioTranscriberService');
 const agenteHibridoLlm = require('../../services/whatsappAgenteHibridoLlmService');
+const whatsappContextoOmnicanal = require('../../services/whatsappContextoOmnicanalService');
 const nodosCaptacionCrm = require('../../services/nodosCaptacionCrmService');
 const whatsappIdentidadHelper = require('../../shared/whatsappIdentidadHelper');
 const { calcularComposicionSaldo } = require('../../logistica/services/composicionSaldoService');
@@ -1489,9 +1490,41 @@ const SQL_CTES_TELEMETRIA_CHATS = `
             COUNT(*) FILTER (WHERE from_me = true)::int AS out_total,
             COUNT(*) FILTER (WHERE fecha_mensaje >= CURRENT_DATE AND from_me = false)::int AS in_hoy,
             COUNT(*) FILTER (WHERE fecha_mensaje >= CURRENT_DATE AND from_me = true)::int AS out_hoy,
-            MAX(fecha_mensaje) AS real_ultimo_mensaje_at
+            MAX(fecha_mensaje) AS real_ultimo_mensaje_at,
+            MAX(fecha_mensaje) FILTER (WHERE from_me = true) AS ultimo_saliente_at
         FROM public.crm_whatsapp_mensajes
         GROUP BY chat_id
+    ),
+    alta_pend AS (
+        SELECT
+            bp.chat_wa_id,
+            RIGHT(REGEXP_REPLACE(COALESCE(bp.telefono_whatsapp, ''), '[^0-9]', '', 'g'), 10) AS tel10,
+            TRUE AS pendiente
+        FROM public.bunker_prospectos bp
+        WHERE COALESCE(bp.activo, TRUE) = TRUE
+          AND COALESCE(bp.estado, '') <> 'CONVERTIDO'
+          AND (bp.origen_contacto = 'PORTAL_B2B_SOLICITUD' OR bp.cuit_cuil IS NOT NULL OR bp.dni IS NOT NULL)
+    ),
+    alta_aprob AS (
+        SELECT
+            bp.convertido_cliente_id AS bunker_cliente_id,
+            MAX(bp.convertido_at) AS convertido_at
+        FROM public.bunker_prospectos bp
+        WHERE COALESCE(bp.activo, TRUE) = TRUE
+          AND bp.estado = 'CONVERTIDO'
+          AND bp.convertido_cliente_id IS NOT NULL
+          AND bp.convertido_at IS NOT NULL
+          AND bp.convertido_at >= NOW() - INTERVAL '30 days'
+        GROUP BY bp.convertido_cliente_id
+    ),
+    otp_cli AS (
+        SELECT
+            UPPER(cliente_id) AS cod,
+            COUNT(*)::int AS total_logins
+        FROM public.portal_b2b_otp
+        WHERE usado = TRUE
+          AND TRIM(COALESCE(cliente_id, '')) <> ''
+        GROUP BY UPPER(cliente_id)
     )
 `;
 
@@ -1573,6 +1606,8 @@ function unificarYEnriquecerFilasChats(rawRows = []) {
                 if (!existente.nodo_captacion_json?.activo && r.nodo_captacion_json?.activo) {
                     existente.nodo_captacion_json = r.nodo_captacion_json;
                 }
+                existente.alta_b2b_pendiente_aprobar = Boolean(existente.alta_b2b_pendiente_aprobar || r.alta_b2b_pendiente_aprobar);
+                existente.alta_b2b_aprobada_sin_avisar = Boolean(existente.alta_b2b_aprobada_sin_avisar || r.alta_b2b_aprobada_sin_avisar);
                 const fechaEx = existente.ultimo_mensaje_at ? new Date(existente.ultimo_mensaje_at).getTime() : 0;
                 const fechaR = r.ultimo_mensaje_at ? new Date(r.ultimo_mensaje_at).getTime() : 0;
                 if (fechaR > fechaEx) {
@@ -1683,7 +1718,18 @@ router.get('/crm/whatsapp/bandeja-hoy', async (req, res) => {
                 ) AS dias_sin_compra,
                 up.ultima_compra_at,
                 up.ultimo_entregado_presup_at,
-                ew.ultimo_entregado_wa_at
+                ew.ultimo_entregado_wa_at,
+                (c.bunker_cliente_id IS NULL AND EXISTS (
+                    SELECT 1 FROM alta_pend ap
+                    WHERE (ap.chat_wa_id = c.id)
+                       OR (LENGTH(REGEXP_REPLACE(COALESCE(c.telefono_normalizado, ''), '[^0-9]', '', 'g')) >= 10
+                           AND ap.tel10 = RIGHT(REGEXP_REPLACE(COALESCE(c.telefono_normalizado, ''), '[^0-9]', '', 'g'), 10))
+                )) AS alta_b2b_pendiente_aprobar,
+                (c.bunker_cliente_id IS NOT NULL
+                    AND aa.convertido_at IS NOT NULL
+                    AND COALESCE(oc.total_logins, 0) = 0
+                    AND (ms.ultimo_saliente_at IS NULL OR ms.ultimo_saliente_at < (aa.convertido_at - INTERVAL '90 seconds'))
+                ) AS alta_b2b_aprobada_sin_avisar
             FROM public.crm_whatsapp_chats c
             LEFT JOIN public.bunker_clientes bc ON bc.id = c.bunker_cliente_id
             LEFT JOIN deuda_cli dc ON dc.cod = TRIM(COALESCE(bc.codigo_bunker_cliente, c.codigo_bunker_cliente, ''))
@@ -1694,6 +1740,8 @@ router.get('/crm/whatsapp/bandeja-hoy', async (req, res) => {
             )
             LEFT JOIN entregas_wa ew ON ew.chat_id = c.chat_id
             LEFT JOIN ms ON ms.chat_id = c.chat_id
+            LEFT JOIN alta_aprob aa ON aa.bunker_cliente_id = c.bunker_cliente_id
+            LEFT JOIN otp_cli oc ON oc.cod = UPPER(TRIM(COALESCE(bc.codigo_bunker_cliente, c.codigo_bunker_cliente, '')))
             LEFT JOIN public.crm_cliente_sintesis_memoria sm ON sm.cliente_bunker_id = c.bunker_cliente_id
             WHERE c.categoria_contacto IN ('NUEVO_SIN_CLASIFICAR', 'CLIENTE_BUNKER', 'PROSPECTO', 'PROSPECTO_NODO')
               AND c.modo_privacidad != 'OCULTO'
@@ -1989,7 +2037,18 @@ router.get('/crm/whatsapp/chats', async (req, res) => {
                 ) AS dias_sin_compra,
                 up.ultima_compra_at,
                 up.ultimo_entregado_presup_at,
-                ew.ultimo_entregado_wa_at
+                ew.ultimo_entregado_wa_at,
+                (c.bunker_cliente_id IS NULL AND EXISTS (
+                    SELECT 1 FROM alta_pend ap
+                    WHERE (ap.chat_wa_id = c.id)
+                       OR (LENGTH(REGEXP_REPLACE(COALESCE(c.telefono_normalizado, ''), '[^0-9]', '', 'g')) >= 10
+                           AND ap.tel10 = RIGHT(REGEXP_REPLACE(COALESCE(c.telefono_normalizado, ''), '[^0-9]', '', 'g'), 10))
+                )) AS alta_b2b_pendiente_aprobar,
+                (c.bunker_cliente_id IS NOT NULL
+                    AND aa.convertido_at IS NOT NULL
+                    AND COALESCE(oc.total_logins, 0) = 0
+                    AND (ms.ultimo_saliente_at IS NULL OR ms.ultimo_saliente_at < (aa.convertido_at - INTERVAL '90 seconds'))
+                ) AS alta_b2b_aprobada_sin_avisar
             FROM public.crm_whatsapp_chats c
             LEFT JOIN public.bunker_clientes bc ON bc.id = c.bunker_cliente_id
             LEFT JOIN deuda_cli dc ON dc.cod = TRIM(COALESCE(bc.codigo_bunker_cliente, c.codigo_bunker_cliente, ''))
@@ -2000,6 +2059,8 @@ router.get('/crm/whatsapp/chats', async (req, res) => {
             )
             LEFT JOIN entregas_wa ew ON ew.chat_id = c.chat_id
             LEFT JOIN ms ON ms.chat_id = c.chat_id
+            LEFT JOIN alta_aprob aa ON aa.bunker_cliente_id = c.bunker_cliente_id
+            LEFT JOIN otp_cli oc ON oc.cod = UPPER(TRIM(COALESCE(bc.codigo_bunker_cliente, c.codigo_bunker_cliente, '')))
             LEFT JOIN public.crm_cliente_sintesis_memoria sm ON sm.cliente_bunker_id = c.bunker_cliente_id
             ${whereClause}
             ORDER BY 
@@ -2702,6 +2763,13 @@ router.get('/crm/whatsapp/chats/:id/detalle', async (req, res) => {
         chat.silenciado_automaticos = Boolean(bloqDet);
         chat.silenciado_automaticos_motivo = bloqDet?.motivo || null;
 
+        const contextoOmnicanalDet = await whatsappContextoOmnicanal.construirContextoOmnicanalChatWa({
+            dbPool: pool,
+            chatRow: chat,
+            cliRow: rayosX.cliente,
+            mensajesRecientes: mensajesUnicos
+        }).catch(() => null);
+
         res.json({
             success: true,
             chat,
@@ -2711,7 +2779,9 @@ router.get('/crm/whatsapp/chats/:id/detalle', async (req, res) => {
             otros_contactos_cliente: otrosContactosCliente,
             contexto_nodos: contextoNodosDetalle,
             nodos_referencia: nodosReferencia,
-            razonamiento_nodos_guardado: razNodosGuardado
+            razonamiento_nodos_guardado: razNodosGuardado,
+            hitos_sistema: contextoOmnicanalDet?.hitos_sistema_ui || [],
+            delta_operativo: contextoOmnicanalDet?.delta_operativo || null
         });
     } catch (error) {
         console.error('❌ [CRM-WA-HUB] Error en detalle de chat:', error.message);
@@ -6235,6 +6305,14 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             }
         }
 
+        // Contexto Omnicanal Determinista (hitos fuera de WhatsApp + delta operativo + dossier origen/proveedor)
+        const contextoOmnicanal = await whatsappContextoOmnicanal.construirContextoOmnicanalChatWa({
+            dbPool: pool,
+            chatRow: chatRowDb,
+            cliRow: cliRowDb,
+            mensajesRecientes: mensajesArr
+        }).catch(() => null);
+
         const resultado = await agenteHibridoLlm.razonarAsistenciaHibridaClienteWa({
             clienteNombre: body.clienteNombre || chatRowDb?.cliente_nombre || '',
             contactoNombre: body.contactoNombre || chatRowDb?.contacto_nombre || chatRowDb?.pushname_wa || '',
@@ -6274,6 +6352,7 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             contextoWebProspecto,
             triagePrevio: triagePrevioDb,
             urlAltaPersonalizada: estadoPreAlta?.url_alta || '',
+            contextoOmnicanal,
             forzarRecalculo: Boolean(body.forzarRecalculo)
         });
 
@@ -6354,6 +6433,13 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             contexto_nodos: detNodos,
             contexto_web_prospecto: contextoWebProspecto || undefined,
             prospecto_alta_b2b: estadoPreAlta || null,
+            omnicanal: contextoOmnicanal ? {
+                delta_operativo: contextoOmnicanal.delta_operativo,
+                hitos_sistema_ui: contextoOmnicanal.hitos_sistema_ui,
+                dossier_origen_prospecto: contextoOmnicanal.dossier_origen_prospecto,
+                dossier_proveedor: contextoOmnicanal.dossier_proveedor,
+                metricas_portal: contextoOmnicanal.metricas_portal
+            } : null,
             contexto_determinista: {
                 tramo_real: esExternoOFueraB2B ? 'NO_APLICA_NODO' : (enriquecido.estadoCuentaDeterminista?.tramo_real || 'EN_TERMINO'),
                 saldo_total: esExternoOFueraB2B ? 0 : Number(enriquecido.estadoCuentaDeterminista?.saldo_total || 0),
@@ -6521,6 +6607,7 @@ router.post('/crm/whatsapp/chats/:id/link-alta-b2b', async (req, res) => {
             consultaWeb,
             triage: (chatRow.triage_recepcion_json && typeof chatRow.triage_recepcion_json === 'object') ? chatRow.triage_recepcion_json : {}
         });
+        agenteHibridoLlm.invalidarCacheRazonamientoWa();
 
         return res.json({ success: true, prospecto_alta_b2b: estadoPreAlta });
     } catch (error) {
@@ -6586,10 +6673,11 @@ router.post('/crm/whatsapp/chats/:id/aprobar-alta-prospecto', async (req, res) =
                 codigo_bunker_cliente = $3,
                 cliente_nombre = $4,
                 es_cliente_bunker = TRUE,
-                categoria_contacto = 'CLIENTE_B2B',
+                categoria_contacto = 'CLIENTE_BUNKER',
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = $1
         `, [chatPk, resAprob.cliente.id, resAprob.cliente.codigo_bunker_cliente, resAprob.cliente.cliente_nombre]).catch(() => {});
+        agenteHibridoLlm.invalidarCacheRazonamientoWa();
 
         const { getPortalB2BUrl } = require('../../shared/portalUrlHelper');
         const portalUrl = getPortalB2BUrl();

@@ -802,6 +802,30 @@ async function recibirSolicitudAltaProspecto({
         prospectoRow = ins.rows[0];
     }
 
+    // 7.b Refrescar inmediatamente el chat de WhatsApp vinculado (si existe) para que la consola CRM muestre el aviso
+    if (ultimos10 || prospectoRow?.chat_wa_id) {
+        try {
+            await dbPool.query(
+                `UPDATE public.crm_whatsapp_chats
+                 SET categoria_contacto = CASE
+                         WHEN categoria_contacto IN ('NUEVO_SIN_CLASIFICAR', 'SIN_CLASIFICAR') THEN 'PROSPECTO'
+                         ELSE categoria_contacto
+                     END,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE (
+                     ($1::int IS NOT NULL AND id = $1::int)
+                     OR (
+                         $2::text <> ''
+                         AND RIGHT(REGEXP_REPLACE(COALESCE(telefono_normalizado, ''), '[^0-9]', '', 'g'), 10) = $2::text
+                     )
+                 )`,
+                [prospectoRow?.chat_wa_id ? Number(prospectoRow.chat_wa_id) : null, ultimos10 || '']
+            );
+        } catch (crmTouchErr) {
+            console.warn('[B2B-ALTA] Aviso refrescando chat CRM al recibir solicitud:', crmTouchErr.message);
+        }
+    }
+
     // 8. Telemetría en Producción
     await registrarTelemetriaSupabaseSiProd(supabaseAdmin, {
         tipoAcceso: 'SOLICITUD_ALTA_PORTAL_B2B',
@@ -1156,7 +1180,7 @@ async function aprobarYHabilitarPortalProspecto({
                      codigo_bunker_cliente = $2,
                      cliente_nombre = $3,
                      es_cliente_bunker = TRUE,
-                     categoria_contacto = 'CLIENTE_B2B',
+                     categoria_contacto = 'CLIENTE_BUNKER',
                      updated_at = CURRENT_TIMESTAMP
                  WHERE bunker_cliente_id IS NULL
                    AND (

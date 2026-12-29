@@ -27,11 +27,28 @@ const iaMonitor = require('./iaCreditoMonitorService');
 const nodosCaptacionCrm = require('./nodosCaptacionCrmService');
 const whatsappIdentidadHelper = require('../shared/whatsappIdentidadHelper');
 
-const VERSION_REGLAS_ASISTENTE_WA = 3;
+const VERSION_REGLAS_ASISTENTE_WA = 4;
 
 let _vertexAuthClient = null;
 let _ultimoUsageGemini = null;
 const _cacheRazonamientoHibrido = new Map();
+
+function invalidarCacheRazonamientoWa(filtro = null) {
+    if (!filtro) {
+        const prev = _cacheRazonamientoHibrido.size;
+        _cacheRazonamientoHibrido.clear();
+        return prev;
+    }
+    const fStr = String(filtro).trim().toLowerCase();
+    let borrados = 0;
+    for (const k of _cacheRazonamientoHibrido.keys()) {
+        if (String(k).toLowerCase().includes(fStr)) {
+            _cacheRazonamientoHibrido.delete(k);
+            borrados++;
+        }
+    }
+    return borrados;
+}
 
 const CARRILES_AGENTES_WA = {
     ENTRANTE: [
@@ -1070,7 +1087,8 @@ function resolverCarrilYAgenteEspecialista({
     bunkerClienteId = null,
     clienteNombre = '',
     contactoNombre = '',
-    contextoWebProspecto = null
+    contextoWebProspecto = null,
+    contextoOmnicanal = null
 }) {
     const arrMsgs = Array.isArray(mensajesRecientes) ? mensajesRecientes : [];
     const ultMsg = arrMsgs.length > 0 ? arrMsgs[arrMsgs.length - 1] : null;
@@ -1159,6 +1177,13 @@ function resolverCarrilYAgenteEspecialista({
         return { carril: 'ENTRANTE', agente: 'PROSPECTO_WEB_CALIFICACION' };
     }
 
+    // 1.b Si el sistema detectó un delta omnicanal crítico (ej: cuenta aprobada tras el último WhatsApp sin avisar aún),
+    //     enrutar al especialista de comunicación directa para que la directiva omnicanal gobierne sin ruidos de cobranza/reactivación.
+    const codigoDeltaOmni = String(contextoOmnicanal?.delta_operativo?.codigo || '').trim().toUpperCase();
+    if (tieneFichaBunker && codigoDeltaOmni === 'ALTA_APROBADA_FALTA_AVISAR_CLIENTE' && carril === 'SALIENTE') {
+        return { carril: 'SALIENTE', agente: 'SALUDO_PUNTUAL' };
+    }
+
     if (carril === 'ENTRANTE') {
         if (detNodos?.cedeAMayoristaPorUltimoEntrante && detNodos?.senalMayoristaEntrante?.agenteSugerido) {
             return { carril: 'ENTRANTE', agente: detNodos.senalMayoristaEntrante.agenteSugerido };
@@ -1240,8 +1265,51 @@ function construirPromptEspecialistaWa({
     detNodos = null,
     ctxTemporalRecepcion = null,
     triagePrevio = null,
-    politicaProspectoB2B = null
+    politicaProspectoB2B = null,
+    contextoOmnicanal = null
 }) {
+    const deltaOmni = contextoOmnicanal?.delta_operativo || null;
+    const bloqueOmnicanalVivo = (() => {
+        const lineas = [];
+        if (deltaOmni?.activo) {
+            lineas.push(
+                'CONCIENCIA OMNICANAL VIVA DEL SISTEMA (VERDAD DETERMINISTA DE MÁXIMA PRIORIDAD):',
+                `- NOVEDAD DETECTADA (${deltaOmni.codigo}): ${deltaOmni.resumen_para_ia}`,
+                `- DIRECTIVA OBLIGATORIA: ${deltaOmni.directiva_ia}`
+            );
+            if (Array.isArray(deltaOmni.prohibir_frases_tipo) && deltaOmni.prohibir_frases_tipo.length > 0) {
+                lineas.push(`- PROHIBIDO USAR FRASES/PATRONES CONTRADICTORIOS: ${deltaOmni.prohibir_frases_tipo.join(', ')}`);
+            }
+            if (deltaOmni.sugerir_mensaje_base) {
+                lineas.push(`- IDEA BASE EN VOZ DE MARTÍN (adaptala natural al saludo horario, 1ra persona singular, sin ¿/¡ ni :, ultra corta): "${deltaOmni.sugerir_mensaje_base}"`);
+            }
+        }
+        if (contextoOmnicanal?.dossier_origen_prospecto) {
+            const dp = contextoOmnicanal.dossier_origen_prospecto;
+            const datos = [
+                dp.rubro ? `rubro=${dp.rubro}` : null,
+                dp.documento_visual || null,
+                dp.direccion ? `dir=${dp.direccion}` : null,
+                dp.localidad ? `loc=${dp.localidad}` : null,
+                dp.horario_recepcion ? `horario=${dp.horario_recepcion}` : null,
+                dp.instrucciones_entrega ? `ref="${dp.instrucciones_entrega}"` : null,
+                `estado_prospecto=${dp.estado}`
+            ].filter(Boolean).join(', ');
+            if (datos) {
+                lineas.push(`- MEMORIA DE ORIGEN DEL CONTACTO (NO PERDER AL PASAR A CLIENTE): ${datos}.`);
+            }
+        }
+        if (contextoOmnicanal?.dossier_proveedor?.es_proveedor_registrado) {
+            const pv = contextoOmnicanal.dossier_proveedor;
+            const ocs = (pv.ordenes_compra_recientes || []).map(o => `OC #${o.id} (${o.estado})`).join(', ');
+            const arts = (pv.articulos_vinculados || []).slice(0, 5).map(a => a.descripcion || a.codigo).filter(Boolean).join(', ');
+            lineas.push(`- DOSSIER PROVEEDOR REGISTRADO: ${pv.nombre || 'Proveedor'}${pv.contacto ? ` · contacto ${pv.contacto}` : ''}${ocs ? ` · OCs: ${ocs}` : ''}${arts ? ` · Artículos: ${arts}` : ''}.`);
+        }
+        if (Array.isArray(contextoOmnicanal?.hitos_recientes) && contextoOmnicanal.hitos_recientes.length > 0) {
+            lineas.push('- Los eventos marcados con "⚡ [EVENTO SISTEMA ...]" en el historial ocurrieron de verdad fuera de WhatsApp (en la web, Portal B2B, Búnker, Logística o Compras). Respetá su orden cronológico exacto.');
+        }
+        return lineas.length > 0 ? `\n${lineas.join('\n')}\n` : '';
+    })();
     const pideListaNodosFlag = Boolean(pideListaPreciosEnNodos || detNodos?.pideListaPreciosEnNodos);
     const bloqueNombreNoConfirmado = (!apodoConfirmadoMartin && !apodoSugerido && !esTelefonoCompartido && rolOperativo !== 'COMPARTIDO')
         ? '- NOMBRE DEL INTERLOCUTOR NO CONFIRMADO: Saludá de forma natural SIN usar ningún nombre propio ni apodo (ej. "Buenas tardes, cómo estás?"). PROHIBIDO usar recortes del perfil como "Soy", palabras genéricas o nombres no confirmados.'
@@ -1322,6 +1390,7 @@ function construirPromptEspecialistaWa({
             '- Opción 3 (recomendada=false · etiqueta_corta="Ángulo directo"): variante con otro ritmo o fraseo que también invite a presentarse y contar qué necesita u ofrece.',
             '',
             'Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", burbuja2_pedagogica="", burbuja3_cierre="", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.',
+            bloqueOmnicanalVivo,
             bloqueAntiMolde
         ].filter(Boolean).join('\n');
     }
@@ -1352,6 +1421,7 @@ function construirPromptEspecialistaWa({
             '- Si existe "instruccion_operador_prioritaria", obedecela con prioridad absoluta.',
             '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", burbuja3_cierre="", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.',
             bloqueNombreNoConfirmado,
+            bloqueOmnicanalVivo,
             '',
             REGLA_NAVAJA_Y_PINGPONG_WA,
             bloqueAntiMolde,
@@ -1411,6 +1481,7 @@ function construirPromptEspecialistaWa({
             '- Si existe "instruccion_operador_prioritaria", obedecela con prioridad absoluta.',
             '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", burbuja3_cierre="", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.',
             '- En "opciones_respuesta" entregá 2 opciones cortas (Opción 1 directa de 1 línea; Opción 2 pidiendo detalle puntual de precio/calibre/disponibilidad).',
+            bloqueOmnicanalVivo,
             '',
             REGLA_NAVAJA_Y_PINGPONG_WA,
             bloqueAntiMolde
@@ -1520,7 +1591,7 @@ function construirPromptEspecialistaWa({
             ? `- ACCESO PORTAL DE ESTE CONTACTO (ENCARGADO_ARMADOR_PEDIDO): Esta persona NO usa el Portal de Titular ni ve Cuenta Corriente. Tiene un LINK ESPECIAL DE ARMADOR DE PEDIDO para armar la lista de mercadería y mandársela a ${aprobTxt} para que la apruebe.${requiereValidacion4Digitos ? ' La 1ra vez le pedirá los últimos 4 dígitos de su celular.' : ''} Hablale de "tu link para armar el pedido" (para que después lo apruebe ${aprobTxt}). PROHIBIDO hablarle de "activar cuenta/clave del Portal", "Portal de Titular", saldos o Cuenta Corriente.`
             : (esArmadorPendiente
                 ? `- ACCESO PORTAL DE ESTE CONTACTO (ENCARGADO_ARMADOR_PENDIENTE): Esta persona es empleado/encargado y todavía NO tiene habilitado su link especial de Armador de Pedido. PROHIBIDO prometerle un link abajo, PROHIBIDO pasar link o código de activación del Portal Titular y PROHIBIDO mencionar Cuenta Corriente. Dejá tipo_burbuja2_determinista="VACIA" (o "PRECIOS_SELECCIONADOS" si cotizás artículos puntuales).`
-                : '- Respetá "tipo_acceso_portal" y "ya_ingreso_portal_anteriormente": si es TITULAR_INVITACION_INICIAL (false), hablá de "invitación para activar tu cuenta por primera vez en el portal"; si es TITULAR_ACTIVO (true), del "link del portal".'));
+                : '- Respetá "tipo_acceso_portal" y "ya_ingreso_portal_anteriormente": en el Portal B2B actual (https://portal.lamdaser.com) el titular ya dado de alta entra SIN contraseña poniendo su celular, DNI o CUIT (recibe código/link por WhatsApp). PROHIBIDO decir "cargar los datos de la invitación" o "activar cuenta" cuando la cuenta ya fue aprobada. Si ya ingresó antes, referite simplemente al "link del portal".'));
 
     const tieneVolDet = Boolean(politicaVolumenDeterminista?.tiene_politica_volumen);
     const reglaVolumenPrompt = tieneVolDet
@@ -1654,7 +1725,7 @@ function construirPromptEspecialistaWa({
     };
 
     const bloque = bloquesEspecialista[agente] || bloquesEspecialista.VENTAS_COTIZADOR;
-    return [...reglasBase, '', ...bloque].join('\n');
+    return [...reglasBase, bloqueOmnicanalVivo, '', ...bloque].filter(Boolean).join('\n');
 }
 
 /**
@@ -1699,6 +1770,7 @@ async function razonarAsistenciaHibridaClienteWa({
     politicaVolumenDeterminista = null,
     triagePrevio = null,
     urlAltaPersonalizada = '',
+    contextoOmnicanal = null,
     forzarRecalculo = false
 }) {
     const cred = obtenerModoCredencialGemini();
@@ -1770,7 +1842,8 @@ async function razonarAsistenciaHibridaClienteWa({
         bunkerClienteId,
         clienteNombre,
         contactoNombre,
-        contextoWebProspecto
+        contextoWebProspecto,
+        contextoOmnicanal
     });
 
     const esAgenteNodos = esAgenteEspecialistaNodos(agenteFinal);
@@ -1807,6 +1880,8 @@ async function razonarAsistenciaHibridaClienteWa({
         notaTratoClean,
         carrilFinal,
         agenteFinal,
+        contextoOmnicanal?.delta_operativo?.codigo || 'SIN_DELTA',
+        contextoOmnicanal?.ultimo_hito_ts || '',
         ultMsg?.id || ultMsg?.msg_id || mensajesRecientes.length,
         String(ultMsg?.cuerpo || '').slice(0, 60),
         String(ultMsg?.media_filename || ''),
@@ -1843,7 +1918,9 @@ async function razonarAsistenciaHibridaClienteWa({
         || whatsappIdentidadHelper.extraerNombreSeguroDePerfilWa(clienteNombre || '', { nombreComercio: tieneFichaBunker ? clienteNombre : '' })
         || '';
 
-    const historialFormateado = mensajesRecientes.slice(-12).map(m => {
+    const historialFormateado = (contextoOmnicanal?.historial_omnicanal_texto && contextoOmnicanal.historial_omnicanal_texto.trim().length > 0)
+        ? contextoOmnicanal.historial_omnicanal_texto
+        : mensajesRecientes.slice(-12).map(m => {
         const prefijoEntrante = (esAgenteNodos || esAgenteExternoLibre) ? 'INTERLOCUTOR' : 'CLIENTE';
         const quien = m.from_me
             ? 'NOSOTROS (Martín/LAMDA)'
@@ -1894,7 +1971,8 @@ async function razonarAsistenciaHibridaClienteWa({
         detNodos,
         ctxTemporalRecepcion,
         triagePrevio,
-        politicaProspectoB2B
+        politicaProspectoB2B,
+        contextoOmnicanal
     });
 
     // Solo inyectar catálogo cuando el agente mayorista realmente lo necesita (y tope 25-30 items para recortar tokens/latencia)
@@ -1957,6 +2035,14 @@ async function razonarAsistenciaHibridaClienteWa({
     const incluirLogisticaPayload = !esAgenteNodos && !esAgenteExternoLibre && !esAgenteRecepcionTriage && (agenteFinal === 'LOGISTICA_ENTREGAS' || agenteFinal === 'POST_ENTREGA' || agenteFinal === 'RECLAMO_DEVOLUCION');
     const incluirDatosBancariosPayload = !esAgenteNodos && !esAgenteExternoLibre && !esAgenteRecepcionTriage && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'COBRANZA_COMPROBANTES' || agenteFinal === 'CUENTA_CORRIENTE' || agenteFinal === 'LOGISTICA_ENTREGAS');
 
+    const estadoOmnicanalPayload = contextoOmnicanal ? {
+        delta_operativo: contextoOmnicanal.delta_operativo || null,
+        hitos_recientes: Array.isArray(contextoOmnicanal.hitos_recientes) ? contextoOmnicanal.hitos_recientes.slice(-8) : [],
+        dossier_origen_prospecto: contextoOmnicanal.dossier_origen_prospecto || null,
+        dossier_proveedor: contextoOmnicanal.dossier_proveedor || null,
+        metricas_portal: contextoOmnicanal.metricas_portal || null
+    } : undefined;
+
     const payloadContexto = esAgenteRecepcionTriage
         ? {
             carril_activo: carrilFinal,
@@ -1970,6 +2056,7 @@ async function razonarAsistenciaHibridaClienteWa({
                 nota_trato: notaTratoClean || null
             },
             triage_previo: (triagePrevio && typeof triagePrevio === 'object') ? triagePrevio : {},
+            estado_omnicanal_vivo: estadoOmnicanalPayload,
             aperturas_salientes_previas_prohibido_repetir: aperturasPreviasEfectivas.length > 0 ? aperturasPreviasEfectivas : undefined,
             historial_reciente_whatsapp: historialFormateado
         }
@@ -2030,6 +2117,7 @@ async function razonarAsistenciaHibridaClienteWa({
                 contexto_web_prospecto: contextoWebProspecto || { consulta_web: null, prospecto_bunker: null },
                 triage_previo: (triagePrevio && typeof triagePrevio === 'object') ? triagePrevio : {},
                 politica_prospecto_determinista: politicaProspectoB2B,
+                estado_omnicanal_vivo: estadoOmnicanalPayload,
                 tiendas_activas_publicas: (refsNodos || []).slice(0, 4).map(n => ({
                     nombre: n.nombre_marca,
                     zona: n.barrio_zona || '',
@@ -2054,6 +2142,7 @@ async function razonarAsistenciaHibridaClienteWa({
                     es_telefono_compartido: esCompartidoReal
                 },
                 comprobante_leido: comprobanteLeido || undefined,
+                estado_omnicanal_vivo: estadoOmnicanalPayload,
                 historial_reciente_whatsapp: historialFormateado
             }
             : {
@@ -2062,6 +2151,7 @@ async function razonarAsistenciaHibridaClienteWa({
                 hora_local_argentina: `${ctxHorario.fechaHoraTxt} (${ctxHorario.franja} — saludo: "${ctxHorario.saludoObligatorio}")`,
                 ya_hablamos_hoy: yaHablamosHoy,
                 instruccion_operador_prioritaria: instClean || null,
+                estado_omnicanal_vivo: estadoOmnicanalPayload,
                 cliente: {
                     razon_social: clienteNombre,
                     contacto_agenda: contactoNombre,
@@ -2545,5 +2635,6 @@ module.exports = {
     leerComprobanteImagenConGemini,
     resolverCarrilYAgenteEspecialista,
     construirPromptEspecialistaWa,
-    razonarAsistenciaHibridaClienteWa
+    razonarAsistenciaHibridaClienteWa,
+    invalidarCacheRazonamientoWa
 };
