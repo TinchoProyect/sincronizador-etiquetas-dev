@@ -441,6 +441,93 @@ async function main() {
             && ePers.json.chat.modo_privacidad === 'OCULTO'
             && ePers.json.chat.esperando_respuesta === false);
 
+        // =====================================================================
+        // BLOQUE 5: Caso real 2213034408 — Primer contacto leído en celular
+        // =====================================================================
+        console.log('\n--- BLOQUE 5: Resguardo de Primer Contacto leído en celular (caso 2213034408) ---');
+        const telCaso5 = '5492219910006@c.us';
+        chatIdsCreados.add(telCaso5);
+
+        await crmWhatsappDb.registrarMensajeWhatsapp({
+            msgId: `${TEST_TAG}_web_otp`,
+            chatId: telCaso5,
+            telefono: telCaso5,
+            fromMe: false,
+            cuerpo: '✅ [WhatsApp verificado OTP] [Consulta web lamdaser.com · WEB-TEST-001] Consulta por abastecimiento mayorista (B2B).\nMensaje: Hola me voy abrir un local de dietéticas necesito lista de precios',
+            tipoMensaje: 'chat',
+            pushnameWa: 'Matias TestWeb',
+            origenEnvio: 'web_lamdaser_modal_verificado',
+            timestampMs: Date.now() - 4 * 60 * 1000
+        });
+        await crmWhatsappDb.registrarMensajeWhatsapp({
+            msgId: `${TEST_TAG}_web_q`,
+            chatId: telCaso5,
+            telefono: telCaso5,
+            fromMe: false,
+            cuerpo: 'Hola ustedes son mayorista de frutos secos?',
+            tipoMensaje: 'chat',
+            pushnameWa: 'Matias TestWeb',
+            origenEnvio: 'sincronizacion',
+            timestampMs: Date.now() - 2 * 60 * 1000,
+            unreadCountWa: 0
+        });
+
+        // Simular que WhatsApp Web reporta unreadCount === 0 (Martín ya leyó el mensaje en el celular)
+        await crmWhatsappDb.sincronizarEstadoNoLeidosDesdeWa([]);
+
+        const c5PostSync = (await pool.query(
+            'SELECT id, categoria_contacto, modo_privacidad, esperando_respuesta, no_leidos FROM public.crm_whatsapp_chats WHERE chat_id = $1',
+            [telCaso5]
+        )).rows[0];
+        check('Bloque 5a: tras unreadCount=0 en celular, PROSPECTO sin respuesta sigue esperando_respuesta=true',
+            c5PostSync.categoria_contacto === 'PROSPECTO'
+            && c5PostSync.modo_privacidad === 'ACTIVO'
+            && c5PostSync.esperando_respuesta === true
+            && Number(c5PostSync.no_leidos) === 0,
+            JSON.stringify(c5PostSync));
+
+        const resAl5 = await requestJson(baseUrl, 'GET', '/api/crm/whatsapp/alertas-pizarra');
+        check('Bloque 5b: alertas-pizarra incluye el primer contacto leído en celular',
+            resAl5.json.alertas.some(a => a.chat_id === telCaso5));
+
+        const resBh5 = await requestJson(baseUrl, 'GET', '/api/crm/whatsapp/bandeja-hoy');
+        const hitBh5 = (resBh5.json.entrantes || []).find(e => e.chat_id === telCaso5);
+        check('Bloque 5c: bandeja-hoy.entrantes incluye telCaso5 con out_total=0 y telefono_normalizado',
+            Boolean(hitBh5) && Number(hitBh5.out_total) === 0 && hitBh5.telefono_normalizado === '5492219910006',
+            JSON.stringify(hitBh5 ? { id: hitBh5.id, out_total: hitBh5.out_total, tel: hitBh5.telefono_normalizado } : null));
+
+        const resSr5 = await requestJson(baseUrl, 'GET', '/api/crm/whatsapp/chats?filtro=SIN_RESPONDER');
+        check('Bloque 5d: filtro=SIN_RESPONDER incluye telCaso5',
+            resSr5.json.data.some(c => c.chat_id === telCaso5));
+
+        // Simular que Martín abre el chat en LAMDA para ver el borrador IA (marcar_leido=1) SIN responder todavía
+        const resDet5 = await requestJson(baseUrl, 'GET', `/api/crm/whatsapp/chats/${c5PostSync.id}/detalle?marcar_leido=1`);
+        check('Bloque 5e: abrir /detalle?marcar_leido=1 NO apaga esperando_respuesta de un primer contacto',
+            resDet5.status === 200
+            && resDet5.json.marcado_leido_auto === false
+            && resDet5.json.chat.esperando_respuesta === true);
+
+        // Ahora Martín responde efectivamente desde LAMDA o celular
+        await crmWhatsappDb.registrarMensajeWhatsapp({
+            msgId: `${TEST_TAG}_web_reply`,
+            chatId: telCaso5,
+            telefono: telCaso5,
+            fromMe: true,
+            cuerpo: 'Buenas noches Matias, sí, vendo frutos secos por mayor. De qué zona sos?',
+            tipoMensaje: 'chat',
+            origenEnvio: 'lamda_manual',
+            timestampMs: Date.now()
+        });
+        const c5PostReply = (await pool.query(
+            'SELECT esperando_respuesta, no_leidos FROM public.crm_whatsapp_chats WHERE id = $1',
+            [c5PostSync.id]
+        )).rows[0];
+        const resBh5After = await requestJson(baseUrl, 'GET', '/api/crm/whatsapp/bandeja-hoy');
+        check('Bloque 5f: tras responder (fromMe=true), apaga esperando_respuesta y pasa a primeros_contactos_recientes',
+            c5PostReply.esperando_respuesta === false
+            && !(resBh5After.json.entrantes || []).some(e => e.chat_id === telCaso5)
+            && (resBh5After.json.primeros_contactos_recientes || []).some(e => e.chat_id === telCaso5));
+
         console.log(`\n🎉 VERIFICACIÓN COMPLETA EXITOSA (${okCount} checks OK).`);
     } finally {
         // Limpieza total de registros sintéticos de prueba

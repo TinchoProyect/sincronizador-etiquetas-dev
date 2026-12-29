@@ -1486,6 +1486,7 @@ const SQL_CTES_TELEMETRIA_CHATS = `
         SELECT
             chat_id,
             COUNT(*)::int AS cant_mensajes_reales,
+            COUNT(*) FILTER (WHERE from_me = true)::int AS out_total,
             COUNT(*) FILTER (WHERE fecha_mensaje >= CURRENT_DATE AND from_me = false)::int AS in_hoy,
             COUNT(*) FILTER (WHERE fecha_mensaje >= CURRENT_DATE AND from_me = true)::int AS out_hoy,
             MAX(fecha_mensaje) AS real_ultimo_mensaje_at
@@ -1551,6 +1552,7 @@ function unificarYEnriquecerFilasChats(rawRows = []) {
                 }
                 existente.no_leidos = Math.max(Number(existente.no_leidos || 0), Number(r.no_leidos || 0));
                 existente.cant_mensajes_reales = Number(existente.cant_mensajes_reales || 0) + Number(r.cant_mensajes_reales || 0);
+                existente.out_total = Number(existente.out_total || 0) + Number(r.out_total || 0);
                 existente.in_hoy = Number(existente.in_hoy || 0) + Number(r.in_hoy || 0);
                 existente.out_hoy = Number(existente.out_hoy || 0) + Number(r.out_hoy || 0);
                 existente.tiene_comunicacion_real = Boolean(existente.tiene_comunicacion_real || r.tiene_comunicacion_real);
@@ -1621,6 +1623,10 @@ async function calcularContadoresTabsConsolaWa() {
                 WHERE c.categoria_contacto = 'NUEVO_SIN_CLASIFICAR'
                   AND c.modo_privacidad = 'ACTIVO'
             )::int AS nuevos_sin_clasificar,
+            COUNT(*) FILTER (
+                WHERE c.categoria_contacto IN ('NUEVO_SIN_CLASIFICAR', 'PROSPECTO')
+                  AND c.modo_privacidad = 'ACTIVO'
+            )::int AS prospectos_activos,
             COUNT(DISTINCT COALESCE(c.bunker_cliente_id::text, 'raw_' || c.id::text)) FILTER (
                 WHERE c.categoria_contacto = 'CLIENTE_BUNKER'
                   AND c.modo_privacidad != 'OCULTO'
@@ -1660,6 +1666,7 @@ router.get('/crm/whatsapp/bandeja-hoy', async (req, res) => {
                 bc.lomas_soft_id,
                 (c.silenciado_hasta IS NOT NULL AND c.silenciado_hasta > NOW()) AS esta_silenciado_temporal,
                 COALESCE(ms.cant_mensajes_reales, 0)::int AS cant_mensajes_reales,
+                COALESCE(ms.out_total, 0)::int AS out_total,
                 COALESCE(ms.in_hoy, 0)::int AS in_hoy,
                 COALESCE(ms.out_hoy, 0)::int AS out_hoy,
                 ms.real_ultimo_mensaje_at,
@@ -1705,6 +1712,7 @@ router.get('/crm/whatsapp/bandeja-hoy', async (req, res) => {
         const mapearEntradaBandeja = (r) => ({
             id: r.id,
             chat_id: r.chat_id,
+            telefono_normalizado: r.telefono_normalizado || '',
             bunker_cliente_id: r.bunker_cliente_id,
             cliente_nombre: r.cliente_nombre || r.contacto_nombre || r.pushname_wa || r.telefono_normalizado,
             contacto_nombre: r.contacto_nombre || r.pushname_wa || '',
@@ -1712,6 +1720,8 @@ router.get('/crm/whatsapp/bandeja-hoy', async (req, res) => {
             lomas_soft_id: r.lomas_soft_id || '',
             categoria_contacto: r.categoria_contacto,
             no_leidos: Number(r.no_leidos || 0),
+            out_total: Number(r.out_total || 0),
+            ultimo_mensaje_from_me: Boolean(r.ultimo_mensaje_from_me),
             marcado_pendiente_manual: Boolean(r.marcado_pendiente_manual),
             postergado_motivo: r.postergado_motivo || null,
             postergado_at: r.postergado_at || null,
@@ -1832,11 +1842,37 @@ router.get('/crm/whatsapp/bandeja-hoy', async (req, res) => {
             ultimo_entregado_at: c.ultimo_entregado_at
         });
 
+        // 1.c Primeros contactos y prospectos recientes (últimos 7 días) que no estén ya en entrantes ni postergados
+        const idsYaEnBandeja = new Set([
+            ...entrantes.map(e => Number(e.id)),
+            ...postergadosProgramados.map(e => Number(e.id))
+        ]);
+        const limite7DiasMs = Date.now() - (7 * 24 * 3600 * 1000);
+        const primerosContactosRecientes = rows
+            .filter(r => {
+                if (idsYaEnBandeja.has(Number(r.id))) return false;
+                if (!['NUEVO_SIN_CLASIFICAR', 'PROSPECTO', 'PROSPECTO_NODO'].includes(r.categoria_contacto)) return false;
+                if (r.modo_privacidad !== 'ACTIVO') return false;
+                const ts = r.ultimo_mensaje_at ? new Date(r.ultimo_mensaje_at).getTime() : 0;
+                return ts >= limite7DiasMs;
+            })
+            .sort((a, b) => {
+                const vA = Number(a.out_total || 0) === 0 ? 0 : 1;
+                const vB = Number(b.out_total || 0) === 0 ? 0 : 1;
+                if (vA !== vB) return vA - vB;
+                const ta = a.ultimo_mensaje_at ? new Date(a.ultimo_mensaje_at).getTime() : 0;
+                const tb = b.ultimo_mensaje_at ? new Date(b.ultimo_mensaje_at).getTime() : 0;
+                return tb - ta;
+            })
+            .slice(0, 8)
+            .map(mapearEntradaBandeja);
+
         res.json({
             success: true,
             entorno_wa: obtenerInfoEntornoWhatsappCrm(),
             entrantes,
             postergados_programados: postergadosProgramados,
+            primeros_contactos_recientes: primerosContactosRecientes,
             agenda: {
                 con_deuda: {
                     total: conDeudaAll.length,
@@ -1855,6 +1891,7 @@ router.get('/crm/whatsapp/bandeja-hoy', async (req, res) => {
             contadores_tabs: {
                 por_atender: entrantes.length,
                 nuevos_sin_clasificar: Number(contadoresTabs.nuevos_sin_clasificar || 0),
+                prospectos_activos: Number(contadoresTabs.prospectos_activos || 0),
                 clientes: Number(contadoresTabs.clientes || clientesUnicos.length),
                 nodos: Number(contadoresTabs.nodos || 0),
                 otros: Number(contadoresTabs.otros || 0)
@@ -1935,6 +1972,7 @@ router.get('/crm/whatsapp/chats', async (req, res) => {
                 bc.lomas_soft_id,
                 (c.silenciado_hasta IS NOT NULL AND c.silenciado_hasta > NOW()) AS esta_silenciado_temporal,
                 COALESCE(ms.cant_mensajes_reales, 0)::int AS cant_mensajes_reales,
+                COALESCE(ms.out_total, 0)::int AS out_total,
                 COALESCE(ms.in_hoy, 0)::int AS in_hoy,
                 COALESCE(ms.out_hoy, 0)::int AS out_hoy,
                 ms.real_ultimo_mensaje_at,
@@ -2613,28 +2651,47 @@ router.get('/crm/whatsapp/chats/:id/detalle', async (req, res) => {
             && !chat.marcado_pendiente_manual
         ) {
             try {
-                const updLeido = await pool.query(`
-                    UPDATE public.crm_whatsapp_chats
-                    SET esperando_respuesta = false,
-                        no_leidos = 0,
-                        marcado_pendiente_manual = false,
-                        atendido_hasta_at = GREATEST(NOW(), COALESCE(ultimo_mensaje_at, NOW())),
-                        updated_at = NOW()
-                    WHERE id = $1
-                    RETURNING atendido_hasta_at
-                `, [chatPk]);
-                chat.esperando_respuesta = false;
-                chat.no_leidos = 0;
-                chat.marcado_pendiente_manual = false;
-                if (updLeido.rows[0]?.atendido_hasta_at) {
-                    chat.atendido_hasta_at = updLeido.rows[0].atendido_hasta_at;
+                const tieneRespuestaNuestraPrevia = msgRes.rows.some(m => Boolean(m.from_me));
+                const resguardarPendientePrimerContacto = ['NUEVO_SIN_CLASIFICAR', 'PROSPECTO', 'PROSPECTO_NODO'].includes(String(chat.categoria_contacto || '').toUpperCase())
+                    && chat.modo_privacidad === 'ACTIVO'
+                    && !tieneRespuestaNuestraPrevia
+                    && !chat.ultimo_mensaje_from_me;
+
+                if (resguardarPendientePrimerContacto) {
+                    if (Number(chat.no_leidos || 0) !== 0) {
+                        await pool.query(`
+                            UPDATE public.crm_whatsapp_chats
+                            SET no_leidos = 0,
+                                updated_at = NOW()
+                            WHERE id = $1
+                        `, [chatPk]);
+                        chat.no_leidos = 0;
+                    }
+                    // No apagar esperando_respuesta ni escribir atendido_hasta_at: un primer contacto solo se cierra al responder o marcar "Atendido"
+                } else {
+                    const updLeido = await pool.query(`
+                        UPDATE public.crm_whatsapp_chats
+                        SET esperando_respuesta = false,
+                            no_leidos = 0,
+                            marcado_pendiente_manual = false,
+                            atendido_hasta_at = GREATEST(NOW(), COALESCE(ultimo_mensaje_at, NOW())),
+                            updated_at = NOW()
+                        WHERE id = $1
+                        RETURNING atendido_hasta_at
+                    `, [chatPk]);
+                    chat.esperando_respuesta = false;
+                    chat.no_leidos = 0;
+                    chat.marcado_pendiente_manual = false;
+                    if (updLeido.rows[0]?.atendido_hasta_at) {
+                        chat.atendido_hasta_at = updLeido.rows[0].atendido_hasta_at;
+                    }
+                    marcadoLeidoAuto = true;
+                    fetch('http://127.0.0.1:3004/facturacion/whatsapp/sincronizar-chats', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ marcarVistoChatId: chat.chat_id })
+                    }).catch(() => {});
                 }
-                marcadoLeidoAuto = true;
-                fetch('http://127.0.0.1:3004/facturacion/whatsapp/sincronizar-chats', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ marcarVistoChatId: chat.chat_id })
-                }).catch(() => {});
             } catch (eAutoRead) {
                 console.warn('⚠️ [CRM-WA-HUB] No se pudo marcar chat leído al abrir:', eAutoRead.message);
             }

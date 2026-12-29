@@ -3926,8 +3926,8 @@
                                 <span>🌐 Nodos</span>
                                 <span id="wa-tab-cnt-nodos" class="wa-tab-cnt">0</span>
                             </button>
-                            <button type="button" class="wa-filter-tab" data-filtro="OTROS" onclick="window.cambiarFiltroConsolaWa('OTROS')" title="Prospectos mayoristas, Proveedores, Personal y Bots">
-                                <span>🗂️ Otros</span>
+                            <button type="button" class="wa-filter-tab" data-filtro="OTROS" onclick="window.cambiarFiltroConsolaWa('OTROS')" title="Nuevos sin clasificar, Prospectos mayoristas, Proveedores, Personal y Bots">
+                                <span>🌱 Prospectos / Otros</span>
                                 <span id="wa-tab-cnt-otros" class="wa-tab-cnt">0</span>
                             </button>
                         </div>
@@ -4219,6 +4219,33 @@
         return `$${Math.round(n).toLocaleString('es-AR')}`;
     }
 
+    function formatearTelefonoCortoVisibleWa(telRaw) {
+        let dig = String(telRaw || '').split('@')[0].replace(/\D/g, '');
+        if (!dig) return '';
+        if (dig.startsWith('549') && dig.length >= 13) dig = dig.slice(3);
+        else if (dig.startsWith('54') && dig.length >= 12) dig = dig.slice(2);
+        if (dig.length === 10) {
+            if (dig.startsWith('11')) return `${dig.slice(0, 2)} ${dig.slice(2, 6)}-${dig.slice(6)}`;
+            return `${dig.slice(0, 3)} ${dig.slice(3, 6)}-${dig.slice(6)}`;
+        }
+        return dig;
+    }
+
+    window.irASubfiltroOtrosConsolaWa = async function (subfiltro) {
+        estadoConsola.filtroActivo = 'OTROS';
+        estadoConsola.subfiltroOtros = subfiltro || 'TODOS';
+        estadoConsola.busqueda = '';
+        estadoConsola._firmaListaChats = '';
+        document.querySelectorAll('#modal-consola-whatsapp-lamda .wa-filter-tab').forEach(btn => {
+            if (btn.getAttribute('data-filtro') === 'OTROS') btn.classList.add('active');
+            else btn.classList.remove('active');
+        });
+        renderizarSubfiltrosCol1Wa();
+        await cargarListaChatsConsola();
+        const listEl = document.getElementById('wa-hub-chat-list');
+        if (listEl) listEl.scrollTop = 0;
+    };
+
     function establecerModoBandejaHoyWa(activo) {
         const grid = document.getElementById('wa-hub-grid');
         const colXray = document.getElementById('wa-hub-col-xray');
@@ -4244,6 +4271,7 @@
         if (!colConv) return;
         const entrantes = Array.isArray(datos?.entrantes) ? datos.entrantes : [];
         const postergadosProg = Array.isArray(datos?.postergados_programados) ? datos.postergados_programados : [];
+        const primerosRecientes = Array.isArray(datos?.primeros_contactos_recientes) ? datos.primeros_contactos_recientes : [];
         const ag = datos?.agenda || {
             con_deuda: { total: 0, monto_total: 0, items: [] },
             sin_compra_30d: { total: 0, items: [] },
@@ -4253,44 +4281,98 @@
             weekday: 'long', day: '2-digit', month: '2-digit'
         });
 
-        const renderFilaEntranteBandeja = (it, esProgramadoFuturo = false) => {
+        const renderFilaEntranteBandeja = (it, esProgramadoFuturo = false, esSeguimientoReciente = false) => {
             const cod = it.codigo_bunker_cliente ? `<span class="wa-badge-num-bunker">#${escaparHtml(it.codigo_bunker_cliente)}</span>` : '';
+            const esSinRespuestaNuestra = Number(it.out_total || 0) === 0 && ['NUEVO_SIN_CLASIFICAR', 'PROSPECTO', 'PROSPECTO_NODO'].includes(String(it.categoria_contacto || ''));
             const badgeCatBandeja = it.categoria_contacto === 'NUEVO_SIN_CLASIFICAR'
                 ? `<span style="background:#fef3c7; color:#b45309; border:1px solid #f59e0b; font-size:0.65rem; font-weight:800; padding:1px 6px; border-radius:999px;">🆕 Nuevo sin clasificar</span>`
+                : (it.categoria_contacto === 'PROSPECTO'
+                    ? `<span style="background:#e0f2fe; color:#0369a1; border:1px solid #7dd3fc; font-size:0.65rem; font-weight:800; padding:1px 6px; border-radius:999px;">🌱 Prospecto</span>`
+                    : (it.categoria_contacto === 'PROSPECTO_NODO'
+                        ? `<span style="background:#ede9fe; color:#5b21b6; border:1px solid #c4b5fd; font-size:0.65rem; font-weight:800; padding:1px 6px; border-radius:999px;">🌐 Prosp. Nodo</span>`
+                        : ''));
+            const badgePrimerContacto = esSinRespuestaNuestra
+                ? `<span style="background:#dcfce7; color:#166534; border:1px solid #86efac; font-size:0.65rem; font-weight:800; padding:1px 6px; border-radius:999px;">👋 Primer contacto</span>`
                 : '';
             const nom = escaparHtml(it.cliente_nombre || it.contacto_nombre || 'Cliente');
+            const telVisible = !it.bunker_cliente_id ? formatearTelefonoCortoVisibleWa(it.telefono_normalizado || it.chat_id) : '';
+            const pillTel = (telVisible && !String(it.cliente_nombre || '').replace(/\D/g, '').includes(telVisible.replace(/\D/g, '').slice(-8)))
+                ? `<span style="background:#f1f5f9; color:#334155; border:1px solid #cbd5e1; font-size:0.66rem; font-weight:700; padding:1px 6px; border-radius:999px;">📱 ${escaparHtml(telVisible)}</span>`
+                : '';
             const prev = escaparHtml(formatearPreviewUnaLineaWa(it.ultimo_mensaje_texto || 'Mensaje recibido'));
             const hace = formatearTiempoRelativo(it.ultimo_mensaje_at);
             const horaProgTxt = (esProgramadoFuturo && it.silenciado_hasta)
                 ? new Date(it.silenciado_hasta).toLocaleString('es-AR', { weekday: 'short', hour: '2-digit', minute: '2-digit' })
                 : '';
-            const badgeNl = esProgramadoFuturo
-                ? `<span style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;">⏳ Posicionado ${escaparHtml(horaProgTxt)}</span>`
-                : (it.postergado_motivo
-                    ? `<span style="background:#f5f3ff; color:#6d28d9; border:1px solid #c4b5fd; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;" title="Prometiste retomar esta conversación">⏳ Prometido retomar</span>`
-                    : (it.no_leidos > 0
-                        ? `<span style="background:#16a34a; color:#fff; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;">${it.no_leidos}</span>`
-                        : `<span style="background:#0284c7; color:#fff; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;">●</span>`));
+            const badgeNl = esSeguimientoReciente
+                ? (it.ultimo_mensaje_from_me
+                    ? `<span style="background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; font-size:0.66rem; font-weight:700; padding:1px 6px; border-radius:999px;">✓ Respondido</span>`
+                    : '')
+                : (esProgramadoFuturo
+                    ? `<span style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;">⏳ Posicionado ${escaparHtml(horaProgTxt)}</span>`
+                    : (it.postergado_motivo
+                        ? `<span style="background:#f5f3ff; color:#6d28d9; border:1px solid #c4b5fd; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;" title="Prometiste retomar esta conversación">⏳ Prometido retomar</span>`
+                        : (it.no_leidos > 0
+                            ? `<span style="background:#16a34a; color:#fff; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;">${it.no_leidos}</span>`
+                            : `<span style="background:#0284c7; color:#fff; font-size:0.68rem; font-weight:800; padding:1px 7px; border-radius:999px;">●</span>`)));
+            const rowStyle = esSeguimientoReciente
+                ? 'border-left: 3px solid #7dd3fc; background: #f8fafc;'
+                : (it.categoria_contacto === 'NUEVO_SIN_CLASIFICAR'
+                    ? 'border-left: 3.5px solid #f59e0b; background: #fffbeb;'
+                    : (it.categoria_contacto === 'PROSPECTO' && esSinRespuestaNuestra
+                        ? 'border-left: 3.5px solid #0284c7; background: #f0f9ff;'
+                        : (it.postergado_motivo ? 'border-left: 3.5px solid #f59e0b; background: #fffdf7;' : '')));
+            const ctaTxt = esSeguimientoReciente
+                ? 'Continuar →'
+                : (it.postergado_motivo ? 'Retomar →' : (esSinRespuestaNuestra ? 'Iniciar gestión →' : 'Atender →'));
             return `
-                <div class="wa-bandeja-entrante-row" style="${it.categoria_contacto === 'NUEVO_SIN_CLASIFICAR' ? 'border-left: 3.5px solid #f59e0b; background: #fffbeb;' : (it.postergado_motivo ? 'border-left: 3.5px solid #f59e0b; background: #fffdf7;' : '')}" onclick="window.seleccionarChatConsola(${Number(it.id)}, true)">
+                <div class="wa-bandeja-entrante-row" style="${rowStyle}" onclick="window.seleccionarChatConsola(${Number(it.id)}, true)">
                     <div style="min-width: 0; flex: 1;">
                         <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                             <strong style="font-size: 0.87rem; color: #0f172a;">${nom}</strong>
+                            ${pillTel}
                             ${badgeCatBandeja}
+                            ${badgePrimerContacto}
                             ${cod}
                             ${badgeNl}
-                            <span style="font-size: 0.71rem; color: #15803d; font-weight: 700;">${hace}</span>
+                            <span style="font-size: 0.71rem; color: ${esSeguimientoReciente ? '#64748b' : '#15803d'}; font-weight: 700;">${hace}</span>
                         </div>
                         <div style="font-size: 0.78rem; color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px;">
                             “${prev}”
                         </div>
                     </div>
-                    <button type="button" style="background: ${it.postergado_motivo ? '#d97706' : '#128c7e'}; color: #ffffff; border: none; border-radius: 7px; padding: 6px 11px; font-size: 0.75rem; font-weight: 800; cursor: pointer; white-space: nowrap; flex-shrink: 0;">
-                        ${it.postergado_motivo ? 'Retomar →' : 'Atender →'}
+                    <button type="button" style="background: ${esSeguimientoReciente ? '#0369a1' : (it.postergado_motivo ? '#d97706' : '#128c7e')}; color: #ffffff; border: none; border-radius: 7px; padding: 6px 11px; font-size: 0.75rem; font-weight: 800; cursor: pointer; white-space: nowrap; flex-shrink: 0;">
+                        ${ctaTxt}
                     </button>
                 </div>
             `;
         };
+
+        const bloquePrimerosRecientesHtml = primerosRecientes.length > 0
+            ? `
+                <div class="wa-bandeja-section">
+                    <div class="wa-bandeja-section-title">
+                        <div style="font-weight: 800; font-size: 0.9rem; color: #0f172a; display: flex; align-items: center; gap: 7px;">
+                            <span>🌱 Primeros Contactos y Prospectos Recientes (últimos 7 días)</span>
+                            <span style="background: #e0f2fe; color: #0369a1; font-size: 0.71rem; font-weight: 800; padding: 2px 8px; border-radius: 999px;">
+                                ${primerosRecientes.length}
+                            </span>
+                        </div>
+                        <div style="display: flex; gap: 8px; align-items: center;">
+                            <button type="button" onclick="window.irASubfiltroOtrosConsolaWa('NUEVO_SIN_CLASIFICAR')" style="background: none; border: none; color: #b45309; font-size: 0.74rem; font-weight: 800; cursor: pointer;">
+                                🆕 Nuevos
+                            </button>
+                            <button type="button" onclick="window.irASubfiltroOtrosConsolaWa('PROSPECTO')" style="background: none; border: none; color: #0369a1; font-size: 0.74rem; font-weight: 800; cursor: pointer;">
+                                🌱 Ver todos los prospectos →
+                            </button>
+                        </div>
+                    </div>
+                    <div style="display: flex; flex-direction: column; gap: 6px;">
+                        ${primerosRecientes.map(it => renderFilaEntranteBandeja(it, false, true)).join('')}
+                    </div>
+                </div>
+            `
+            : '';
 
         const bloquePostergadosFuturosHtml = postergadosProg.length > 0
             ? `
@@ -4391,6 +4473,8 @@
                     </div>
                     ${bloqueEntrantesHtml}
                 </div>
+
+                ${bloquePrimerosRecientesHtml}
 
                 <!-- BLOQUE 2: CARRIL SALIENTE — AGENDA COMERCIAL SUGERIDA -->
                 <div class="wa-bandeja-section">
@@ -4621,6 +4705,16 @@
                 window.cargarYRenderizarBandejaHoyWa(true),
                 cargarListaChatsConsola()
             ]);
+            if (Number(estadoConsola.bandejaHoy?.contadores_tabs?.por_atender || 0) > 0 && estadoConsola.filtroActivo !== 'SIN_RESPONDER') {
+                estadoConsola.filtroActivo = 'SIN_RESPONDER';
+                estadoConsola._firmaListaChats = '';
+                document.querySelectorAll('#modal-consola-whatsapp-lamda .wa-filter-tab').forEach(btn => {
+                    if (btn.getAttribute('data-filtro') === 'SIN_RESPONDER') btn.classList.add('active');
+                    else btn.classList.remove('active');
+                });
+                renderizarSubfiltrosCol1Wa();
+                await cargarListaChatsConsola(false);
+            }
         }
 
         if (window.innerWidth <= 768 && typeof window.cambiarTabMovilConsolaWa === 'function') {
@@ -5093,9 +5187,11 @@
             badgesTelemetria.push(`<span class="wa-kpi-chip-sm" style="background:#fffbeb; color:#b45309; border:1px solid #fcd34d;" title="Conversación postergada para retomar">⏳ Retomar</span>`);
         }
 
+        const telCortoItem = !c.bunker_cliente_id ? formatearTelefonoCortoVisibleWa(c.telefono_normalizado || c.chat_id) : '';
+        const tituloContieneTel = telCortoItem && String(g.cliente_nombre || c.contacto_nombre || '').replace(/\D/g, '').includes(telCortoItem.replace(/\D/g, '').slice(-8));
         const nombreContactoHabitual = (c.cliente_nombre && c.contacto_nombre && c.contacto_nombre !== c.cliente_nombre)
             ? `👤 ${escaparHtml(c.contacto_nombre)}`
-            : (!c.bunker_cliente_id ? `📱 ${escaparHtml(c.ultimos_digitos || c.telefono_normalizado)}` : '');
+            : (!c.bunker_cliente_id && telCortoItem && !tituloContieneTel ? `📱 ${escaparHtml(telCortoItem)}` : (!c.bunker_cliente_id ? `📱 ${escaparHtml(c.ultimos_digitos || c.telefono_normalizado)}` : ''));
 
         const textoMsg = g.tieneComunicacionReal
             ? `${c.ultimo_mensaje_from_me ? renderizarIconoAck(c.ultimo_mensaje_ack) + ' ' : ''}${escaparHtml(formatearPreviewUnaLineaWa(c.ultimo_mensaje_texto || ''))}`

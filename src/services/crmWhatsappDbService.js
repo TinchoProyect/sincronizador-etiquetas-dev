@@ -666,6 +666,9 @@ async function asegurarTablasCrmWhatsapp() {
         await clasificarFrenteNodosExistentesIdempotente().catch(errNodos => {
             console.warn('⚠️ [CRM-WHATSAPP-DB] Error clasificando hilos de Captación de Nodos iniciales:', errNodos.message);
         });
+        await resguardarPrimerosContactosSinGestionIdempotente().catch(errResg => {
+            console.warn('⚠️ [CRM-WHATSAPP-DB] Error resguardando primeros contactos sin gestión:', errResg.message);
+        });
     } catch (error) {
         console.error('❌ [CRM-WHATSAPP-DB] Error verificando tablas:', error.message);
     } finally {
@@ -1275,10 +1278,33 @@ async function registrarMensajeWhatsapp({
                             nuevoEsperando = false;
                             nuevoNoLeidos = 0;
                         } else {
-                            nuevoEsperando = esNoLeidoExplicito;
-                            nuevoNoLeidos = cantNoLeidosExplicito;
-                            if (nuevoEsperando && msgPosteriorAAtendido && !nuevoPostergadoMotivo) {
-                                nuevoMarcadoPendManual = false;
+                            let resguardarPorPrimerContacto = false;
+                            if (
+                                !esNoLeidoExplicito
+                                && msgPosteriorAAtendido
+                                && ['NUEVO_SIN_CLASIFICAR', 'PROSPECTO', 'PROSPECTO_NODO'].includes(String(nuevaCategoria || '').toUpperCase())
+                                && nuevoModoPriv === 'ACTIVO'
+                            ) {
+                                const salRes = await pool.query(
+                                    `SELECT 1 FROM public.crm_whatsapp_mensajes WHERE chat_id = $1 AND from_me = true LIMIT 1`,
+                                    [chatId]
+                                );
+                                const antigMs = Date.now() - fechaMsg.getTime();
+                                const esPrimerContactoVirgen = salRes.rowCount === 0 && antigMs <= (14 * 24 * 3600 * 1000);
+                                const esPreguntaReciente72h = antigMs <= (72 * 3600 * 1000) && String(textoResumenEfectivo || '').includes('?');
+                                if (esPrimerContactoVirgen || esPreguntaReciente72h) {
+                                    resguardarPorPrimerContacto = true;
+                                }
+                            }
+                            if (resguardarPorPrimerContacto) {
+                                nuevoEsperando = true;
+                                nuevoNoLeidos = 0;
+                            } else {
+                                nuevoEsperando = esNoLeidoExplicito;
+                                nuevoNoLeidos = cantNoLeidosExplicito;
+                                if (nuevoEsperando && msgPosteriorAAtendido && !nuevoPostergadoMotivo) {
+                                    nuevoMarcadoPendManual = false;
+                                }
                             }
                         }
                     } else if (esMensajeNuevo) {
@@ -2783,33 +2809,101 @@ async function sincronizarEstadoNoLeidosDesdeWa(listaNoLeidosWa = []) {
             }
         }
 
-        // Apagar todos los que en WhatsApp ya fueron vistos (unreadCount === 0), salvo los marcados manualmente como pendientes
+        // Apagar todos los que en WhatsApp ya fueron vistos (unreadCount === 0),
+        // salvo marcados manualmente o primeros contactos / consultas abiertas sin gestión nuestra
+        const SQL_EXENTO_CIERRE_POR_LEIDO = `
+            (
+                categoria_contacto IN ('NUEVO_SIN_CLASIFICAR', 'PROSPECTO', 'PROSPECTO_NODO')
+                AND modo_privacidad = 'ACTIVO'
+                AND (silenciado_hasta IS NULL OR silenciado_hasta <= NOW())
+                AND COALESCE(ultimo_mensaje_from_me, false) = false
+                AND (atendido_hasta_at IS NULL OR ultimo_mensaje_at > (atendido_hasta_at + INTERVAL '1 second'))
+                AND (
+                    (
+                        ultimo_mensaje_at >= NOW() - INTERVAL '14 days'
+                        AND NOT EXISTS (
+                            SELECT 1 FROM public.crm_whatsapp_mensajes m
+                            WHERE m.chat_id = public.crm_whatsapp_chats.chat_id
+                              AND m.from_me = true
+                        )
+                    )
+                    OR (
+                        ultimo_mensaje_at >= NOW() - INTERVAL '72 hours'
+                        AND COALESCE(ultimo_mensaje_texto, '') ~ '\\?'
+                    )
+                )
+            )
+        `;
         if (chatIdsNoLeidos.length > 0) {
             await pool.query(`
                 UPDATE public.crm_whatsapp_chats
-                SET esperando_respuesta = false,
+                SET esperando_respuesta = CASE WHEN ${SQL_EXENTO_CIERRE_POR_LEIDO} THEN true ELSE false END,
                     no_leidos = 0,
                     updated_at = NOW()
-                WHERE esperando_respuesta = true
+                WHERE (esperando_respuesta = true OR no_leidos <> 0)
                   AND COALESCE(marcado_pendiente_manual, false) = false
                   AND NOT (chat_id = ANY($1::text[]))
             `, [chatIdsNoLeidos]);
         } else {
             await pool.query(`
                 UPDATE public.crm_whatsapp_chats
-                SET esperando_respuesta = false,
+                SET esperando_respuesta = CASE WHEN ${SQL_EXENTO_CIERRE_POR_LEIDO} THEN true ELSE false END,
                     no_leidos = 0,
                     updated_at = NOW()
-                WHERE esperando_respuesta = true
+                WHERE (esperando_respuesta = true OR no_leidos <> 0)
                   AND COALESCE(marcado_pendiente_manual, false) = false
             `);
         }
+
+        await resguardarPrimerosContactosSinGestionIdempotente().catch(errResg => {
+            console.warn('⚠️ [CRM-WHATSAPP-DB] Aviso resguardando primeros contactos tras sync:', errResg.message);
+        });
 
         return { success: true, totalNoLeidosWa: chatIdsNoLeidos.length };
     } catch (err) {
         console.error('❌ [CRM-WHATSAPP-DB] Error en sincronizarEstadoNoLeidosDesdeWa:', err.message);
         return { success: false, error: err.message };
     }
+}
+
+/**
+ * Resguarda de forma determinista e idempotente los primeros contactos comerciales
+ * y consultas explícitas abiertas (ej. #85048 2213034408 leído en el celular pero
+ * aún SIN ninguna respuesta saliente de Martín).
+ *  - Condición A (primer contacto virgen <= 14 días): cero mensajes salientes (from_me = true).
+ *  - Condición B (consulta abierta reciente <= 72 h): último mensaje entrante contiene '?'.
+ */
+async function resguardarPrimerosContactosSinGestionIdempotente() {
+    const upd = await pool.query(`
+        UPDATE public.crm_whatsapp_chats c
+        SET esperando_respuesta = true,
+            updated_at = NOW()
+        WHERE c.categoria_contacto IN ('NUEVO_SIN_CLASIFICAR', 'PROSPECTO', 'PROSPECTO_NODO')
+          AND c.modo_privacidad = 'ACTIVO'
+          AND (c.silenciado_hasta IS NULL OR c.silenciado_hasta <= NOW())
+          AND COALESCE(c.ultimo_mensaje_from_me, false) = false
+          AND c.esperando_respuesta = false
+          AND (c.atendido_hasta_at IS NULL OR c.ultimo_mensaje_at > (c.atendido_hasta_at + INTERVAL '1 second'))
+          AND (
+              (
+                  c.ultimo_mensaje_at >= NOW() - INTERVAL '14 days'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM public.crm_whatsapp_mensajes m
+                      WHERE m.chat_id = c.chat_id
+                        AND m.from_me = true
+                  )
+              )
+              OR (
+                  c.ultimo_mensaje_at >= NOW() - INTERVAL '72 hours'
+                  AND COALESCE(c.ultimo_mensaje_texto, '') ~ '\\?'
+              )
+          )
+        RETURNING c.id, c.chat_id, c.categoria_contacto
+    `);
+    if (upd.rowCount > 0) {
+        console.log(`📌 [CRM-WHATSAPP-DB] Resguardados ${upd.rowCount} primer(os) contacto(s)/consulta(s) sin gestión en esperando_respuesta=true.`);
+    }
+    return { resguardados: upd.rowCount, chats: upd.rows };
 }
 
 /**
@@ -3110,5 +3204,6 @@ module.exports = {
     clasificarChatsExistentesIdempotente,
     rematchearChatsConBunker,
     sembrarDirectorioClientesEnChats,
-    sincronizarEstadoNoLeidosDesdeWa
+    sincronizarEstadoNoLeidosDesdeWa,
+    resguardarPrimerosContactosSinGestionIdempotente
 };
