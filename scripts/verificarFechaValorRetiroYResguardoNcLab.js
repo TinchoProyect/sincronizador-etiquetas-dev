@@ -178,6 +178,14 @@ async function run() {
         try {
             await c3.query('BEGIN');
 
+            const sim3Antes = await salvavidasService.calcularSimulacionCuenta(59, {
+                fechaCorte: '2027-01-08',
+                persistir_sombra: false
+            }, c3);
+            const cap563Antes = round2(sim3Antes.capas_simuladas.find(c => String(c.comprobante_id) === '563').capital_pendiente);
+            const cap513Antes = round2(sim3Antes.capas_simuladas.find(c => String(c.comprobante_id) === '513').capital_pendiente);
+            const cap563Esperado = round2(cap563Antes - 66029.83);
+
             const orRes = await c3.query(`
                 INSERT INTO public.presupuestos (
                     id_presupuesto_ext, id_cliente, fecha, tipo_comprobante, estado, estado_logistico,
@@ -237,10 +245,10 @@ async function run() {
             const capa563 = sim3.capas_simuladas.find(c => String(c.comprobante_id) === '563');
             const capa513 = sim3.capas_simuladas.find(c => String(c.comprobante_id) === '513');
             assert.ok(capa563 && capa513);
-            assert.strictEqual(round2(capa563.capital_pendiente), 203427.23, `Factura 563 debe quedar en 203427.23, quedó ${capa563.capital_pendiente}`);
-            assert.strictEqual(round2(capa513.capital_pendiente), 170621.88, `Factura 513 no debe verse afectada`);
+            assert.strictEqual(round2(capa563.capital_pendiente), cap563Esperado, `Factura 563 debe quedar en ${cap563Esperado}, quedó ${capa563.capital_pendiente}`);
+            assert.strictEqual(round2(capa513.capital_pendiente), cap513Antes, `Factura 513 no debe verse afectada`);
 
-            const esperadoIntNeto563 = round2(203427.23 * 0.001 * capa563.dias_asistencia_efectiva);
+            const esperadoIntNeto563 = round2(cap563Esperado * 0.001 * capa563.dias_asistencia_efectiva);
             assert.strictEqual(round2(capa563.interes_financiacion), esperadoIntNeto563, 'Financiación de 563 debe correr solo sobre capital remanente (sin los $66.029,83 devueltos)');
 
             const trazaPago563 = capa563.pagos_aplicados.find(p => String(p.pago_mov_id) === String(movCc.id));

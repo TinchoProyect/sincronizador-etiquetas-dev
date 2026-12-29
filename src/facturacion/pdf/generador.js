@@ -318,23 +318,11 @@ const construirPDF = async (doc, factura, items) => {
         doc.moveTo(leftColumn, localY).lineTo(pageWidth - pageMargin, localY).strokeColor(accentColor).lineWidth(1.5).stroke();
         localY += 6;
         
-        // 4. BLOQUE RECEPTOR (CLIENTE)
-        doc.save();
-        doc.roundedRect(leftColumn, localY, contentWidth, 54, 4).fillColor('#f8fafc').fill();
-        doc.roundedRect(leftColumn, localY, contentWidth, 54, 4).strokeColor('#e2e8f0').lineWidth(0.75).stroke();
-        doc.restore();
-        
-        doc.fontSize(8).font('Helvetica-Bold').fillColor(accentColor).text('RECEPTOR DEL COMPROBANTE', leftColumn + 10, localY + 5);
-        
-        let clientY = localY + 15;
-        doc.fontSize(8).font('Helvetica').fillColor('#1e293b');
-        
-        // Razón Social / Nombre
-        doc.text(`${esVentaNodoB2C ? 'Nombre' : 'Razón Social'}: ${factura.razon_social || 'Consumidor Final'}`, leftColumn + 10, clientY, { width: contentWidth / 2 - 20 });
-        
-        // Domicilio
-        doc.text(`${esVentaNodoB2C ? 'Entrega' : 'Domicilio Fiscal'}: ${factura.cliente_domicilio || 'S/D'}`, leftColumn + 10, clientY + 16, { width: contentWidth / 2 - 20 });
-        
+        // 4. BLOQUE RECEPTOR (CLIENTE) — Medición dinámica para evitar solapamientos
+        const colReceptorW = (contentWidth / 2) - 20;
+        const labelRecNombre = `${esVentaNodoB2C ? 'Nombre' : 'Razón Social'}: ${factura.razon_social || 'Consumidor Final'}`;
+        const labelRecDom = `${esVentaNodoB2C ? 'Entrega' : 'Domicilio Fiscal'}: ${factura.cliente_domicilio || 'S/D'}`;
+
         // Documento (CUIT / CUIL / DNI / Consumidor Final sin identificar)
         const docTipoNum = Number(factura.doc_tipo);
         const docNroLimpio = String(factura.doc_nro ?? '').trim();
@@ -357,35 +345,56 @@ const construirPDF = async (doc, factura, items) => {
             tipoDocLabel = 'Documento';
             valorDocDisplay = docNroLimpio;
         }
-        doc.text(`${tipoDocLabel}: ${valorDocDisplay}`, middleColumn + 10, clientY);
-        
-        // Condición IVA
+
+        const rightRecLines = [`${tipoDocLabel}: ${valorDocDisplay}`];
         if (esVentaNodoB2C) {
             if (!isPuesto90) {
-                doc.text(`Condición IVA: Consumidor Final`, middleColumn + 10, clientY + 12);
-                if (receptorNodo.franja_horaria) {
-                    doc.text(`Franja Horaria: ${receptorNodo.franja_horaria}`, middleColumn + 10, clientY + 24);
-                } else if (receptorNodo.codigo_pedido) {
-                    doc.text(`Pedido: ${receptorNodo.codigo_pedido}`, middleColumn + 10, clientY + 24);
-                }
-            } else {
-                if (receptorNodo.franja_horaria) {
-                    doc.text(`Franja Horaria: ${receptorNodo.franja_horaria}`, middleColumn + 10, clientY + 12);
-                }
-                if (receptorNodo.codigo_pedido) {
-                    doc.text(`Pedido: ${receptorNodo.codigo_pedido}`, middleColumn + 10, clientY + (receptorNodo.franja_horaria ? 24 : 12));
-                }
+                rightRecLines.push('Condición IVA: Consumidor Final');
+            }
+            if (receptorNodo.franja_horaria) {
+                rightRecLines.push(`Franja Horaria: ${receptorNodo.franja_horaria}`);
+            }
+            if (receptorNodo.codigo_pedido && (isPuesto90 || !receptorNodo.franja_horaria)) {
+                rightRecLines.push(`Pedido: ${receptorNodo.codigo_pedido}`);
             }
         } else if (!isPuesto90) {
             const condicion = factura.cliente_condicion_iva || CONDICIONES_IVA[factura.condicion_iva_id] || 'Consumidor Final';
-            doc.text(`Condición IVA: ${condicion}`, middleColumn + 10, clientY + 12);
-            doc.text(`Provincia: ${factura.cliente_provincia || 'S/D'}`, middleColumn + 10, clientY + 24);
+            rightRecLines.push(`Condición IVA: ${condicion}`);
+            rightRecLines.push(`Provincia: ${factura.cliente_provincia || 'S/D'}`);
         } else {
-            // Para puesto 90 (documento comercial interno) omitimos Condición IVA y subimos Provincia
-            doc.text(`Provincia: ${factura.cliente_provincia || 'S/D'}`, middleColumn + 10, clientY + 12);
+            rightRecLines.push(`Provincia: ${factura.cliente_provincia || 'S/D'}`);
+        }
+
+        doc.fontSize(8).font('Helvetica');
+        const hRecNombre = Math.max(11, Math.ceil(doc.heightOfString(labelRecNombre, { width: colReceptorW })) + 2);
+        const hRecDom = Math.max(11, Math.ceil(doc.heightOfString(labelRecDom, { width: colReceptorW })) + 2);
+        const leftReceptorH = hRecNombre + 2 + hRecDom;
+        const rightMeasured = rightRecLines.map(txt => ({
+            txt,
+            h: Math.max(11, Math.ceil(doc.heightOfString(txt, { width: colReceptorW })) + 1.5)
+        }));
+        const rightReceptorH = rightMeasured.reduce((s, r) => s + r.h, 0);
+        const receptorBoxH = Math.max(54, 17 + Math.max(leftReceptorH, rightReceptorH) + 7);
+
+        doc.save();
+        doc.roundedRect(leftColumn, localY, contentWidth, receptorBoxH, 4).fillColor('#f8fafc').fill();
+        doc.roundedRect(leftColumn, localY, contentWidth, receptorBoxH, 4).strokeColor('#e2e8f0').lineWidth(0.75).stroke();
+        doc.restore();
+        
+        doc.fontSize(8).font('Helvetica-Bold').fillColor(accentColor).text('RECEPTOR DEL COMPROBANTE', leftColumn + 10, localY + 5);
+        
+        let clientY = localY + 15;
+        doc.fontSize(8).font('Helvetica').fillColor('#1e293b');
+        doc.text(labelRecNombre, leftColumn + 10, clientY, { width: colReceptorW });
+        doc.text(labelRecDom, leftColumn + 10, clientY + hRecNombre + 2, { width: colReceptorW });
+
+        let rightClientY = localY + 15;
+        for (const rLn of rightMeasured) {
+            doc.text(rLn.txt, middleColumn + 10, rightClientY, { width: colReceptorW });
+            rightClientY += rLn.h;
         }
         
-        localY += 60;
+        localY += receptorBoxH + 6;
         
         // 5. CABECERA DE LA TABLA
         doc.save();
@@ -755,15 +764,20 @@ const construirPDF = async (doc, factura, items) => {
             doc.restore();
             doc.fontSize(6.5).font('Helvetica-Bold').fillColor(accentColor).text('ALIAS PARA TRANSFERIR', aliasBoxX, aliasBoxY + 5, { width: aliasBoxWidth, align: 'center' });
             doc.fontSize(10.5).font('Helvetica-Bold').fillColor(accentColor).text(emisorNodo.alias_bancario, aliasBoxX, aliasBoxY + 13, { width: aliasBoxWidth, align: 'center' });
+            const maxNodoBankW = aliasBoxX - leftColumn - 12;
             doc.fontSize(7.5).font('Helvetica').fillColor('#475569');
             let textY = bankBlockY;
             if (emisorNodo.banco) {
-                doc.text(`${emisorNodo.banco}${emisorNodo.titular_cuenta ? ` — Titular: ${emisorNodo.titular_cuenta}` : ''}`, leftColumn, textY);
-                textY += 10;
+                const bancoTxt = `${emisorNodo.banco}${emisorNodo.titular_cuenta ? ` — Titular: ${emisorNodo.titular_cuenta}` : ''}`;
+                const hBanco = Math.max(10, Math.ceil(doc.heightOfString(bancoTxt, { width: maxNodoBankW })) + 1.5);
+                doc.text(bancoTxt, leftColumn, textY, { width: maxNodoBankW });
+                textY += hBanco;
             }
             if (emisorNodo.cbu) {
-                doc.text(`CBU: ${emisorNodo.cbu}`, leftColumn, textY);
-                textY += 10;
+                const cbuTxt = `CBU: ${emisorNodo.cbu}`;
+                const hCbu = Math.max(10, Math.ceil(doc.heightOfString(cbuTxt, { width: maxNodoBankW })) + 1.5);
+                doc.text(cbuTxt, leftColumn, textY, { width: maxNodoBankW });
+                textY += hCbu;
             }
             yPos = Math.max(textY + 6, aliasBoxY + aliasBoxHeight + 8);
         }
@@ -781,10 +795,14 @@ const construirPDF = async (doc, factura, items) => {
         yPos += 10;
         
         // Dibujar recuadro destacado para el ALIAS a la derecha
+        const aliasBoxWidth = 155;
+        const aliasBoxX = pageWidth - pageMargin - aliasBoxWidth;
+        const maxBankTextW = (!esVentaNodoB2C && factura.cae)
+            ? (315 - leftColumn - 14) // QR Portal B2B en x = 315
+            : (aliasBoxX - leftColumn - 12);
+
         if (COMPANY_CONFIG.alias) {
-            const aliasBoxWidth = 155;
             const aliasBoxHeight = 28;
-            const aliasBoxX = pageWidth - pageMargin - aliasBoxWidth;
             const aliasBoxY = yPos - 2;
             
             doc.save();
@@ -808,16 +826,19 @@ const construirPDF = async (doc, factura, items) => {
             let bankLine = COMPANY_CONFIG.bank;
             if (COMPANY_CONFIG.du) bankLine += ` — DU: ${COMPANY_CONFIG.du}`;
             if (COMPANY_CONFIG.account) bankLine += ` — Cta. Corriente: ${COMPANY_CONFIG.account}`;
-            doc.text(bankLine, leftColumn, textY);
-            textY += 10;
+            const hBank = Math.max(10, Math.ceil(doc.heightOfString(bankLine, { width: maxBankTextW })) + 1.5);
+            doc.text(bankLine, leftColumn, textY, { width: maxBankTextW });
+            textY += hBank;
         }
         
         if (COMPANY_CONFIG.cbuFmt) {
-            doc.text(`CBU: ${COMPANY_CONFIG.cbuFmt}`, leftColumn, textY);
-            textY += 10;
+            const cbuLine = `CBU: ${COMPANY_CONFIG.cbuFmt}`;
+            const hCbu = Math.max(10, Math.ceil(doc.heightOfString(cbuLine, { width: maxBankTextW })) + 1.5);
+            doc.text(cbuLine, leftColumn, textY, { width: maxBankTextW });
+            textY += hCbu;
         }
         
-        doc.text(`CUIT/CUIL: ${COMPANY_CONFIG.cuitFmt}`, leftColumn, textY);
+        doc.text(`CUIT/CUIL: ${COMPANY_CONFIG.cuitFmt}`, leftColumn, textY, { width: maxBankTextW });
     }
     
     console.log('✅ [FACTURACION-PDF] Contenido construido');

@@ -1730,52 +1730,56 @@ async function cargarDetallesMovimientos(movimientos) {
                 console.error(`❌ [CC-CONTROLLER] Error al cargar detalles de produccion para movimiento ID ${mov.id}:`, pErr.message);
                 mov.produccion_articulos = [];
             }
-        } else if (mov.tipo_comprobante === 'FACTURA' || (mov.tipo_comprobante && mov.tipo_comprobante.startsWith('FACTURA_'))) {
+        } else if (mov.tipo_comprobante === 'FACTURA' || mov.tipo_comprobante === 'NOTA_CREDITO' || (mov.tipo_comprobante && mov.tipo_comprobante.startsWith('FACTURA_'))) {
             if (mov.comprobante_id) {
                 try {
                     // 1. Obtener items
                     const itemsRes = await pool.query(
-                        'SELECT descripcion, qty, p_unit, imp_neto, imp_iva FROM public.factura_factura_items WHERE factura_id = $1 ORDER BY orden ASC',
+                        'SELECT articulo_id, descripcion, qty, p_unit, imp_neto, imp_iva FROM public.factura_factura_items WHERE factura_id = $1 ORDER BY orden ASC',
                         [mov.comprobante_id]
                     );
                     mov.items = itemsRes.rows;
 
-                    // 2. Obtener trazabilidad logística
-                    const logRes = await pool.query(`
-                        SELECT 
-                            p.id as presupuesto_id,
-                            p.id_ruta,
-                            p.estado_logistico,
-                            p.fecha_entrega_real,
-                            r.nombre_ruta,
-                            r.fecha_salida as fecha_despacho,
-                            u.nombre_completo as chofer_nombre_completo,
-                            ee.receptor_nombre,
-                            ee.receptor_vinculo,
-                            ee.dni_receptor,
-                            ee.fecha_entrega as event_fecha_entrega,
-                            ee.firma_digital,
-                            ee.tipo_evento as event_tipo_evento,
-                            ee.canal_entrega as event_canal_entrega,
-                            ee.usuario_entrega_nombre as event_usuario_entrega_nombre
-                        FROM public.presupuestos p
-                        LEFT JOIN public.rutas r ON p.id_ruta = r.id
-                        LEFT JOIN public.usuarios u ON r.id_chofer = u.id
-                        LEFT JOIN LATERAL (
-                            SELECT receptor_nombre, receptor_vinculo, dni_receptor, fecha_entrega, firma_digital, tipo_evento, canal_entrega, usuario_entrega_nombre
-                            FROM public.entregas_eventos
-                            WHERE id_presupuesto = p.id
-                            ORDER BY fecha_entrega DESC NULLS LAST, id DESC
-                            LIMIT 1
-                        ) ee ON true
-                        WHERE p.factura_id = $1 OR p.id = (SELECT presupuesto_id FROM public.factura_facturas WHERE id = $1)
-                        LIMIT 1
-                    `, [mov.comprobante_id]);
-
-                    if (logRes.rowCount > 0) {
-                        mov.logistica = logRes.rows[0];
-                    } else {
+                    // 2. Obtener trazabilidad logística (solo para facturas / despachos físicos)
+                    if (mov.tipo_comprobante === 'NOTA_CREDITO') {
                         mov.logistica = null;
+                    } else {
+                        const logRes = await pool.query(`
+                            SELECT 
+                                p.id as presupuesto_id,
+                                p.id_ruta,
+                                p.estado_logistico,
+                                p.fecha_entrega_real,
+                                r.nombre_ruta,
+                                r.fecha_salida as fecha_despacho,
+                                u.nombre_completo as chofer_nombre_completo,
+                                ee.receptor_nombre,
+                                ee.receptor_vinculo,
+                                ee.dni_receptor,
+                                ee.fecha_entrega as event_fecha_entrega,
+                                ee.firma_digital,
+                                ee.tipo_evento as event_tipo_evento,
+                                ee.canal_entrega as event_canal_entrega,
+                                ee.usuario_entrega_nombre as event_usuario_entrega_nombre
+                            FROM public.presupuestos p
+                            LEFT JOIN public.rutas r ON p.id_ruta = r.id
+                            LEFT JOIN public.usuarios u ON r.id_chofer = u.id
+                            LEFT JOIN LATERAL (
+                                SELECT receptor_nombre, receptor_vinculo, dni_receptor, fecha_entrega, firma_digital, tipo_evento, canal_entrega, usuario_entrega_nombre
+                                FROM public.entregas_eventos
+                                WHERE id_presupuesto = p.id
+                                ORDER BY fecha_entrega DESC NULLS LAST, id DESC
+                                LIMIT 1
+                            ) ee ON true
+                            WHERE p.factura_id = $1 OR p.id = (SELECT presupuesto_id FROM public.factura_facturas WHERE id = $1)
+                            LIMIT 1
+                        `, [mov.comprobante_id]);
+
+                        if (logRes.rowCount > 0) {
+                            mov.logistica = logRes.rows[0];
+                        } else {
+                            mov.logistica = null;
+                        }
                     }
                 } catch (err) {
                     console.error(`❌ [CC-CONTROLLER] Error al cargar detalles para movimiento ID ${mov.id}:`, err.message);
@@ -2001,15 +2005,15 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
     const codigoHistoricoText = codigoHistorico;
     const codigoClienteText = clienteObj.codigo_bunker_cliente || 'S/D';
 
-    // Medir alturas de textos para cálculo dinámico de boxHeight
-    doc.fontSize(7.5).font('Helvetica-Bold');
+    // Medir alturas de textos para cálculo dinámico de boxHeight (misma fuente 7.6pt y prefijos exactos que el render)
+    doc.fontSize(7.6).font('Helvetica-Bold');
     const hRazonSocial = doc.heightOfString(`Razón Social: ${razonSocialText}`, { width: colWidthLeft });
     const hCondicionIva = doc.heightOfString(`Condición IVA: ${condicionIvaText}`, { width: colWidthLeft });
-    const hDomicilioFiscal = doc.heightOfString(`Domicilio Fiscal: ${domicilioFiscalText}`, { width: colWidthLeft });
+    const hDomicilioFiscal = doc.heightOfString(`Domicilio: ${domicilioFiscalText}`, { width: colWidthLeft });
 
     const hCuit = doc.heightOfString(`CUIT: ${cuitText}`, { width: colWidthRight });
-    const hCodigoHistorico = doc.heightOfString(`Código Histórico: ${codigoHistoricoText}`, { width: colWidthRight });
-    const hCodigoCliente = doc.heightOfString(`Código Cliente: ${codigoClienteText}`, { width: colWidthRight });
+    const hCodigoHistorico = doc.heightOfString(`Cód. Histórico: ${codigoHistoricoText}`, { width: colWidthRight });
+    const hCodigoCliente = doc.heightOfString(`Cód. Cliente: ${codigoClienteText}`, { width: colWidthRight });
 
     // Altura total de datos
     const totalLeftHeight = hRazonSocial + 3 + hCondicionIva + 3 + hDomicilioFiscal;
@@ -2057,32 +2061,32 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
     
     // Renderizado Columna Izquierda
     let yLeft = yPos + 18;
-    doc.fontSize(7.8).font('Helvetica').fillColor('#1e293b');
+    doc.fontSize(7.6).font('Helvetica').fillColor('#1e293b');
     
     doc.font('Helvetica-Bold').text('Razón Social: ', colLeftX, yLeft, { continued: true, width: colWidthLeft })
-       .font('Helvetica').text(razonSocialText);
+       .font('Helvetica').text(razonSocialText, { width: colWidthLeft });
     yLeft += hRazonSocial + 3;
     
     doc.font('Helvetica-Bold').text('Condición IVA: ', colLeftX, yLeft, { continued: true, width: colWidthLeft })
-       .font('Helvetica').text(condicionIvaText);
+       .font('Helvetica').text(condicionIvaText, { width: colWidthLeft });
     yLeft += hCondicionIva + 3;
     
     doc.font('Helvetica-Bold').text('Domicilio: ', colLeftX, yLeft, { continued: true, width: colWidthLeft })
-       .font('Helvetica').text(domicilioFiscalText);
+       .font('Helvetica').text(domicilioFiscalText, { width: colWidthLeft });
        
     // Renderizado Columna Derecha
     let yRight = yPos + 18;
     
     doc.font('Helvetica-Bold').text('CUIT: ', colRightX, yRight, { continued: true, width: colWidthRight })
-       .font('Helvetica').text(cuitText);
+       .font('Helvetica').text(cuitText, { width: colWidthRight });
     yRight += hCuit + 3;
     
     doc.font('Helvetica-Bold').text('Cód. Histórico: ', colRightX, yRight, { continued: true, width: colWidthRight })
-       .font('Helvetica').text(codigoHistoricoText);
+       .font('Helvetica').text(codigoHistoricoText, { width: colWidthRight });
     yRight += hCodigoHistorico + 3;
     
     doc.font('Helvetica-Bold').text('Cód. Cliente: ', colRightX, yRight, { continued: true, width: colWidthRight })
-       .font('Helvetica').text(codigoClienteText);
+       .font('Helvetica').text(codigoClienteText, { width: colWidthRight });
 
     // B. Recuadro Balance Consolidado (Encabezado limpio y legible, sin duplicar el total)
     doc.save();
@@ -2217,19 +2221,34 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
         yPos += totalPendH + 10;
     }
     
-    // 3. TABLA DE MOVIMIENTOS (Encabezados de grilla)
-    doc.save();
-    doc.rect(leftColumn, yPos, contentWidth, 14).fillColor('#8e4785').fill();
-    doc.restore();
-    
-    doc.fontSize(8).font('Helvetica-Bold').fillColor('#ffffff');
-    doc.text('Fecha', leftColumn + 8, yPos + 3);
-    doc.text('Concepto / Descripción', leftColumn + 80, yPos + 3);
-    doc.text('Tipo', leftColumn + 270, yPos + 3);
-    doc.text('Débito (+)', leftColumn + 330, yPos + 3, { width: 60, align: 'right' });
-    doc.text('Crédito (-)', leftColumn + 395, yPos + 3, { width: 60, align: 'right' });
-    doc.text('Saldo Acum.', leftColumn + 460, yPos + 3, { width: 50, align: 'right' });
-    
+    // 3. TABLA DE MOVIMIENTOS — Columnas estrictamente disjuntas dentro de contentWidth (515pt)
+    const tblFechaX = leftColumn + 6;
+    const tblFechaW = 54;
+    const tblConceptoX = leftColumn + 64;
+    const tblConceptoW = 194;
+    const tblTipoX = leftColumn + 262;
+    const tblTipoW = 58;
+    const tblDebitoX = leftColumn + 322;
+    const tblDebitoW = 61;
+    const tblCreditoX = leftColumn + 385;
+    const tblCreditoW = 62;
+    const tblSaldoX = leftColumn + 449;
+    const tblSaldoW = 62;
+
+    const dibujarEncabezadoTablaMovimientos = (yHeader) => {
+        doc.save();
+        doc.rect(leftColumn, yHeader, contentWidth, 14).fillColor('#8e4785').fill();
+        doc.restore();
+        doc.fontSize(7.6).font('Helvetica-Bold').fillColor('#ffffff');
+        doc.text('Fecha', tblFechaX, yHeader + 3.5, { width: tblFechaW });
+        doc.text('Concepto / Descripción', tblConceptoX, yHeader + 3.5, { width: tblConceptoW });
+        doc.text('Tipo', tblTipoX, yHeader + 3.5, { width: tblTipoW });
+        doc.text('Débito (+)', tblDebitoX, yHeader + 3.5, { width: tblDebitoW, align: 'right' });
+        doc.text('Crédito (-)', tblCreditoX, yHeader + 3.5, { width: tblCreditoW, align: 'right' });
+        doc.text('Saldo Acum.', tblSaldoX, yHeader + 3.5, { width: tblSaldoW, align: 'right' });
+    };
+
+    dibujarEncabezadoTablaMovimientos(yPos);
     yPos += 19;
     
     doc.fontSize(8).font('Helvetica').fillColor('#1e293b');
@@ -2252,18 +2271,7 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
             if (yPos > doc.page.height - 85 - 20) {
                 doc.addPage();
                 yPos = 40;
-                
-                doc.save();
-                doc.rect(leftColumn, yPos, contentWidth, 14).fillColor('#8e4785').fill();
-                doc.restore();
-                
-                doc.fontSize(8).font('Helvetica-Bold').fillColor('#ffffff');
-                doc.text('Fecha', leftColumn + 8, yPos + 3);
-                doc.text('Concepto / Descripción', leftColumn + 80, yPos + 3);
-                doc.text('Tipo', leftColumn + 270, yPos + 3);
-                doc.text('Débito (+)', leftColumn + 330, yPos + 3, { width: 60, align: 'right' });
-                doc.text('Crédito (-)', leftColumn + 395, yPos + 3, { width: 60, align: 'right' });
-                doc.text('Saldo Acum.', leftColumn + 460, yPos + 3, { width: 50, align: 'right' });
+                dibujarEncabezadoTablaMovimientos(yPos);
                 yPos += 19;
             }
             
@@ -2273,7 +2281,7 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
             doc.restore();
             
             doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#8e4785');
-            doc.text(textHeader.toUpperCase(), leftColumn + 8, yPos + 3.5);
+            doc.text(textHeader.toUpperCase(), tblFechaX, yPos + 3.5, { width: contentWidth - 12 });
             
             yPos += 19;
             lastMonthYear = currentMonthYear;
@@ -2342,47 +2350,225 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
             subLineaColor = '#0f766e';
         }
 
-        // Calcular altura dinámica del renglón según el concepto + sub-línea de estado
-        doc.fontSize(8).font('Helvetica-Bold');
-        const descHeight = doc.heightOfString(desc, { width: 185 });
-        const subHeight = subLineaMov ? 9 : 0;
-        doc.font('Helvetica');
-        const rowHeight = Math.max(14, descHeight + subHeight) + 3;
+        // Calcular altura dinámica del renglón según concepto + sub-línea + columna Tipo (todo envuelto en su columna)
+        doc.fontSize(7.8).font('Helvetica-Bold');
+        const descHeight = doc.heightOfString(desc, { width: tblConceptoW });
+        let subHeight = 0;
+        if (subLineaMov) {
+            doc.fontSize(6.2).font('Helvetica-Bold');
+            subHeight = doc.heightOfString(subLineaMov, { width: tblConceptoW }) + 1.5;
+        }
+        doc.fontSize(7.2).font('Helvetica');
+        const tipoHeight = doc.heightOfString(tipoComp, { width: tblTipoW });
+        const rowHeight = Math.max(14, Math.ceil(descHeight + subHeight), Math.ceil(tipoHeight)) + 4;
 
-        // Calcular altura de la caja detallada si corresponde
-        const esDetalladoFactura = Boolean(detallado) && (mov.tipo_comprobante === 'FACTURA' || mov.tipo_comprobante === 'PENDIENTE_FACTURACION');
+        // Pre-medición exacta de cajas detalladas
+        const esNotaCreditoConItems = mov.tipo_comprobante === 'NOTA_CREDITO' && Array.isArray(mov.items) && mov.items.length > 0;
+        const esDetalladoFactura = Boolean(detallado) && (
+            mov.tipo_comprobante === 'FACTURA' ||
+            mov.tipo_comprobante === 'PENDIENTE_FACTURACION' ||
+            esNotaCreditoConItems
+        );
         const esDetalladoHoras = Boolean(detallarBalance) && mov.tipo_comprobante === 'CREDITO_HORAS' && mov.jornadas_detalle && mov.jornadas_detalle.length > 0;
         const esDetalladoRendimiento = Boolean(detallarBalance) && mov.tipo_comprobante === 'CREDITO_RENDIMIENTO' && (mov.metadatos || mov.meta_parsed);
         const esDetalladoPago = Boolean(detallarBalance) && (mov.tipo_comprobante === 'PAGO_A_CLIENTE' || mov.tipo_comprobante === 'DEBITO_BANCARIO');
 
+        // Columnas internas disjuntas para tarjetas de detalle (borde interno derecho en leftColumn + 490)
+        const cardInnerX = leftColumn + 25;
+        const cardInnerEndX = leftColumn + contentWidth - 25; // +490
+        const itemDescX = cardInnerX;
+        const itemDescW = 248; // [+25 .. +273]
+        const itemCantX = leftColumn + 277;
+        const itemCantW = 38;  // [+277 .. +315]
+        const itemPUnitX = leftColumn + 320;
+        const itemPUnitW = 80; // [+320 .. +400]
+        const itemSubX = leftColumn + 406;
+        const itemSubW = 84;   // [+406 .. +490]
+
+        const limpiarDescItemDetalle = (rawItem) => {
+            let txt = String(rawItem?.descripcion || 'Sin descripción').trim();
+            const esServFin = String(rawItem?.articulo_id || '').trim().toUpperCase() === 'SERV-FIN-LAMDA' ||
+                /^Servicio de Financiaci[oó]n LAMDA/i.test(txt);
+            if (esServFin) {
+                txt = txt.replace(/\s*\[Mov:\s*\d+\]/gi, '').trim();
+            }
+            return txt;
+        };
+
+        let detFacturaLayout = null;
+        let detHorasLayout = null;
+        let detRendLayout = null;
+        let detPagoLayout = null;
         let detailedBoxHeight = 0;
+
         if (esDetalladoFactura) {
-            detailedBoxHeight = (45 + (mov.items && mov.items.length > 0 ? mov.items.length * 13 + 17 : 13) + 35);
+            const itemsRaw = Array.isArray(mov.items) ? mov.items : [];
+            const esComprobanteFinanciacion = Boolean(metaMov.es_cargo_financiacion) || (
+                itemsRaw.length > 0 && itemsRaw.every(it =>
+                    String(it.articulo_id || '').trim().toUpperCase() === 'SERV-FIN-LAMDA' ||
+                    /^Servicio de Financiaci[oó]n LAMDA/i.test(String(it.descripcion || '').trim())
+                )
+            );
+            const mostrarBloqueLogistica = !esComprobanteFinanciacion && !(mov.tipo_comprobante === 'NOTA_CREDITO' && !mov.logistica);
+
+            doc.font('Helvetica').fontSize(7);
+            let totalQty = 0;
+            let totalSubtotal = 0;
+            const itemRows = itemsRaw.map(item => {
+                const descLimpia = limpiarDescItemDetalle(item);
+                const qtyNum = parseFloat(item.qty) || 0;
+                const pUnit = (parseInt(mov.pto_vta) === 90)
+                    ? ((parseFloat(item.imp_neto) + parseFloat(item.imp_iva || 0)) / (qtyNum || 1))
+                    : (parseFloat(item.p_unit) || 0);
+                const subtotal = (parseInt(mov.pto_vta) === 90)
+                    ? (parseFloat(item.imp_neto) + parseFloat(item.imp_iva || 0))
+                    : (parseFloat(item.imp_neto) || 0);
+                totalQty += qtyNum;
+                totalSubtotal += subtotal;
+                const hDesc = doc.heightOfString(descLimpia, { width: itemDescW });
+                const rowH = Math.max(12, Math.ceil(hDesc) + 4);
+                return { descLimpia, qtyNum, pUnit, subtotal, rowH };
+            });
+
+            const itemsTotalH = itemRows.length > 0
+                ? itemRows.reduce((s, r) => s + r.rowH, 0)
+                : 13;
+            const totalsBlockH = itemRows.length > 0 ? 18 : 0;
+
+            const logLeftX = cardInnerX;
+            const logLeftW = 222;
+            const logRightX = leftColumn + 258;
+            const logRightW = cardInnerEndX - logRightX; // 232pt
+            const logLinesLeft = [];
+            const logLinesRight = [];
+            let logSingleMsg = null;
+            let logBlockH = 0;
+
+            if (mostrarBloqueLogistica) {
+                const log = mov.logistica;
+                if (log) {
+                    const esEnvio = log.id_ruta !== null;
+                    logLinesLeft.push({ label: 'Modalidad: ', value: esEnvio ? 'Envío Logístico (Distribución)' : 'Retiro por depósito (Presencial)' });
+                    if (esEnvio) {
+                        logLinesLeft.push({ label: 'Hoja de Ruta: ', value: log.nombre_ruta || 'S/D' });
+                        logLinesLeft.push({ label: 'Chofer Asignado: ', value: log.chofer_nombre_completo || 'S/D' });
+                    }
+                    let recepcionText = 'Pendiente de entrega';
+                    const receptorName = log.receptor_nombre ? String(log.receptor_nombre).trim() : '';
+                    const receptorVinculo = log.receptor_vinculo ? ` (${String(log.receptor_vinculo).trim()})` : '';
+                    const dniText = log.dni_receptor ? ` - DNI: ${String(log.dni_receptor).trim()}` : '';
+                    if (log.estado_logistico === 'ENTREGADO_DEPOSITO') {
+                        recepcionText = receptorName ? `Retirado por ${receptorName}${receptorVinculo}${dniText}` : 'Retirado en depósito';
+                    } else if (log.estado_logistico === 'ENTREGADO') {
+                        recepcionText = receptorName ? `Recibido por ${receptorName}${receptorVinculo}${dniText}` : 'Entregado';
+                    } else if (log.estado_logistico === 'RECHAZADO') {
+                        recepcionText = 'Rechazado en destino';
+                    }
+                    logLinesRight.push({ label: receptorName ? 'Estado / Receptor: ' : 'Estado: ', value: recepcionText });
+                    const fechaEnt = log.event_fecha_entrega || log.fecha_entrega_real;
+                    logLinesRight.push({ label: 'Fecha de Entrega: ', value: fechaEnt ? new Date(fechaEnt).toLocaleString('es-AR') : 'S/D' });
+                    const tieneFirma = log.firma_digital !== null && log.firma_digital !== undefined && String(log.firma_digital).trim() !== '';
+                    if (tieneFirma) {
+                        logLinesRight.push({
+                            label: 'Conformidad: ',
+                            value: log.estado_logistico === 'ENTREGADO_DEPOSITO'
+                                ? 'Confirmada digitalmente (Firma de retiro)'
+                                : 'Confirmada digitalmente (QR / Firma)'
+                        });
+                    }
+                } else {
+                    logSingleMsg = 'No se encontraron registros de logística o despacho asociados en el sistema.';
+                }
+
+                doc.font('Helvetica-Bold').fontSize(7);
+                let hLeft = 0;
+                for (const ln of logLinesLeft) {
+                    ln.h = Math.max(9.5, Math.ceil(doc.heightOfString(`${ln.label}${ln.value}`, { width: logLeftW })) + 1.5);
+                    hLeft += ln.h + 1.5;
+                }
+                let hRight = 0;
+                for (const ln of logLinesRight) {
+                    ln.h = Math.max(9.5, Math.ceil(doc.heightOfString(`${ln.label}${ln.value}`, { width: logRightW })) + 1.5);
+                    hRight += ln.h + 1.5;
+                }
+                let hSingle = 0;
+                if (logSingleMsg) {
+                    doc.font('Helvetica').fontSize(7);
+                    hSingle = Math.max(11, Math.ceil(doc.heightOfString(logSingleMsg, { width: cardInnerEndX - cardInnerX })) + 2);
+                }
+                logBlockH = 7 + 11 + (logSingleMsg ? hSingle : Math.max(hLeft, hRight));
+            }
+
+            detailedBoxHeight = 8 + 22 + itemsTotalH + totalsBlockH + (mostrarBloqueLogistica ? logBlockH : 0) + 6;
+            detFacturaLayout = {
+                esNotaCredito: mov.tipo_comprobante === 'NOTA_CREDITO',
+                itemRows,
+                totalQty,
+                totalSubtotal,
+                mostrarBloqueLogistica,
+                logLeftX,
+                logLeftW,
+                logRightX,
+                logRightW,
+                logLinesLeft,
+                logLinesRight,
+                logSingleMsg,
+                logBlockH
+            };
         } else if (esDetalladoHoras) {
-            detailedBoxHeight = 48 + (mov.jornadas_detalle.length * 13) + 16;
+            doc.font('Helvetica').fontSize(7);
+            const jRows = mov.jornadas_detalle.map(j => {
+                const fIng = new Date(j.fecha_ingreso);
+                const fEgr = j.fecha_egreso ? new Date(j.fecha_egreso) : null;
+                const diaStr = fIng.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+                const horaIngStr = fIng.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
+                const horaEgrStr = fEgr ? fEgr.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }) : 'En curso';
+                const hsVal = parseFloat(j.horas_totales) || 0;
+                const minVal = parseInt(j.minutos_totales) || Math.round(hsVal * 60);
+                const hEntera = Math.floor(minVal / 60);
+                const mResto = minVal % 60;
+                const duracionStr = `${horaIngStr} a ${horaEgrStr} (${hEntera}h ${mResto}m)`;
+                const tarifaVal = parseFloat(j.valor_hora_aplicado) || 0;
+                const subVal = parseFloat(j.monto_total) || (hsVal * tarifaVal);
+                const hDur = doc.heightOfString(duracionStr, { width: 140 });
+                return { diaStr, duracionStr, hsVal, tarifaVal, subVal, rowH: Math.max(12, Math.ceil(hDur) + 3) };
+            });
+            const jTotalH = jRows.reduce((s, r) => s + r.rowH, 0);
+            detailedBoxHeight = 8 + 22 + jTotalH + 18 + 6;
+            detHorasLayout = { jRows };
         } else if (esDetalladoRendimiento) {
-            detailedBoxHeight = 58;
+            const meta = mov.meta_parsed || (mov.metadatos ? (typeof mov.metadatos === 'string' ? JSON.parse(mov.metadatos) : mov.metadatos) : {});
+            const artNombre = meta.articulo_nombre || meta.articulo_codigo || 'Producción';
+            const artCodigo = meta.articulo_codigo ? ` (${meta.articulo_codigo})` : '';
+            const cantVal = parseFloat(meta.cantidad) || 1;
+            const umVal = meta.unidad_medida || 'kg';
+            const montoVal = parseFloat(mov.monto) || 0;
+            const tarifaUnit = cantVal > 0 ? (montoVal / cantVal) : montoVal;
+            const tareaDesc = (mov.produccion_articulos && mov.produccion_articulos.length > 0)
+                ? ` | Tarea: ${mov.produccion_articulos[0].descripcion}`
+                : '';
+            const textoArtTarea = `${artNombre}${artCodigo}${tareaDesc}`;
+            doc.font('Helvetica').fontSize(7);
+            const hArtTarea = doc.heightOfString(textoArtTarea, { width: 205 });
+            detailedBoxHeight = Math.max(54, 8 + 22 + Math.ceil(hArtTarea) + 10);
+            detRendLayout = { meta, textoArtTarea, cantVal, umVal, montoVal, tarifaUnit };
         } else if (esDetalladoPago) {
-            detailedBoxHeight = 46;
+            const nroTransfStr = mov.numero_comprobante || `PAGO-TRANSF-${String(mov.id).padStart(8, '0')}`;
+            const pagoTxt = `Banco: Banco Galicia   |   Tipo: Transferencia a Terceros   |   Comprobante: ${nroTransfStr}   |   Importe: - ${formatCurrency(mov.monto)}`;
+            doc.font('Helvetica').fontSize(7);
+            const hPagoTxt = doc.heightOfString(pagoTxt, { width: contentWidth - 50 });
+            detailedBoxHeight = Math.max(42, 7 + 14 + Math.ceil(hPagoTxt) + 9);
+            detPagoLayout = { pagoTxt };
         }
-        
+
+        const esBloqueMasAltoQuePagina = (rowHeight + detailedBoxHeight) > (doc.page.height - 95);
+        const alturaSalto = esBloqueMasAltoQuePagina ? (rowHeight + 60) : (rowHeight + detailedBoxHeight + (detailedBoxHeight > 0 ? 10 : 0));
+
         // Control de salto de página antes de renderizar la fila para mantener el bloque unido
-        if (yPos > doc.page.height - 85 - detailedBoxHeight - rowHeight) {
+        if (yPos > doc.page.height - 85 - alturaSalto) {
             doc.addPage();
             yPos = 40;
-            
-            doc.save();
-            doc.rect(leftColumn, yPos, contentWidth, 14).fillColor('#8e4785').fill();
-            doc.restore();
-            
-            doc.fontSize(8).font('Helvetica-Bold').fillColor('#ffffff');
-            doc.text('Fecha', leftColumn + 8, yPos + 3);
-            doc.text('Concepto / Descripción', leftColumn + 80, yPos + 3);
-            doc.text('Tipo', leftColumn + 270, yPos + 3);
-            doc.text('Débito (+)', leftColumn + 330, yPos + 3, { width: 60, align: 'right' });
-            doc.text('Crédito (-)', leftColumn + 395, yPos + 3, { width: 60, align: 'right' });
-            doc.text('Saldo Acum.', leftColumn + 460, yPos + 3, { width: 50, align: 'right' });
-            
+            dibujarEncabezadoTablaMovimientos(yPos);
             yPos += 19;
             doc.fontSize(8).font('Helvetica').fillColor('#1e293b');
         }
@@ -2411,154 +2597,204 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
             doc.restore();
         }
 
-        // Renderizar fila principal
-        doc.fontSize(8).font('Helvetica').fillColor('#1e293b');
-        doc.text(fechaStr, leftColumn + 8, yPos);
+        // Renderizar fila principal con columnas estrictamente disjuntas
+        doc.fontSize(7.6).font('Helvetica').fillColor('#1e293b');
+        doc.text(fechaStr, tblFechaX, yPos, { width: tblFechaW });
         
         // Escribir el concepto con wrap y ancho limitado
-        doc.font('Helvetica-Bold').text(desc, leftColumn + 80, yPos, { width: 185 }).font('Helvetica');
+        doc.fontSize(7.8).font('Helvetica-Bold').text(desc, tblConceptoX, yPos, { width: tblConceptoW });
         if (subLineaMov) {
             doc.fontSize(6.2).font('Helvetica-Bold').fillColor(subLineaColor)
-               .text(subLineaMov, leftColumn + 80, yPos + descHeight + 0.5, { width: 235, lineBreak: false });
-            doc.fontSize(8).font('Helvetica').fillColor('#1e293b');
+               .text(subLineaMov, tblConceptoX, yPos + descHeight + 1, { width: tblConceptoW });
+            doc.fillColor('#1e293b');
         }
         
-        doc.text(tipoComp, leftColumn + 270, yPos);
+        doc.fontSize(7.2).font('Helvetica').fillColor('#1e293b')
+           .text(tipoComp, tblTipoX, yPos, { width: tblTipoW });
         
+        doc.fontSize(7.4).font('Helvetica');
         if (esDebito) {
-            doc.fillColor('#b91c1c'); // Rojo para débitos
-            doc.text(`+${debitoText}`, leftColumn + 310, yPos, { width: 80, align: 'right' });
+            doc.fillColor('#b91c1c');
+            doc.text(`+${debitoText}`, tblDebitoX, yPos, { width: tblDebitoW, align: 'right' });
         } else {
             doc.fillColor('#1e293b');
-            doc.text('-', leftColumn + 310, yPos, { width: 80, align: 'right' });
+            doc.text('-', tblDebitoX, yPos, { width: tblDebitoW, align: 'right' });
         }
         
         if (!esDebito) {
-            doc.fillColor('#047857'); // Verde para créditos
-            doc.text(`-${creditoText}`, leftColumn + 375, yPos, { width: 80, align: 'right' });
+            doc.fillColor('#047857');
+            doc.text(`-${creditoText}`, tblCreditoX, yPos, { width: tblCreditoW, align: 'right' });
         } else {
             doc.fillColor('#1e293b');
-            doc.text('-', leftColumn + 375, yPos, { width: 80, align: 'right' });
+            doc.text('-', tblCreditoX, yPos, { width: tblCreditoW, align: 'right' });
         }
         
         doc.fillColor('#1e293b');
-        doc.text(formatCurrency(saldoRes), leftColumn + 430, yPos, { width: 80, align: 'right' });
+        doc.text(formatCurrency(saldoRes), tblSaldoX, yPos, { width: tblSaldoW, align: 'right' });
         
         yPos += rowHeight;
 
         // Renderizar caja detallada si corresponde
-        if (esDetalladoFactura) {
-            doc.save();
-            // Dibujar fondo de caja lavanda/gris
-            doc.roundedRect(leftColumn + 15, yPos, contentWidth - 30, detailedBoxHeight, 4).fillColor('#f8fafc').fill();
-            doc.roundedRect(leftColumn + 15, yPos, contentWidth - 30, detailedBoxHeight, 4).strokeColor('#cbd5e1').lineWidth(0.5).stroke();
-            doc.restore();
+        if (esDetalladoFactura && detFacturaLayout) {
+            const {
+                esNotaCredito,
+                itemRows,
+                totalQty,
+                totalSubtotal,
+                mostrarBloqueLogistica,
+                logLeftX,
+                logLeftW,
+                logRightX,
+                logRightW,
+                logLinesLeft,
+                logLinesRight,
+                logSingleMsg
+            } = detFacturaLayout;
+            const tituloDetalle = esNotaCredito ? 'DETALLE DE NOTA DE CRÉDITO' : 'DETALLE DE FACTURACIÓN';
+            const colorTituloDetalle = esNotaCredito ? '#0f766e' : '#6b21a8';
+            const bgDetalle = esNotaCredito ? '#f0fdfa' : '#f8fafc';
+            const strokeDetalle = esNotaCredito ? '#99f6e4' : '#cbd5e1';
 
-            let boxYPos = yPos + 8;
-            doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#6b21a8');
-            doc.text('DETALLE DE FACTURACIÓN', leftColumn + 25, boxYPos);
-            doc.fontSize(7).font('Helvetica-Bold').fillColor('#64748b');
-            doc.text('Artículo / Concepto', leftColumn + 25, boxYPos + 12);
-            doc.text('Cant.', leftColumn + 260, boxYPos + 12, { width: 30, align: 'right' });
-            doc.text('P. Unitario', leftColumn + 300, boxYPos + 12, { width: 60, align: 'right' });
-            doc.text('Subtotal', leftColumn + 370, boxYPos + 12, { width: 60, align: 'right' });
+            const renderHeaderTarjetaItems = (startY, boxHeightActual, esContinuacion = false) => {
+                doc.save();
+                doc.roundedRect(leftColumn + 15, startY, contentWidth - 30, boxHeightActual, 4).fillColor(bgDetalle).fill();
+                doc.roundedRect(leftColumn + 15, startY, contentWidth - 30, boxHeightActual, 4).strokeColor(strokeDetalle).lineWidth(0.5).stroke();
+                doc.restore();
 
-            boxYPos += 22;
-            doc.font('Helvetica').fontSize(7).fillColor('#334155');
-            if (mov.items && mov.items.length > 0) {
-                let totalQty = 0;
-                let totalSubtotal = 0;
-                mov.items.forEach(item => {
-                    const pUnit = (parseInt(mov.pto_vta) === 90) 
-                        ? ((parseFloat(item.imp_neto) + parseFloat(item.imp_iva || 0)) / (parseFloat(item.qty) || 1))
-                        : parseFloat(item.p_unit);
-                    const subtotal = (parseInt(mov.pto_vta) === 90)
-                        ? (parseFloat(item.imp_neto) + parseFloat(item.imp_iva || 0))
-                        : parseFloat(item.imp_neto);
+                const innerY = startY + 8;
+                doc.fontSize(7.5).font('Helvetica-Bold').fillColor(colorTituloDetalle);
+                doc.text(esContinuacion ? `${tituloDetalle} (cont.)` : tituloDetalle, cardInnerX, innerY, { width: cardInnerEndX - cardInnerX });
+                doc.fontSize(7).font('Helvetica-Bold').fillColor('#64748b');
+                doc.text('Artículo / Concepto', itemDescX, innerY + 12, { width: itemDescW });
+                doc.text('Cant.', itemCantX, innerY + 12, { width: itemCantW, align: 'right' });
+                doc.text('P. Unitario', itemPUnitX, innerY + 12, { width: itemPUnitW, align: 'right' });
+                doc.text('Subtotal', itemSubX, innerY + 12, { width: itemSubW, align: 'right' });
+                return innerY + 22;
+            };
 
-                    totalQty += parseFloat(item.qty) || 0;
-                    totalSubtotal += subtotal;
-
-                    doc.text(item.descripcion, leftColumn + 25, boxYPos);
-                    doc.text(parseFloat(item.qty).toFixed(0), leftColumn + 260, boxYPos, { width: 30, align: 'right' });
-                    doc.text(formatCurrency(pUnit), leftColumn + 300, boxYPos, { width: 60, align: 'right' });
-                    doc.text(formatCurrency(subtotal), leftColumn + 370, boxYPos, { width: 60, align: 'right' });
+            let boxYPos;
+            if (!esBloqueMasAltoQuePagina) {
+                boxYPos = renderHeaderTarjetaItems(yPos, detailedBoxHeight, false);
+                doc.font('Helvetica').fontSize(7).fillColor('#334155');
+                if (itemRows.length > 0) {
+                    for (const rowIt of itemRows) {
+                        doc.text(rowIt.descLimpia, itemDescX, boxYPos, { width: itemDescW });
+                        doc.text(rowIt.qtyNum.toFixed(0), itemCantX, boxYPos, { width: itemCantW, align: 'right' });
+                        doc.text(formatCurrency(rowIt.pUnit), itemPUnitX, boxYPos, { width: itemPUnitW, align: 'right' });
+                        doc.text(formatCurrency(rowIt.subtotal), itemSubX, boxYPos, { width: itemSubW, align: 'right' });
+                        boxYPos += rowIt.rowH;
+                    }
+                    doc.moveTo(cardInnerX, boxYPos).lineTo(cardInnerEndX, boxYPos).strokeColor(strokeDetalle).lineWidth(0.5).stroke();
+                    boxYPos += 4;
+                    doc.fontSize(7).font('Helvetica-Bold').fillColor('#334155');
+                    doc.text('TOTAL:', itemDescX, boxYPos, { width: itemDescW });
+                    doc.text(totalQty.toFixed(0), itemCantX, boxYPos, { width: itemCantW, align: 'right' });
+                    doc.text(formatCurrency(totalSubtotal), itemSubX, boxYPos, { width: itemSubW, align: 'right' });
+                    boxYPos += 14;
+                } else {
+                    doc.text('No hay ítems registrados para este comprobante.', itemDescX, boxYPos, { width: cardInnerEndX - cardInnerX });
                     boxYPos += 13;
-                });
+                }
 
-                // Línea de totales
-                doc.moveTo(leftColumn + 25, boxYPos).lineTo(leftColumn + 430, boxYPos).strokeColor('#cbd5e1').lineWidth(0.5).stroke();
-                boxYPos += 4;
+                if (mostrarBloqueLogistica) {
+                    doc.moveTo(cardInnerX, boxYPos).lineTo(cardInnerEndX, boxYPos).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
+                    boxYPos += 7;
+                    doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#d97706')
+                       .text('TRAZABILIDAD Y ENTREGA LOGÍSTICA', cardInnerX, boxYPos, { width: cardInnerEndX - cardInnerX });
+                    boxYPos += 11;
+                    doc.fontSize(7).font('Helvetica').fillColor('#334155');
 
-                // Escribir totales
-                doc.fontSize(7).font('Helvetica-Bold').fillColor('#334155');
-                doc.text('TOTAL:', leftColumn + 25, boxYPos);
-                doc.text(totalQty.toFixed(0), leftColumn + 260, boxYPos, { width: 30, align: 'right' });
-                doc.text(formatCurrency(totalSubtotal), leftColumn + 370, boxYPos, { width: 60, align: 'right' });
-                boxYPos += 13;
+                    if (logSingleMsg) {
+                        doc.text(logSingleMsg, cardInnerX, boxYPos, { width: cardInnerEndX - cardInnerX });
+                    } else {
+                        let yLogLeft = boxYPos;
+                        for (const ln of logLinesLeft) {
+                            doc.font('Helvetica-Bold').text(ln.label, logLeftX, yLogLeft, { continued: true, width: logLeftW })
+                               .font('Helvetica').text(ln.value, { width: logLeftW });
+                            yLogLeft += ln.h + 1.5;
+                        }
+                        let yLogRight = boxYPos;
+                        for (const ln of logLinesRight) {
+                            doc.font('Helvetica-Bold').text(ln.label, logRightX, yLogRight, { continued: true, width: logRightW })
+                               .font('Helvetica').text(ln.value, { width: logRightW });
+                            yLogRight += ln.h + 1.5;
+                        }
+                    }
+                }
+                yPos += detailedBoxHeight + 10;
             } else {
-                doc.text('No hay ítems registrados para esta factura.', leftColumn + 25, boxYPos);
-                boxYPos += 13;
+                // Paginación segura para comprobantes con decenas de ítems que superan 1 página A4
+                let idxIt = 0;
+                let esCont = false;
+                while (idxIt < itemRows.length) {
+                    const maxDisp = doc.page.height - 68 - yPos;
+                    const pageRows = [];
+                    let accH = 36;
+                    while (idxIt < itemRows.length && (pageRows.length === 0 || accH + itemRows[idxIt].rowH <= maxDisp)) {
+                        pageRows.push(itemRows[idxIt]);
+                        accH += itemRows[idxIt].rowH;
+                        idxIt += 1;
+                    }
+                    const esUltima = idxIt >= itemRows.length;
+                    const extraUltima = esUltima ? (18 + (mostrarBloqueLogistica ? detFacturaLayout.logBlockH : 0)) : 0;
+                    const chunkBoxH = accH + extraUltima;
+                    if (yPos + chunkBoxH > doc.page.height - 62 && yPos > 60) {
+                        doc.addPage();
+                        yPos = 40;
+                    }
+                    boxYPos = renderHeaderTarjetaItems(yPos, chunkBoxH, esCont);
+                    doc.font('Helvetica').fontSize(7).fillColor('#334155');
+                    for (const rowIt of pageRows) {
+                        doc.text(rowIt.descLimpia, itemDescX, boxYPos, { width: itemDescW });
+                        doc.text(rowIt.qtyNum.toFixed(0), itemCantX, boxYPos, { width: itemCantW, align: 'right' });
+                        doc.text(formatCurrency(rowIt.pUnit), itemPUnitX, boxYPos, { width: itemPUnitW, align: 'right' });
+                        doc.text(formatCurrency(rowIt.subtotal), itemSubX, boxYPos, { width: itemSubW, align: 'right' });
+                        boxYPos += rowIt.rowH;
+                    }
+                    if (esUltima) {
+                        doc.moveTo(cardInnerX, boxYPos).lineTo(cardInnerEndX, boxYPos).strokeColor(strokeDetalle).lineWidth(0.5).stroke();
+                        boxYPos += 4;
+                        doc.fontSize(7).font('Helvetica-Bold').fillColor('#334155');
+                        doc.text('TOTAL:', itemDescX, boxYPos, { width: itemDescW });
+                        doc.text(totalQty.toFixed(0), itemCantX, boxYPos, { width: itemCantW, align: 'right' });
+                        doc.text(formatCurrency(totalSubtotal), itemSubX, boxYPos, { width: itemSubW, align: 'right' });
+                        boxYPos += 14;
+                        if (mostrarBloqueLogistica) {
+                            doc.moveTo(cardInnerX, boxYPos).lineTo(cardInnerEndX, boxYPos).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
+                            boxYPos += 7;
+                            doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#d97706')
+                               .text('TRAZABILIDAD Y ENTREGA LOGÍSTICA', cardInnerX, boxYPos, { width: cardInnerEndX - cardInnerX });
+                            boxYPos += 11;
+                            doc.fontSize(7).font('Helvetica').fillColor('#334155');
+                            if (logSingleMsg) {
+                                doc.text(logSingleMsg, cardInnerX, boxYPos, { width: cardInnerEndX - cardInnerX });
+                            } else {
+                                let yLogLeft = boxYPos;
+                                for (const ln of logLinesLeft) {
+                                    doc.font('Helvetica-Bold').text(ln.label, logLeftX, yLogLeft, { continued: true, width: logLeftW })
+                                       .font('Helvetica').text(ln.value, { width: logLeftW });
+                                    yLogLeft += ln.h + 1.5;
+                                }
+                                let yLogRight = boxYPos;
+                                for (const ln of logLinesRight) {
+                                    doc.font('Helvetica-Bold').text(ln.label, logRightX, yLogRight, { continued: true, width: logRightW })
+                                       .font('Helvetica').text(ln.value, { width: logRightW });
+                                    yLogRight += ln.h + 1.5;
+                                }
+                            }
+                        }
+                    }
+                    yPos += chunkBoxH + 10;
+                    if (!esUltima) {
+                        doc.addPage();
+                        yPos = 40;
+                        dibujarEncabezadoTablaMovimientos(yPos);
+                        yPos += 19;
+                        esCont = true;
+                    }
+                }
             }
-
-            // Separador interno
-            doc.moveTo(leftColumn + 25, boxYPos).lineTo(leftColumn + contentWidth - 25, boxYPos).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
-            boxYPos += 6;
-
-            // Datos Logísticos
-            doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#d97706').text('TRAZABILIDAD Y ENTREGA LOGÍSTICA', leftColumn + 25, boxYPos);
-            
-            boxYPos += 11;
-            doc.fontSize(7).font('Helvetica').fillColor('#334155');
-            const log = mov.logistica;
-            if (log) {
-                const esEnvio = log.id_ruta !== null;
-                const modText = esEnvio ? 'Envío Logístico (Distribución)' : 'Retiro por depósito (Presencial)';
-                
-                doc.font('Helvetica-Bold').text('Modalidad: ', leftColumn + 25, boxYPos, { continued: true })
-                   .font('Helvetica').text(modText);
-
-                if (esEnvio) {
-                    doc.font('Helvetica-Bold').text('Hoja de Ruta: ', leftColumn + 25, boxYPos + 9, { continued: true })
-                       .font('Helvetica').text(log.nombre_ruta || 'S/D');
-                    doc.font('Helvetica-Bold').text('Chofer Asignado: ', leftColumn + 25, boxYPos + 18, { continued: true })
-                       .font('Helvetica').text(log.chofer_nombre_completo || 'S/D');
-                }
-
-                const colRight = leftColumn + (contentWidth / 2) + 20;
-                let recepcionText = 'Pendiente de entrega';
-                const receptorName = log.receptor_nombre ? String(log.receptor_nombre).trim() : '';
-                const receptorVinculo = log.receptor_vinculo ? ` (${String(log.receptor_vinculo).trim()})` : '';
-                const dniText = log.dni_receptor ? ` - DNI: ${String(log.dni_receptor).trim()}` : '';
-                if (log.estado_logistico === 'ENTREGADO_DEPOSITO') {
-                    recepcionText = receptorName ? `Retirado por ${receptorName}${receptorVinculo}${dniText}` : 'Retirado en depósito';
-                } else if (log.estado_logistico === 'ENTREGADO') {
-                    recepcionText = receptorName ? `Recibido por ${receptorName}${receptorVinculo}${dniText}` : 'Entregado';
-                } else if (log.estado_logistico === 'RECHAZADO') {
-                    recepcionText = `Rechazado en destino`;
-                }
-
-                doc.font('Helvetica-Bold').text(receptorName ? 'Estado / Receptor: ' : 'Estado: ', colRight, boxYPos, { continued: true })
-                   .font('Helvetica').text(recepcionText);
-
-                const fechaEnt = log.event_fecha_entrega || log.fecha_entrega_real;
-                doc.font('Helvetica-Bold').text('Fecha de Entrega: ', colRight, boxYPos + 9, { continued: true })
-                   .font('Helvetica').text(fechaEnt ? new Date(fechaEnt).toLocaleString('es-AR') : 'S/D');
-
-                const tieneFirma = log.firma_digital !== null && log.firma_digital !== undefined && String(log.firma_digital).trim() !== '';
-                if (tieneFirma) {
-                    const msgFirma = log.estado_logistico === 'ENTREGADO_DEPOSITO'
-                        ? 'Confirmada digitalmente (Firma de retiro)'
-                        : 'Confirmada digitalmente (QR / Firma)';
-                    doc.font('Helvetica-Bold').text('Conformidad: ', colRight, boxYPos + 18, { continued: true })
-                       .font('Helvetica').text(msgFirma);
-                }
-            } else {
-                doc.text('No se encontraron registros de logística o despacho asociados en el sistema.', leftColumn + 25, boxYPos);
-            }
-
-            yPos += detailedBoxHeight + 10;
-        } else if (esDetalladoHoras) {
+        } else if (esDetalladoHoras && detHorasLayout) {
             doc.save();
             doc.roundedRect(leftColumn + 15, yPos, contentWidth - 30, detailedBoxHeight, 4).fillColor('#faf5ff').fill();
             doc.roundedRect(leftColumn + 15, yPos, contentWidth - 30, detailedBoxHeight, 4).strokeColor('#d8b4fe').lineWidth(0.5).stroke();
@@ -2566,14 +2802,14 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
 
             let boxYPos = yPos + 7;
             doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#7e22ce');
-            doc.text(`DESGLOSE DE JORNADAS LIQUIDADAS (${mov.jornadas_detalle.length} ${mov.jornadas_detalle.length === 1 ? 'jornada' : 'jornadas'} en depósito)`, leftColumn + 25, boxYPos);
+            doc.text(`DESGLOSE DE JORNADAS LIQUIDADAS (${mov.jornadas_detalle.length} ${mov.jornadas_detalle.length === 1 ? 'jornada' : 'jornadas'} en depósito)`, cardInnerX, boxYPos, { width: cardInnerEndX - cardInnerX });
             
             doc.fontSize(7).font('Helvetica-Bold').fillColor('#64748b');
-            doc.text('Fecha', leftColumn + 25, boxYPos + 12);
-            doc.text('Horario (Entrada - Salida)', leftColumn + 90, boxYPos + 12);
-            doc.text('Horas', leftColumn + 235, boxYPos + 12, { width: 45, align: 'right' });
-            doc.text('Tarifa / Hora', leftColumn + 295, boxYPos + 12, { width: 65, align: 'right' });
-            doc.text('Subtotal', leftColumn + 375, boxYPos + 12, { width: 55, align: 'right' });
+            doc.text('Fecha', cardInnerX, boxYPos + 12, { width: 60 });
+            doc.text('Horario (Entrada - Salida)', leftColumn + 90, boxYPos + 12, { width: 140 });
+            doc.text('Horas', leftColumn + 235, boxYPos + 12, { width: 50, align: 'right' });
+            doc.text('Tarifa / Hora', leftColumn + 292, boxYPos + 12, { width: 88, align: 'right' });
+            doc.text('Subtotal', leftColumn + 386, boxYPos + 12, { width: 104, align: 'right' });
 
             boxYPos += 22;
             doc.font('Helvetica').fontSize(7).fillColor('#334155');
@@ -2581,97 +2817,67 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
             let sumHoras = 0;
             let sumMonto = 0;
             
-            mov.jornadas_detalle.forEach(j => {
-                const fIng = new Date(j.fecha_ingreso);
-                const fEgr = j.fecha_egreso ? new Date(j.fecha_egreso) : null;
-                const diaStr = fIng.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' });
-                const horaIngStr = fIng.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
-                const horaEgrStr = fEgr ? fEgr.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }) : 'En curso';
-                
-                const hsVal = parseFloat(j.horas_totales) || 0;
-                const minVal = parseInt(j.minutos_totales) || Math.round(hsVal * 60);
-                const hEntera = Math.floor(minVal / 60);
-                const mResto = minVal % 60;
-                const duracionStr = `${horaIngStr} a ${horaEgrStr} (${hEntera}h ${mResto}m)`;
-                
-                const tarifaVal = parseFloat(j.valor_hora_aplicado) || 0;
-                const subVal = parseFloat(j.monto_total) || (hsVal * tarifaVal);
-                
-                sumHoras += hsVal;
-                sumMonto += subVal;
+            for (const jr of detHorasLayout.jRows) {
+                sumHoras += jr.hsVal;
+                sumMonto += jr.subVal;
 
-                doc.text(diaStr, leftColumn + 25, boxYPos);
-                doc.text(duracionStr, leftColumn + 90, boxYPos);
-                doc.text(`${hsVal.toFixed(2)} hs`, leftColumn + 235, boxYPos, { width: 45, align: 'right' });
-                doc.text(formatCurrency(tarifaVal), leftColumn + 295, boxYPos, { width: 65, align: 'right' });
-                doc.text(formatCurrency(subVal), leftColumn + 375, boxYPos, { width: 55, align: 'right' });
-                boxYPos += 13;
-            });
+                doc.text(jr.diaStr, cardInnerX, boxYPos, { width: 60 });
+                doc.text(jr.duracionStr, leftColumn + 90, boxYPos, { width: 140 });
+                doc.text(`${jr.hsVal.toFixed(2)} hs`, leftColumn + 235, boxYPos, { width: 50, align: 'right' });
+                doc.text(formatCurrency(jr.tarifaVal), leftColumn + 292, boxYPos, { width: 88, align: 'right' });
+                doc.text(formatCurrency(jr.subVal), leftColumn + 386, boxYPos, { width: 104, align: 'right' });
+                boxYPos += jr.rowH;
+            }
 
             // Línea de totales
-            doc.moveTo(leftColumn + 25, boxYPos).lineTo(leftColumn + 430, boxYPos).strokeColor('#d8b4fe').lineWidth(0.5).stroke();
+            doc.moveTo(cardInnerX, boxYPos).lineTo(cardInnerEndX, boxYPos).strokeColor('#d8b4fe').lineWidth(0.5).stroke();
             boxYPos += 4;
 
             doc.fontSize(7).font('Helvetica-Bold').fillColor('#7e22ce');
-            doc.text(`TOTAL LIQUIDADO (${mov.jornadas_detalle.length} JORNADAS):`, leftColumn + 25, boxYPos);
-            doc.text(`${sumHoras.toFixed(2)} hs`, leftColumn + 235, boxYPos, { width: 45, align: 'right' });
-            doc.text(formatCurrency(sumMonto), leftColumn + 375, boxYPos, { width: 55, align: 'right' });
+            doc.text(`TOTAL LIQUIDADO (${mov.jornadas_detalle.length} JORNADAS):`, cardInnerX, boxYPos, { width: 205 });
+            doc.text(`${sumHoras.toFixed(2)} hs`, leftColumn + 235, boxYPos, { width: 50, align: 'right' });
+            doc.text(formatCurrency(sumMonto), leftColumn + 386, boxYPos, { width: 104, align: 'right' });
 
             yPos += detailedBoxHeight + 10;
-        } else if (esDetalladoRendimiento) {
+        } else if (esDetalladoRendimiento && detRendLayout) {
             doc.save();
             doc.roundedRect(leftColumn + 15, yPos, contentWidth - 30, detailedBoxHeight, 4).fillColor('#f0fdf4').fill();
             doc.roundedRect(leftColumn + 15, yPos, contentWidth - 30, detailedBoxHeight, 4).strokeColor('#86efac').lineWidth(0.5).stroke();
             doc.restore();
 
             let boxYPos = yPos + 7;
-            const meta = mov.meta_parsed || (mov.metadatos ? (typeof mov.metadatos === 'string' ? JSON.parse(mov.metadatos) : mov.metadatos) : {});
-            const nroCarro = meta.carro_id ? `#${meta.carro_id}` : 'Externo';
+            const nroCarro = detRendLayout.meta.carro_id ? `#${detRendLayout.meta.carro_id}` : 'Externo';
             
             doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#15803d');
-            doc.text(`DESGLOSE DE PRODUCCIÓN EXTERNA / RENDIMIENTO (CARRO ${nroCarro})`, leftColumn + 25, boxYPos);
+            doc.text(`DESGLOSE DE PRODUCCIÓN EXTERNA / RENDIMIENTO (CARRO ${nroCarro})`, cardInnerX, boxYPos, { width: cardInnerEndX - cardInnerX });
             
             doc.fontSize(7).font('Helvetica-Bold').fillColor('#64748b');
-            doc.text('Artículo Elaborado / Proceso', leftColumn + 25, boxYPos + 12);
-            doc.text('Cantidad', leftColumn + 235, boxYPos + 12, { width: 45, align: 'right' });
-            doc.text('Tarifa / Unidad', leftColumn + 295, boxYPos + 12, { width: 65, align: 'right' });
-            doc.text('Subtotal', leftColumn + 375, boxYPos + 12, { width: 55, align: 'right' });
+            doc.text('Artículo Elaborado / Proceso', cardInnerX, boxYPos + 12, { width: 205 });
+            doc.text('Cantidad', leftColumn + 235, boxYPos + 12, { width: 55, align: 'right' });
+            doc.text('Tarifa / Unidad', leftColumn + 296, boxYPos + 12, { width: 88, align: 'right' });
+            doc.text('Subtotal', leftColumn + 390, boxYPos + 12, { width: 100, align: 'right' });
 
             boxYPos += 22;
             doc.font('Helvetica').fontSize(7).fillColor('#334155');
-
-            const artNombre = meta.articulo_nombre || meta.articulo_codigo || 'Producción';
-            const artCodigo = meta.articulo_codigo ? ` (${meta.articulo_codigo})` : '';
-            const cantVal = parseFloat(meta.cantidad) || 1;
-            const umVal = meta.unidad_medida || 'kg';
-            const montoVal = parseFloat(mov.monto) || 0;
-            const tarifaUnit = cantVal > 0 ? (montoVal / cantVal) : montoVal;
-
-            let tareaDesc = '';
-            if (mov.produccion_articulos && mov.produccion_articulos.length > 0) {
-                tareaDesc = ` | Tarea: ${mov.produccion_articulos[0].descripcion}`;
-            }
-
-            doc.text(`${artNombre}${artCodigo}${tareaDesc}`, leftColumn + 25, boxYPos, { width: 205 });
-            doc.text(`${cantVal.toFixed(2)} ${umVal}`, leftColumn + 235, boxYPos, { width: 45, align: 'right' });
-            doc.text(formatCurrency(tarifaUnit), leftColumn + 295, boxYPos, { width: 65, align: 'right' });
-            doc.text(formatCurrency(montoVal), leftColumn + 375, boxYPos, { width: 55, align: 'right' });
+            doc.text(detRendLayout.textoArtTarea, cardInnerX, boxYPos, { width: 205 });
+            doc.text(`${detRendLayout.cantVal.toFixed(2)} ${detRendLayout.umVal}`, leftColumn + 235, boxYPos, { width: 55, align: 'right' });
+            doc.text(formatCurrency(detRendLayout.tarifaUnit), leftColumn + 296, boxYPos, { width: 88, align: 'right' });
+            doc.text(formatCurrency(detRendLayout.montoVal), leftColumn + 390, boxYPos, { width: 100, align: 'right' });
 
             yPos += detailedBoxHeight + 10;
-        } else if (esDetalladoPago) {
+        } else if (esDetalladoPago && detPagoLayout) {
             doc.save();
             doc.roundedRect(leftColumn + 15, yPos, contentWidth - 30, detailedBoxHeight, 4).fillColor('#fef2f2').fill();
             doc.roundedRect(leftColumn + 15, yPos, contentWidth - 30, detailedBoxHeight, 4).strokeColor('#fecaca').lineWidth(0.5).stroke();
             doc.restore();
 
             let boxYPos = yPos + 7;
-            let nroTransfStr = mov.numero_comprobante || `PAGO-TRANSF-${String(mov.id).padStart(8, '0')}`;
             doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#991b1b');
-            doc.text('DETALLE DE PAGO / TRANSFERENCIA BANCARIA EMITIDA', leftColumn + 25, boxYPos);
+            doc.text('DETALLE DE PAGO / TRANSFERENCIA BANCARIA EMITIDA', cardInnerX, boxYPos, { width: cardInnerEndX - cardInnerX });
 
             boxYPos += 14;
             doc.fontSize(7).font('Helvetica').fillColor('#334155');
-            doc.text(`Banco: Banco Galicia   |   Tipo: Transferencia a Terceros   |   Comprobante: ${nroTransfStr}   |   Importe: - ${formatCurrency(mov.monto)}`, leftColumn + 25, boxYPos, { width: contentWidth - 50 });
+            doc.text(detPagoLayout.pagoTxt, cardInnerX, boxYPos, { width: contentWidth - 50 });
 
             yPos += detailedBoxHeight + 10;
         }
@@ -2690,28 +2896,17 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
         if (yPos > doc.page.height - 85 - 18) {
             doc.addPage();
             yPos = 40;
-            
-            doc.save();
-            doc.rect(leftColumn, yPos, contentWidth, 14).fillColor('#8e4785').fill();
-            doc.restore();
-            
-            doc.fontSize(8).font('Helvetica-Bold').fillColor('#ffffff');
-            doc.text('Fecha', leftColumn + 8, yPos + 3);
-            doc.text('Concepto / Descripción', leftColumn + 80, yPos + 3);
-            doc.text('Tipo', leftColumn + 270, yPos + 3);
-            doc.text('Débito (+)', leftColumn + 330, yPos + 3, { width: 60, align: 'right' });
-            doc.text('Crédito (-)', leftColumn + 395, yPos + 3, { width: 60, align: 'right' });
-            doc.text('Saldo Acum.', leftColumn + 460, yPos + 3, { width: 50, align: 'right' });
+            dibujarEncabezadoTablaMovimientos(yPos);
             yPos += 19;
         }
         
-        doc.fontSize(8).font('Helvetica').fillColor('#64748b');
-        doc.text('-', leftColumn + 8, yPos);
-        doc.font('Helvetica-Oblique').text('Saldo de Apertura / Ajuste Inicial', leftColumn + 80, yPos).font('Helvetica');
-        doc.text('Apertura', leftColumn + 270, yPos);
-        doc.text('-', leftColumn + 310, yPos, { width: 80, align: 'right' });
-        doc.text('-', leftColumn + 375, yPos, { width: 80, align: 'right' });
-        doc.text(formatCurrency(saldoApertura), leftColumn + 430, yPos, { width: 80, align: 'right' });
+        doc.fontSize(7.6).font('Helvetica').fillColor('#64748b');
+        doc.text('-', tblFechaX, yPos, { width: tblFechaW });
+        doc.font('Helvetica-Oblique').text('Saldo de Apertura / Ajuste Inicial', tblConceptoX, yPos, { width: tblConceptoW }).font('Helvetica');
+        doc.text('Apertura', tblTipoX, yPos, { width: tblTipoW });
+        doc.text('-', tblDebitoX, yPos, { width: tblDebitoW, align: 'right' });
+        doc.text('-', tblCreditoX, yPos, { width: tblCreditoW, align: 'right' });
+        doc.text(formatCurrency(saldoApertura), tblSaldoX, yPos, { width: tblSaldoW, align: 'right' });
         
         yPos += 18;
         doc.moveTo(leftColumn, yPos - 2)
@@ -2725,7 +2920,7 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
 
     // 4a. BANDA LIMPIA DE MEDIOS DE PAGO (al pie, fuera del encabezado)
     const boxMediosH = 30;
-    if (yPos + boxMediosH + 10 > doc.page.height - 55) {
+    if (yPos + boxMediosH + 10 > doc.page.height - 68) {
         doc.addPage();
         yPos = 40;
     }
@@ -2749,7 +2944,7 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
     const esInvitacionInicialPortal = Boolean(portalInfo && portalInfo.modo === 'INVITACION_INICIAL' && codigoActivacionPortal);
     const boxPortalH = 66;
 
-    if (yPos + boxPortalH + 14 > doc.page.height - 55) {
+    if (yPos + boxPortalH + 14 > doc.page.height - 68) {
         doc.addPage();
         yPos = 40;
     }
@@ -3168,7 +3363,29 @@ function dibujarReciboPDF(doc, mov) {
         : (metaRecibo.financiacion_facturada_nro || '');
     const modoFacInt = impMovRecibo?.modo_facturacion || metaRecibo.financiacion_facturada_modo || '';
     const refFacIntLimpia = formatearRefComprobanteFinanciacionCliente(rawRefFacInt, modoFacInt);
-    let tableHeight = tieneDesgloseCapitalInteres ? 78 : 60;
+    const conceptoColW = contentWidth - 130;
+
+    // Pre-medir altura dinámica de la tabla de concepto del recibo
+    let row1H = 24;
+    let row2H = 26;
+    let simpleDescH = 14;
+    let descLimpiaRecibo = '';
+    let textoRenglon2Fin = '';
+    if (tieneDesgloseCapitalInteres) {
+        const intNetoPre = impMovRecibo?.financiacion_neta_cancelada ?? metaRecibo.financiacion_neta_sobre ?? 0;
+        const intIvaPre = impMovRecibo?.financiacion_iva_cancelada ?? metaRecibo.financiacion_iva_sobre ?? 0;
+        const refFacIntPre = refFacIntLimpia ? ` · ${refFacIntLimpia}` : '';
+        textoRenglon2Fin = `2. Servicio de Financiaci\u00f3n (${formatCurrencyLocal(intNetoPre)} neto + ${formatCurrencyLocal(intIvaPre)} IVA 21%)${refFacIntPre}`;
+        doc.fontSize(8.2).font('Helvetica-Bold');
+        row2H = Math.max(24, Math.ceil(doc.heightOfString(textoRenglon2Fin, { width: conceptoColW })) + 10);
+    } else {
+        descLimpiaRecibo = limpiarDescripcionMovimientoClientePdf(mov, metaRecibo) || 'Cobro imputado en cuenta corriente.';
+        doc.fontSize(8.8).font('Helvetica-Bold');
+        simpleDescH = Math.max(14, Math.ceil(doc.heightOfString(descLimpiaRecibo, { width: conceptoColW })));
+    }
+    const tableHeight = tieneDesgloseCapitalInteres
+        ? (row1H + row2H + 28)
+        : Math.max(54, simpleDescH + 24);
 
     // Encabezado de Tabla
     doc.save();
@@ -3186,21 +3403,18 @@ function dibujarReciboPDF(doc, mov) {
     if (tieneDesgloseCapitalInteres) {
         const capCanc = impMovRecibo?.capital_cancelado_total ?? metaRecibo.capital_cancelado_sobre ?? mov.monto;
         const intConIva = impMovRecibo?.financiacion_con_iva_cancelada ?? metaRecibo.financiacion_con_iva_sobre ?? 0;
-        const intNeto = impMovRecibo?.financiacion_neta_cancelada ?? metaRecibo.financiacion_neta_sobre ?? 0;
-        const intIva = impMovRecibo?.financiacion_iva_cancelada ?? metaRecibo.financiacion_iva_sobre ?? 0;
         const totalSobreRecibo = impMovRecibo?.monto_pago_total ?? metaRecibo.monto_total_sobre ?? (parseFloat(capCanc) + parseFloat(intConIva));
         totalPagoRecibo = totalSobreRecibo;
         const refSobreStr = metaRecibo.codigo_sobre
             ? `Sobre #${metaRecibo.codigo_sobre}`
             : (metaRecibo.movimiento_bancario_id ? `Transferencia ref. #${metaRecibo.movimiento_bancario_id}` : `Recibo #${mov.id}`);
-        const refFacInt = refFacIntLimpia ? ` · ${refFacIntLimpia}` : '';
 
         // Renglón 1: Cancelación de Comprobantes (Mercadería)
         doc.fontSize(8.4).font('Helvetica-Bold').fillColor('#0f766e').text(
             `1. Cancelaci\u00f3n de comprobantes (mercader\u00eda)`,
             leftColumn + 10,
             rowY + 8,
-            { width: contentWidth - 130 }
+            { width: conceptoColW }
         );
         doc.fontSize(9.2).font('Helvetica-Bold').fillColor('#0f766e').text(
             formatCurrencyLocal(capCanc),
@@ -3209,43 +3423,43 @@ function dibujarReciboPDF(doc, mov) {
             { width: 100, align: 'right' }
         );
 
-        doc.moveTo(leftColumn + 8, rowY + 24).lineTo(leftColumn + contentWidth - 8, rowY + 24).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
+        doc.moveTo(leftColumn + 8, rowY + row1H).lineTo(leftColumn + contentWidth - 8, rowY + row1H).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
 
         // Renglón 2: Servicio de Financiación
         doc.fontSize(8.2).font('Helvetica-Bold').fillColor('#b45309').text(
-            `2. Servicio de Financiaci\u00f3n (${formatCurrencyLocal(intNeto)} neto + ${formatCurrencyLocal(intIva)} IVA 21%)${refFacInt}`,
+            textoRenglon2Fin,
             leftColumn + 10,
-            rowY + 29,
-            { width: contentWidth - 130 }
+            rowY + row1H + 5,
+            { width: conceptoColW }
         );
         doc.fontSize(9.2).font('Helvetica-Bold').fillColor('#b45309').text(
             formatCurrencyLocal(intConIva),
             pageWidth - leftColumn - 108,
-            rowY + 29,
+            rowY + row1H + 5,
             { width: 100, align: 'right' }
         );
 
         // Banda inferior de Total Recibido
+        const bandTopY = rowY + row1H + row2H;
         doc.save();
-        doc.rect(leftColumn + 1, rowY + 50, contentWidth - 2, 27).fillColor('#f0fdf4').fill();
-        doc.moveTo(leftColumn, rowY + 50).lineTo(leftColumn + contentWidth, rowY + 50).strokeColor('#cbd5e1').lineWidth(0.6).stroke();
+        doc.rect(leftColumn + 1, bandTopY, contentWidth - 2, 27).fillColor('#f0fdf4').fill();
+        doc.moveTo(leftColumn, bandTopY).lineTo(leftColumn + contentWidth, bandTopY).strokeColor('#cbd5e1').lineWidth(0.6).stroke();
         doc.restore();
 
         doc.fontSize(8.8).font('Helvetica-Bold').fillColor('#1e293b').text(
             `TOTAL RECIBIDO E IMPUTADO (${refSobreStr}):`,
             leftColumn + 10,
-            rowY + 59,
-            { width: contentWidth - 130 }
+            bandTopY + 9,
+            { width: conceptoColW }
         );
         doc.fontSize(10.5).font('Helvetica-Bold').fillColor('#16a34a').text(
             formatCurrencyLocal(totalSobreRecibo),
             pageWidth - leftColumn - 108,
-            rowY + 58,
+            bandTopY + 8,
             { width: 100, align: 'right' }
         );
     } else {
-        const descLimpiaRecibo = limpiarDescripcionMovimientoClientePdf(mov, metaRecibo);
-        doc.fontSize(8.8).font('Helvetica-Bold').fillColor('#1e293b').text(descLimpiaRecibo || 'Cobro imputado en cuenta corriente.', leftColumn + 10, rowY + 12, { width: contentWidth - 130 });
+        doc.fontSize(8.8).font('Helvetica-Bold').fillColor('#1e293b').text(descLimpiaRecibo, leftColumn + 10, rowY + 12, { width: conceptoColW });
         if (esPagoEmitido) {
             doc.fontSize(10.2).font('Helvetica-Bold').fillColor('#b91c1c').text(`- ${formatCurrencyLocal(mov.monto)}`, pageWidth - leftColumn - 108, rowY + 12, { width: 100, align: 'right' });
         } else {
@@ -3325,19 +3539,30 @@ function dibujarReciboPDF(doc, mov) {
         }
     }
 
-    doc.fontSize(8).font('Helvetica').fillColor('#475569').text(metaText, leftColumn + 8, metaY + 10, { width: pageWidth - leftColumn - 245 });
+    const colMetaW = pageWidth - leftColumn - 255 - 40; // margen seguro antes de balBoxX (pageWidth - leftColumn - 240)
+    let curMetaY = metaY + 11;
+    doc.fontSize(8).font('Helvetica').fillColor('#475569');
+    const hMetaText = Math.max(10, Math.ceil(doc.heightOfString(metaText, { width: colMetaW })) + 2);
+    doc.text(metaText, leftColumn + 8, curMetaY, { width: colMetaW });
+    curMetaY += hMetaText + 2;
     
-    let curMetaY = metaY + 20;
     if (desgloseText) {
-        doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#16a34a').text(desgloseText, leftColumn + 8, curMetaY, { width: pageWidth - leftColumn - 245 });
-        curMetaY += 11;
+        doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#16a34a');
+        const hDesglose = Math.max(10, Math.ceil(doc.heightOfString(desgloseText, { width: colMetaW })) + 2);
+        doc.text(desgloseText, leftColumn + 8, curMetaY, { width: colMetaW });
+        curMetaY += hDesglose + 2;
     }
     if (diferenciaArqueoText) {
-        doc.fontSize(7.2).font('Helvetica-Bold').fillColor('#b45309').text(diferenciaArqueoText, leftColumn + 8, curMetaY, { width: pageWidth - leftColumn - 245 });
-        curMetaY += 18;
+        doc.fontSize(7.2).font('Helvetica-Bold').fillColor('#b45309');
+        const hDifArq = Math.max(11, Math.ceil(doc.heightOfString(diferenciaArqueoText, { width: colMetaW })) + 2);
+        doc.text(diferenciaArqueoText, leftColumn + 8, curMetaY, { width: colMetaW });
+        curMetaY += hDifArq + 2;
     }
     if (extraMetaText) {
-        doc.fontSize(7.2).font('Helvetica').fillColor('#64748b').text(extraMetaText, leftColumn + 8, curMetaY, { width: pageWidth - leftColumn - 245 });
+        doc.fontSize(7.2).font('Helvetica').fillColor('#64748b');
+        const hExtraMeta = Math.max(10, Math.ceil(doc.heightOfString(extraMetaText, { width: colMetaW })) + 2);
+        doc.text(extraMetaText, leftColumn + 8, curMetaY, { width: colMetaW });
+        curMetaY += hExtraMeta;
     }
 
     // Cuadro de Totales y Saldo Resultante (ocultando simulaciones en Modo Sombra, sin repetir TOTAL)
@@ -3692,7 +3917,7 @@ function dibujarInformeTrazabilidadArqueoPDF(doc, { mov, sobre, meta, codigoSobr
     const cuitCliente = mov?.cuit || sobre.cliente_cuit || 'S/D';
 
     doc.fontSize(7).font('Helvetica-Bold').fillColor(themeColor).text('TITULAR DE CUENTA CORRIENTE / REMITENTE DEL SOBRE', leftColumn + 10, yPos + 6);
-    doc.fontSize(9.5).font('Helvetica-Bold').fillColor('#0f172a').text(razonSocial, leftColumn + 10, yPos + 17);
+    doc.fontSize(9.5).font('Helvetica-Bold').fillColor('#0f172a').text(razonSocial, leftColumn + 10, yPos + 17, { width: 255, lineBreak: false });
     doc.fontSize(8).font('Helvetica').fillColor('#475569').text(
         `Código Cliente: ${codigoCliente}   |   CUIT: ${cuitCliente}`,
         leftColumn + 270,
@@ -3758,7 +3983,11 @@ function dibujarInformeTrazabilidadArqueoPDF(doc, { mov, sobre, meta, codigoSobr
     yPos += 18;
 
     for (const h of hitos) {
-        const rowH = 26;
+        doc.fontSize(7.8).font('Helvetica-Bold');
+        const hTit = doc.heightOfString(h.titulo, { width: 198 });
+        doc.fontSize(7).font('Helvetica');
+        const hDet = doc.heightOfString(h.detalle, { width: contentWidth - 350 });
+        const rowH = Math.max(26, Math.ceil(Math.max(hTit + 4, hDet + 4)) + 5);
         doc.save();
         doc.rect(leftColumn, yPos, contentWidth, rowH).fillColor('#ffffff').fill();
         doc.rect(leftColumn, yPos, contentWidth, rowH).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
@@ -3766,8 +3995,8 @@ function dibujarInformeTrazabilidadArqueoPDF(doc, { mov, sobre, meta, codigoSobr
 
         // Badge número de paso
         doc.save();
-        doc.circle(leftColumn + 13, yPos + 13, 7).fillColor(themeColor).fill();
-        doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#ffffff').text(h.paso, leftColumn + 6, yPos + 9.5, { width: 14, align: 'center' });
+        doc.circle(leftColumn + 13, yPos + (rowH / 2), 7).fillColor(themeColor).fill();
+        doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#ffffff').text(h.paso, leftColumn + 6, yPos + (rowH / 2) - 3.5, { width: 14, align: 'center' });
         doc.restore();
 
         doc.fontSize(7.8).font('Helvetica-Bold').fillColor('#0f172a').text(h.titulo, leftColumn + 25, yPos + 5, { width: 198 });
@@ -3889,18 +4118,6 @@ function dibujarInformeTrazabilidadArqueoPDF(doc, { mov, sobre, meta, codigoSobr
     const rightBoxX = leftColumn + leftBoxW + 10;
     const summaryH = 104;
 
-    // Box Izquierdo: Dictamen y Observaciones
-    doc.save();
-    doc.roundedRect(leftColumn, yPos, leftBoxW, summaryH, 4).fillColor(hayDiferencia ? '#fffbeb' : '#f0fdf4').fill();
-    doc.roundedRect(leftColumn, yPos, leftBoxW, summaryH, 4).strokeColor(hayDiferencia ? '#f59e0b' : '#22c55e').lineWidth(0.8).stroke();
-    doc.restore();
-
-    doc.fontSize(7.8).font('Helvetica-Bold').fillColor(hayDiferencia ? '#b45309' : '#15803d').text(
-        hayDiferencia ? 'DICTAMEN DE AUDITORÍA: DIFERENCIA EN CONTEO' : 'DICTAMEN DE AUDITORÍA: CONTEO FÍSICO CONFORME',
-        leftColumn + 10,
-        yPos + 8
-    );
-
     let dictamenTexto = '';
     if (hayDiferencia) {
         const signo = difTotal > 0 ? '+' : '-';
@@ -3919,6 +4136,22 @@ function dibujarInformeTrazabilidadArqueoPDF(doc, { mov, sobre, meta, codigoSobr
         dictamenTexto = `El conteo físico de los billetes en tesorería coincidió exactamente con la declaración efectuada en el Portal B2B (${formatCurrencyLocal(montoAuditado)}).`;
     }
 
+    doc.fontSize(7.5).font('Helvetica');
+    const hDictamen = doc.heightOfString(dictamenTexto, { width: leftBoxW - 20, lineGap: 2 });
+    const summaryHDin = Math.max(summaryH, 28 + Math.ceil(hDictamen) + 8);
+
+    // Box Izquierdo: Dictamen y Observaciones (altura dinámica)
+    doc.save();
+    doc.roundedRect(leftColumn, yPos, leftBoxW, summaryHDin, 4).fillColor(hayDiferencia ? '#fffbeb' : '#f0fdf4').fill();
+    doc.roundedRect(leftColumn, yPos, leftBoxW, summaryHDin, 4).strokeColor(hayDiferencia ? '#f59e0b' : '#22c55e').lineWidth(0.8).stroke();
+    doc.restore();
+
+    doc.fontSize(7.8).font('Helvetica-Bold').fillColor(hayDiferencia ? '#b45309' : '#15803d').text(
+        hayDiferencia ? 'DICTAMEN DE AUDITORÍA: DIFERENCIA EN CONTEO' : 'DICTAMEN DE AUDITORÍA: CONTEO FÍSICO CONFORME',
+        leftColumn + 10,
+        yPos + 8,
+        { width: leftBoxW - 20 }
+    );
     doc.fontSize(7.5).font('Helvetica').fillColor('#1e293b').text(dictamenTexto, leftColumn + 10, yPos + 22, {
         width: leftBoxW - 20,
         lineGap: 2
@@ -3934,11 +4167,11 @@ function dibujarInformeTrazabilidadArqueoPDF(doc, { mov, sobre, meta, codigoSobr
     const saldoTotalConIva = tieneInteresActivo ? parseFloat(salvavidasInfo.saldo_total_proyectado_con_iva) : saldoCapital;
 
     doc.save();
-    doc.roundedRect(rightBoxX, yPos, rightBoxW, summaryH, 4).fillColor(tieneInteresActivo ? '#fff1f2' : '#f8fafc').fill();
-    doc.roundedRect(rightBoxX, yPos, rightBoxW, summaryH, 4).strokeColor(tieneInteresActivo ? '#e11d48' : '#cbd5e1').lineWidth(0.8).stroke();
+    doc.roundedRect(rightBoxX, yPos, rightBoxW, summaryHDin, 4).fillColor(tieneInteresActivo ? '#fff1f2' : '#f8fafc').fill();
+    doc.roundedRect(rightBoxX, yPos, rightBoxW, summaryHDin, 4).strokeColor(tieneInteresActivo ? '#e11d48' : '#cbd5e1').lineWidth(0.8).stroke();
     doc.restore();
 
-    doc.fontSize(7.2).font('Helvetica-Bold').fillColor(themeColor).text('IMPUTACIÓN Y SALDO CONSOLIDADO EN CC', rightBoxX + 8, yPos + 7);
+    doc.fontSize(7.2).font('Helvetica-Bold').fillColor(themeColor).text('IMPUTACIÓN Y SALDO EN CC', rightBoxX + 8, yPos + 7, { width: tieneSalvavidasHabilitado ? 140 : (rightBoxW - 16), lineBreak: false });
     if (tieneSalvavidasHabilitado) {
         const disp = salvavidasInfo.reglas_aplicadas?.cortesias_disponibles_anio ?? 3;
         const cupo = salvavidasInfo.reglas_aplicadas?.cupo_cortesias_anual ?? 3;
@@ -3966,7 +4199,7 @@ function dibujarInformeTrazabilidadArqueoPDF(doc, { mov, sobre, meta, codigoSobr
         doc.fontSize(6.8).font('Helvetica').fillColor('#334155').text('Capital de comprobantes:', rightBoxX + 8, yPos + 48);
         doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#0f172a').text(formatCurrencyLocal(saldoCapital), rightBoxX + 120, yPos + 48, { width: rightBoxW - 128, align: 'right' });
 
-        doc.fontSize(6.4).font('Helvetica').fillColor('#9a3412').text(`+ Salvavidas ${tasaPct}% (${formatCurrencyLocal(finNeta)}) + IVA (${formatCurrencyLocal(finIva)}):`, rightBoxX + 8, yPos + 59);
+        doc.fontSize(6.4).font('Helvetica').fillColor('#9a3412').text(`+ Salvavidas ${tasaPct}% (${formatCurrencyLocal(finNeta)}) + IVA (${formatCurrencyLocal(finIva)}):`, rightBoxX + 8, yPos + 59, { width: 140 });
         doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#b45309').text(`+ ${formatCurrencyLocal(salvavidasInfo.financiacion_total_con_iva)}`, rightBoxX + 150, yPos + 59, { width: rightBoxW - 158, align: 'right' });
 
         doc.save();
@@ -3984,7 +4217,7 @@ function dibujarInformeTrazabilidadArqueoPDF(doc, { mov, sobre, meta, codigoSobr
         }
     }
 
-    let nextTrazY = yPos + summaryH + 10;
+    let nextTrazY = yPos + summaryHDin + 10;
     const impMovTraz = (tieneSalvavidasHabilitado && salvavidasInfo.imputaciones_por_movimiento && mov?.id)
         ? salvavidasInfo.imputaciones_por_movimiento[String(mov.id)]
         : null;
@@ -3994,8 +4227,45 @@ function dibujarInformeTrazabilidadArqueoPDF(doc, { mov, sobre, meta, codigoSobr
 
     if (tieneSalvavidasHabilitado && ((impMovTraz && impMovTraz.tiene_financiacion_imputada) || capasAbiertasTraz.length > 0)) {
         const tieneImp = Boolean(impMovTraz && impMovTraz.tiene_financiacion_imputada);
-        const cantCapas = capasAbiertasTraz.length;
-        const boxH = 20 + (tieneImp ? 24 : 14) + (cantCapas > 0 ? 15 + (cantCapas * 12) : 12);
+        const trazTextW = contentWidth - 20;
+        let textoImpTraz = `• Qué canceló este pago de ${formatCurrencyLocal(montoAuditado)}: Aplicado 100% a capital sin cargos de financiación.`;
+        if (tieneImp) {
+            const dets = (impMovTraz.detalles_comprobantes || []).filter(d => d.con_financiacion);
+            const docsStr = dets.map(d => (d.comprobante_descripcion || 'Comprobante').split('(')[0].trim()).join(' + ');
+            const tagComp = impMovTraz.financiacion_facturada && impMovTraz.factura_financiacion_descripcion
+                ? ` [${impMovTraz.factura_financiacion_descripcion.split('—')[0].trim()}]`
+                : '';
+            textoImpTraz = `• Qué canceló este pago de ${formatCurrencyLocal(montoAuditado)}: Canceló ${formatCurrencyLocal(impMovTraz.capital_cancelado_total)} de capital s/ ${docsStr || 'comprobante'} + ${formatCurrencyLocal(impMovTraz.financiacion_con_iva_cancelada)} de financiación devengada (${formatCurrencyLocal(impMovTraz.financiacion_neta_cancelada)} neto + ${formatCurrencyLocal(impMovTraz.financiacion_iva_cancelada)} IVA 21%)${tagComp}. Esa porción queda 100% saldada.`;
+        }
+        doc.fontSize(6.8).font('Helvetica');
+        const hImpTraz = Math.max(12, Math.ceil(doc.heightOfString(textoImpTraz, { width: trazTextW })) + 4);
+
+        const tituloCapasTraz = `• Cómo continúa el saldo pendiente hoy (Capital: ${formatCurrencyLocal(saldoCapital)} + Financiación Activa c/IVA: ${formatCurrencyLocal(salvavidasInfo.financiacion_total_con_iva)} = Total: ${formatCurrencyLocal(saldoTotalConIva)}):`;
+        const hTitCapas = capasAbiertasTraz.length > 0 ? Math.max(12, Math.ceil(doc.heightOfString(tituloCapasTraz, { width: trazTextW })) + 3) : 0;
+
+        const lineasCapasTraz = capasAbiertasTraz.map(cs => {
+            const nomDoc = (cs.descripcion || 'Comprobante').split('(')[0].trim();
+            const capPend = cs.capital_pendiente ?? cs.monto_pendiente ?? 0;
+            const capOrig = cs.monto_original ?? capPend;
+            const finCiva = cs.interes_financiacion_con_iva ?? 0;
+            const totCapa = parseFloat((capPend + finCiva).toFixed(2));
+            const txtOrig = capPend < capOrig - 0.01 ? ` (de ${formatCurrencyLocal(capOrig)} orig.)` : ' (100% impago)';
+            const txtFin = finCiva > 0
+                ? ` + Financiación ${cs.antiguedad_dias}d c/IVA: + ${formatCurrencyLocal(finCiva)} (${formatCurrencyLocal(cs.interes_financiacion)} + IVA ${formatCurrencyLocal(cs.iva_financiacion)}) = Subtotal hoy: ${formatCurrencyLocal(totCapa)}`
+                : ` · 0% Financiación (Día ${cs.antiguedad_dias}) = Subtotal hoy: ${formatCurrencyLocal(capPend)}`;
+            const fullStr = `   - ${nomDoc}: Capital ${formatCurrencyLocal(capPend)}${txtOrig}${txtFin}`;
+            doc.fontSize(6.5).font('Helvetica');
+            const hLinea = Math.max(11, Math.ceil(doc.heightOfString(fullStr, { width: trazTextW - 4 })) + 2);
+            return { fullStr, hLinea };
+        });
+
+        const hCapasTotal = lineasCapasTraz.reduce((s, l) => s + l.hLinea, 0);
+        const boxH = 20 + hImpTraz + 4 + (capasAbiertasTraz.length > 0 ? hTitCapas + hCapasTotal + 4 : 0) + 4;
+
+        if (nextTrazY + boxH > doc.page.height - 45) {
+            doc.addPage();
+            nextTrazY = 40;
+        }
 
         doc.save();
         doc.roundedRect(leftColumn, nextTrazY, contentWidth, boxH, 4).fillColor('#f8fafc').fill();
@@ -4006,56 +4276,24 @@ function dibujarInformeTrazabilidadArqueoPDF(doc, { mov, sobre, meta, codigoSobr
         doc.fontSize(7.2).font('Helvetica-Bold').fillColor('#475569').text(
             '3. DETALLE DE IMPUTACIÓN DEL PAGO Y CONTINUIDAD DE COMPROBANTES PENDIENTES',
             leftColumn + 8,
-            nextTrazY + 4
+            nextTrazY + 4,
+            { width: trazTextW }
         );
 
         let yD = nextTrazY + 19;
-        if (tieneImp) {
-            const dets = (impMovTraz.detalles_comprobantes || []).filter(d => d.con_financiacion);
-            const docsStr = dets.map(d => (d.comprobante_descripcion || 'Comprobante').split('(')[0].trim()).join(' + ');
-            const tagComp = impMovTraz.financiacion_facturada && impMovTraz.factura_financiacion_descripcion
-                ? ` [${impMovTraz.factura_financiacion_descripcion.split('—')[0].trim()}]`
-                : '';
+        doc.fontSize(6.8).font('Helvetica').fillColor('#1e293b').text(textoImpTraz, leftColumn + 8, yD, { width: trazTextW });
+        yD += hImpTraz;
 
-            doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#0f766e')
-               .text(`• Qué canceló este pago de ${formatCurrencyLocal(montoAuditado)}: `, leftColumn + 8, yD, { continued: true })
-               .font('Helvetica').fillColor('#1e293b')
-               .text(`Canceló ${formatCurrencyLocal(impMovTraz.capital_cancelado_total)} de capital s/ ${docsStr || 'comprobante'} + ${formatCurrencyLocal(impMovTraz.financiacion_con_iva_cancelada)} de financiación devengada (${formatCurrencyLocal(impMovTraz.financiacion_neta_cancelada)} neto + ${formatCurrencyLocal(impMovTraz.financiacion_iva_cancelada)} IVA 21%)${tagComp}. Esa porción queda 100% saldada.`, { width: contentWidth - 16 });
-            yD += 21;
-        } else {
-            doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#0f766e').text(
-                `• Qué canceló este pago de ${formatCurrencyLocal(montoAuditado)}: Aplicado 100% a capital sin cargos de financiación.`,
-                leftColumn + 8,
-                yD
-            );
-            yD += 12;
-        }
+        doc.moveTo(leftColumn + 8, yD).lineTo(leftColumn + contentWidth - 8, yD).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
+        yD += 3;
 
-        doc.moveTo(leftColumn + 8, yD - 1).lineTo(leftColumn + contentWidth - 8, yD - 1).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
-
-        if (cantCapas > 0) {
-            doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#881337').text(
-                `• Cómo continúa el saldo pendiente hoy (Capital: ${formatCurrencyLocal(saldoCapital)} + Financiación Activa c/IVA: ${formatCurrencyLocal(salvavidasInfo.financiacion_total_con_iva)} = Total: ${formatCurrencyLocal(saldoTotalConIva)}):`,
-                leftColumn + 8,
-                yD + 2
-            );
-            yD += 12.5;
-            for (const cs of capasAbiertasTraz) {
-                const nomDoc = (cs.descripcion || 'Comprobante').split('(')[0].trim();
-                const capPend = cs.capital_pendiente ?? cs.monto_pendiente ?? 0;
-                const capOrig = cs.monto_original ?? capPend;
-                const finCiva = cs.interes_financiacion_con_iva ?? 0;
-                const totCapa = parseFloat((capPend + finCiva).toFixed(2));
-                const txtOrig = capPend < capOrig - 0.01 ? ` (de ${formatCurrencyLocal(capOrig)} orig.)` : ' (100% impago)';
-                const txtFin = finCiva > 0
-                    ? ` + Financiación ${cs.antiguedad_dias}d c/IVA: + ${formatCurrencyLocal(finCiva)} (${formatCurrencyLocal(cs.interes_financiacion)} + IVA ${formatCurrencyLocal(cs.iva_financiacion)}) = Subtotal hoy: ${formatCurrencyLocal(totCapa)}`
-                    : ` · 0% Financiación (Día ${cs.antiguedad_dias}) = Subtotal hoy: ${formatCurrencyLocal(capPend)}`;
-
-                doc.fontSize(6.5).font('Helvetica-Bold').fillColor('#0f172a')
-                   .text(`   - ${nomDoc}: `, leftColumn + 10, yD, { continued: true })
-                   .fillColor('#8e4785').text(`Capital ${formatCurrencyLocal(capPend)}${txtOrig}`, { continued: true })
-                   .font('Helvetica').fillColor('#334155').text(txtFin);
-                yD += 11.5;
+        if (capasAbiertasTraz.length > 0) {
+            doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#881337').text(tituloCapasTraz, leftColumn + 8, yD, { width: trazTextW });
+            yD += hTitCapas;
+            doc.fontSize(6.5).font('Helvetica').fillColor('#334155');
+            for (const lc of lineasCapasTraz) {
+                doc.text(lc.fullStr, leftColumn + 10, yD, { width: trazTextW - 4 });
+                yD += lc.hLinea;
             }
         }
         nextTrazY += boxH + 10;
