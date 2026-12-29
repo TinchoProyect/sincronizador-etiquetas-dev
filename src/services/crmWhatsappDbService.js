@@ -694,6 +694,68 @@ async function asegurarTablasCrmWhatsapp() {
                 ultimo_msg_id_razonado = 0
             WHERE cliente_bunker_id IN (SELECT DISTINCT bunker_cliente_id FROM curados)
         `).catch(() => {});
+        // Auto-heal idempotente 1: recuperar nombre real de consultas web verificadas en chats guardados solo con dígitos
+        await pool.query(`
+            WITH web_nom AS (
+                SELECT DISTINCT ON (RIGHT(REGEXP_REPLACE(COALESCE(telefono_canonico, ''), '[^0-9]', '', 'g'), 10))
+                    RIGHT(REGEXP_REPLACE(COALESCE(telefono_canonico, ''), '[^0-9]', '', 'g'), 10) AS tel10,
+                    TRIM(nombre) AS nombre_web
+                FROM public.web_consultas_contacto
+                WHERE canal_preferido = 'whatsapp'
+                  AND estado_verificacion = 'VERIFICADO'
+                  AND NULLIF(TRIM(COALESCE(nombre, '')), '') IS NOT NULL
+                  AND LENGTH(REGEXP_REPLACE(COALESCE(telefono_canonico, ''), '[^0-9]', '', 'g')) >= 10
+                ORDER BY RIGHT(REGEXP_REPLACE(COALESCE(telefono_canonico, ''), '[^0-9]', '', 'g'), 10),
+                         created_at DESC
+            )
+            UPDATE public.crm_whatsapp_chats c
+            SET contacto_nombre = wn.nombre_web,
+                pushname_wa = CASE WHEN NULLIF(TRIM(COALESCE(c.pushname_wa, '')), '') IS NULL THEN wn.nombre_web ELSE c.pushname_wa END,
+                updated_at = NOW()
+            FROM web_nom wn
+            WHERE c.bunker_cliente_id IS NULL
+              AND LENGTH(REGEXP_REPLACE(COALESCE(c.telefono_normalizado, ''), '[^0-9]', '', 'g')) >= 10
+              AND RIGHT(REGEXP_REPLACE(COALESCE(c.telefono_normalizado, ''), '[^0-9]', '', 'g'), 10) = wn.tel10
+              AND (
+                  c.contacto_nombre IS NULL
+                  OR TRIM(c.contacto_nombre) = ''
+                  OR TRIM(c.contacto_nombre) ~ '^[0-9+\\s()-]+$'
+              )
+        `).catch(() => {});
+        // Auto-heal idempotente 2: cerrar consultas web pendientes cuando ya hubo respuesta humana saliente posterior en WhatsApp
+        await pool.query(`
+            UPDATE public.web_consultas_contacto w
+            SET estado_gestion = CASE WHEN COALESCE(w.estado_gestion, 'PENDIENTE') IN ('PENDIENTE', 'EN_PROCESO') THEN 'ATENDIDO' ELSE w.estado_gestion END,
+                atendido_at = COALESCE(w.atendido_at, NOW()),
+                atendido_por = COALESCE(NULLIF(TRIM(w.atendido_por), ''), 'Consola WhatsApp'),
+                ultima_respuesta_at = COALESCE(w.ultima_respuesta_at, sub.ultima_resp_at),
+                ultima_respuesta_canal = COALESCE(NULLIF(TRIM(w.ultima_respuesta_canal), ''), 'whatsapp'),
+                leido = TRUE,
+                despejado_pizarra = TRUE
+            FROM (
+                SELECT w2.id AS web_id,
+                       MAX(m.fecha_mensaje) AS ultima_resp_at
+                FROM public.web_consultas_contacto w2
+                JOIN public.crm_whatsapp_chats c
+                  ON LENGTH(REGEXP_REPLACE(COALESCE(w2.telefono_canonico, ''), '[^0-9]', '', 'g')) >= 10
+                 AND LENGTH(REGEXP_REPLACE(COALESCE(c.telefono_normalizado, ''), '[^0-9]', '', 'g')) >= 10
+                 AND RIGHT(REGEXP_REPLACE(COALESCE(c.telefono_normalizado, ''), '[^0-9]', '', 'g'), 10)
+                     = RIGHT(REGEXP_REPLACE(COALESCE(w2.telefono_canonico, ''), '[^0-9]', '', 'g'), 10)
+                JOIN public.crm_whatsapp_mensajes m
+                  ON m.chat_id = c.chat_id
+                 AND m.from_me = TRUE
+                 AND m.fecha_mensaje > w2.created_at
+                 AND COALESCE(m.origen_envio, 'whatsapp') NOT IN ('general', 'lamda_factura', 'lamda_imagen', 'lamda_video', 'lamda_laboratorio_real')
+                WHERE w2.canal_preferido = 'whatsapp'
+                  AND w2.estado_verificacion = 'VERIFICADO'
+                  AND (
+                      COALESCE(w2.estado_gestion, 'PENDIENTE') IN ('PENDIENTE', 'EN_PROCESO')
+                      OR COALESCE(w2.despejado_pizarra, FALSE) = FALSE
+                  )
+                GROUP BY w2.id
+            ) sub
+            WHERE w.id = sub.web_id
+        `).catch(() => {});
     } catch (error) {
         console.error('❌ [CRM-WHATSAPP-DB] Error verificando tablas:', error.message);
     } finally {
@@ -1597,6 +1659,40 @@ async function registrarMensajeWhatsapp({
                 origenEnvio || 'whatsapp',
                 fechaMsg
             ]);
+        }
+
+        // Cierre bidireccional automático: al responder manualmente desde WhatsApp, cerrar consultas web pendientes del mismo teléfono
+        const origenesNoHumanosCierreWeb = new Set([
+            'general',
+            'lamda_factura',
+            'lamda_imagen',
+            'lamda_video',
+            'lamda_laboratorio_real',
+            'bandeja_consultas_web'
+        ]);
+        const telCierreClean = String(infoTel.limpio || '').replace(/\D/g, '');
+        if (
+            fromMe === true
+            && telCierreClean.length >= 10
+            && !origenesNoHumanosCierreWeb.has(String(origenEnvio || 'whatsapp').trim().toLowerCase())
+        ) {
+            const tel10Cierre = telCierreClean.slice(-10);
+            await pool.query(`
+                UPDATE public.web_consultas_contacto
+                SET estado_gestion = CASE WHEN COALESCE(estado_gestion, 'PENDIENTE') IN ('PENDIENTE', 'EN_PROCESO') THEN 'ATENDIDO' ELSE estado_gestion END,
+                    atendido_at = COALESCE(atendido_at, NOW()),
+                    atendido_por = COALESCE(NULLIF(TRIM(atendido_por), ''), 'Consola WhatsApp'),
+                    ultima_respuesta_at = NOW(),
+                    ultima_respuesta_canal = 'whatsapp',
+                    leido = TRUE,
+                    despejado_pizarra = TRUE
+                WHERE LENGTH(REGEXP_REPLACE(COALESCE(telefono_canonico, ''), '[^0-9]', '', 'g')) >= 10
+                  AND RIGHT(REGEXP_REPLACE(COALESCE(telefono_canonico, ''), '[^0-9]', '', 'g'), 10) = $1
+                  AND (
+                      COALESCE(estado_gestion, 'PENDIENTE') IN ('PENDIENTE', 'EN_PROCESO')
+                      OR COALESCE(despejado_pizarra, FALSE) = FALSE
+                  )
+            `, [tel10Cierre]).catch(() => {});
         }
 
         return {

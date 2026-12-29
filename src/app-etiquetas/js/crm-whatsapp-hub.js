@@ -10716,7 +10716,7 @@
             ? sintesisMemoria.razonamiento_ia_guardado
             : null;
         const razCandValido = (razCandBase
-            && Number(razCandBase._version_reglas_asistente || 0) >= 5
+            && Number(razCandBase._version_reglas_asistente || 0) >= 6
             && (!razCandBase._delta_operativo_codigo || razCandBase._delta_operativo_codigo === deltaActDetalle))
             ? razCandBase
             : null;
@@ -12219,6 +12219,21 @@
             ? `<div id="wa-asist-delta-omni-banner" style="background:${deltaOmniCol3.codigo === 'SOLICITUD_ALTA_RECIBIDA_FALTA_APROBAR' ? '#dcfce7' : (deltaOmniCol3.codigo === 'ALTA_APROBADA_FALTA_AVISAR_CLIENTE' ? '#fef9c3' : '#eff6ff')}; border:1px solid ${deltaOmniCol3.codigo === 'SOLICITUD_ALTA_RECIBIDA_FALTA_APROBAR' ? '#86efac' : (deltaOmniCol3.codigo === 'ALTA_APROBADA_FALTA_AVISAR_CLIENTE' ? '#fde047' : '#bfdbfe')}; color:${deltaOmniCol3.codigo === 'SOLICITUD_ALTA_RECIBIDA_FALTA_APROBAR' ? '#166534' : (deltaOmniCol3.codigo === 'ALTA_APROBADA_FALTA_AVISAR_CLIENTE' ? '#854d0e' : '#1e40af')}; border-radius:8px; padding:6px 9px; font-size:0.72rem; font-weight:700; line-height:1.35;">⚡ Novedad en sistema: ${escaparHtml(deltaOmniCol3.cintilla_copiloto)}</div>`
             : '';
 
+        const vcProspCol3 = (!st.clienteId && !esModoNodosCol3 && !esExternoCol3)
+            ? (st?.razonamientoIa?.verificacion_catalogo_prospecto || null)
+            : null;
+        const cintillaCatalogoProspHtml = (vcProspCol3 && vcProspCol3.badge_ui)
+            ? (() => {
+                const esPiv = vcProspCol3.estado_catalogo === 'NO_EN_CATALOGO_PIVOTE';
+                const esMix = vcProspCol3.estado_catalogo === 'MIXTO_PARCIAL';
+                const esOk = vcProspCol3.estado_catalogo === 'EN_CATALOGO_CONFIRMADO';
+                const bg = esPiv || esMix ? '#fffbeb' : (esOk ? '#ecfdf5' : '#f1f5f9');
+                const bd = esPiv || esMix ? '#fcd34d' : (esOk ? '#6ee7b7' : '#cbd5e1');
+                const fg = esPiv || esMix ? '#92400e' : (esOk ? '#065f46' : '#334155');
+                return `<div id="wa-asist-catalogo-prospecto-badge" style="background:${bg}; border:1px solid ${bd}; color:${fg}; border-radius:8px; padding:5px 9px; font-size:0.71rem; font-weight:700; line-height:1.3;">${escaparHtml(vcProspCol3.badge_ui)}</div>`;
+            })()
+            : '';
+
         paneAsist.innerHTML = `
             ${bannerSinListaAsignadaHtml}
 
@@ -12228,6 +12243,7 @@
             </div>
 
             ${cintillaOmniHtml}
+            ${cintillaCatalogoProspHtml}
 
             <!-- Tarjeta compacta de Link de Alta Rápida / Aprobación 1-Clic para prospectos sin ficha Búnker -->
             <div id="wa-asist-alta-prospecto-card">${(!st.clienteId && !esModoNodosCol3 && !esExternoCol3) ? renderizarTarjetaAltaProspectoCol3Wa(st) : ''}</div>

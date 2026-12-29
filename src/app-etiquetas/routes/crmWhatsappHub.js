@@ -13,6 +13,7 @@ const crmWhatsappDb = require('../../services/crmWhatsappDbService');
 const whatsappAudioTranscriber = require('../../services/whatsappAudioTranscriberService');
 const agenteHibridoLlm = require('../../services/whatsappAgenteHibridoLlmService');
 const whatsappContextoOmnicanal = require('../../services/whatsappContextoOmnicanalService');
+const whatsappCatalogoProspecto = require('../../services/whatsappCatalogoProspectoService');
 const nodosCaptacionCrm = require('../../services/nodosCaptacionCrmService');
 const whatsappIdentidadHelper = require('../../shared/whatsappIdentidadHelper');
 const { calcularComposicionSaldo } = require('../../logistica/services/composicionSaldoService');
@@ -6310,8 +6311,9 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             `, [chatRowDb.id, identidadResuelta.nombre, JSON.stringify(nuevaMemPersist)]).catch(() => {});
         }
 
-        // Pre-alta rápida personalizada (?alta=<token>) y lista sugerida para contactos sin ficha Búnker
+        // Pre-alta rápida personalizada (?alta=<token>) y verificación determinista de catálogo para prospectos sin ficha Búnker
         let estadoPreAlta = null;
+        let verificacionCatalogoProspecto = null;
         if (!effectiveCliId && !esProveedorOPersonal && !correEspecialistaNodos) {
             try {
                 const b2bAltaSrv = require('../../logistica/services/b2bSolicitudAltaService');
@@ -6326,6 +6328,16 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
                 });
             } catch (preAltaErr) {
                 console.warn('⚠️ [CRM-WA-HUB] Aviso preparando pre-alta personalizada:', preAltaErr.message);
+            }
+            try {
+                verificacionCatalogoProspecto = await whatsappCatalogoProspecto.verificarCatalogoParaProspecto({
+                    dbPool: pool,
+                    listaId: estadoPreAlta?.lista_sugerida_id || 5,
+                    consultaWeb: contextoWebProspecto?.consulta_web || null,
+                    mensajesRecientes: mensajesArr
+                });
+            } catch (catErr) {
+                console.warn('⚠️ [CRM-WA-HUB] Aviso verificando catálogo para prospecto:', catErr.message);
             }
         }
 
@@ -6377,6 +6389,8 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             triagePrevio: triagePrevioDb,
             urlAltaPersonalizada: estadoPreAlta?.url_alta || '',
             contextoOmnicanal,
+            verificacionCatalogoProspecto,
+            canalSalida: 'whatsapp',
             forzarRecalculo: Boolean(body.forzarRecalculo)
         });
 
@@ -6408,6 +6422,7 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             resultado._delta_operativo_codigo = contextoOmnicanal?.delta_operativo?.codigo || 'SIN_DELTA';
             resultado._ultimo_hito_ts = contextoOmnicanal?.ultimo_hito_ts || '';
             resultado._apodo_razonado = apodoConfirmadoEfectivo || identidadResuelta?.nombre || '';
+            resultado.verificacion_catalogo_prospecto = verificacionCatalogoProspecto || null;
             resultado._frente_razonado = agenteHibridoLlm.esAgenteEspecialistaNodos(resultado.agente_utilizado)
                 ? 'NODOS'
                 : (resultado.frente_utilizado || 'MAYORISTA');
@@ -6460,6 +6475,7 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             contexto_nodos: detNodos,
             contexto_web_prospecto: contextoWebProspecto || undefined,
             prospecto_alta_b2b: estadoPreAlta || null,
+            verificacion_catalogo_prospecto: verificacionCatalogoProspecto || null,
             omnicanal: contextoOmnicanal ? {
                 delta_operativo: contextoOmnicanal.delta_operativo,
                 hitos_sistema_ui: contextoOmnicanal.hitos_sistema_ui,

@@ -27,7 +27,7 @@ const iaMonitor = require('./iaCreditoMonitorService');
 const nodosCaptacionCrm = require('./nodosCaptacionCrmService');
 const whatsappIdentidadHelper = require('../shared/whatsappIdentidadHelper');
 
-const VERSION_REGLAS_ASISTENTE_WA = 5;
+const VERSION_REGLAS_ASISTENTE_WA = 6;
 
 let _vertexAuthClient = null;
 let _ultimoUsageGemini = null;
@@ -423,7 +423,7 @@ function construirContextoPoliticaProspectoB2B({
     const diceSinCuit = /\b(no\s+tengo\s+cuit|todav[ií]a\s+no\s+tengo\s+cuit|sin\s+cuit|a[uú]n\s+no\s+tengo\s+cuit|estoy\s+tramitando\s+el\s+cuit|no\s+saqu[eé]\s+cuit)\b/.test(textoUnificado);
     const esB2BConfirmado = sgWeb === 'MAYORISTA_B2B'
         || circPrev === 'PROSPECTO_B2B'
-        || /\b(dietetica|dieteticas|abrir\s+un\s+local|mi\s+local|panaderia|heladeria|autoservicio|almacen|kiosco|gastronomia|pasteleria|mayorista|por\s+mayor|comercio|negocio)\b/.test(textoUnificado);
+        || /\b(dietetica|dieteticas|abrir\s+un\s+local|mi\s+local|panaderia|pasteleria|reposteria|heladeria|autoservicio|almacen|kiosco|maxikiosco|gastronomia|restaurante|restaurant|resto|bar|cafeteria|catering|hotel|pizzeria|cocina|rotiseria|bodegon|elaborador|fabrica|mayorista|por\s+mayor|en\s+cantidad|a\s+granel|comercio|negocio)\b/.test(textoUnificado);
 
     let etapaCalificacion = 'SIN_CALIFICAR_AUN';
     if (diceSinCuit) {
@@ -1266,8 +1266,48 @@ function construirPromptEspecialistaWa({
     ctxTemporalRecepcion = null,
     triagePrevio = null,
     politicaProspectoB2B = null,
-    contextoOmnicanal = null
+    contextoOmnicanal = null,
+    verificacionCatalogoProspecto = null,
+    canalSalida = 'whatsapp'
 }) {
+    const esEmailSalida = String(canalSalida || 'whatsapp').trim().toLowerCase() === 'email';
+    const bloqueCatalogoProspecto = (() => {
+        const vc = verificacionCatalogoProspecto;
+        if (!vc || !vc.resumen_prompt) return '';
+        const lineas = [
+            '',
+            'VERIFICACIÓN DETERMINISTA REAL DE CATÁLOGO (FUENTE DE VERDAD ABSOLUTA, $0 ALUCINACIÓN):',
+            vc.resumen_prompt
+        ];
+        if (vc.estado_catalogo === 'NO_EN_CATALOGO_PIVOTE') {
+            const faltTxt = (vc.productos_faltantes || []).join(', ');
+            lineas.push(
+                `- CASO PIVOTE COMERCIAL (${faltTxt}): Decí con honestidad y naturalidad en 1ra persona singular que no trabajás ${faltTxt}.`,
+                `- Pivotá de inmediato hacia lo que SÍ trabajás según la lista real de arriba (${vc.resumen_rubros_disponibles || 'rubros disponibles en catálogo'}), adaptándolo al tipo de negocio del prospecto si lo mencionó (ej. restaurante, cafetería, kiosco, dietética). PROHIBIDO inventar rubros que NO estén en esa lista (ej. NO digas "condimentos" ni "especias" si no aparecen arriba).`,
+                '- Ofrecé acercarle la lista / habilitarle el portal para que vea todo lo que trabajás, y cerrá con 1 sola pregunta corta si falta calificar (ej. nombre del local o zona).',
+                '- Opción 1 (recomendada=true · etiqueta_corta="Pivote + calificar"): pivote limpio y corto SIN tirar link en frío (salvo que instruccion_operador_prioritaria pida link).',
+                '- Opción 2 (recomendada=false · etiqueta_corta="Pivote + Link de Alta"): pivote muy corto incluyendo el link único de alta (aclarando CUIT/CUIL/DNI, mapa y horario opcional).'
+            );
+        } else if (vc.estado_catalogo === 'MIXTO_PARCIAL') {
+            lineas.push(
+                '- CASO MIXTO: Confirmá con naturalidad lo que SÍ trabajás (sin inventar precios), aclará en corto lo que NO trabajás y ofrecé ver la lista completa / portal.'
+            );
+        } else if (vc.estado_catalogo === 'EN_CATALOGO_CONFIRMADO') {
+            lineas.push(
+                '- PRODUCTO CONFIRMADO EN CATÁLOGO: Respondé con seguridad que sí lo trabajás (sin inventar precios) y avanzá según la etapa de calificación (zona o link de alta).'
+            );
+        }
+        return lineas.join('\n');
+    })();
+    const bloqueCanalEmail = esEmailSalida
+        ? [
+            '',
+            'FORMATO DE CANAL EMAIL (ADAPTACIÓN OBLIGATORIA):',
+            '- Esta respuesta se enviará por CORREO ELECTRÓNICO (no WhatsApp). Mantené la voz directa y cercana de Martín en 1ra persona singular, sin relleno corporativo y PROHIBIDO decir "gracias por escribirnos".',
+            '- Podés usar de 2 a 4 líneas claras y ordenadas. Completá además "asunto_email" con un asunto breve, humano y natural (máx 65 chars).',
+            '- Invitá opcionalmente al final a dejar su WhatsApp si prefiere coordinar más rápido.'
+        ].join('\n')
+        : '';
     const deltaOmni = contextoOmnicanal?.delta_operativo || null;
     const bloqueOmnicanalVivo = (() => {
         const lineas = [];
@@ -1361,6 +1401,8 @@ function construirPromptEspecialistaWa({
                 ? `- El contacto adjuntó archivo(s) (${ctxTemporalRecepcion.adjuntos.join(', ')}); acusá recibo natural.`
                 : '',
             bloqueNombreNoConfirmado,
+            bloqueCatalogoProspecto,
+            bloqueCanalEmail,
             '',
             'OBJETIVO DINÁMICO DE LAS 3 LLAVES (NO PREGUNTES LO QUE YA DIJO):',
             '1) Si hizo una pregunta concreta (ej. si vendés frutos secos por mayor), contestala PRIMERO de frente y cortito en 1ra persona ("Sí, vendo frutos secos y productos naturales por mayor").',
@@ -1391,6 +1433,8 @@ function construirPromptEspecialistaWa({
             '',
             'Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", burbuja2_pedagogica="", burbuja3_cierre="", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.',
             bloqueOmnicanalVivo,
+            bloqueCatalogoProspecto,
+            bloqueCanalEmail,
             bloqueAntiMolde
         ].filter(Boolean).join('\n');
     }
@@ -1422,6 +1466,8 @@ function construirPromptEspecialistaWa({
             '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", burbuja3_cierre="", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.',
             bloqueNombreNoConfirmado,
             bloqueOmnicanalVivo,
+            bloqueCatalogoProspecto,
+            bloqueCanalEmail,
             '',
             REGLA_NAVAJA_Y_PINGPONG_WA,
             bloqueAntiMolde,
@@ -1440,7 +1486,13 @@ function construirPromptEspecialistaWa({
                 : '',
             '',
             'CÓMO ARMAR LAS OPCIONES EN "opciones_respuesta" (2 opciones muy cortas, SIN repetir preguntas ya contestadas):',
-            pp.etapa_calificacion === 'B2B_CALIFICADO_CON_ZONA'
+            verificacionCatalogoProspecto?.estado_catalogo === 'NO_EN_CATALOGO_PIVOTE'
+                ? [
+                    `- PRIORIDAD ABSOLUTA — PIVOTE COMERCIAL (${(verificacionCatalogoProspecto.productos_faltantes || []).join(', ')} NO está en catálogo):`,
+                    `- Opción 1 (recomendada=true · etiqueta_corta="Pivote + calificar"): Aclará en corto en 1ra persona que no trabajás ${(verificacionCatalogoProspecto.productos_faltantes || []).join(', ')}, ofrecé los rubros reales disponibles (${verificacionCatalogoProspecto.resumen_rubros_disponibles || 'catálogo activo'}) para su negocio y proponé acercarle la lista/portal + 1 pregunta corta de calificación (nombre del local y zona). SIN link en frío salvo que instruccion_operador_prioritaria lo pida.`,
+                    `- Opción 2 (recomendada=false · etiqueta_corta="Pivote + Link de Alta"): Pivote ultra corto con ${pp.url_alta_b2b} (CUIT, CUIL o DNI; mapa y horario opcional).`
+                ].join('\n')
+                : (pp.etapa_calificacion === 'B2B_CALIFICADO_CON_ZONA'
                 ? [
                     '- ESTE PROSPECTO YA ESTÁ CALIFICADO (NO preguntes nombre, rubro ni si es minorista/mayorista).',
                     `- Opción 1 (recomendada=true · etiqueta_corta="Reparto + Alta B2B"): Decí en corto la regla de reparto exacta (${pp.regla_reparto_exacta}) + pasá ${pp.url_alta_b2b} aclarando que cargue CUIT, CUIL o DNI para habilitarle la lista y opcional marque mapa y horario del local.`,
@@ -1465,7 +1517,7 @@ function construirPromptEspecialistaWa({
                             `  * Si es CONSUMIDOR_FINAL: https://lamdaser.com/comprar y tiendas públicas activas:\n${tiendasTxt}`,
                             '  * Si es PRODUCTOR_PROVEEDOR: https://lamdaser.com/productores preguntando qué produce, origen y volumen.',
                             '  * Si es EMPRENDER_NODO: https://lamdaser.com/emprender.'
-                        ].join('\n')))
+                        ].join('\n'))))
         ].filter(Boolean).join('\n');
     }
     if (agente === 'PROVEEDOR_COMPRAS') {
@@ -1771,6 +1823,8 @@ async function razonarAsistenciaHibridaClienteWa({
     triagePrevio = null,
     urlAltaPersonalizada = '',
     contextoOmnicanal = null,
+    verificacionCatalogoProspecto = null,
+    canalSalida = 'whatsapp',
     forzarRecalculo = false
 }) {
     const cred = obtenerModoCredencialGemini();
@@ -1887,7 +1941,8 @@ async function razonarAsistenciaHibridaClienteWa({
         String(ultMsg?.media_filename || ''),
         yaIngresoPortal ? 'P1' : 'P0',
         comprobanteLeido?.nro_operacion || '',
-        instClean
+        instClean,
+        String(canalSalida || 'whatsapp').trim().toLowerCase()
     ].join('|');
 
     if (!forzarRecalculo && !instClean && _cacheRazonamientoHibrido.has(cacheKey)) {
@@ -1972,7 +2027,9 @@ async function razonarAsistenciaHibridaClienteWa({
         ctxTemporalRecepcion,
         triagePrevio,
         politicaProspectoB2B,
-        contextoOmnicanal
+        contextoOmnicanal,
+        verificacionCatalogoProspecto,
+        canalSalida
     });
 
     // Solo inyectar catálogo cuando el agente mayorista realmente lo necesita (y tope 25-30 items para recortar tokens/latencia)
@@ -2117,6 +2174,8 @@ async function razonarAsistenciaHibridaClienteWa({
                 contexto_web_prospecto: contextoWebProspecto || { consulta_web: null, prospecto_bunker: null },
                 triage_previo: (triagePrevio && typeof triagePrevio === 'object') ? triagePrevio : {},
                 politica_prospecto_determinista: politicaProspectoB2B,
+                catalogo_real_prospecto: verificacionCatalogoProspecto || null,
+                canal_salida: canalSalida || 'whatsapp',
                 estado_omnicanal_vivo: estadoOmnicanalPayload,
                 tiendas_activas_publicas: (refsNodos || []).slice(0, 4).map(n => ({
                     nombre: n.nombre_marca,
@@ -2191,6 +2250,7 @@ async function razonarAsistenciaHibridaClienteWa({
         properties: {
             situacion_dialogo: { type: 'STRING', description: 'Código breve de situación del chat' },
             titulo_intencion: { type: 'STRING', description: 'Título corto (máx 55 caracteres)' },
+            asunto_email: { type: 'STRING', description: 'Solo si canal_salida=email: asunto breve y natural (máx 65 chars). Vacío "" en WhatsApp.' },
             explicacion_razonamiento: { type: 'STRING', description: 'Resumen breve (1 línea) para Martín de qué criterio aplicó el especialista' },
             modo_accion_sugerido: { type: 'STRING', description: 'Código del especialista o acción sugerida' },
             codigos_articulos_seleccionados: {
@@ -2571,6 +2631,10 @@ async function razonarAsistenciaHibridaClienteWa({
         _usage: _ultimoUsageGemini || null,
         situacion_dialogo: String(parsed.situacion_dialogo || agenteFinal).trim(),
         titulo_intencion: aplicarClavijasTextoDeterministaWa(parsed.titulo_intencion || ''),
+        asunto_email: String(canalSalida || 'whatsapp').trim().toLowerCase() === 'email'
+            ? (String(parsed.asunto_email || '').replace(/^[¿¡]+/, '').trim().slice(0, 90)
+                || `Consulta en LAMDA${contextoWebProspecto?.consulta_web?.codigo_consulta ? ` (${contextoWebProspecto.consulta_web.codigo_consulta})` : ''}`)
+            : '',
         explicacion_razonamiento: aplicarClavijasTextoDeterministaWa(parsed.explicacion_razonamiento || ''),
         modo_accion_sugerido: String(parsed.modo_accion_sugerido || agenteFinal).trim(),
         codigos_articulos_seleccionados: codsSel,

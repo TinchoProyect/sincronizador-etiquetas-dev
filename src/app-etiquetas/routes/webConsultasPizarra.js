@@ -26,6 +26,9 @@ const {
 const { despacharMensajeWhatsappSeguro } = require('../../logistica/services/b2bWhatsappAuthService');
 const { enviarEmail } = require('../../facturacion/services/emailService');
 const crmWhatsappDb = require('../../services/crmWhatsappDbService');
+const whatsappCatalogoProspecto = require('../../services/whatsappCatalogoProspectoService');
+const agenteHibridoLlm = require('../../services/whatsappAgenteHibridoLlmService');
+const b2bSolicitudAltaService = require('../../logistica/services/b2bSolicitudAltaService');
 const {
     normalizarTelefonoCanonicoAR,
     sanitizarEmailReal
@@ -818,11 +821,17 @@ router.post('/bandeja-web/consultas/:id/crear-prospecto', async (req, res) => {
             }
         }
 
-        // 3. Crear prospecto limpio vinculado
+        // 3. Crear prospecto limpio vinculado (rubro y lista inferidos de forma determinista)
         const body = req.body || {};
+        const infPreAlta = b2bSolicitudAltaService.inferirDatosPreAltaDesdeContextoWa({
+            telefonoRaw: curr.telefono_canonico || curr.telefono_raw || '',
+            contactoNombre: curr.nombre || '',
+            consultaWeb: curr
+        });
         const nombreFantasia = String(body.nombre_fantasia || curr.nombre || 'Comercio Web').trim().slice(0, 200);
-        const rubro = String(body.rubro || 'Dietética / Comercio').trim().slice(0, 100);
-        const localidad = String(body.localidad || '').trim().slice(0, 100) || null;
+        const rubro = String(body.rubro || infPreAlta.tipo_negocio || 'Dietética').trim().slice(0, 100);
+        const localidad = String(body.localidad || infPreAlta.localidad || '').trim().slice(0, 100) || null;
+        const listaSugeridaId = Number(body.lista_precios_sugerida_id || infPreAlta.lista_sugerida_id || 5) || 5;
         const atendidoPor = String(body.atendido_por || req.session?.usuario?.nombre || 'Operador').trim().slice(0, 80);
         const notasBase = [
             `Importado desde Bandeja Consultas Web (${curr.codigo_consulta})`,
@@ -845,9 +854,9 @@ router.post('/bandeja-web/consultas/:id/crear-prospecto', async (req, res) => {
             ) VALUES (
                 $1::text, 'WEB_LAMDASER', $2::text, $3::text,
                 $4::text, $5::text, 'DUEÑO', $6::text, $7::text,
-                'CONTACTO_INICIAL', 5, $8::text, $9::text, TRUE
+                'CONTACTO_INICIAL', $10::int, $8::text, $9::text, TRUE
             )
-            RETURNING id, codigo_prospecto, nombre_fantasia, rubro, estado, origen_contacto`,
+            RETURNING id, codigo_prospecto, nombre_fantasia, rubro, estado, origen_contacto, lista_precios_sugerida_id`,
             [
                 codigoProspecto,
                 nombreFantasia,
@@ -857,7 +866,8 @@ router.post('/bandeja-web/consultas/:id/crear-prospecto', async (req, res) => {
                 curr.telefono_canonico || curr.telefono_raw || null,
                 curr.email || null,
                 notasBase,
-                atendidoPor
+                atendidoPor,
+                listaSugeridaId
             ]
         );
         const prospecto = ins.rows[0];
@@ -1002,7 +1012,7 @@ router.post('/pizarra/consultas-web/:id/responder', async (req, res) => {
                             msgId: `pizarra_web_${row.id}_${Date.now()}`,
                             chatId: `${telCanon}@c.us`,
                             telefono: telCanon,
-                            pushname: row.nombre,
+                            pushnameWa: row.nombre,
                             fromMe: true,
                             cuerpo: mensajeTexto,
                             tipoMensaje: 'chat',
@@ -1109,6 +1119,161 @@ router.post('/pizarra/consultas-web/:id/responder', async (req, res) => {
     } catch (err) {
         console.error('❌ [BANDEJA-WEB] Error POST /responder:', err.message);
         return res.status(500).json({ success: false, error: 'Error al despachar la respuesta.' });
+    }
+});
+
+/**
+ * POST /api/bandeja-web/consultas/:id/asistente-sugerir
+ * Ejecuta el MISMO cerebro comercial híbrido + verificación determinista de catálogo
+ * para sugerir respuestas contextuales en Bandeja Web (principalmente consultas solo-Email).
+ */
+router.post('/bandeja-web/consultas/:id/asistente-sugerir', async (req, res) => {
+    try {
+        await asegurarEsquemaWebConsultas(pool);
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id) || id <= 0) {
+            return res.status(400).json({ success: false, error: 'ID de consulta inválido.' });
+        }
+
+        const q = await pool.query(`SELECT * FROM public.web_consultas_contacto WHERE id = $1 LIMIT 1`, [id]);
+        if (q.rowCount === 0) {
+            return res.status(404).json({ success: false, error: 'Consulta web no encontrada.' });
+        }
+        const row = q.rows[0];
+        const body = req.body || {};
+        const instruccionOperador = String(body.instruccion_operador || '').trim().slice(0, 300);
+        const forzarRecalculo = Boolean(body.forzar_recalculo);
+        const canalSalida = row.canal_preferido === 'email' ? 'email' : 'whatsapp';
+
+        let preAlta = null;
+        try {
+            preAlta = await b2bSolicitudAltaService.prepararLinkAltaPersonalizadoProspecto({
+                dbPool: pool,
+                chatWaId: null,
+                telefonoRaw: row.telefono_canonico || row.telefono_raw || '',
+                contactoNombre: row.nombre || '',
+                mensajes: [],
+                consultaWeb: row
+            });
+        } catch (errPre) {
+            console.warn('[BANDEJA-WEB] Aviso preparando pre-alta:', errPre.message);
+        }
+
+        const infFallback = b2bSolicitudAltaService.inferirDatosPreAltaDesdeContextoWa({
+            telefonoRaw: row.telefono_canonico || row.telefono_raw || '',
+            contactoNombre: row.nombre || '',
+            consultaWeb: row
+        });
+        const listaIdEval = Number(preAlta?.lista_sugerida_id || infFallback.lista_sugerida_id || 5) || 5;
+        const urlAlta = preAlta?.url_alta || 'https://portal.lamdaser.com/?alta=1';
+        const rubroEval = preAlta?.rubro || infFallback.tipo_negocio || 'Dietética';
+
+        const verificacionCatalogo = await whatsappCatalogoProspecto.verificarCatalogoParaProspecto({
+            dbPool: pool,
+            listaId: listaIdEval,
+            consultaWeb: row,
+            mensajesRecientes: [{ from_me: false, cuerpo: row.mensaje }]
+        });
+
+        let prospectoBunker = null;
+        if (row.prospecto_vinculado_id) {
+            const pRes = await pool.query(
+                `SELECT id, codigo_prospecto, origen_contacto, nombre_fantasia, contacto_nombre, rubro, localidad, estado
+                 FROM public.bunker_prospectos WHERE id = $1 LIMIT 1`,
+                [row.prospecto_vinculado_id]
+            ).catch(() => ({ rows: [] }));
+            prospectoBunker = pRes.rows[0] || null;
+        }
+
+        const sgWeb = String(row.subgrupo_comercial || subgrupoDefaultDesdePerfil(row.perfil)).toUpperCase();
+        const agenteObj = sgWeb === 'EMPRENDER_NODO'
+            ? 'NODOS_RESPUESTA'
+            : (sgWeb === 'PRODUCTOR_PROVEEDOR' ? 'PROVEEDOR_COMPRAS' : 'PROSPECTO_WEB_CALIFICACION');
+
+        let sugerencia = null;
+        try {
+            const raz = await agenteHibridoLlm.razonarAsistenciaHibridaClienteWa({
+                clienteNombre: row.nombre || 'Contacto',
+                contactoNombre: row.nombre || '',
+                apodoSugerido: row.nombre || '',
+                mensajesRecientes: [{
+                    from_me: false,
+                    cuerpo: row.mensaje,
+                    fecha_mensaje: row.created_at
+                }],
+                contextoWebProspecto: {
+                    consulta_web: row,
+                    prospecto_bunker: prospectoBunker
+                },
+                agenteObjetivo: agenteObj,
+                instruccionOperador,
+                categoriaContacto: sgWeb === 'EMPRENDER_NODO' ? 'PROSPECTO_NODO' : (sgWeb === 'PRODUCTOR_PROVEEDOR' ? 'PROVEEDOR' : 'PROSPECTO'),
+                urlAltaPersonalizada: urlAlta,
+                verificacionCatalogoProspecto: verificacionCatalogo,
+                canalSalida,
+                forzarRecalculo
+            });
+
+            sugerencia = {
+                usando_ia_real: Boolean(raz.usando_ia_real),
+                titulo_intencion: raz.titulo_intencion || '',
+                explicacion_razonamiento: raz.explicacion_razonamiento || '',
+                asunto_sugerido: raz.asunto_email || `Consulta en LAMDA (${row.codigo_consulta})`,
+                opciones_respuesta: (raz.opciones_respuesta || []).map((op, i) => ({
+                    id: op.id || `OPCION_${i + 1}`,
+                    etiqueta_corta: op.etiqueta_corta || `Opción ${i + 1}`,
+                    recomendada: Boolean(op.recomendada || i === 0),
+                    texto: op.burbuja1_dialogo || ''
+                })).filter((op) => op.texto)
+            };
+        } catch (llmErr) {
+            console.warn('[BANDEJA-WEB] Fallback determinista de asistente (LLM no disponible):', llmErr.message);
+            const nom = String(row.nombre || '').trim().split(/\s+/)[0] || '';
+            const saludo = nom ? `Hola ${nom}, ` : 'Hola, ';
+            const rubrosTxt = verificacionCatalogo.resumen_rubros_disponibles || 'frutos secos, semillas, harinas y cereales';
+            let op1 = '';
+            let op2 = '';
+            if (verificacionCatalogo.estado_catalogo === 'NO_EN_CATALOGO_PIVOTE') {
+                const falt = verificacionCatalogo.productos_faltantes.join(', ');
+                op1 = `${saludo}no trabajo ${falt}, pero abasteciendo comercios sí manejo ${rubrosTxt}. Si te sirve te paso la lista mayorista para que mires todo lo que tengo. De qué local y zona me escribís?${canalSalida === 'email' ? ' Si preferís, dejame tu WhatsApp y coordinamos más rápido.' : ''}`;
+                op2 = `${saludo}no trabajo ${falt}, pero tengo stock en ${rubrosTxt}. Podés cargar tu alta mayorista (CUIT, CUIL o DNI) en ${urlAlta} y te habilito la lista completa.`;
+            } else if (sgWeb === 'PRODUCTOR_PROVEEDOR') {
+                op1 = `${saludo}contame qué producto ofrecés, origen, volumen disponible y precio puesto en La Plata para evaluarlo.`;
+                op2 = `${saludo}también podés cargar tus datos de productor en https://lamdaser.com/productores y te contacto a la brevedad.`;
+            } else if (sgWeb === 'EMPRENDER_NODO') {
+                op1 = `${saludo}contame en qué barrio o zona estás pensando arrancar y si ya tenés comunidad o local para explicarte cómo funciona.`;
+                op2 = `${saludo}te dejo el detalle en https://lamdaser.com/emprender. Decime tu zona${canalSalida === 'email' ? ' y un WhatsApp' : ''} y lo charlamos.`;
+            } else {
+                op1 = `${saludo}trabajo por mayor en ${rubrosTxt}. Contame qué estás necesitando, qué tipo de local tenés y en qué zona estás${canalSalida === 'email' ? ' (y si querés dejame tu WhatsApp)' : ''}.`;
+                op2 = `${saludo}podés completar tu alta mayorista con CUIT, CUIL o DNI en ${urlAlta} para que te habilite la lista actualizada.`;
+            }
+            sugerencia = {
+                usando_ia_real: false,
+                titulo_intencion: verificacionCatalogo.estado_catalogo === 'NO_EN_CATALOGO_PIVOTE' ? 'Pivote comercial' : 'Seguimiento de consulta',
+                explicacion_razonamiento: 'Sugerencia determinista armada con catálogo real (sin IA externa).',
+                asunto_sugerido: `Consulta en LAMDA (${row.codigo_consulta})`,
+                opciones_respuesta: [
+                    { id: 'OPCION_1', etiqueta_corta: verificacionCatalogo.estado_catalogo === 'NO_EN_CATALOGO_PIVOTE' ? 'Pivote + calificar' : 'Calificar en corto', recomendada: true, texto: op1 },
+                    { id: 'OPCION_2', etiqueta_corta: 'Con Link de Alta', recomendada: false, texto: op2 }
+                ]
+            };
+        }
+
+        return res.json({
+            success: true,
+            canal_salida: canalSalida,
+            sugerencia,
+            verificacion_catalogo: verificacionCatalogo,
+            pre_alta: {
+                url_alta: urlAlta,
+                rubro: rubroEval,
+                lista_sugerida_id: listaIdEval,
+                lista_sugerida_nombre: preAlta?.lista_sugerida_nombre || (listaIdEval === 7 ? 'Gastronomicos' : 'Dietetica')
+            }
+        });
+    } catch (err) {
+        console.error('❌ [BANDEJA-WEB] Error POST /asistente-sugerir:', err.message);
+        return res.status(500).json({ success: false, error: 'No se pudo generar la sugerencia.' });
     }
 });
 

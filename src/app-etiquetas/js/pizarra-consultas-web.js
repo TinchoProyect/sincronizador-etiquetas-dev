@@ -293,6 +293,18 @@
                 cursor: pointer;
                 white-space: nowrap;
             }
+            .pwa-act-wa {
+                background: #16a34a;
+                color: #fff;
+                border: 1px solid #15803d;
+                border-radius: 6px;
+                padding: 2px 8px;
+                font-size: 0.72rem;
+                font-weight: 700;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            .pwa-act-wa:hover { background: #15803d; }
             .pwa-act-clear {
                 background: #f1f5f9;
                 color: #334155;
@@ -434,6 +446,8 @@
                 const it = e.item;
                 const canalTxt = it.canal_preferido === 'email' ? '✉ Email' : '✅ WA';
                 const href = urlBandeja({ id: it.id });
+                const tieneWaChat = Number(it.chat_pk || 0) > 0;
+                const catHint = String(it.chat_categoria_contacto || 'PROSPECTO').toUpperCase();
                 return `
                     <div class="pwa-row">
                         <div class="pwa-row-main">
@@ -444,7 +458,11 @@
                             <span class="pwa-row-preview">— “${esc(previewUnaLinea(it.mensaje))}”</span>
                         </div>
                         <div class="pwa-row-actions">
-                            <a href="${esc(href)}" class="pwa-act-open">Abrir ↗</a>
+                            ${tieneWaChat
+                                ? `<button type="button" class="pwa-act-wa" onclick="window.abrirConsultaWebEnConsolaWa(${Number(it.chat_pk)}, '${esc(catHint)}', ${Number(it.id)})" title="Abrir este chat directo en Consola WhatsApp con Asistente">💬 Atender en WA</button>
+                                   <a href="${esc(href)}" class="pwa-act-open" title="Ver ficha en Bandeja Web">📄</a>`
+                                : `<a href="${esc(href)}" class="pwa-act-open">Abrir ↗</a>`
+                            }
                             <button type="button" class="pwa-act-clear" onclick="window.despejarAlertaWebPizarra('web', ${Number(it.id)})" title="Despejar de la Pizarra (sigue en Recibidos de la Bandeja)">✓</button>
                         </div>
                     </div>
@@ -525,6 +543,15 @@
         } else if (typeof window.actualizarAlertasPizarra === 'function') {
             window.actualizarAlertasPizarra({ force: false });
         }
+    };
+
+    window.abrirConsultaWebEnConsolaWa = function (chatPk, categoriaHint, consultaWebId) {
+        const idNum = Number(chatPk || 0);
+        if (idNum > 0 && typeof window.abrirConsolaWhatsappLamda === 'function') {
+            window.abrirConsolaWhatsappLamda(idNum, { categoriaHint: String(categoriaHint || 'PROSPECTO').toUpperCase() });
+            return;
+        }
+        window.location.href = urlBandeja(consultaWebId ? { id: consultaWebId } : null);
     };
 
     /**

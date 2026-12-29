@@ -1469,26 +1469,30 @@ function inferirDatosPreAltaDesdeContextoWa({
     }
 
     // Inferencia determinista de Rubro + Lista de precios interna sugerida
+    // IMPORTANTE: evaluar SIEMPRE el tipo de negocio explícito ANTES que palabras genéricas de producto ("frutos secos", "natural", "saludable").
     let tipoNegocio = 'Dietética';
     let listaSugeridaId = LISTA_PRECIOS_DEFAULT_ID; // 5 (Dietetica)
-    if (/\b(dietetica|dieteticas|herboristeria|almacen\s+natural|tienda\s+natural|frutos\s+secos|saludable|natural)\b/.test(textoNorm)) {
-        tipoNegocio = 'Dietética';
-        listaSugeridaId = 5;
-    } else if (/\b(panaderia|pasteleria|reposteria)\b/.test(textoNorm)) {
+    if (/\b(panaderia|pasteleria|reposteria)\b/.test(textoNorm)) {
         tipoNegocio = 'Panadería / Pastelería';
         listaSugeridaId = 7;
     } else if (/\b(heladeria)\b/.test(textoNorm)) {
         tipoNegocio = 'Heladería';
         listaSugeridaId = 7;
-    } else if (/\b(gastronomia|restaurante|resto|bar|cafeteria|cafe|catering|hotel|pizzeria|cocina)\b/.test(textoNorm)) {
+    } else if (/\b(gastronomia|restaurante|restaurant|resto|bar|cafeteria|cafe|catering|hotel|pizzeria|cocina|rotiseria|bodegon|hamburgueseria|parrilla|cantina|brunch)\b/.test(textoNorm)) {
         tipoNegocio = 'Gastronomía';
         listaSugeridaId = 7;
-    } else if (/\b(autoservicio|supermercado|minimercado|almacen|despensa|mercado)\b/.test(textoNorm)) {
-        tipoNegocio = 'Autoservicio / Supermercado';
-        listaSugeridaId = 5;
-    } else if (/\b(elaborador|fabrica|produccion)\b/.test(textoNorm)) {
+    } else if (/\b(elaborador|fabrica|produccion\s+de\s+alimentos)\b/.test(textoNorm)) {
         tipoNegocio = 'Elaborador';
         listaSugeridaId = 7;
+    } else if (/\b(dietetica|dieteticas|herboristeria|almacen\s+natural|tienda\s+natural)\b/.test(textoNorm)) {
+        tipoNegocio = 'Dietética';
+        listaSugeridaId = 5;
+    } else if (/\b(autoservicio|supermercado|minimercado|despensa|kiosco|maxikiosco|almacen|mercado)\b/.test(textoNorm)) {
+        tipoNegocio = 'Autoservicio / Supermercado';
+        listaSugeridaId = 5;
+    } else if (/\b(frutos\s+secos|saludable|natural)\b/.test(textoNorm)) {
+        tipoNegocio = 'Dietética';
+        listaSugeridaId = 5;
     } else {
         tipoNegocio = normalizarTipoNegocio(prospectoExistente?.rubro || '') || 'Dietética';
         listaSugeridaId = ['Panadería / Pastelería', 'Heladería', 'Gastronomía', 'Elaborador'].includes(tipoNegocio) ? 7 : 5;

@@ -39,7 +39,9 @@
         portalB2B: [],
         contadores: {},
         preferenciasUi: { mostrar_boton_cabecera_pizarra: false },
-        editarDestinoOpen: false
+        editarDestinoOpen: false,
+        asistenteCache: {},
+        asistenteCargandoId: null
     };
 
     function esc(s) {
@@ -244,6 +246,117 @@
         }).join('');
     }
 
+    function inferirRubroModal(mensaje) {
+        const t = String(mensaje || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        if (/\b(panaderia|pasteleria|reposteria)\b/.test(t)) return 'Panadería / Pastelería';
+        if (/\b(heladeria)\b/.test(t)) return 'Heladería';
+        if (/\b(gastronomia|restaurante|restaurant|resto|bar|cafeteria|cafe|catering|hotel|pizzeria|cocina|rotiseria|bodegon|hamburgueseria|parrilla|cantina|brunch)\b/.test(t)) return 'Gastronomía';
+        if (/\b(elaborador|fabrica|produccion\s+de\s+alimentos)\b/.test(t)) return 'Elaborador';
+        if (/\b(dietetica|dieteticas|herboristeria|almacen\s+natural|tienda\s+natural)\b/.test(t)) return 'Dietética';
+        if (/\b(autoservicio|supermercado|minimercado|despensa|kiosco|maxikiosco|almacen|mercado)\b/.test(t)) return 'Autoservicio / Supermercado';
+        return 'Dietética';
+    }
+
+    function renderBloqueAsistenteHtml(it) {
+        const idNum = Number(it.id);
+        const cache = state.asistenteCache[idNum] || null;
+        const cargando = Number(state.asistenteCargandoId) === idNum;
+        const vc = cache?.verificacion_catalogo || null;
+        const sug = cache?.sugerencia || null;
+        const pre = cache?.pre_alta || null;
+
+        let badgeCatHtml = '';
+        if (vc && vc.badge_ui) {
+            const esPiv = vc.estado_catalogo === 'NO_EN_CATALOGO_PIVOTE' || vc.estado_catalogo === 'MIXTO_PARCIAL';
+            const esOk = vc.estado_catalogo === 'EN_CATALOGO_CONFIRMADO';
+            const bg = esPiv ? '#fffbeb' : (esOk ? '#ecfdf5' : '#f1f5f9');
+            const bd = esPiv ? '#fcd34d' : (esOk ? '#6ee7b7' : '#cbd5e1');
+            const fg = esPiv ? '#92400e' : (esOk ? '#065f46' : '#334155');
+            badgeCatHtml = `<div style="background:${bg};border:1px solid ${bd};color:${fg};border-radius:7px;padding:5px 9px;font-size:0.76rem;font-weight:700;margin-top:8px;">${esc(vc.badge_ui)}</div>`;
+        }
+
+        let opcionesHtml = '';
+        if (cargando) {
+            opcionesHtml = `<div style="font-size:0.8rem;color:#64748b;padding:8px 0;">Analizando consulta y verificando catálogo real…</div>`;
+        } else if (sug && Array.isArray(sug.opciones_respuesta) && sug.opciones_respuesta.length > 0) {
+            opcionesHtml = `<div style="display:flex;flex-direction:column;gap:7px;margin-top:8px;">
+                ${sug.opciones_respuesta.map((op, i) => `
+                    <div style="border:1px solid ${op.recomendada ? '#c084fc' : '#e2e8f0'};background:${op.recomendada ? '#faf5ff' : '#fff'};border-radius:8px;padding:8px 10px;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+                            <span style="font-size:0.75rem;font-weight:800;color:${op.recomendada ? '#581c87' : '#334155'};">${op.recomendada ? '★ ' : ''}${esc(op.etiqueta_corta || `Opción ${i + 1}`)}</span>
+                            <button type="button" class="bw-btn bw-btn-plum" style="padding:3px 9px;font-size:0.72rem;" onclick="window.BandejaWeb.aplicarSugerencia(${idNum}, ${i})">✓ Al cuadro</button>
+                        </div>
+                        <div style="font-size:0.82rem;color:#1e293b;white-space:pre-wrap;line-height:1.45;">${esc(op.texto)}</div>
+                    </div>
+                `).join('')}
+            </div>`;
+        }
+
+        const btnLinkAltaHtml = (pre && pre.url_alta)
+            ? `<button type="button" class="bw-btn" style="font-size:0.75rem;padding:4px 9px;" onclick="window.BandejaWeb.insertarLinkAlta(${idNum})">📝 Insertar Link de Alta (${esc(pre.rubro || 'B2B')})</button>`
+            : '';
+
+        return `
+            <div style="border:1px solid #e9d5ff;background:#fcfaff;border-radius:9px;padding:10px 12px;margin-bottom:10px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                    <span style="font-size:0.82rem;font-weight:800;color:#581c87;">✨ Asistente Comercial LAMDA</span>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                        ${btnLinkAltaHtml}
+                        <button type="button" class="bw-btn bw-btn-plum" style="padding:4px 10px;font-size:0.76rem;" onclick="window.BandejaWeb.sugerirRespuesta(${idNum}, true)" ${cargando ? 'disabled' : ''}>${cargando ? 'Generando…' : (sug ? '↻ Regenerar' : '✨ Sugerir respuesta')}</button>
+                    </div>
+                </div>
+                <div style="display:flex;gap:6px;margin-top:7px;">
+                    <input type="text" id="bw-asist-inst" style="flex:1;border:1px solid #cbd5e1;border-radius:7px;padding:5px 9px;font-size:0.79rem;background:#fff;" placeholder="Instrucción opcional (ej: ofrecele lista y pedile WhatsApp)...">
+                </div>
+                ${badgeCatHtml}
+                ${opcionesHtml}
+            </div>
+        `;
+    }
+
+    function renderCompositorHtml(it, { esWa, telFmt, defaultSubject }) {
+        return `
+            ${renderBloqueAsistenteHtml(it)}
+            <div class="bw-reply-head">
+                <h3 class="bw-reply-title">Responder</h3>
+                <div class="bw-reply-controls">
+                    <label><input type="checkbox" id="bw-chk-wa" ${esWa ? 'checked' : ''}> 💬 WhatsApp</label>
+                    <label><input type="checkbox" id="bw-chk-email" ${!esWa ? 'checked' : ''} onchange="document.getElementById('bw-grp-asunto').style.display=this.checked?'':'none'"> ✉ Email</label>
+                </div>
+            </div>
+            <div class="bw-dest-summary">
+                <span>Para: <strong>${esc([
+                    esWa ? (telFmt ? `WA ${telFmt}` : '') : (it.email ? `Email ${it.email}` : ''),
+                    esWa && it.email ? `Email ${it.email}` : (!esWa && telFmt ? `WA ${telFmt}` : '')
+                ].filter(Boolean).join(' · ') || 'Sin destino cargado')}</strong></span>
+                <button type="button" class="bw-link-btn" onclick="window.BandejaWeb.toggleEditarDestino()">✏️ Editar destino</button>
+            </div>
+            <div id="bw-dest-inputs" class="bw-composer-grid" style="display:${state.editarDestinoOpen ? 'grid' : 'none'};">
+                <div class="bw-field">
+                    <label for="bw-tel">Teléfono WhatsApp destino</label>
+                    <input type="text" id="bw-tel" value="${esc(it.telefono_canonico || it.telefono_raw || '')}" placeholder="5492215551234">
+                </div>
+                <div class="bw-field">
+                    <label for="bw-email">Email destino</label>
+                    <input type="email" id="bw-email" value="${esc(it.email || '')}" placeholder="correo@cliente.com">
+                </div>
+            </div>
+            <div class="bw-field" id="bw-grp-asunto" style="${!esWa ? '' : 'display:none;'}">
+                <label for="bw-asunto">Asunto del correo</label>
+                <input type="text" id="bw-asunto" value="${esc(defaultSubject)}">
+            </div>
+            <div class="bw-field">
+                <textarea id="bw-msg-reply" placeholder="Usá una sugerencia del asistente arriba o escribí tu respuesta acá..."></textarea>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <label style="font-size:0.79rem;color:#475569;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                    <input type="checkbox" id="bw-chk-atendido" checked> Marcar como atendida
+                </label>
+                <button type="button" class="bw-btn bw-btn-plum" onclick="window.BandejaWeb.enviarRespuesta(${Number(it.id)})">Enviar respuesta</button>
+            </div>
+        `;
+    }
+
     function renderDetalleWeb(it) {
         const box = document.getElementById('bw-detail-container');
         if (!box) return;
@@ -328,6 +441,33 @@
             esWa && it.email ? `Email ${it.email}` : (!esWa && telFmt ? `WA ${telFmt}` : '')
         ].filter(Boolean).join(' · ');
 
+        const bloqueRespuestaHtml = it.chat_pk
+            ? `
+            <div class="bw-card" style="background:#f0fdf4;border-color:#86efac;border-left:4px solid #16a34a;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                    <div style="min-width:0;flex:1;">
+                        <div style="font-size:0.9rem;font-weight:800;color:#166534;margin-bottom:3px;">💬 Este contacto ya está activo en Consola WhatsApp</div>
+                        <div style="font-size:0.8rem;color:#15803d;line-height:1.4;">Atendelo allá con el Asistente Híbrido (verificación real de catálogo, pivote comercial, +Link de Alta y PDFs). Al responder por WhatsApp, esta consulta se marca como atendida automáticamente.</div>
+                    </div>
+                    <a href="${esc(waDeepLink)}" target="lamda_pizarra_principal" class="bw-btn bw-btn-green" style="padding:9px 14px;font-size:0.84rem;" onclick="return window.BandejaWeb.abrirEnConsolaWa(event, ${Number(it.chat_pk)}, '${esc(it.chat_categoria_contacto || '')}', '${esc(waDeepLink)}')">💬 Atender con Asistente en WhatsApp ↗</a>
+                </div>
+            </div>
+            <details class="bw-card bw-notes-acc">
+                <summary>
+                    <span>Modo alternativo: responder desde esta Bandeja Web</span>
+                    <span style="font-size:0.72rem;color:#94a3b8;font-weight:600;">Email / respaldo</span>
+                </summary>
+                <div class="bw-notes-body">
+                    ${renderCompositorHtml(it, { esWa, telFmt, defaultSubject })}
+                </div>
+            </details>
+            `
+            : `
+            <div class="bw-card">
+                ${renderCompositorHtml(it, { esWa, telFmt, defaultSubject })}
+            </div>
+            `;
+
         box.innerHTML = `
             <div class="bw-card">
                 <div class="bw-detail-head">
@@ -357,44 +497,7 @@
                 <div class="bw-msg-box">${esc(it.mensaje)}</div>
             </div>
 
-            <div class="bw-card">
-                <div class="bw-reply-head">
-                    <h3 class="bw-reply-title">Responder</h3>
-                    <div class="bw-reply-controls">
-                        <label><input type="checkbox" id="bw-chk-wa" ${esWa ? 'checked' : ''}> 💬 WhatsApp</label>
-                        <label><input type="checkbox" id="bw-chk-email" ${!esWa ? 'checked' : ''} onchange="document.getElementById('bw-grp-asunto').style.display=this.checked?'':'none'"> ✉ Email</label>
-                    </div>
-                </div>
-                <div class="bw-dest-summary">
-                    <span>Para: <strong>${esc(destResumen || 'Sin destino cargado')}</strong></span>
-                    <button type="button" class="bw-link-btn" onclick="window.BandejaWeb.toggleEditarDestino()">✏️ Editar destino</button>
-                </div>
-                <div id="bw-dest-inputs" class="bw-composer-grid" style="display:${state.editarDestinoOpen ? 'grid' : 'none'};">
-                    <div class="bw-field">
-                        <label for="bw-tel">Teléfono WhatsApp destino</label>
-                        <input type="text" id="bw-tel" value="${esc(it.telefono_canonico || it.telefono_raw || '')}" placeholder="5492215551234">
-                    </div>
-                    <div class="bw-field">
-                        <label for="bw-email">Email destino</label>
-                        <input type="email" id="bw-email" value="${esc(it.email || '')}" placeholder="correo@cliente.com">
-                    </div>
-                </div>
-                <div class="bw-field" id="bw-grp-asunto" style="${!esWa ? '' : 'display:none;'}">
-                    <label for="bw-asunto">Asunto del correo</label>
-                    <input type="text" id="bw-asunto" value="${esc(defaultSubject)}">
-                </div>
-                <div class="bw-field">
-                    <textarea id="bw-msg-reply" placeholder="Escribí tu respuesta acá...">Hola ${esc(it.nombre)}, gracias por escribirnos.
-
-</textarea>
-                </div>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                    <label style="font-size:0.79rem;color:#475569;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
-                        <input type="checkbox" id="bw-chk-atendido" checked> Marcar como atendida
-                    </label>
-                    <button type="button" class="bw-btn bw-btn-plum" onclick="window.BandejaWeb.enviarRespuesta(${Number(it.id)})">Enviar respuesta</button>
-                </div>
-            </div>
+            ${bloqueRespuestaHtml}
 
             ${histCardHtml}
 
@@ -473,7 +576,13 @@
             return;
         }
         const it = state.consultas.find((x) => Number(x.id) === Number(state.selectedId));
-        if (it) renderDetalleWeb(it);
+        if (it) {
+            renderDetalleWeb(it);
+            // Auto-sugerencia suave para consultas solo-Email pendientes sin caché todavía
+            if (!it.chat_pk && it.canal_preferido === 'email' && String(it.estado_gestion || 'PENDIENTE') === 'PENDIENTE' && !state.asistenteCache[Number(it.id)] && Number(state.asistenteCargandoId) !== Number(it.id)) {
+                window.BandejaWeb.sugerirRespuesta(Number(it.id), false);
+            }
+        }
         else document.getElementById('bw-detail-container').innerHTML = `<div class="bw-empty"><div style="font-size:2rem;margin-bottom:8px;">📥</div>Seleccioná una consulta de la lista para leerla y responder.</div>`;
     }
 
@@ -651,7 +760,8 @@
             cerrarMenusMas();
             const it = state.consultas.find((x) => Number(x.id) === Number(id));
             const nombreDef = it?.nombre || 'Comercio Web';
-            let payload = { nombre_fantasia: nombreDef, rubro: 'Dietética / Comercio' };
+            const rubroDef = inferirRubroModal(it?.mensaje || '');
+            let payload = { nombre_fantasia: nombreDef, rubro: rubroDef };
             if (typeof Swal !== 'undefined') {
                 const mod = await Swal.fire({
                     title: 'Pasar a Preventa / Prospectos',
@@ -660,7 +770,7 @@
                             <label style="display:block;font-weight:700;margin-bottom:3px;">Nombre comercial o referencia</label>
                             <input id="swal-prosp-nombre" class="swal2-input" style="margin:0 0 10px;width:100%;" value="${esc(nombreDef)}">
                             <label style="display:block;font-weight:700;margin-bottom:3px;">Rubro</label>
-                            <input id="swal-prosp-rubro" class="swal2-input" style="margin:0 0 10px;width:100%;" value="Dietética / Comercio">
+                            <input id="swal-prosp-rubro" class="swal2-input" style="margin:0 0 10px;width:100%;" value="${esc(rubroDef)}">
                             <label style="display:block;font-weight:700;margin-bottom:3px;">Localidad (opcional)</label>
                             <input id="swal-prosp-loc" class="swal2-input" style="margin:0;width:100%;" placeholder="Ej: La Plata">
                         </div>
@@ -671,7 +781,7 @@
                     cancelButtonText: 'Cancelar',
                     preConfirm: () => ({
                         nombre_fantasia: document.getElementById('swal-prosp-nombre')?.value?.trim() || nombreDef,
-                        rubro: document.getElementById('swal-prosp-rubro')?.value?.trim() || 'Dietética / Comercio',
+                        rubro: document.getElementById('swal-prosp-rubro')?.value?.trim() || rubroDef,
                         localidad: document.getElementById('swal-prosp-loc')?.value?.trim() || ''
                     })
                 });
@@ -746,6 +856,69 @@
                 return;
             }
             patch(id, { fecha_seguimiento: `${val}T12:00:00-03:00`, estado_gestion: 'SEGUIMIENTO' }, 'Seguimiento guardado');
+        },
+        sugerirRespuesta: async (id, forzar) => {
+            const idNum = Number(id);
+            const inst = String(document.getElementById('bw-asist-inst')?.value || '').trim();
+            state.asistenteCargandoId = idNum;
+            const it = state.consultas.find((x) => Number(x.id) === idNum);
+            const estDetails = document.querySelector('#bw-detail-container details.bw-notes-acc');
+            const estabaAbiertoAlt = estDetails ? estDetails.open : false;
+            if (it) renderDetalleWeb(it);
+            if (estabaAbiertoAlt) {
+                const detNew = document.querySelector('#bw-detail-container details.bw-notes-acc');
+                if (detNew) detNew.open = true;
+            }
+            try {
+                const res = await fetch(`/api/bandeja-web/consultas/${idNum}/asistente-sugerir`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ instruccion_operador: inst, forzar_recalculo: Boolean(forzar) })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data.success) {
+                    state.asistenteCache[idNum] = data;
+                } else {
+                    toast('error', data.error || 'No se pudo generar sugerencia.');
+                }
+            } catch (err) {
+                toast('error', err.message);
+            } finally {
+                if (Number(state.asistenteCargandoId) === idNum) state.asistenteCargandoId = null;
+                if (Number(state.selectedId) === idNum && it) {
+                    renderDetalleWeb(it);
+                    if (estabaAbiertoAlt) {
+                        const detAfter = document.querySelector('#bw-detail-container details.bw-notes-acc');
+                        if (detAfter) detAfter.open = true;
+                    }
+                    const instEl = document.getElementById('bw-asist-inst');
+                    if (instEl && inst) instEl.value = inst;
+                }
+            }
+        },
+        aplicarSugerencia: (id, idx) => {
+            const cache = state.asistenteCache[Number(id)];
+            const op = cache?.sugerencia?.opciones_respuesta?.[Number(idx)];
+            if (!op) return;
+            const txt = document.getElementById('bw-msg-reply');
+            if (txt) {
+                txt.value = op.texto || '';
+                txt.focus();
+            }
+            const asu = document.getElementById('bw-asunto');
+            if (asu && cache?.sugerencia?.asunto_sugerido) {
+                asu.value = cache.sugerencia.asunto_sugerido;
+            }
+            toast('success', 'Sugerencia copiada al cuadro');
+        },
+        insertarLinkAlta: (id) => {
+            const url = state.asistenteCache[Number(id)]?.pre_alta?.url_alta;
+            if (!url) return;
+            const txt = document.getElementById('bw-msg-reply');
+            if (!txt) return;
+            const frase = `Podés completar tu alta mayorista (CUIT, CUIL o DNI) en ${url} y te habilito la lista.`;
+            txt.value = txt.value.trim() ? `${txt.value.trim()}\n\n${frase}` : frase;
+            txt.focus();
         },
         guardarNotas: (id) => {
             const val = document.getElementById('bw-notas-input')?.value || '';

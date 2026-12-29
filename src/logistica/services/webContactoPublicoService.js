@@ -1179,12 +1179,13 @@ async function confirmarOtpConsultaWeb({
                 msgId: `web_${row.codigo_consulta}_${Date.now()}`,
                 chatId: `${row.telefono_canonico}@c.us`,
                 telefono: row.telefono_canonico,
-                pushname: row.nombre,
+                pushnameWa: row.nombre,
                 fromMe: false,
                 cuerpo: cuerpoCrm,
                 tipoMensaje: 'chat',
                 ack: 1,
-                origenEnvio: 'web_lamdaser_modal_verificado'
+                origenEnvio: 'web_lamdaser_modal_verificado',
+                unreadCountWa: 1
             });
             crmRegistrado = true;
             const catRes = await dbPool.query(
