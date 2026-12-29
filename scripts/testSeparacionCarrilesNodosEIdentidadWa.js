@@ -216,7 +216,7 @@ async function run() {
                 contextoWebProspecto: { consulta_web: { subgrupo_comercial: 'EMPRENDER_NODO' } },
                 forzarRecalculo: true
             });
-            assert.strictEqual(resIa._version_reglas_asistente, 2);
+            assert.strictEqual(resIa._version_reglas_asistente, agenteHibrido.VERSION_REGLAS_ASISTENTE_WA);
             assert.strictEqual(resIa.agente_utilizado, 'NODOS_RESPUESTA');
             assert.strictEqual(resIa.contexto_nodos_detectado.pide_lista_precios_en_nodos, true);
             assert.ok(Array.isArray(resIa.opciones_respuesta) && resIa.opciones_respuesta.length >= 2);

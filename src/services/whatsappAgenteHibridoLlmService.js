@@ -27,7 +27,7 @@ const iaMonitor = require('./iaCreditoMonitorService');
 const nodosCaptacionCrm = require('./nodosCaptacionCrmService');
 const whatsappIdentidadHelper = require('../shared/whatsappIdentidadHelper');
 
-const VERSION_REGLAS_ASISTENTE_WA = 4;
+const VERSION_REGLAS_ASISTENTE_WA = 5;
 
 let _vertexAuthClient = null;
 let _ultimoUsageGemini = null;
@@ -291,7 +291,7 @@ const REGLA_NAVAJA_Y_PINGPONG_WA = [
     'REGLA DE LA NAVAJA Y CONVERSACIÓN ESCALONADA (OBLIGATORIA EN TODAS LAS OPCIONES):',
     '- MEDIDA DE ORO DE MARTÍN: Cualquier palabra o frase que, si no está, el WhatsApp se entiende igual, NO TIENE QUE ESTAR. El mensaje debe ser siempre cortito, muy corto y directo.',
     '- CERO PREÁMBULOS Y MULETILLAS: Prohibido escribir "me contacto para...", "te escribo cortito por si...", "quería comentarte que...", "te comento que...", "te cuento que...", "excelente noticia", "espero que andes muy bien", "te paso a contar". Arrancá directo en el saludo + el punto.',
-    '- CERO CIERRES DE RELLENO: Prohibido agregar "cualquier cosa estamos atentos", "quedamos atentos por cualquier cosa", "quedamos a disposición", "cualquier duda escribime por acá". El mensaje termina seco en la pregunta concreta o en el dato.',
+    '- CERO CIERRES DE RELLENO: Prohibido agregar "cualquier cosa estamos atentos", "quedamos atentos por cualquier cosa", "quedamos a disposición", "quedo a la espera", "cualquier duda escribime por acá". El mensaje termina seco en la pregunta concreta o en el dato.',
     '- PING-PONG HUMANO (1 TURNO = 1 PASO): En WhatsApp real la gente escribe pocas palabras. No vuelques un folleto ni expliques todo de golpe. Priorizá en la Opción 1 (recomendada=true) una respuesta muy corta (1 a 2 líneas) que invite al ida y vuelta.',
     '- OPCIONES TÁCTICAS ("opciones_respuesta"): Devolvé SIEMPRE entre 2 y 3 opciones genuinamente distintas en ángulo o profundidad. Asigná etiquetas cortas claras ("etiqueta_corta", máx. 26 caracteres) para que Martín elija en 1 clic.'
 ].join('\n');
@@ -311,7 +311,7 @@ function podarRellenoConversacionalWa(texto) {
         s = resto.charAt(0).toUpperCase() + resto.slice(1);
     }
 
-    const regexCierreRelleno = /(?:\r?\n|\s+)(?:Cualquier\s+(?:cos(?:a|ita)|duda|consulta)\s+(?:estamos\s+atent[oa]s?|quedamos\s+atent[oa]s?|escribime(?:\s+por\s+ac[aá])?|avisame(?:\s+por\s+ac[aá])?|estamos\s+a\s+disposici[oó]n)|(?:Estoy|Quedo|Quedamos|Estamos)\s+atent[oa]s?(?:\s+(?:por|ante)\s+cualquier\s+(?:cosa|duda|consulta))?|(?:Quedo|Quedamos|Estamos)\s+a\s+(?:tu|su|entera)?\s*disposici[oó]n(?:\s+(?:por|para)\s+cualquier\s+(?:cosa|duda|consulta))?|Avisame\s+cualquier\s+(?:cosa|duda|consulta)(?:\s+que\s+tengas)?)[.!]*$/i;
+    const regexCierreRelleno = /(?:\r?\n|\s+)(?:Cualquier\s+(?:cos(?:a|ita)|duda|consulta)\s+(?:estamos\s+atent[oa]s?|quedamos\s+atent[oa]s?|escribime(?:\s+por\s+ac[aá])?|avisame(?:\s+por\s+ac[aá])?|estamos\s+a\s+disposici[oó]n)|(?:Estoy|Quedo|Quedamos|Estamos)\s+atent[oa]s?(?:\s+(?:por|ante)\s+cualquier\s+(?:cosa|duda|consulta))?|(?:Estoy|Quedo|Quedamos|Estamos)\s+a\s+la\s+espera(?:\s+(?:por\s+si|de\s+tu|de\s+lo\s+que|por\s+cualquier|si\s+sum[aá]s)[^.!?\n]*)?|(?:Quedo|Quedamos|Estamos)\s+a\s+(?:tu|su|entera)?\s*disposici[oó]n(?:\s+(?:por|para)\s+cualquier\s+(?:cosa|duda|consulta))?|Avisame\s+cualquier\s+(?:cosa|duda|consulta)(?:\s+que\s+tengas)?)[.!]*$/i;
 
     for (let i = 0; i < 2; i++) {
         const m = s.match(regexCierreRelleno);

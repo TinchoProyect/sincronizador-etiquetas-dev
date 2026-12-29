@@ -243,9 +243,8 @@ export default function AltaMapaHorarioOpcional({
           : (data.lat && data.lng ? [data] : []);
         if (list.length > 0 && mapRef.current) {
           const it = list[0];
-          ignoreNextMoveRef.current = true;
-          mapRef.current.setView([Number(it.lat), Number(it.lng)], 16, { animate: true });
-          setPinInfo(`Mapa centrado en ${it.resumen_corto || dirPrefill}. Movelo o tocá tu local para fijar el pin.`);
+          fijarPin(Number(it.lat), Number(it.lng), { zoom: 16, pan: true, reverse: false });
+          setPinInfo(`📍 Pin aproximado en ${it.resumen_corto || dirPrefill}. Mové el mapa o tocá tu puerta/local para ajustar las coordenadas exactas.`);
         }
       })
       .catch(() => {});
@@ -544,8 +543,10 @@ export default function AltaMapaHorarioOpcional({
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '0.72rem', color: tienePin ? '#86efac' : 'var(--text-muted)' }}>
-              {pinInfo || 'Mové el mapa o tocá tu local para fijar el pin.'}
+            <span style={{ fontSize: '0.72rem', color: tienePin ? '#86efac' : '#fde68a', fontWeight: tienePin ? 600 : 500 }}>
+              {tienePin
+                ? (pinInfo || `✅ Coordenadas listas (${Number(value.latitud).toFixed(5)}, ${Number(value.longitud).toFixed(5)}). Podés mover el mapa para afinar justo sobre tu local.`)
+                : '⚠️ Mové el mapa, tocá tu local o usá tu GPS para marcar las coordenadas exactas de entrega.'}
             </span>
             {tienePin && (
               <button

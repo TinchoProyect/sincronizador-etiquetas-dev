@@ -492,6 +492,7 @@
         if (helperId) {
             ident = helperId.resolverIdentidadInterlocutorWa({
                 apodoPreferido: st?.apodoPreferido || '',
+                apodoOrigen: st?.memoriaTratoJson?.apodo_origen || '',
                 rolOperativo: st?.rolOperativo || null,
                 esTelefonoCompartido: esCompartido,
                 mensajes: st?.mensajesCompleta || st?.mensajesRecientes || [],
@@ -502,14 +503,17 @@
                 descartados: Array.isArray(st?.memoriaTratoJson?.descartados) ? st.memoriaTratoJson.descartados : []
             });
         }
-        const apodoPrefValidado = helperId
-            ? helperId.validarApodoConfirmadoWa(st?.apodoPreferido || '', { nombreComercio: st?.clienteId ? (st?.nombreCliente || '') : '' })
-            : String(st?.apodoPreferido || '').trim();
+        const origAp = String(st?.memoriaTratoJson?.apodo_origen || '').toLowerCase();
+        const apodoPrefValidado = (origAp === 'vocativo_saliente_nuestro' && ident?.origen === 'ficha_verificada')
+            ? ''
+            : (helperId
+                ? helperId.validarApodoConfirmadoWa(st?.apodoPreferido || '', { nombreComercio: st?.clienteId ? (st?.nombreCliente || '') : '' })
+                : String(st?.apodoPreferido || '').trim());
         const nomResuelto = ident ? String(ident.nombre || '').trim() : apodoPrefValidado;
         const momento = obtenerSaludoMomentoActual();
         return {
-            nombrePila: apodoPrefValidado || nomResuelto,
-            nombreFormalPila: apodoPrefValidado || nomResuelto,
+            nombrePila: nomResuelto || apodoPrefValidado,
+            nombreFormalPila: nomResuelto || apodoPrefValidado,
             apodoCorto: nomResuelto,
             apodoConfirmado: apodoPrefValidado,
             origenIdentidad: ident?.origen || '',
@@ -783,9 +787,28 @@
         const clienteHabloUltimo = Boolean(ultimoMsg && !ultimoMsg.from_me);
 
         const ultimosRecientes = msgs.slice(-8);
-        const ultimaImagen = ultimosRecientes.slice().reverse().find(m =>
-            m && (m.tipo_mensaje === 'image' || String(m.cuerpo || '').trim().startsWith('📷'))
-        ) || null;
+        const hace48hMs = Date.now() - (48 * 3600 * 1000);
+        const idxUltimaImagen = (() => {
+            for (let i = msgs.length - 1; i >= Math.max(0, msgs.length - 8); i--) {
+                const m = msgs[i];
+                if (!m || m.from_me) continue;
+                const cuerpoM = String(m.cuerpo || '').trim();
+                const esImg = m.tipo_mensaje === 'image' || cuerpoM.startsWith('📷');
+                if (!esImg) continue;
+                if (cuerpoM.startsWith('📷 Comprobante leído:') || cuerpoM.startsWith('📷 Imagen leída:')) continue;
+                const msImg = m.fecha_mensaje ? new Date(m.fecha_mensaje).getTime() : 0;
+                if (!msImg || msImg < hace48hMs) continue;
+                return i;
+            }
+            return -1;
+        })();
+        const hayRespuestaOReciboPosterior = idxUltimaImagen >= 0 && msgs.slice(idxUltimaImagen + 1).some(m => {
+            if (!m) return false;
+            const c = String(m.cuerpo || '');
+            return (m.from_me && /recibo|factura|comprobante de pago recibido|acreditado/i.test(c))
+                || (!m.from_me && String(c || '').trim().length >= 3);
+        });
+        const ultimaImagen = (idxUltimaImagen >= 0 && !hayRespuestaOReciboPosterior) ? msgs[idxUltimaImagen] : null;
         const tieneAudioSinTranscribir = ultimosRecientes.some(m =>
             m && (m.tipo_mensaje === 'ptt' || m.tipo_mensaje === 'audio')
             && (!m.cuerpo || String(m.cuerpo).trim() === '🎤 Mensaje de audio')

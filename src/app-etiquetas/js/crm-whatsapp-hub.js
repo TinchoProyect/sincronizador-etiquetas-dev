@@ -10711,9 +10711,17 @@
             ? (estadoAsistenteComercialWa.comprobanteLeido || null)
             : null;
 
-        const razGuardadoCandidato = sintesisMemoria?.razonamiento_ia_guardado?.usando_ia_real
+        const deltaActDetalle = String(estadoConsola.detalleActivo?.delta_operativo?.codigo || 'SIN_DELTA');
+        const razCandBase = sintesisMemoria?.razonamiento_ia_guardado?.usando_ia_real
             ? sintesisMemoria.razonamiento_ia_guardado
-            : (esFrenteNodosInicial && razNodosGuardadoDetalle?.usando_ia_real && Number(razNodosGuardadoDetalle._version_reglas_asistente || 0) >= 2 ? razNodosGuardadoDetalle : null);
+            : null;
+        const razCandValido = (razCandBase
+            && Number(razCandBase._version_reglas_asistente || 0) >= 5
+            && (!razCandBase._delta_operativo_codigo || razCandBase._delta_operativo_codigo === deltaActDetalle))
+            ? razCandBase
+            : null;
+        const razGuardadoCandidato = razCandValido
+            || (esFrenteNodosInicial && razNodosGuardadoDetalle?.usando_ia_real && Number(razNodosGuardadoDetalle._version_reglas_asistente || 0) >= 2 ? razNodosGuardadoDetalle : null);
 
         if (!saltoAgentePendiente && !forzarRelectura && !comprobantePrevioMismoChat && razGuardadoCandidato) {
             razonamientoIa = razGuardadoCandidato;
@@ -16440,13 +16448,6 @@
                 area2.value = `${actual}\n\n${bloquePortal}`;
             }
             area2.rows = Math.min(5, Math.max(2, String(area2.value || '').split('\n').length));
-        }
-        if (chkB3 && !chkB3.checked) {
-            chkB3.checked = true;
-            if (wrapB3) wrapB3.style.display = 'block';
-            if (area3 && !String(area3.value || '').trim()) {
-                area3.value = st.resultadoMesa?.proactivo?.cierreSugerido3raBurbuja || 'Cualquier cosa estamos atentos.';
-            }
         }
         st._opcionAcopladaAlChat = true;
         sincronizarCoherenciaEntreBurbujasWa();

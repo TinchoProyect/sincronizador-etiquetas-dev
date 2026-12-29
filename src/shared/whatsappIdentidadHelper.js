@@ -243,12 +243,21 @@
             .trim();
     }
 
+    function esMensajeAudioTranscritoWa(m) {
+        if (!m) return false;
+        const tipo = String(m.tipo_mensaje || '').trim().toLowerCase();
+        if (tipo === 'ptt' || tipo === 'audio') return true;
+        const cuerpo = String(m.cuerpo || '').trim();
+        return /^(?:🎤|🎙️)\s*(?:Audio|Mensaje\s+de\s+audio)/i.test(cuerpo) || /^Audio\s*:/i.test(cuerpo);
+    }
+
     function extraerNombreAutoidentificadoEnHiloWa(mensajes = [], opciones = {}) {
         if (!Array.isArray(mensajes) || mensajes.length === 0) return null;
 
         for (let i = mensajes.length - 1; i >= 0; i--) {
             const m = mensajes[i];
             if (!m || m.from_me === true) continue;
+            if (esMensajeAudioTranscritoWa(m)) continue;
             const txt = limpiarTextoMensajeParaIdentidad(m.cuerpo || '');
             if (!txt || txt.length < 4) continue;
 
@@ -296,6 +305,7 @@
         for (let i = mensajes.length - 1; i >= 0; i--) {
             const m = mensajes[i];
             if (!m || m.from_me !== true) continue;
+            if (esMensajeAudioTranscritoWa(m)) continue;
             const orig = String(m.origen_envio || '').trim().toLowerCase();
             if (ORIGENES_AUTOMATICOS_SALIENTE_WA.has(orig)) continue;
 
@@ -346,6 +356,7 @@
 
     function resolverIdentidadInterlocutorWa({
         apodoPreferido = '',
+        apodoOrigen = '',
         rolOperativo = null,
         esTelefonoCompartido = false,
         mensajes = [],
@@ -358,10 +369,21 @@
         descartados = []
     } = {}) {
         const opts = { descartados, nombreComercio };
+        const origenApodoNorm = String(apodoOrigen || '').trim().toLowerCase();
+        const esApodoExplicito = ['manual', 'edicion_borrador', 'chat_directo'].includes(origenApodoNorm);
 
-        // 1. Trato / apodo confirmado por Martín (validado contra basura como "Soy")
+        // Evaluar si la Ficha Búnker verificada trae un nombre de persona válido (ej: "Roxana", "Celeste", "Pato")
+        const pushNorm = String(pushnameWa || '').trim().toLowerCase();
+        const fichaBunkerTrim = String(contactoFichaBunker || '').trim();
+        const fichaBunkerEsDistintaDePush = Boolean(fichaBunkerTrim && fichaBunkerTrim.toLowerCase() !== pushNorm);
+        const nombreFichaBunkerValido = fichaBunkerEsDistintaDePush
+            ? extraerNombreSeguroDePerfilWa(fichaBunkerTrim, opts)
+            : '';
+
+        // 1. Trato / apodo confirmado por Martín (manual / edición borrador / chat directo).
+        //    Un apodo inferido por "vocativo_saliente_nuestro" jamás puede pisar un nombre verificado de ficha Búnker.
         const apodoValido = validarApodoConfirmadoWa(apodoPreferido, opts);
-        if (apodoValido) {
+        if (apodoValido && (esApodoExplicito || !nombreFichaBunkerValido)) {
             return {
                 nombre: apodoValido,
                 origen: 'apodo_confirmado',
@@ -369,7 +391,7 @@
             };
         }
 
-        // 2. Teléfono compartido: solo aceptar autoidentificación explícita en los últimos 4 mensajes
+        // 2. Teléfono compartido: solo aceptar autoidentificación explícita en texto (no audio) en los últimos 4 mensajes
         const esCompartido = Boolean(esTelefonoCompartido || String(rolOperativo || '').trim().toUpperCase() === 'COMPARTIDO');
         if (esCompartido) {
             const ultimos4 = Array.isArray(mensajes) ? mensajes.slice(-4) : [];
@@ -388,7 +410,16 @@
             };
         }
 
-        // 3. Autoidentificación explícita del interlocutor en la conversación
+        // 3. Ficha verificada Búnker (máxima autoridad automática sobre transcripciones/vocativos del hilo)
+        if (nombreFichaBunkerValido) {
+            return {
+                nombre: nombreFichaBunkerValido,
+                origen: 'ficha_verificada',
+                confiableParaPersistir: false
+            };
+        }
+
+        // 4. Autoidentificación explícita del interlocutor en texto (no audio)
         const autoHilo = extraerNombreAutoidentificadoEnHiloWa(mensajes, opts);
         if (autoHilo && autoHilo.nombre) {
             return {
@@ -398,7 +429,7 @@
             };
         }
 
-        // 4. Vocativo real ya usado por nosotros en el mismo hilo
+        // 5. Vocativo real ya usado por nosotros en texto tipeado (no audio) en el mismo hilo
         const vocNuestro = extraerVocativoUsadoPorNosotrosEnHiloWa(mensajes, opts);
         if (vocNuestro && vocNuestro.nombre) {
             return {
@@ -408,12 +439,8 @@
             };
         }
 
-        // 5. Ficha verificada (Búnker > Prospecto > Consulta Web)
-        const pushNorm = String(pushnameWa || '').trim().toLowerCase();
-        const fichaBunkerTrim = String(contactoFichaBunker || '').trim();
-        const fichaBunkerEsDistintaDePush = Boolean(fichaBunkerTrim && fichaBunkerTrim.toLowerCase() !== pushNorm);
+        // 6. Ficha Prospecto / Consulta Web
         const candidatosFicha = [
-            fichaBunkerEsDistintaDePush ? fichaBunkerTrim : '',
             String(contactoProspecto || '').trim(),
             String(nombreConsultaWeb || '').trim()
         ];
@@ -453,6 +480,7 @@
         TOKENS_NO_NOMBRE_PERSONA_LISTA,
         TOKENS_NO_NOMBRE_PERSONA_WA,
         PREFIJOS_COMERCIO_PERFIL_WA,
+        esMensajeAudioTranscritoWa,
         normalizarTokenNombreWa,
         capitalizarNombreWa,
         esTokenNombrePersonaValidoWa,

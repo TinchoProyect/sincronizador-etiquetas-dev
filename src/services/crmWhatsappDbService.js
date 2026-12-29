@@ -676,6 +676,24 @@ async function asegurarTablasCrmWhatsapp() {
             WHERE categoria_contacto = 'CLIENTE_B2B'
               AND bunker_cliente_id IS NOT NULL
         `).catch(() => {});
+        await pool.query(`
+            WITH curados AS (
+                UPDATE public.crm_whatsapp_chats
+                SET apodo_preferido = NULL,
+                    memoria_trato_json = COALESCE(memoria_trato_json, '{}'::jsonb) - 'apodo' - 'apodo_origen',
+                    updated_at = NOW()
+                WHERE bunker_cliente_id IS NOT NULL
+                  AND apodo_preferido IS NOT NULL
+                  AND COALESCE(memoria_trato_json->>'apodo_origen', '') = 'vocativo_saliente_nuestro'
+                  AND NULLIF(TRIM(COALESCE(contacto_nombre, '')), '') IS NOT NULL
+                  AND LOWER(TRIM(apodo_preferido)) <> LOWER(SPLIT_PART(TRIM(contacto_nombre), ' ', 1))
+                RETURNING bunker_cliente_id
+            )
+            UPDATE public.crm_cliente_sintesis_memoria
+            SET razonamiento_ia_json = NULL,
+                ultimo_msg_id_razonado = 0
+            WHERE cliente_bunker_id IN (SELECT DISTINCT bunker_cliente_id FROM curados)
+        `).catch(() => {});
     } catch (error) {
         console.error('❌ [CRM-WHATSAPP-DB] Error verificando tablas:', error.message);
     } finally {
