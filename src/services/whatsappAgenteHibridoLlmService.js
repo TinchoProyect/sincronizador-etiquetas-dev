@@ -27,7 +27,32 @@ const iaMonitor = require('./iaCreditoMonitorService');
 const nodosCaptacionCrm = require('./nodosCaptacionCrmService');
 const whatsappIdentidadHelper = require('../shared/whatsappIdentidadHelper');
 
-const VERSION_REGLAS_ASISTENTE_WA = 6;
+const VERSION_REGLAS_ASISTENTE_WA = 7;
+
+/**
+ * Recorta saludos iniciales repetidos ("Buenas tardes Maira. ", "Hola Juan, ", "Buen día! ")
+ * cuando ya hablamos hoy con el interlocutor y el operador no pidió saludar.
+ */
+function quitarSaludoRepetidoSiYaHablamosHoy(texto) {
+    const raw = String(texto || '').trim();
+    if (!raw) return raw;
+    const m = raw.match(/^(?:(?:hola|buen\s+d[ií]a|buenos\s+d[ií]as|buenas(?:\s+tardes|\s+noches)?)(?:\s+[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]{2,18})?[\s,!.:;-]+)+/i);
+    if (!m || !m[0]) return raw;
+    const resto = raw.slice(m[0].length).trim();
+    if (resto.length < 12) return raw;
+    // Evitar recortar si el saludo era parte de una pregunta de "cómo estás" que quedó truncada
+    if (/^(?:c[oó]mo\s+(?:est[aá]s|and[aá]s)|todo\s+bien)/i.test(resto)) {
+        const m2 = resto.match(/^(?:c[oó]mo\s+(?:est[aá]s|and[aá]s)|todo\s+bien(?:\s+vos)?)[\s,.!?;:-]+/i);
+        if (m2 && m2[0]) {
+            const resto2 = resto.slice(m2[0].length).trim();
+            if (resto2.length >= 12) {
+                return resto2.charAt(0).toUpperCase() + resto2.slice(1);
+            }
+        }
+        return raw;
+    }
+    return resto.charAt(0).toUpperCase() + resto.slice(1);
+}
 
 let _vertexAuthClient = null;
 let _ultimoUsageGemini = null;
@@ -1279,7 +1304,13 @@ function construirPromptEspecialistaWa({
             'VERIFICACIÓN DETERMINISTA REAL DE CATÁLOGO (FUENTE DE VERDAD ABSOLUTA, $0 ALUCINACIÓN):',
             vc.resumen_prompt
         ];
-        if (vc.estado_catalogo === 'NO_EN_CATALOGO_PIVOTE') {
+        if (vc.estado_catalogo === 'PIVOTE_YA_ENVIADO_SEGUIMIENTO') {
+            const faltTxt = (vc.productos_faltantes || []).join(', ');
+            lineas.push(
+                `- SEGUIMIENTO POST-PIVOTE: Martín YA aclaró que no trabaja ${faltTxt} y YA envió la lista de rubros disponibles. PROHIBIDO volver a saludar, PROHIBIDO repetir "${faltTxt}" y PROHIBIDO repetir la lista de rubros.`,
+                '- Continuá directo en 1 sola línea ultra corta ofreciendo el siguiente paso (cargar CUIT, CUIL o DNI en el link único de alta para ver todo el catálogo disponible; mapa y horario opcional).'
+            );
+        } else if (vc.estado_catalogo === 'NO_EN_CATALOGO_PIVOTE') {
             const faltTxt = (vc.productos_faltantes || []).join(', ');
             lineas.push(
                 `- CASO PIVOTE COMERCIAL (${faltTxt}): Decí con honestidad y naturalidad en 1ra persona singular que no trabajás ${faltTxt}.`,
@@ -1486,7 +1517,13 @@ function construirPromptEspecialistaWa({
                 : '',
             '',
             'CÓMO ARMAR LAS OPCIONES EN "opciones_respuesta" (2 opciones muy cortas, SIN repetir preguntas ya contestadas):',
-            verificacionCatalogoProspecto?.estado_catalogo === 'NO_EN_CATALOGO_PIVOTE'
+            verificacionCatalogoProspecto?.estado_catalogo === 'PIVOTE_YA_ENVIADO_SEGUIMIENTO'
+                ? [
+                    '- PRIORIDAD ABSOLUTA — SEGUIMIENTO POST-PIVOTE (ya aclaramos faltante y rubros):',
+                    `- Opción 1 (recomendada=true · etiqueta_corta="Pasar Link de Alta"): 1 línea directa SIN saludar ni repetir rubros, pasando ${pp.url_alta_b2b} para cargar CUIT, CUIL o DNI y ver todo el catálogo disponible (opcional mapa y horario).`,
+                    '- Opción 2 (recomendada=false · etiqueta_corta="Seguimiento breve"): 1 línea ultra corta SIN saludar ni repetir rubros preguntando si le sirve mirar el catálogo o si necesita algún producto puntual.'
+                ].join('\n')
+                : (verificacionCatalogoProspecto?.estado_catalogo === 'NO_EN_CATALOGO_PIVOTE'
                 ? [
                     `- PRIORIDAD ABSOLUTA — PIVOTE COMERCIAL (${(verificacionCatalogoProspecto.productos_faltantes || []).join(', ')} NO está en catálogo):`,
                     `- Opción 1 (recomendada=true · etiqueta_corta="Pivote + calificar"): Aclará en corto en 1ra persona que no trabajás ${(verificacionCatalogoProspecto.productos_faltantes || []).join(', ')}, ofrecé los rubros reales disponibles (${verificacionCatalogoProspecto.resumen_rubros_disponibles || 'catálogo activo'}) para su negocio y proponé acercarle la lista/portal + 1 pregunta corta de calificación (nombre del local y zona). SIN link en frío salvo que instruccion_operador_prioritaria lo pida.`,
@@ -1517,7 +1554,7 @@ function construirPromptEspecialistaWa({
                             `  * Si es CONSUMIDOR_FINAL: https://lamdaser.com/comprar y tiendas públicas activas:\n${tiendasTxt}`,
                             '  * Si es PRODUCTOR_PROVEEDOR: https://lamdaser.com/productores preguntando qué produce, origen y volumen.',
                             '  * Si es EMPRENDER_NODO: https://lamdaser.com/emprender.'
-                        ].join('\n'))))
+                        ].join('\n')))))
         ].filter(Boolean).join('\n');
     }
     if (agente === 'PROVEEDOR_COMPRAS') {
@@ -1956,13 +1993,15 @@ async function razonarAsistenciaHibridaClienteWa({
     const hoyIsoAr = new Date().toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' });
     const yaHablamosHoy = mensajesRecientes.some(m => {
         if (!m || !m.from_me) return false;
+        const txt = String(m.cuerpo || '');
+        const esAuto = /entrega confirmada|comprobante de pago recibido|extracto de cuenta corriente|su pedido #\d+ ha sido entregado/i.test(txt);
+        if (esAuto) return false;
         const rawF = m.fecha_mensaje || m.creado_en || m.fecha;
-        if (!rawF) return false;
+        // Mensaje optimista recién enviado desde la UI sin timestamp todavía
+        if (!rawF) return txt.trim().length > 0;
         try {
             const fAr = new Date(rawF).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' });
-            const txt = String(m.cuerpo || '');
-            const esAuto = /entrega confirmada|comprobante de pago recibido|extracto de cuenta corriente|su pedido #\d+ ha sido entregado/i.test(txt);
-            return fAr === hoyIsoAr && !esAuto;
+            return fAr === hoyIsoAr;
         } catch (_) {
             return false;
         }
@@ -2402,6 +2441,10 @@ async function razonarAsistenciaHibridaClienteWa({
         let optB1 = podarRellenoConversacionalWa(
             limpiarDominioTienda(limpiarTextoOpt(optRaw?.burbuja1_dialogo || ''))
         );
+        const pideSaludarExplicito = /\b(salud[aá]|buen\s+d[ií]a|buenas\s+tardes|buenas\s+noches|decile\s+hola)\b/i.test(instClean);
+        if (yaHablamosHoy && !pideSaludarExplicito) {
+            optB1 = quitarSaludoRepetidoSiYaHablamosHoy(optB1);
+        }
         let optTipoB2 = String(optRaw?.tipo_burbuja2_determinista || 'VACIA').trim().toUpperCase();
         let optB2Ped = '';
         let optPerfilDemo = '';
@@ -2693,6 +2736,7 @@ module.exports = {
     calcularContextoTemporalRecepcionWa,
     construirContextoPoliticaProspectoB2B,
     podarRellenoConversacionalWa,
+    quitarSaludoRepetidoSiYaHablamosHoy,
     construirPerfilCadenciaDeterminista,
     extraerAperturasSalientesPreviasWa,
     transcribirAudioOggConGemini,

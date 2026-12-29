@@ -6081,6 +6081,24 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
 
         if (!cliRowDb && rCliFallback.rows.length > 0) cliRowDb = rCliFallback.rows[0];
         if (otrosContactosCliente.length === 0 && ocRes.rows.length > 0) otrosContactosCliente = ocRes.rows;
+        // Si la BD tiene mensajes reales más nuevos que los enviados por la UI (hilo desactualizado tras enviar/recibir),
+        // priorizar BD fresca sin pisar simulaciones con mensajes sintéticos (ids que no pertenecen al chat).
+        if (mHistIdentRes.rows.length > 0) {
+            const idsDb = new Set(mHistIdentRes.rows.map(r => Number(r.id)).filter(n => n > 0));
+            const todosSonRealesODeUi = mensajesArr.length > 0 && mensajesArr.every(m => !m || !m.id || idsDb.has(Number(m.id)));
+            const ultimoTsCliente = mensajesArr.reduce((max, m) => {
+                const t = m && (m.fecha_mensaje || m.creado_en) ? new Date(m.fecha_mensaje || m.creado_en).getTime() : 0;
+                return Number.isFinite(t) && t > max ? t : max;
+            }, 0);
+            const ultimoTsDb = mHistIdentRes.rows.reduce((max, m) => {
+                const t = m && m.fecha_mensaje ? new Date(m.fecha_mensaje).getTime() : 0;
+                return Number.isFinite(t) && t > max ? t : max;
+            }, 0);
+            const hayMasNuevosEnDb = ultimoTsDb > ultimoTsCliente || mHistIdentRes.rows.length > mensajesArr.length;
+            if (mensajesArr.length === 0 || (todosSonRealesODeUi && hayMasNuevosEnDb)) {
+                mensajesArr = mHistIdentRes.rows.slice(-16);
+            }
+        }
         if (necesitaCompletarMsgs && mDbRes.rows.length > 0) {
             if (mensajesArr.length === 0) {
                 mensajesArr = mDbRes.rows;

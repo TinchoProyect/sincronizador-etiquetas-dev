@@ -10716,7 +10716,7 @@
             ? sintesisMemoria.razonamiento_ia_guardado
             : null;
         const razCandValido = (razCandBase
-            && Number(razCandBase._version_reglas_asistente || 0) >= 6
+            && Number(razCandBase._version_reglas_asistente || 0) >= 7
             && (!razCandBase._delta_operativo_codigo || razCandBase._delta_operativo_codigo === deltaActDetalle))
             ? razCandBase
             : null;
@@ -14016,8 +14016,14 @@
     window.forzarRelecturaProfundaClienteWa = async function () {
         const st = estadoAsistenteComercialWa;
         if (!st) return;
+        const chatIdNum = Number(st.chatId || 0);
+        if (chatIdNum > 0 && typeof window.seleccionarChatConsola === 'function') {
+            try {
+                await window.seleccionarChatConsola(chatIdNum, false);
+            } catch (_) {}
+        }
         await window.abrirAsistenteComercialConversacionWa({
-            chatId: Number(st.chatId || 0),
+            chatId: chatIdNum,
             clienteId: st.clienteId,
             forzarRelectura: true
         });

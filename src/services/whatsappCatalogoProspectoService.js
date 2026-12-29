@@ -482,6 +482,7 @@ async function verificarCatalogoParaProspecto({
     }
 
     let estadoCatalogo = 'CONSULTA_GENERAL_CATALOGO';
+    let pivoteYaEnviado = false;
     if (productosFaltantes.length > 0 && productosEncontrados.length === 0) {
         estadoCatalogo = 'NO_EN_CATALOGO_PIVOTE';
     } else if (productosFaltantes.length > 0 && productosEncontrados.length > 0) {
@@ -490,13 +491,37 @@ async function verificarCatalogoParaProspecto({
         estadoCatalogo = 'EN_CATALOGO_CONFIRMADO';
     }
 
+    // Detectar si Martín ya respondió aclarando el faltante / enviando el pivote comercial
+    if (estadoCatalogo === 'NO_EN_CATALOGO_PIVOTE' && Array.isArray(mensajesRecientes) && mensajesRecientes.length > 0) {
+        const ultMsg = mensajesRecientes[mensajesRecientes.length - 1];
+        const tokensFaltantes = new Set();
+        for (const pf of productosFaltantes) {
+            for (const tk of tokensSignificativosDePedido(pf)) {
+                tokensFaltantes.add(tk);
+            }
+        }
+        const haySalienteAclarandoFaltante = mensajesRecientes.some((m) => {
+            if (!m || m.from_me !== true || !m.cuerpo) return false;
+            const tokSal = tokenizarParaMatching(m.cuerpo).set;
+            const mencionaFaltante = tokensFaltantes.size > 0 && Array.from(tokensFaltantes).some((tk) => tokSal.has(tk));
+            const aclaraNoTrabaja = /\b(no\s+trabajo|no\s+tenemos|no\s+tengo|no\s+manejo|no\s+vendemos|no\s+vendo)\b/i.test(String(m.cuerpo));
+            return mencionaFaltante && aclaraNoTrabaja;
+        });
+        if (haySalienteAclarandoFaltante && ultMsg && ultMsg.from_me === true) {
+            pivoteYaEnviado = true;
+            estadoCatalogo = 'PIVOTE_YA_ENVIADO_SEGUIMIENTO';
+        }
+    }
+
     const lineasPrompt = [
-        `Lista evaluada (USO INTERNO, NO mencionar número ni nombre interno): ${listaNombre} (${indiceArticulos.length} artículos activos).`,
+        `Catálogo mayorista activo para este perfil (${indiceArticulos.length} artículos activos).`,
         resumenRubrosDisponibles
             ? `Rubros reales disponibles en catálogo: ${resumenRubrosDisponibles}.`
             : ''
     ];
-    if (productosFaltantes.length > 0) {
+    if (estadoCatalogo === 'PIVOTE_YA_ENVIADO_SEGUIMIENTO') {
+        lineasPrompt.push(`PIVOTE YA ENVIADO: Martín ya le aclaró que no trabaja ${productosFaltantes.join(', ')} y ya le mencionó los rubros disponibles. PROHIBIDO volver a saludar, PROHIBIDO repetir que no trabaja ${productosFaltantes.join(', ')} y PROHIBIDO repetir la lista de rubros. Continuá directo al siguiente paso (ej. pasar el link de alta para ver todo el catálogo).`);
+    } else if (productosFaltantes.length > 0) {
         lineasPrompt.push(`NO TRABAJAMOS / 0 coincidencias en catálogo: ${productosFaltantes.join(', ')}. PROHIBIDO decir que los tenemos o inventar stock.`);
     }
     if (productosEncontrados.length > 0) {
@@ -507,14 +532,16 @@ async function verificarCatalogoParaProspecto({
     }
 
     let badgeUi = '';
-    if (estadoCatalogo === 'NO_EN_CATALOGO_PIVOTE') {
+    if (estadoCatalogo === 'PIVOTE_YA_ENVIADO_SEGUIMIENTO') {
+        badgeUi = `✅ Pivote enviado (sin "${productosFaltantes[0]}") · Listo para Link de Alta / seguimiento`;
+    } else if (estadoCatalogo === 'NO_EN_CATALOGO_PIVOTE') {
         badgeUi = `⚠️ Sin "${productosFaltantes[0]}" en catálogo · Pivote sugerido (${indiceArticulos.length} art. activos)`;
     } else if (estadoCatalogo === 'MIXTO_PARCIAL') {
         badgeUi = `⚠️ Parcial: sí "${productosEncontrados[0].pedido}" · no "${productosFaltantes[0]}"`;
     } else if (estadoCatalogo === 'EN_CATALOGO_CONFIRMADO') {
         badgeUi = `✅ En catálogo: ${productosEncontrados.map((e) => `"${e.pedido}" (${e.total_coincidencias})`).join(', ')}`;
     } else {
-        badgeUi = `📦 Catálogo activo: ${indiceArticulos.length} art. (${listaNombre})`;
+        badgeUi = `📦 Catálogo activo: ${indiceArticulos.length} art. disponibles`;
     }
 
     return {
@@ -527,6 +554,7 @@ async function verificarCatalogoParaProspecto({
         productos_encontrados: productosEncontrados,
         productos_faltantes: productosFaltantes,
         estado_catalogo: estadoCatalogo,
+        pivote_ya_enviado: pivoteYaEnviado,
         resumen_prompt: lineasPrompt.filter(Boolean).join('\n'),
         badge_ui: badgeUi
     };

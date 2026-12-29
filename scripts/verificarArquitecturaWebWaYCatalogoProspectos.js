@@ -91,14 +91,55 @@ async function main() {
                 mensaje: 'Buenas! Estoy buscando comprar chips de batata en cantidad/a granel para el restaurante en el que trabajo'
             }
         });
-        await check('Catálogo real: Restaurante + chips de batata -> NO_EN_CATALOGO_PIVOTE (rubros reales, sin precios)', () => {
+        await check('Catálogo real: Restaurante + chips de batata -> NO_EN_CATALOGO_PIVOTE (rubros reales, sin precios ni nombres internos)', () => {
             assert.strictEqual(vcRestoBatata.estado_catalogo, 'NO_EN_CATALOGO_PIVOTE');
             assert.strictEqual(vcRestoBatata.lista_id, 7);
             assert(vcRestoBatata.total_articulos_activos > 100, 'Debe leer artículos activos reales');
             assert(vcRestoBatata.productos_faltantes.some((x) => /batata/i.test(x)));
             assert(vcRestoBatata.rubros_principales.length >= 3, 'Debe listar rubros reales');
             assert(!/\$/.test(vcRestoBatata.resumen_prompt), 'Nunca debe exponer precios');
+            assert(!/gastronomic|dietetic/i.test(vcRestoBatata.resumen_prompt), `resumen_prompt no debe filtrar nombre interno de lista: ${vcRestoBatata.resumen_prompt}`);
             assert(!/condimentos/i.test(vcRestoBatata.resumen_rubros_disponibles), 'No debe alucinar rubros ausentes');
+        });
+
+        await check('quitarSaludoRepetidoSiYaHablamosHoy recorta saludo repetido preservando el resto', () => {
+            assert.strictEqual(
+                agenteHibrido.quitarSaludoRepetidoSiYaHablamosHoy('Buenas tardes Maira. Te dejo el acceso para cargar CUIT o DNI.'),
+                'Te dejo el acceso para cargar CUIT o DNI.'
+            );
+            assert.strictEqual(
+                agenteHibrido.quitarSaludoRepetidoSiYaHablamosHoy('Hola Juan, buen día! Podés entrar acá para ver el catálogo.'),
+                'Podés entrar acá para ver el catálogo.'
+            );
+            assert.strictEqual(
+                agenteHibrido.quitarSaludoRepetidoSiYaHablamosHoy('Te dejo el link directo.'),
+                'Te dejo el link directo.'
+            );
+        });
+
+        const vcPostPivote = await catalogoProspecto.verificarCatalogoParaProspecto({
+            dbPool: pool,
+            listaId: 7,
+            consultaWeb: {
+                mensaje: 'Buenas! Estoy buscando comprar chips de batata en cantidad/a granel para el restaurante en el que trabajo'
+            },
+            mensajesRecientes: [
+                {
+                    from_me: false,
+                    cuerpo: 'Buenas! Estoy buscando comprar chips de batata en cantidad/a granel para el restaurante en el que trabajo',
+                    fecha_mensaje: new Date(Date.now() - 600000).toISOString()
+                },
+                {
+                    from_me: true,
+                    cuerpo: 'Buenas tardes Maira. No trabajo chips de batata. Manejo frutos secos, cereales, semillas, legumbres y harinas. En qué zona tienen el restaurante?',
+                    fecha_mensaje: new Date().toISOString()
+                }
+            ]
+        });
+        await check('Catálogo real: tras pivote enviado -> PIVOTE_YA_ENVIADO_SEGUIMIENTO', () => {
+            assert.strictEqual(vcPostPivote.estado_catalogo, 'PIVOTE_YA_ENVIADO_SEGUIMIENTO');
+            assert.strictEqual(vcPostPivote.pivote_ya_enviado, true);
+            assert(!/gastronomic|dietetic/i.test(vcPostPivote.resumen_prompt), 'No debe filtrar nombre interno de lista');
         });
 
         await check('Catálogo real: Restaurante + frutos secos -> EN_CATALOGO_CONFIRMADO', async () => {
@@ -296,6 +337,46 @@ async function main() {
                 assert(raz.asunto_email && raz.asunto_email.length >= 5, 'Debe sugerir asunto_email');
                 assert(!/gracias por escribirnos/i.test(t1), 'No debe usar plantilla vieja');
                 assert(/\bno\b.*\bbatata|batata.*\bno\b/i.test(t1), `Debe aclarar que no trabaja batata: ${t1}`);
+            });
+
+            await check('Motor IA real (post-pivote): sin doble saludo, sin repetir faltante/rubros, pasa ?alta=', async () => {
+                const raz = await agenteHibrido.razonarAsistenciaHibridaClienteWa({
+                    clienteNombre: 'Maira Test',
+                    contactoNombre: 'Maira Test',
+                    apodoSugerido: 'Maira',
+                    mensajesRecientes: [
+                        {
+                            from_me: false,
+                            cuerpo: 'Buenas! Estoy buscando comprar chips de batata en cantidad/a granel para el restaurante en el que trabajo',
+                            fecha_mensaje: new Date(Date.now() - 600000).toISOString()
+                        },
+                        {
+                            from_me: true,
+                            cuerpo: 'Buenas tardes Maira. No trabajo chips de batata. Manejo frutos secos, cereales, semillas, legumbres y harinas. En qué zona tienen el restaurante?',
+                            fecha_mensaje: new Date().toISOString()
+                        }
+                    ],
+                    contextoWebProspecto: {
+                        consulta_web: {
+                            codigo_consulta: 'WEB-TEST-03',
+                            nombre: 'Maira Test',
+                            subgrupo_comercial: 'MAYORISTA_B2B',
+                            mensaje: 'Buenas! Estoy buscando comprar chips de batata en cantidad/a granel para el restaurante en el que trabajo'
+                        }
+                    },
+                    agenteObjetivo: 'PROSPECTO_WEB_CALIFICACION',
+                    categoriaContacto: 'PROSPECTO',
+                    urlAltaPersonalizada: 'https://portal.lamdaser.com/?alta=postpivote1',
+                    verificacionCatalogoProspecto: vcPostPivote,
+                    canalSalida: 'whatsapp',
+                    forzarRecalculo: true
+                });
+                const t1 = raz.opciones_respuesta[0]?.burbuja1_dialogo || '';
+                console.log('   POST-PIVOTE op1:', t1);
+                console.log('   POST-PIVOTE op2:', raz.opciones_respuesta[1]?.burbuja1_dialogo || '');
+                assert(!/^(?:hola|buen\s+d[ií]a|buenas\s+tardes|buenas\s+noches)/i.test(t1), `No debe repetir saludo inicial: ${t1}`);
+                assert(!/batata/i.test(t1), `No debe repetir chips de batata: ${t1}`);
+                assert(t1.includes('https://portal.lamdaser.com/?alta=postpivote1'), `Debe incluir link de alta: ${t1}`);
             });
         } else {
             console.log('ℹ️ Gemini no disponible en entorno, omitiendo test live LLM.');
