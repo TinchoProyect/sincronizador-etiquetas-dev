@@ -627,8 +627,9 @@ async function construirContextoOmnicanalChatWa({
 
     // 4.f Pedidos / Presupuestos / Entregas
     for (const pr of presupRes.rows) {
-        const numPed = pr.secuencia ? `#${pr.secuencia}` : `#${pr.id}`;
-        const estLog = String(pr.estado_logistico || '').toUpperCase();
+        const numPed = `#${pr.id}`;
+        const rawEstLog = String(pr.estado_logistico || '').trim().toUpperCase();
+        const estLog = (rawEstLog && rawEstLog !== 'SIN_ESTADO') ? rawEstLog : '';
         if (estLog === 'ENTREGADO' && pr.fecha_entrega_real) {
             agregarHito({
                 id: `ped_ent_${pr.id}`,

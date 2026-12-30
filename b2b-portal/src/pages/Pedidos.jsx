@@ -58,6 +58,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
   const [submitting, setSubmitting] = useState(false);
   const [submittingMode, setSubmittingMode] = useState(null);
   const clienteStorageId = profile?.cliente_id || 'anon';
+  const esModoSinSupabaseLab = isSupabaseOfflineLab || profile?.cliente_id === 'LAB-DEMO' || profile?.id === 'lab-preview';
 
   const [nota, setNota] = useState(() => {
     try {
@@ -149,7 +150,6 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
   const [activeDelegaciones, setActiveDelegaciones] = useState([]);
   const [viewingPrepedido, setViewingPrepedido] = useState(null);
 
-  const esModoSinSupabaseLab = isSupabaseOfflineLab || profile?.cliente_id === 'LAB-DEMO' || profile?.id === 'lab-preview';
   const [pedidosSubTab, setPedidosSubTab] = useState('lamda');
   const [poolOrdenes, setPoolOrdenes] = useState([]);
   const [poolLoading, setPoolLoading] = useState(false);

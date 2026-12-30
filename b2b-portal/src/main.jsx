@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import './styles/pool-v2.css'
 import App from './App.jsx'
+import PortalErrorBoundary from './components/PortalErrorBoundary.jsx'
 
 import { supabaseAnonimaPublica } from './supabaseClient'
 
@@ -35,6 +36,8 @@ try {
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    <App />
+    <PortalErrorBoundary>
+      <App />
+    </PortalErrorBoundary>
   </StrictMode>,
 )

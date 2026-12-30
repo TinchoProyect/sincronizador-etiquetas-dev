@@ -13,6 +13,7 @@ import Pedidos from './pages/Pedidos';
 import { Loader2, Menu, Home as HomeIcon, BookOpen, ClipboardList, Receipt, Truck, Banknote, Settings, MessageSquare, LogOut, Smartphone, Wrench, Layers } from 'lucide-react';
 import Swal from 'sweetalert2';
 import VincularDispositivoModal from './components/VincularDispositivoModal';
+import PortalErrorBoundary from './components/PortalErrorBoundary';
 
 const Onboarding = lazy(() => import('./pages/Onboarding'));
 const CuentaCorriente = lazy(() => import('./pages/CuentaCorriente'));
@@ -1172,7 +1173,8 @@ export default function App() {
       />
       
       <main className="main-content">
-        <Suspense fallback={
+        <PortalErrorBoundary resetKey={currentTab} onGoHome={() => setCurrentTab('home')}>
+          <Suspense fallback={
           <div className="spinner-container">
             <Loader2 className="spinner" />
             <p style={{ color: 'var(--text-secondary)' }}>Cargando módulo...</p>
@@ -1246,6 +1248,7 @@ export default function App() {
             />
           )}
         </Suspense>
+        </PortalErrorBoundary>
       </main>
 
       {/* Botón Flotante de WhatsApp para Atención Comercial Directa */}

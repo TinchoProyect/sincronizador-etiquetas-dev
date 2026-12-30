@@ -20,7 +20,7 @@ export default function PoolTrackingStepper({ trackingData, onUploadComprobante,
   }, [ordenQty]);
 
   if (!trackingData) return null;
-  const { orden, campana, pago_productor, envio_troncal, etapas = [], timeline = [], hitos_pago = [] } = trackingData;
+  const { orden, campana, pago_productor, pago_lamda, envio_troncal, etapas = [], timeline = [], hitos_pago = [] } = trackingData;
 
   const isCancelada = String(orden.estado || '').startsWith('CANCELADA');
   const hitoActivo = (hitos_pago || []).find(h => ['EXIGIBLE', 'RECHAZADO', 'COMPROBANTE_SUBIDO'].includes(h.estado)) || null;
@@ -325,7 +325,7 @@ export default function PoolTrackingStepper({ trackingData, onUploadComprobante,
       )}
 
       {/* Desglose Modo B: parte de servicio/logística facturada por LAMDA */}
-      {tracking?.pago_lamda?.habilitado && Number(tracking.pago_lamda.monto_facturable_lamda_final || 0) > 0 && (
+      {pago_lamda?.habilitado && Number(pago_lamda.monto_facturable_lamda_final || 0) > 0 && (
         <div style={{
           background: 'rgba(56, 189, 248, 0.08)',
           border: '1px solid rgba(56, 189, 248, 0.3)',
@@ -335,8 +335,8 @@ export default function PoolTrackingStepper({ trackingData, onUploadComprobante,
           color: '#e0f2fe'
         }}>
           <div style={{ fontWeight: 800, marginBottom: '0.25rem' }}>Facturación desdoblada transparente (Modo B)</div>
-          <div>Mercadería (factura {pago_productor?.razon_social || 'Productor'}): <strong>{formatArs(tracking.pago_lamda.monto_facturable_productor_final)}</strong></div>
-          <div>Logística y servicio (factura LAMDA · CUIT {tracking.pago_lamda.cuit}): <strong>{formatArs(tracking.pago_lamda.monto_facturable_lamda_final)}</strong> · Alias <code>{tracking.pago_lamda.alias_bancario}</code></div>
+          <div>Mercadería (factura {pago_productor?.razon_social || 'Productor'}): <strong>{formatArs(pago_lamda.monto_facturable_productor_final)}</strong></div>
+          <div>Logística y servicio (factura LAMDA · CUIT {pago_lamda.cuit}): <strong>{formatArs(pago_lamda.monto_facturable_lamda_final)}</strong> · Alias <code>{pago_lamda.alias_bancario}</code></div>
         </div>
       )}
 
