@@ -18632,6 +18632,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "true"
+      },
+      "compra_rapida_migrada_at": {
+        "ordinal_position": 75,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "nodos_movimientos_cta_cte": {

@@ -34,10 +34,24 @@ async function esquemaEtapa17YaAplicado(client) {
                 SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'nodos_maestro'
                   AND column_name = 'compra_rapida_migrada_v1'
-            ) AS col_compra_rapida_ok`
+            ) AS col_compra_rapida_ok,
+            EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'nodos_maestro'
+                  AND column_name = 'compra_rapida_migrada_at'
+            ) AS col_compra_rapida_at_ok`
     );
     const r = res.rows[0] || {};
-    return Boolean(r.col_respaldo_ok && r.col_carrito_ok && r.col_compra_rapida_ok);
+    if (!(r.col_respaldo_ok && r.col_carrito_ok && r.col_compra_rapida_ok && r.col_compra_rapida_at_ok)) {
+        return false;
+    }
+    const bfRes = await client.query(
+        `SELECT NOT EXISTS (
+            SELECT 1 FROM public.nodos_maestro
+            WHERE compra_rapida_migrada_at IS NULL
+        ) AS backfill_compra_rapida_ok`
+    );
+    return Boolean(bfRes.rows[0]?.backfill_compra_rapida_ok);
 }
 
 async function ejecutarMigracionEsquemaEtapa17Nodos(client) {

@@ -28,3 +28,15 @@ UPDATE public.nodos_maestro
 
 ALTER TABLE public.nodos_maestro
     ALTER COLUMN compra_rapida_migrada_v1 SET DEFAULT true;
+
+-- Columna testigo SIN DEFAULT (siempre NULL al crearse por sync de esquema),
+-- garantizando que el backfill se ejecute exactamente 1 vez incluso si
+-- `auditarDiferenciasEsquemaDb.js` crea las columnas antes del bootstrap.
+ALTER TABLE public.nodos_maestro
+    ADD COLUMN IF NOT EXISTS compra_rapida_migrada_at TIMESTAMPTZ NULL;
+
+UPDATE public.nodos_maestro
+   SET otp_requerido_alta = false,
+       compra_rapida_migrada_v1 = true,
+       compra_rapida_migrada_at = NOW()
+ WHERE compra_rapida_migrada_at IS NULL;
