@@ -3336,6 +3336,13 @@
     </div>
   </div>
 
+  <!-- MODAL DE PEDIDO ASISTIDO / LINK CON CARRITO PRE-ARMADO (DESBLOQUEO PROGRESIVO) -->
+  <div id="modal-pedido-asistido-gestor" onclick="if(event.target===this) cerrarModalPedidoAsistidoGestor()" style="display:none; position:fixed; inset:0; background:rgba(62,37,25,0.56); z-index:4300; align-items:center; justify-content:center; padding:12px;">
+    <div style="background:#ffffff; border-radius:18px; max-width:600px; width:100%; max-height:92vh; overflow-y:auto; box-shadow:0 24px 50px rgba(62,37,25,0.28); border:1px solid var(--border);">
+      <div id="modal-pedido-asistido-gestor-body"></div>
+    </div>
+  </div>
+
   <!-- MODAL PARA FIJAR O CORREGIR PIN DE CASA DEL VECINO (LEAFLET + GEOREF) -->
   <div id="modal-pin-reparto-gestor" onclick="if(event.target===this) cerrarModalPinCasaGestor()" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.68); z-index:4000; align-items:center; justify-content:center; padding:12px;">
     <div style="background:#ffffff; border-radius:18px; max-width:540px; width:100%; max-height:94vh; overflow-y:auto; box-shadow:0 24px 48px rgba(15,23,42,0.34); border:1px solid var(--border);">
@@ -12572,14 +12579,21 @@
       const pedidosFueraZonaSec = obtenerPedidosFueraZonaPendientesGestor();
       const alertaFueraZonaSecHtml = renderTarjetaAprobacionFueraZonaPortada(pedidosFueraZonaSec);
       const pendDefinirSec = obtenerPedidosTransitoPendientesDefinirGestor();
-      const accesoRapidoRepartoHtml = (!esEc && mod.hoja_de_ruta) ? `
-        <div style="display:flex; justify-content:flex-end; margin-bottom:10px;">
-          <button type="button" class="btn-soft" onclick="abrirSeccionGestor('reparto')" style="border-color:var(--brand-border); color:var(--brand-dark); display:inline-flex; align-items:center; gap:6px;">
-            🚗 Modo Reparto / Hoja de ruta →
-            ${pendDefinirSec.length > 0 ? `<span style="padding:1px 7px; border-radius:999px; background:#dc2626; color:#ffffff; font-size:0.72rem; font-weight:900;">${pendDefinirSec.length}</span>` : ''}
+      const accesoRapidoRepartoHtml = `
+        <div style="display:flex; justify-content:flex-end; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+          <button type="button" class="btn-primary" data-testid="btn-gestor-nuevo-pedido-asistido"
+            onclick="abrirModalPedidoAsistidoGestor()"
+            style="min-height:38px; padding:8px 13px; font-size:0.84rem; display:inline-flex; align-items:center; gap:6px;">
+            ➕ Cargar pedido / Armar carrito para cliente
           </button>
+          ${(!esEc && mod.hoja_de_ruta) ? `
+            <button type="button" class="btn-soft" onclick="abrirSeccionGestor('reparto')" style="border-color:var(--brand-border); color:var(--brand-dark); display:inline-flex; align-items:center; gap:6px;">
+              🚗 Modo Reparto / Hoja de ruta →
+              ${pendDefinirSec.length > 0 ? `<span style="padding:1px 7px; border-radius:999px; background:#dc2626; color:#ffffff; font-size:0.72rem; font-weight:900;">${pendDefinirSec.length}</span>` : ''}
+            </button>
+          ` : ''}
         </div>
-      ` : '';
+      `;
 
       const simuladorPedidosHtml = Boolean(GSTATE.nodo?.modo_prueba)
         ? renderTarjetaSimuladorGananciasGestor({ compacto: true })
@@ -14231,6 +14245,678 @@
       }
     }
 
+    // =========================================================================
+    // PEDIDO ASISTIDO / LINK CON CARRITO PRE-ARMADO (DESBLOQUEO PROGRESIVO)
+    // =========================================================================
+    const _PEDIDO_ASISTIDO_STATE = {
+      abierto: false,
+      busqueda: '',
+      items: {}, // { [ofertaId]: cantidad }
+      modo: '', // '' | 'LINK_CARRITO' | 'PEDIDO_DIRECTO'
+      compradorIdSel: '',
+      nombre: '',
+      telefono: '',
+      modalidad: '',
+      calle: '',
+      altura: '',
+      sinNumero: false,
+      entrecalles: '',
+      referencia: '',
+      medioPago: '',
+      cargando: false,
+      error: '',
+      resultado: null // { tipo: 'LINK' | 'PEDIDO', ... }
+    };
+
+    function _obtenerOfertasPublicadasAsistido() {
+      return (GSTATE.ofertas || []).filter(o =>
+        Boolean(o.publicado_tienda) && o.habilitado_lamda !== false
+      );
+    }
+
+    function _normalizarWa10GestorAsistido(raw = '') {
+      let d = String(raw || '').replace(/\D+/g, '');
+      if (d.startsWith('0054')) d = d.slice(2);
+      if (d.startsWith('549') && d.length >= 12) d = d.slice(3);
+      else if (d.startsWith('54') && d.length >= 12) d = d.slice(2);
+      if (d.startsWith('0')) d = d.slice(1);
+      if (d.length === 12) {
+        if (d.startsWith('1115')) d = '11' + d.slice(4);
+        else if (d.slice(3, 5) === '15') d = d.slice(0, 3) + d.slice(5);
+        else if (d.slice(4, 6) === '15') d = d.slice(0, 4) + d.slice(6);
+      }
+      if (d.length === 11 && d.startsWith('9')) d = d.slice(1);
+      return /^[1-9]\d{9}$/.test(d) && !d.startsWith('15') ? d : '';
+    }
+
+    function _obtenerItemsSeleccionadosAsistido() {
+      const ofertas = _obtenerOfertasPublicadasAsistido();
+      const mapOf = new Map(ofertas.map(o => [Number(o.id), o]));
+      const out = [];
+      for (const [oidStr, cantRaw] of Object.entries(_PEDIDO_ASISTIDO_STATE.items || {})) {
+        const oid = Number(oidStr);
+        const cant = Math.max(0, Math.round(Number(cantRaw || 0)));
+        if (cant < 1) continue;
+        const of = mapOf.get(oid);
+        if (!of) continue;
+        const precio = Number(of.precio_venta_vecino || 0);
+        out.push({
+          oferta_id: oid,
+          sku: String(of.sku_nodo || of.sku_oficial || '').trim(),
+          nombre_oficial: String(of.nombre_oficial_lamda || of.nombre_publico || '').trim(),
+          nombre_vidriera: String(of.nombre_vidriera_personalizado || '').trim(),
+          precio,
+          cantidad: cant,
+          subtotal: precio * cant
+        });
+      }
+      return out;
+    }
+
+    function _obtenerModalidadesHabilitadasAsistido() {
+      const n = GSTATE.nodo || {};
+      const mod = (typeof obtenerModulosActivosGestor === 'function') ? obtenerModulosActivosGestor() : {};
+      const list = [];
+      if (Boolean(mod.reparto_zonal || n.permitir_envio_barrial)) list.push('ENVIO_BARRIAL');
+      if (Boolean(mod.retiro_punto && n.permitir_retiro_nodo !== false)) list.push('RETIRO_NODO');
+      if (list.length === 0) list.push(n.permitir_envio_barrial ? 'ENVIO_BARRIAL' : 'RETIRO_NODO');
+      return list;
+    }
+
+    function _obtenerMediosPagoHabilitadosAsistido() {
+      const n = GSTATE.nodo || {};
+      const mod = (typeof obtenerModulosActivosGestor === 'function') ? obtenerModulosActivosGestor() : {};
+      const list = [];
+      if (n.permitir_transferencia !== false) list.push('TRANSFERENCIA');
+      const permiteEf = Boolean(!n.solo_transferencia_bancaria && (n.cobro_efectivo_entrega ?? mod.cobro_efectivo_entrega) && n.permitir_efectivo !== false);
+      if (permiteEf) list.push('EFECTIVO');
+      if (list.length === 0) list.push('TRANSFERENCIA');
+      return list;
+    }
+
+    function abrirModalPedidoAsistidoGestor(preset = {}) {
+      const wrap = document.getElementById('modal-pedido-asistido-gestor');
+      if (!wrap || !GSTATE.nodo?.id) return;
+
+      const mods = _obtenerModalidadesHabilitadasAsistido();
+      const pagos = _obtenerMediosPagoHabilitadosAsistido();
+      const itemsInit = {};
+      const ofertas = _obtenerOfertasPublicadasAsistido();
+      if (Array.isArray(preset.items)) {
+        for (const it of preset.items) {
+          const cant = Math.max(1, Math.round(Number(it.cantidad || 1)));
+          const match = ofertas.find(o =>
+            (it.oferta_id && Number(o.id) === Number(it.oferta_id)) ||
+            (it.sku && String(o.sku_nodo || '').trim().toUpperCase() === String(it.sku).trim().toUpperCase())
+          );
+          if (match) {
+            itemsInit[Number(match.id)] = (itemsInit[Number(match.id)] || 0) + cant;
+          }
+        }
+      }
+
+      _PEDIDO_ASISTIDO_STATE.abierto = true;
+      _PEDIDO_ASISTIDO_STATE.busqueda = '';
+      _PEDIDO_ASISTIDO_STATE.items = itemsInit;
+      _PEDIDO_ASISTIDO_STATE.modo = preset.modo ? String(preset.modo) : '';
+      _PEDIDO_ASISTIDO_STATE.compradorIdSel = preset.vecino_id ? String(preset.vecino_id) : '';
+      _PEDIDO_ASISTIDO_STATE.nombre = String(preset.nombre_completo || '').trim();
+      _PEDIDO_ASISTIDO_STATE.telefono = String(preset.telefono || '').trim();
+      _PEDIDO_ASISTIDO_STATE.modalidad = mods[0] || 'RETIRO_NODO';
+      _PEDIDO_ASISTIDO_STATE.calle = String(preset.calle || '').trim();
+      _PEDIDO_ASISTIDO_STATE.altura = String(preset.altura || '').trim();
+      _PEDIDO_ASISTIDO_STATE.sinNumero = Boolean(preset.sin_numero);
+      _PEDIDO_ASISTIDO_STATE.entrecalles = String(preset.entrecalles || '').trim();
+      _PEDIDO_ASISTIDO_STATE.referencia = String(preset.referencia || '').trim();
+      _PEDIDO_ASISTIDO_STATE.medioPago = pagos[0] || 'TRANSFERENCIA';
+      _PEDIDO_ASISTIDO_STATE.cargando = false;
+      _PEDIDO_ASISTIDO_STATE.error = '';
+      _PEDIDO_ASISTIDO_STATE.resultado = null;
+
+      wrap.style.display = 'flex';
+      renderModalPedidoAsistidoGestor();
+    }
+
+    function abrirModalPedidoAsistidoGestorDesdeCarrito(cartKey, modo = 'PEDIDO_DIRECTO') {
+      const cart = GSTATE._carritosSinCerrarIndex?.[cartKey];
+      if (!cart) {
+        abrirModalPedidoAsistidoGestor({ modo });
+        return;
+      }
+      abrirModalPedidoAsistidoGestor({
+        modo,
+        vecino_id: cart.cliente_vecino_id || '',
+        nombre_completo: cart.cliente_nombre || '',
+        telefono: cart.cliente_telefono || '',
+        items: Array.isArray(cart.items) ? cart.items : []
+      });
+    }
+
+    function cerrarModalPedidoAsistidoGestor() {
+      if (_PEDIDO_ASISTIDO_STATE.cargando) return;
+      _PEDIDO_ASISTIDO_STATE.abierto = false;
+      const wrap = document.getElementById('modal-pedido-asistido-gestor');
+      if (wrap) wrap.style.display = 'none';
+    }
+
+    function _scrollPasoAsistido(stepNum) {
+      setTimeout(() => {
+        const el = document.getElementById(`pa-step-${stepNum}`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 60);
+    }
+
+    function ajustarCantidadItemAsistido(ofertaId, delta) {
+      const oid = Number(ofertaId);
+      const prevItemsCount = _obtenerItemsSeleccionadosAsistido().length;
+      const actual = Number(_PEDIDO_ASISTIDO_STATE.items[oid] || 0);
+      const nuevo = Math.max(0, Math.min(999, actual + Number(delta || 0)));
+      if (nuevo <= 0) delete _PEDIDO_ASISTIDO_STATE.items[oid];
+      else _PEDIDO_ASISTIDO_STATE.items[oid] = nuevo;
+      _PEDIDO_ASISTIDO_STATE.resultado = null;
+      _PEDIDO_ASISTIDO_STATE.error = '';
+
+      // Reinicio en cascada si Paso 1 queda vacío
+      const newItemsCount = _obtenerItemsSeleccionadosAsistido().length;
+      if (newItemsCount === 0) {
+        _PEDIDO_ASISTIDO_STATE.modo = '';
+      }
+      renderModalPedidoAsistidoGestor();
+      if (prevItemsCount === 0 && newItemsCount > 0) {
+        _scrollPasoAsistido(2);
+      }
+    }
+
+    function filtrarBusquedaAsistido(val) {
+      _PEDIDO_ASISTIDO_STATE.busqueda = String(val || '');
+      const listEl = document.getElementById('pa-catalogo-lista');
+      if (listEl) listEl.innerHTML = _renderListaCatalogoAsistidoHtml();
+    }
+
+    function _renderListaCatalogoAsistidoHtml() {
+      const ofertas = _obtenerOfertasPublicadasAsistido();
+      const terminos = String(_PEDIDO_ASISTIDO_STATE.busqueda || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const filtradas = ofertas.filter(o => {
+        if (terminos.length === 0) return true;
+        const bolsa = [
+          o.sku_nodo,
+          o.sku_oficial,
+          o.nombre_oficial_lamda,
+          o.nombre_publico,
+          o.nombre_vidriera_personalizado,
+          o.presentacion_etiqueta
+        ].filter(Boolean).join(' ').toLowerCase();
+        return terminos.every(t => bolsa.includes(t));
+      }).slice(0, 24);
+
+      if (filtradas.length === 0) {
+        return `<div style="padding:10px; font-size:0.8rem; color:var(--muted); text-align:center;">No se encontraron productos publicados con ese filtro.</div>`;
+      }
+      return filtradas.map(o => {
+        const oid = Number(o.id);
+        const cant = Number(_PEDIDO_ASISTIDO_STATE.items[oid] || 0);
+        const sku = String(o.sku_nodo || o.sku_oficial || '').trim();
+        const nomOf = String(o.nombre_oficial_lamda || o.nombre_publico || '').trim();
+        const nomVid = String(o.nombre_vidriera_personalizado || '').trim();
+        return `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 9px; border-bottom:1px solid var(--border); font-size:0.8rem;">
+            <div style="min-width:0; flex:1;">
+              <div style="font-weight:800; color:var(--text);">
+                ${sku ? `<code style="font-size:0.72rem; color:var(--brand-dark);">[${esc(sku)}]</code> ` : ''}${esc(nomOf)}
+              </div>
+              <div style="font-size:0.73rem; color:var(--muted);">
+                <strong>${fmt(o.precio_venta_vecino || 0)}</strong>${nomVid && nomVid.toLowerCase() !== nomOf.toLowerCase() ? ` · En vidriera: ${esc(nomVid)}` : ''}
+              </div>
+            </div>
+            <div style="display:inline-flex; align-items:center; gap:4px; white-space:nowrap;">
+              ${cant > 0 ? `
+                <button type="button" onclick="ajustarCantidadItemAsistido(${oid}, -1)"
+                  style="width:26px; height:26px; border-radius:7px; border:1px solid var(--border); background:#fff; font-weight:900; cursor:pointer;">−</button>
+                <span style="min-width:20px; text-align:center; font-weight:900;">${cant}</span>
+              ` : ''}
+              <button type="button" data-testid="pa-add-oferta-${oid}" onclick="ajustarCantidadItemAsistido(${oid}, 1)"
+                style="padding:4px 9px; border-radius:7px; border:none; background:var(--brand); color:#fff; font-size:0.76rem; font-weight:900; cursor:pointer;">
+                +
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function seleccionarModoPedidoAsistido(nuevoModo) {
+      const m = nuevoModo === 'PEDIDO_DIRECTO' ? 'PEDIDO_DIRECTO' : 'LINK_CARRITO';
+      if (_PEDIDO_ASISTIDO_STATE.modo !== m) {
+        _PEDIDO_ASISTIDO_STATE.modo = m;
+        // Reinicio en cascada del Paso 3 al cambiar de modo
+        _PEDIDO_ASISTIDO_STATE.resultado = null;
+        _PEDIDO_ASISTIDO_STATE.error = '';
+      }
+      renderModalPedidoAsistidoGestor();
+      _scrollPasoAsistido(3);
+    }
+
+    function seleccionarCompradorAsistido(vecIdStr) {
+      _PEDIDO_ASISTIDO_STATE.compradorIdSel = String(vecIdStr || '');
+      _PEDIDO_ASISTIDO_STATE.resultado = null;
+      _PEDIDO_ASISTIDO_STATE.error = '';
+      if (vecIdStr) {
+        const comp = (GSTATE.compradores || []).find(c => String(c.vecino_id) === String(vecIdStr));
+        if (comp) {
+          _PEDIDO_ASISTIDO_STATE.nombre = String(comp.nombre_completo || '').trim();
+          _PEDIDO_ASISTIDO_STATE.telefono = String(comp.telefono_whatsapp || comp.telefono_normalizado || '').trim();
+          if (comp.domicilio_calle || comp.direccion_calle) {
+            _PEDIDO_ASISTIDO_STATE.calle = String(comp.domicilio_calle || comp.direccion_calle || '').trim();
+          }
+          if (comp.domicilio_altura) _PEDIDO_ASISTIDO_STATE.altura = String(comp.domicilio_altura).trim();
+          if (comp.domicilio_referencia || comp.entrecalles_referencia) {
+            _PEDIDO_ASISTIDO_STATE.referencia = String(comp.domicilio_referencia || comp.entrecalles_referencia || '').trim();
+          }
+        }
+      }
+      renderModalPedidoAsistidoGestor();
+    }
+
+    function renderModalPedidoAsistidoGestor() {
+      const box = document.getElementById('modal-pedido-asistido-gestor-body');
+      if (!box) return;
+      const s = _PEDIDO_ASISTIDO_STATE;
+      const itemsSel = _obtenerItemsSeleccionadosAsistido();
+      const totalItems = itemsSel.reduce((acc, it) => acc + it.subtotal, 0);
+      const paso1Ok = itemsSel.length > 0;
+      const paso2Habilitado = paso1Ok;
+      const wa10 = _normalizarWa10GestorAsistido(s.telefono);
+      const nomTokens = String(s.nombre || '').trim().split(/\s+/).filter(Boolean);
+      const paso2Ok = paso2Habilitado && Boolean(
+        s.modo === 'LINK_CARRITO' ||
+        (s.modo === 'PEDIDO_DIRECTO' && nomTokens.length >= 2 && wa10)
+      );
+      const paso3Habilitado = paso2Ok;
+
+      const clase1 = paso1Ok ? 'is-done' : 'is-current';
+      const clase2 = !paso2Habilitado ? 'is-locked' : (paso2Ok ? 'is-done' : 'is-current');
+      const clase3 = !paso3Habilitado ? 'is-locked' : 'is-current';
+
+      const mods = _obtenerModalidadesHabilitadasAsistido();
+      const pagos = _obtenerMediosPagoHabilitadosAsistido();
+      const esEnvio = s.modalidad === 'ENVIO_BARRIAL';
+      const dirOk = !esEnvio || (String(s.calle || '').trim().length >= 2 && (s.sinNumero || String(s.altura || '').trim().length >= 1));
+
+      let resultadoHtml = '';
+      if (s.resultado?.tipo === 'LINK') {
+        resultadoHtml = `
+          <div data-testid="pa-resultado-link" style="margin-top:12px; padding:12px; border-radius:12px; background:#f0fdf4; border:1.5px solid #86efac;">
+            <div style="font-size:0.8rem; font-weight:900; color:#15803d; margin-bottom:6px;">
+              ${s.resultado.conSesion ? '✅ Link único con sesión iniciada + carrito listo' : '✅ Link directo con carrito listo'}
+            </div>
+            <input type="text" id="pa-url-output" data-testid="pa-url-output" readonly value="${esc(s.resultado.link)}"
+              style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid #86efac; background:#fff; font-size:0.76rem; font-family:monospace; margin-bottom:8px;">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <button type="button" data-testid="pa-btn-copiar-link" onclick="copiarUrlPedidoAsistido()"
+                class="btn-soft" style="padding:9px; font-size:0.8rem; font-weight:800;">📋 Copiar link</button>
+              <a href="${esc(s.resultado.waUrl)}" target="_blank" rel="noopener" data-testid="pa-btn-wa-link"
+                class="btn-primary" style="display:inline-flex; align-items:center; justify-content:center; padding:9px; font-size:0.8rem; text-decoration:none;">
+                📲 Enviar por mi WhatsApp
+              </a>
+            </div>
+          </div>
+        `;
+      } else if (s.resultado?.tipo === 'PEDIDO') {
+        resultadoHtml = `
+          <div data-testid="pa-resultado-pedido" style="margin-top:12px; padding:12px; border-radius:12px; background:#f0fdf4; border:1.5px solid #86efac;">
+            <div style="font-size:0.86rem; font-weight:900; color:#15803d; margin-bottom:4px;">
+              🎉 ¡Pedido #${esc(s.resultado.codigo)} registrado!
+            </div>
+            <div style="font-size:0.79rem; color:#166534; margin-bottom:9px;">
+              Total: <strong>${fmt(s.resultado.total)}</strong> · Ya aparece en tu lista de Pedidos.
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              ${s.resultado.waUrl ? `
+                <a href="${esc(s.resultado.waUrl)}" target="_blank" rel="noopener" data-testid="pa-btn-wa-pedido"
+                  class="btn-primary" style="display:inline-flex; align-items:center; justify-content:center; padding:9px; font-size:0.8rem; text-decoration:none;">
+                  📲 Enviar por mi WhatsApp
+                </a>
+              ` : ''}
+              <button type="button" onclick="cerrarModalPedidoAsistidoGestor()"
+                class="btn-soft" style="padding:9px; font-size:0.8rem; font-weight:800;">Listo</button>
+            </div>
+          </div>
+        `;
+      }
+
+      box.innerHTML = `
+        <div style="padding:16px 18px;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:12px;">
+            <div>
+              <div style="font-size:0.72rem; font-weight:900; color:var(--brand-dark); text-transform:uppercase;">Asistencia al cliente</div>
+              <h3 style="margin:2px 0 0; font-size:1.08rem; font-weight:900; color:var(--text);">🛒 Cargar pedido / Armar carrito</h3>
+            </div>
+            <button type="button" onclick="cerrarModalPedidoAsistidoGestor()" style="border:none; background:var(--surface-warm); color:var(--muted); width:32px; height:32px; border-radius:8px; font-size:1.2rem; cursor:pointer;">&times;</button>
+          </div>
+
+          <div class="prop-steps-stack">
+            <!-- PASO 1: PRODUCTOS -->
+            <div id="pa-step-1" class="prop-step-card ${clase1}">
+              <div class="prop-step-head">
+                <div class="prop-step-title-wrap">
+                  <span class="prop-step-num">1</span>
+                  <span class="prop-step-title">Productos del pedido</span>
+                </div>
+                ${renderBadgeEstadoPasoPropuesta(clase1, `${itemsSel.length} eleg.`, 'Paso activo')}
+              </div>
+
+              ${itemsSel.length > 0 ? `
+                <div data-testid="pa-resumen-items" style="margin-bottom:8px; padding:8px 10px; border-radius:10px; background:var(--surface-warm); border:1px solid var(--border);">
+                  ${itemsSel.map(it => `
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:3px 0; font-size:0.78rem;">
+                      <span style="flex:1; min-width:0;">
+                        <strong>${it.cantidad}x</strong> ${it.sku ? `<code>[${esc(it.sku)}]</code> ` : ''}${esc(it.nombre_oficial)}
+                      </span>
+                      <span style="display:inline-flex; align-items:center; gap:4px;">
+                        <strong>${fmt(it.subtotal)}</strong>
+                        <button type="button" onclick="ajustarCantidadItemAsistido(${it.oferta_id}, -1)"
+                          style="width:22px; height:22px; border-radius:6px; border:1px solid var(--border); background:#fff; font-weight:900; cursor:pointer;">−</button>
+                        <button type="button" onclick="ajustarCantidadItemAsistido(${it.oferta_id}, 1)"
+                          style="width:22px; height:22px; border-radius:6px; border:none; background:var(--brand); color:#fff; font-weight:900; cursor:pointer;">+</button>
+                      </span>
+                    </div>
+                  `).join('')}
+                  <div style="border-top:1px dashed var(--border); margin-top:5px; padding-top:5px; display:flex; justify-content:space-between; font-size:0.82rem; font-weight:900;">
+                    <span>Subtotal productos</span>
+                    <span>${fmt(totalItems)}</span>
+                  </div>
+                </div>
+              ` : ''}
+
+              <input type="search" id="pa-search-input" data-testid="pa-search-input"
+                value="${esc(s.busqueda)}"
+                oninput="filtrarBusquedaAsistido(this.value)"
+                placeholder="🔎 Buscar por SKU o nombre oficial (ej: MFSx1, pasas, mix)..."
+                style="width:100%; padding:9px 11px; border-radius:10px; border:1.5px solid var(--border); font-size:0.84rem; margin-bottom:6px;">
+              <div id="pa-catalogo-lista" style="max-height:175px; overflow-y:auto; border:1px solid var(--border); border-radius:10px; background:#fff;">
+                ${_renderListaCatalogoAsistidoHtml()}
+              </div>
+            </div>
+
+            <!-- PASO 2: MODO Y DATOS DEL CLIENTE -->
+            <div id="pa-step-2" class="prop-step-card ${clase2}" ${!paso2Habilitado ? 'style="opacity:0.42; pointer-events:none;"' : ''}>
+              <div class="prop-step-head">
+                <div class="prop-step-title-wrap">
+                  <span class="prop-step-num">2</span>
+                  <span class="prop-step-title">¿Cómo lo resolvés con el cliente?</span>
+                </div>
+                ${renderBadgeEstadoPasoPropuesta(clase2, s.modo === 'LINK_CARRITO' ? 'Link con carrito' : 'Pedido directo', 'Paso activo')}
+              </div>
+
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+                <button type="button" data-testid="pa-modo-link" ${!paso2Habilitado ? 'disabled' : ''}
+                  onclick="seleccionarModoPedidoAsistido('LINK_CARRITO')"
+                  style="text-align:left; padding:10px; border-radius:11px; border:2px solid ${s.modo === 'LINK_CARRITO' ? 'var(--brand)' : 'var(--border)'}; background:${s.modo === 'LINK_CARRITO' ? 'var(--brand-soft)' : '#fff'}; cursor:pointer; font-family:inherit;">
+                  <div style="font-size:0.82rem; font-weight:900; color:var(--text);">🔗 Mandarle link con carrito</div>
+                  <div style="font-size:0.71rem; color:var(--muted); margin-top:2px;">Recomendado si falta que marque su dirección en el celular.</div>
+                </button>
+                <button type="button" data-testid="pa-modo-directo" ${!paso2Habilitado ? 'disabled' : ''}
+                  onclick="seleccionarModoPedidoAsistido('PEDIDO_DIRECTO')"
+                  style="text-align:left; padding:10px; border-radius:11px; border:2px solid ${s.modo === 'PEDIDO_DIRECTO' ? 'var(--brand)' : 'var(--border)'}; background:${s.modo === 'PEDIDO_DIRECTO' ? 'var(--brand-soft)' : '#fff'}; cursor:pointer; font-family:inherit;">
+                  <div style="font-size:0.82rem; font-weight:900; color:var(--text);">🛒 Registrar pedido ahora</div>
+                  <div style="font-size:0.71rem; color:var(--muted); margin-top:2px;">Se carga directo en tu lista de Pedidos.</div>
+                </button>
+              </div>
+
+              ${s.modo ? `
+                <div style="display:flex; flex-direction:column; gap:8px;">
+                  ${(GSTATE.compradores || []).length > 0 ? `
+                    <select id="pa-comprador-sel" ${!paso2Habilitado ? 'disabled' : ''}
+                      onchange="seleccionarCompradorAsistido(this.value)"
+                      style="width:100%; padding:8px 10px; border-radius:9px; border:1px solid var(--border); font-size:0.82rem; background:#fff;">
+                      <option value="">Elegir cliente registrado (opcional)...</option>
+                      ${(GSTATE.compradores || []).slice(0, 120).map(c => `
+                        <option value="${Number(c.vecino_id)}" ${String(s.compradorIdSel) === String(c.vecino_id) ? 'selected' : ''}>
+                          ${esc(c.nombre_completo || 'Cliente')} · ${esc(c.telefono_whatsapp || c.telefono_normalizado || '')}
+                        </option>
+                      `).join('')}
+                    </select>
+                  ` : ''}
+                  <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                    <div>
+                      <label style="display:block; font-size:0.74rem; font-weight:800; margin-bottom:3px;">Nombre y apellido ${s.modo === 'PEDIDO_DIRECTO' ? '*' : '(opcional)'}</label>
+                      <input type="text" id="pa-nombre" data-testid="pa-nombre" ${!paso2Habilitado ? 'disabled' : ''}
+                        value="${esc(s.nombre)}" placeholder="Ej: Ana García"
+                        oninput="_PEDIDO_ASISTIDO_STATE.nombre=this.value; _PEDIDO_ASISTIDO_STATE.resultado=null; actualizarEstadoPaso3AsistidoDom();"
+                        style="width:100%; padding:8px 10px; border-radius:9px; border:1.5px solid var(--border); font-size:0.84rem;">
+                    </div>
+                    <div>
+                      <label style="display:block; font-size:0.74rem; font-weight:800; margin-bottom:3px;">WhatsApp 10 dígitos ${s.modo === 'PEDIDO_DIRECTO' ? '*' : '(opcional: inicia sesión)'}</label>
+                      <input type="tel" id="pa-telefono" data-testid="pa-telefono" ${!paso2Habilitado ? 'disabled' : ''}
+                        value="${esc(s.telefono)}" placeholder="Ej: 221 501 1102"
+                        oninput="_PEDIDO_ASISTIDO_STATE.telefono=this.value; _PEDIDO_ASISTIDO_STATE.resultado=null; actualizarEstadoPaso3AsistidoDom();"
+                        style="width:100%; padding:8px 10px; border-radius:9px; border:1.5px solid var(--border); font-size:0.84rem;">
+                    </div>
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+
+            <!-- PASO 3: CONFIRMACIÓN Y ENVÍO -->
+            <div id="pa-step-3" class="prop-step-card ${clase3}" ${!paso3Habilitado ? 'style="opacity:0.42; pointer-events:none;"' : ''}>
+              <div class="prop-step-head">
+                <div class="prop-step-title-wrap">
+                  <span class="prop-step-num">3</span>
+                  <span class="prop-step-title">${s.modo === 'PEDIDO_DIRECTO' ? 'Entrega, pago y confirmación' : 'Generar link listo para enviar'}</span>
+                </div>
+                ${renderBadgeEstadoPasoPropuesta(clase3, 'Listo', 'Paso activo')}
+              </div>
+
+              ${s.modo === 'PEDIDO_DIRECTO' ? `
+                <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:10px;">
+                  ${mods.length > 1 ? `
+                    <select id="pa-modalidad" ${!paso3Habilitado ? 'disabled' : ''}
+                      onchange="_PEDIDO_ASISTIDO_STATE.modalidad=this.value; renderModalPedidoAsistidoGestor();"
+                      style="width:100%; padding:8px 10px; border-radius:9px; border:1.5px solid var(--border); font-size:0.84rem; background:#fff;">
+                      ${mods.map(m => `<option value="${m}" ${s.modalidad === m ? 'selected' : ''}>${m === 'ENVIO_BARRIAL' ? '🛵 Envío a domicilio' : '🏪 Retiro en punto'}</option>`).join('')}
+                    </select>
+                  ` : ''}
+                  ${esEnvio ? `
+                    <div style="display:grid; grid-template-columns:2fr 1fr; gap:8px;">
+                      <input type="text" id="pa-calle" data-testid="pa-calle" ${!paso3Habilitado ? 'disabled' : ''}
+                        value="${esc(s.calle)}" placeholder="Calle *"
+                        oninput="_PEDIDO_ASISTIDO_STATE.calle=this.value; actualizarEstadoPaso3AsistidoDom();"
+                        style="width:100%; padding:8px 10px; border-radius:9px; border:1.5px solid var(--border); font-size:0.84rem;">
+                      <input type="text" id="pa-altura" data-testid="pa-altura" ${(!paso3Habilitado || s.sinNumero) ? 'disabled' : ''}
+                        value="${esc(s.altura)}" placeholder="${s.sinNumero ? 'S/N' : 'Altura *'}"
+                        oninput="_PEDIDO_ASISTIDO_STATE.altura=this.value; actualizarEstadoPaso3AsistidoDom();"
+                        style="width:100%; padding:8px 10px; border-radius:9px; border:1.5px solid var(--border); font-size:0.84rem;">
+                    </div>
+                    <label style="font-size:0.75rem; display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+                      <input type="checkbox" ${s.sinNumero ? 'checked' : ''} ${!paso3Habilitado ? 'disabled' : ''}
+                        onchange="_PEDIDO_ASISTIDO_STATE.sinNumero=this.checked; renderModalPedidoAsistidoGestor();">
+                      Domicilio sin número (S/N)
+                    </label>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                      <input type="text" id="pa-entrecalles" ${!paso3Habilitado ? 'disabled' : ''}
+                        value="${esc(s.entrecalles)}" placeholder="Entrecalles (opc.)"
+                        oninput="_PEDIDO_ASISTIDO_STATE.entrecalles=this.value;"
+                        style="width:100%; padding:8px 10px; border-radius:9px; border:1px solid var(--border); font-size:0.82rem;">
+                      <input type="text" id="pa-referencia" ${!paso3Habilitado ? 'disabled' : ''}
+                        value="${esc(s.referencia)}" placeholder="Referencia (opc.)"
+                        oninput="_PEDIDO_ASISTIDO_STATE.referencia=this.value;"
+                        style="width:100%; padding:8px 10px; border-radius:9px; border:1px solid var(--border); font-size:0.82rem;">
+                    </div>
+                  ` : ''}
+                  ${pagos.length > 1 ? `
+                    <select id="pa-medio-pago" ${!paso3Habilitado ? 'disabled' : ''}
+                      onchange="_PEDIDO_ASISTIDO_STATE.medioPago=this.value;"
+                      style="width:100%; padding:8px 10px; border-radius:9px; border:1.5px solid var(--border); font-size:0.84rem; background:#fff;">
+                      ${pagos.map(mp => `<option value="${mp}" ${s.medioPago === mp ? 'selected' : ''}>${mp === 'TRANSFERENCIA' ? '🏦 Transferencia Bancaria' : '💵 Efectivo al recibir'}</option>`).join('')}
+                    </select>
+                  ` : `<div style="font-size:0.78rem; color:var(--muted);">Medio de pago: <strong>${pagos[0] === 'EFECTIVO' ? '💵 Efectivo' : '🏦 Transferencia Bancaria'}</strong></div>`}
+                </div>
+                <button type="button" id="pa-btn-confirmar-pedido" data-testid="pa-btn-confirmar-pedido"
+                  ${(!paso3Habilitado || !dirOk || s.cargando) ? 'disabled' : ''}
+                  onclick="confirmarPedidoAsistidoGestor()"
+                  class="btn-primary" style="width:100%; padding:11px; font-size:0.9rem;">
+                  ${s.cargando ? 'Registrando pedido...' : `✅ Confirmar Pedido Asistido (${fmt(totalItems)})`}
+                </button>
+              ` : `
+                <button type="button" id="pa-btn-generar-link" data-testid="pa-btn-generar-link"
+                  ${(!paso3Habilitado || s.cargando) ? 'disabled' : ''}
+                  onclick="generarLinkCarritoAsistidoGestor()"
+                  class="btn-primary" style="width:100%; padding:11px; font-size:0.9rem;">
+                  ${s.cargando ? 'Generando link...' : '🔗 Generar link listo para enviar'}
+                </button>
+              `}
+
+              ${s.error ? `<div style="margin-top:8px; padding:8px 10px; border-radius:9px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.8rem; font-weight:800;">${esc(s.error)}</div>` : ''}
+              ${resultadoHtml}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function actualizarEstadoPaso3AsistidoDom() {
+      const s = _PEDIDO_ASISTIDO_STATE;
+      const itemsSel = _obtenerItemsSeleccionadosAsistido();
+      const paso1Ok = itemsSel.length > 0;
+      const wa10 = _normalizarWa10GestorAsistido(s.telefono);
+      const nomTokens = String(s.nombre || '').trim().split(/\s+/).filter(Boolean);
+      const paso2Ok = paso1Ok && Boolean(
+        s.modo === 'LINK_CARRITO' ||
+        (s.modo === 'PEDIDO_DIRECTO' && nomTokens.length >= 2 && wa10)
+      );
+      const step3 = document.getElementById('pa-step-3');
+      if (step3) {
+        step3.classList.toggle('is-locked', !paso2Ok);
+        step3.classList.toggle('is-current', paso2Ok);
+        step3.style.opacity = paso2Ok ? '' : '0.42';
+        step3.style.pointerEvents = paso2Ok ? '' : 'none';
+        step3.querySelectorAll('input, select, button').forEach(el => {
+          if (el.id === 'pa-altura' && s.sinNumero) el.disabled = true;
+          else if (el.id === 'pa-btn-confirmar-pedido') {
+            const esEnvio = s.modalidad === 'ENVIO_BARRIAL';
+            const dirOk = !esEnvio || (String(s.calle || '').trim().length >= 2 && (s.sinNumero || String(s.altura || '').trim().length >= 1));
+            el.disabled = !paso2Ok || !dirOk || s.cargando;
+          } else {
+            el.disabled = !paso2Ok;
+          }
+        });
+      }
+      const step2 = document.getElementById('pa-step-2');
+      if (step2) {
+        step2.classList.toggle('is-done', paso2Ok);
+        step2.classList.toggle('is-current', paso1Ok && !paso2Ok);
+      }
+    }
+
+    async function generarLinkCarritoAsistidoGestor() {
+      const s = _PEDIDO_ASISTIDO_STATE;
+      const itemsSel = _obtenerItemsSeleccionadosAsistido();
+      if (!GSTATE.nodo?.id || itemsSel.length === 0) return;
+      const wa10 = _normalizarWa10GestorAsistido(s.telefono);
+      s.cargando = true;
+      s.error = '';
+      renderModalPedidoAsistidoGestor();
+      try {
+        const itemsPayload = itemsSel.map(it => ({ oferta_id: it.oferta_id, sku: it.sku, cantidad: it.cantidad }));
+        if (wa10) {
+          const resp = await fetchGestor(`/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/vecinos/link-magico`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              telefono: wa10,
+              nombre_completo: String(s.nombre || '').trim(),
+              ttl_minutos: 1440,
+              items_carrito: itemsPayload,
+              actor: GSTATE.nodo.gestor_nombre || 'Titular del Nodo'
+            })
+          });
+          const data = await leerRespuestaJsonSegura(resp);
+          s.cargando = false;
+          if (!resp.ok || !data?.ok) {
+            s.error = data?.error || 'No se pudo generar el enlace con sesión.';
+            renderModalPedidoAsistidoGestor();
+            return;
+          }
+          s.resultado = { tipo: 'LINK', conSesion: true, link: data.link_acceso, waUrl: data.wa_url };
+        } else {
+          const serial = itemsPayload.map(it => `${it.sku || `OF_${it.oferta_id}`}:${it.cantidad}`).join(',');
+          const base = window.location.origin;
+          const link = `${base}/tienda/${encodeURIComponent(GSTATE.nodo.slug)}?carrito=${encodeURIComponent(serial)}`;
+          const msg = `¡Hola! Te dejé tu pedido ya cargado en ${GSTATE.nodo.nombre_marca} para que lo confirmes en 1 toque:\n${link}`;
+          s.resultado = { tipo: 'LINK', conSesion: false, link, waUrl: `https://wa.me/?text=${encodeURIComponent(msg)}` };
+        }
+        renderModalPedidoAsistidoGestor();
+      } catch (err) {
+        s.cargando = false;
+        s.error = err.message || 'Error generando el enlace.';
+        renderModalPedidoAsistidoGestor();
+      }
+    }
+
+    async function copiarUrlPedidoAsistido() {
+      const link = document.getElementById('pa-url-output')?.value || _PEDIDO_ASISTIDO_STATE.resultado?.link || '';
+      if (!link) return;
+      try {
+        await navigator.clipboard.writeText(link);
+        mostrarAvisoPantallaGestor('📋 Link con carrito copiado.', 'ok');
+      } catch (_) {
+        const inp = document.getElementById('pa-url-output');
+        if (inp) { inp.select(); document.execCommand('copy'); }
+      }
+    }
+
+    async function confirmarPedidoAsistidoGestor() {
+      const s = _PEDIDO_ASISTIDO_STATE;
+      const itemsSel = _obtenerItemsSeleccionadosAsistido();
+      const wa10 = _normalizarWa10GestorAsistido(s.telefono);
+      if (!GSTATE.nodo?.id || itemsSel.length === 0 || !wa10) return;
+
+      s.cargando = true;
+      s.error = '';
+      renderModalPedidoAsistidoGestor();
+      try {
+        const payload = {
+          vecino_nombre: String(s.nombre || '').trim(),
+          vecino_telefono: wa10,
+          modalidad_entrega: s.modalidad || 'RETIRO_NODO',
+          medio_pago: s.medioPago || 'TRANSFERENCIA',
+          items: itemsSel.map(it => ({ oferta_id: it.oferta_id, cantidad: it.cantidad })),
+          ...(s.modalidad === 'ENVIO_BARRIAL' ? {
+            tipo_domicilio: 'CASA',
+            domicilio_calle: String(s.calle || '').trim(),
+            domicilio_altura: s.sinNumero ? 'S/N' : String(s.altura || '').trim(),
+            domicilio_sin_numero: Boolean(s.sinNumero),
+            domicilio_entrecalles: String(s.entrecalles || '').trim(),
+            domicilio_referencia: String(s.referencia || '').trim()
+          } : {})
+        };
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/pedidos/asistido`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        s.cargando = false;
+        if (!resp.ok || !data?.ok) {
+          s.error = data?.error || 'No se pudo registrar el pedido asistido.';
+          renderModalPedidoAsistidoGestor();
+          return;
+        }
+        s.resultado = {
+          tipo: 'PEDIDO',
+          codigo: data.pedido?.codigo_pedido || '',
+          total: Number(data.pedido?.total_vecino || 0),
+          waUrl: data.wa_url || ''
+        };
+        renderModalPedidoAsistidoGestor();
+        cargarPanelGestor().catch(() => {});
+      } catch (err) {
+        s.cargando = false;
+        s.error = err.message || 'Error registrando el pedido asistido.';
+        renderModalPedidoAsistidoGestor();
+      }
+    }
+
     function abrirWhatsAppCompradorGestor(vecinoId) {
       const comp = (GSTATE.compradores || []).find(c => Number(c.vecino_id) === Number(vecinoId));
       if (!comp) return;
@@ -14646,8 +15332,12 @@
             ${carritosSin.length > 0 ? `
               <div>
                 <div style="font-size:0.74rem; font-weight:800; color:#92400e; margin-bottom:5px;">🛒 Carritos sin cerrar (${carritosSin.length})</div>
-                ${carritosSin.map(c => `
-                  <div class="act-prod-row" style="background:#fffbeb; border:1px solid #fde68a; border-radius:9px; padding:7px 9px; margin-bottom:5px;">
+                ${carritosSin.map((c, cIdx) => {
+                  if (!GSTATE._carritosSinCerrarIndex) GSTATE._carritosSinCerrarIndex = {};
+                  const cartKey = `${String(d.fecha_iso || 'dia')}_${cIdx}`;
+                  GSTATE._carritosSinCerrarIndex[cartKey] = c;
+                  return `
+                  <div class="act-prod-row" style="background:#fffbeb; border:1px solid #fde68a; border-radius:9px; padding:8px 10px; margin-bottom:6px; flex-direction:column; align-items:stretch; gap:6px;">
                     <div class="act-prod-name">
                       <div style="font-weight:800; color:#92400e;">
                         ${c.es_identificado && c.cliente_nombre ? esc(c.cliente_nombre) : 'Visitante sin identificar'} · ${fmt(c.subtotal)} (${c.unidades} u.)
@@ -14659,8 +15349,21 @@
                         </div>
                       `).join('')}
                     </div>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap; padding-top:4px; border-top:1px dashed #fcd34d;">
+                      <button type="button" class="btn-primary" data-testid="btn-rescatar-pedido-${esc(cartKey)}"
+                        onclick="abrirModalPedidoAsistidoGestorDesdeCarrito('${esc(cartKey)}', 'PEDIDO_DIRECTO')"
+                        style="min-height:32px; padding:5px 10px; font-size:0.75rem; font-weight:800;">
+                        🛒 Cargar pedido
+                      </button>
+                      <button type="button" class="btn-soft" data-testid="btn-rescatar-link-${esc(cartKey)}"
+                        onclick="abrirModalPedidoAsistidoGestorDesdeCarrito('${esc(cartKey)}', 'LINK_CARRITO')"
+                        style="min-height:32px; padding:5px 10px; font-size:0.75rem; font-weight:800; border-color:#f59e0b; color:#92400e; background:#ffffff;">
+                        🔗 Enviar link con carrito
+                      </button>
+                    </div>
                   </div>
-                `).join('')}
+                `;
+                }).join('')}
               </div>
             ` : ''}
 

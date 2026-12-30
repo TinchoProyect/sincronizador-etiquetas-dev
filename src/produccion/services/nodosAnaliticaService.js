@@ -3328,7 +3328,8 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
                 es_identificado: true,
                 persona_key: `vec:${Number(vec.id)}`,
                 vecino_id: Number(vec.id),
-                nombre: String(vec.nombre_completo || '').trim() || 'Cliente registrado'
+                nombre: String(vec.nombre_completo || '').trim() || 'Cliente registrado',
+                telefono: String(vec.telefono_normalizado || vec.telefono_whatsapp || '').trim() || null
             };
         }
         const vid = String(visitorId || '').trim();
@@ -3582,6 +3583,7 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
             const nomVidRaw = ref?.nombre_vidriera_personalizado || '';
             const nombreVidriera = (nomVidRaw && nomVidRaw.toLowerCase() !== nombreOficial.toLowerCase()) ? nomVidRaw : null;
             return {
+                oferta_id: ref?.oferta_id ? Number(ref.oferta_id) : (it?.oferta_id ? Number(it.oferta_id) : null),
                 sku,
                 nombre_oficial_lamda: nombreOficial,
                 nombre_vidriera: nombreVidriera,
@@ -3592,7 +3594,9 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
         dia.carritos_sin_cerrar.push({
             estado: cart.estado,
             es_identificado: persona.es_identificado,
+            cliente_vecino_id: persona.vecino_id ? Number(persona.vecino_id) : null,
             cliente_nombre: persona.es_identificado ? persona.nombre : null,
+            cliente_telefono: (persona.es_identificado && persona.telefono) ? String(persona.telefono) : null,
             unidades: Number(cart.unidades || 0),
             subtotal: Number(cart.subtotal || 0),
             ultimo_paso_checkout: cart.ultimo_paso_checkout || null,

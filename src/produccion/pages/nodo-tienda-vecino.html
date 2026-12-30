@@ -11546,6 +11546,9 @@
       if (tok.length >= 16 && telWiz && wiz.otpVerificadoTel && wiz.otpVerificadoTel === telWiz) {
         return false;
       }
+      if (STATE.authConfig && STATE.authConfig.otp_requerido_alta === false && !wiz._forzarOtpCuentaExistente) {
+        return false;
+      }
       return true;
     }
 
@@ -11923,6 +11926,9 @@
         if (usarWabaChk) {
           if (w.otpCanal === 'WABA_OUTBOUND_OTP' || (canalesChk.waba_outbound_activo && !STATE._forceClickToVerifyFallback && w.otpCanal !== 'WABA_CLICK_TO_VERIFY')) {
             return Boolean(w.otpSolicitadoParaTel) && /^\d{6}$/.test(String(w.otpCodigo || '').replace(/\D+/g, '')) && !w.otpVerificando;
+          }
+          if (w.wabaChallengeId && /^\d{6}$/.test(String(w.otpCodigo || '').replace(/\D+/g, '')) && !w.otpVerificando) {
+            return true;
           }
           return Boolean(w.otpVerificadoTel) && /^\d{6}$/.test(String(w.otpCodigo || '').replace(/\D+/g, ''));
         }
@@ -12967,6 +12973,15 @@
 
     function onInputDestinatarioPostalCheckout() {
       sincronizarInputsPasoVisibleCheckout();
+      const w = STATE.checkoutWiz;
+      if (w && w._otpRequeridoParaTel) {
+        const telActNorm = normalizarWhatsAppAr(w.telefono || '').local10;
+        if (telActNorm !== w._otpRequeridoParaTel) {
+          w._forzarOtpCuentaExistente = false;
+          w._autoConfirmarTrasOtp = false;
+          w._otpRequeridoParaTel = '';
+        }
+      }
       actualizarEstadoValidacionDestinatarioPostalUI(false);
     }
 
@@ -13205,6 +13220,37 @@
           ...(wAct.dniPostal ? { dni_cuil: wAct.dniPostal } : {}),
           ...(wAct.emailPostal ? { email_contacto: wAct.emailPostal } : {})
         });
+        if (STATE._magicLinkRegistroTokenPendiente && !STATE.portalToken && waAct.ok && validarNombreApellidoVecino(nomAct).ok) {
+          try {
+            const rReg = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/verificar-codigo`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                registro_token: STATE._magicLinkRegistroTokenPendiente,
+                nombre_completo: nomAct,
+                telefono: waAct.local10,
+                visitor_id: obtenerVisitorIdTienda(),
+                session_id: obtenerSessionIdTienda()
+              })
+            });
+            const dReg = await rReg.json().catch(() => ({}));
+            if (rReg.ok && dReg.ok && dReg.portal_token) {
+              STATE.portalToken = String(dReg.portal_token).trim();
+              STATE._magicLinkRegistroTokenPendiente = '';
+              const vecReg = dReg.vecino || {};
+              guardarIdentidadVecinoLocal({
+                portal_token: STATE.portalToken,
+                telefono_normalizado: vecReg.telefono_normalizado || waAct.local10,
+                telefono_display: vecReg.telefono_display || waAct.display || waAct.local10,
+                nombre_completo: vecReg.nombre_completo || nomAct,
+                domicilios_libreta: Array.isArray(dReg.domicilios_libreta) ? dReg.domicilios_libreta : undefined
+              }, STATE.slug);
+              actualizarBotonesCabeceraMiCuenta();
+            }
+          } catch (_) {
+            // Si falla el canje automático, no bloquear el avance cuando otp_requerido_alta es false
+          }
+        }
       }
       if ((actual === 'datos_entrega' || actual === 'mapa') && STATE.checkoutWiz.modalidadElegida === 'ENVIO_BARRIAL' && STATE.checkoutWiz.modoDomicilioBarrial !== 'LISTA') {
         _guardarDomicilioWizardEnLibreta(false);
@@ -13639,6 +13685,12 @@
           if (alFinal && inp.setSelectionRange) {
             try { inp.setSelectionRange(limpio.length, limpio.length); } catch (_) {}
           }
+        }
+        const w = STATE.checkoutWiz;
+        if (w && w._otpRequeridoParaTel && res.local10 !== w._otpRequeridoParaTel) {
+          w._forzarOtpCuentaExistente = false;
+          w._autoConfirmarTrasOtp = false;
+          w._otpRequeridoParaTel = '';
         }
       }
       onInputDatosCheckoutWizard();
@@ -16572,7 +16624,14 @@
             w.otpVerificadoTel = '';
             w.otpSolicitadoParaTel = '';
             w.otpCodigo = '';
-            w.otpError = data.error || 'Validá tu WhatsApp con el código de 6 dígitos para confirmar tu pedido.';
+            w._forzarOtpCuentaExistente = true;
+            w._autoConfirmarTrasOtp = true;
+            w._otpRequeridoParaTel = waRes.ok ? waRes.local10 : '';
+            w.otpError = String(data.code || '') === 'OTP_REQUERIDO_CUENTA_EXISTENTE'
+              ? '¡Ya tenés cuenta en la tienda! Validá en 1 toque tu WhatsApp o Email para proteger tus datos guardados y confirmar tu pedido.'
+              : (String(data.code || '') === 'SESION_EXPIRADA_OTP_REQUERIDO'
+                ? 'Tu sesión venció por inactividad. Validá en 1 toque tu WhatsApp o Email para confirmar tu pedido.'
+                : (data.error || 'Validá tu WhatsApp o Email para confirmar tu pedido.'));
             w.pasoActualKey = 'verificar_whatsapp';
             renderContenidoModalCheckout();
             return;
@@ -16850,6 +16909,25 @@
               ` : ''}
 
               ${renderizarRecordatorioPwaPostcompraHtml('postcompra')}
+
+              ${(() => {
+                const canalesPost = STATE.authCanales || {};
+                const hayCanalPost = Boolean(canalesPost.waba_outbound_activo || canalesPost.waba_click_to_verify_activo || canalesPost.email_otp_activo);
+                if (!data.vecino_pendiente_verificacion_otp || !hayCanalPost) return '';
+                const telPostSafe = String(telEnviar || ped.telefono_normalizado || '').replace(/[^0-9]/g, '');
+                return `
+                  <div data-testid="card-postcompra-verificar-opcional" style="margin:10px 0 12px 0; padding:12px 14px; border-radius:12px; background:#f8fafc; border:1px dashed var(--brand-border, #cbd5e1); text-align:left; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+                    <div style="flex:1; min-width:190px; font-size:0.8rem; color:#334155; font-weight:700; line-height:1.35;">
+                      📲 <strong>Opcional:</strong> Validá tu WhatsApp en 1 toque para dejar guardadas tus direcciones y entrar desde cualquier dispositivo.
+                    </div>
+                    <button type="button" data-testid="btn-postcompra-verificar-wa"
+                      onclick="cerrarModalCheckout(); abrirModalLoginWhatsappOtp({ canal: obtenerCanalWhatsappActivoTienda(), telefono: '${esc(telPostSafe)}', vincularCuentaActual: true });"
+                      style="padding:8px 12px; border-radius:9px; border:1.5px solid #16a34a; background:#ffffff; color:#15803d; font-family:inherit; font-weight:900; font-size:0.78rem; cursor:pointer; white-space:nowrap;">
+                      Validar ahora →
+                    </button>
+                  </div>
+                `;
+              })()}
 
               <div id="etiqueta-confirmacion-preview" style="margin-bottom:12px;"></div>
 
@@ -22220,8 +22298,19 @@
 
       await cargarTienda('');
 
+      let magicRes = null;
       if (!esModoPreviewAparienciaTienda() && params.get('acceso')) {
-        await consumirLinkMagicoSiPresenteEnUrl();
+        magicRes = await consumirLinkMagicoSiPresenteEnUrl();
+      }
+
+      if (!esModoPreviewAparienciaTienda()) {
+        const itemsMagic = (magicRes && Array.isArray(magicRes.items_carrito) && magicRes.items_carrito.length > 0)
+          ? magicRes.items_carrito
+          : null;
+        const carritoParam = String(params.get('carrito') || '').trim();
+        if (itemsMagic || carritoParam) {
+          aplicarCarritoPrearmadoTienda(itemsMagic || carritoParam, { abrirCheckout: true });
+        }
       }
 
       if (STATE.portalToken && detCuenta.abrirDirecto) {
@@ -23538,6 +23627,7 @@
       if (esModoPreviewAparienciaTienda()) return false;
       const params = new URLSearchParams(window.location.search);
       const tokAcceso = String(params.get('acceso') || '').trim();
+      const tieneCarritoUrl = Boolean(String(params.get('carrito') || '').trim());
       if (!tokAcceso || !STATE.slug) return false;
 
       // Limpiar ?acceso= inmediatamente para evitar error 410 al recargar la página
@@ -23582,20 +23672,99 @@
           cargarPortalMiCuenta(true);
           cargarLibretaRemotaVecino(STATE.slug, STATE.portalToken).catch(() => {});
           mostrarToastTienda(`¡Bienvenido/a${vec.nombre_completo ? `, ${vec.nombre_completo.split(/\s+/)[0]}` : ''}! Tu sesión quedó iniciada.`);
-          return true;
+          return { consumido: true, items_carrito: Array.isArray(data.items_carrito) ? data.items_carrito : [] };
         }
         if (data.requiere_nombre && data.registro_token) {
+          const itemsMagic = Array.isArray(data.items_carrito) ? data.items_carrito : [];
+          if (itemsMagic.length > 0 || tieneCarritoUrl) {
+            STATE._magicLinkRegistroTokenPendiente = String(data.registro_token);
+            window._savedVecinoTel = data.telefono_display || data.telefono_normalizado || '';
+            guardarIdentidadVecinoLocal({
+              telefono_normalizado: data.telefono_normalizado || '',
+              telefono_display: data.telefono_display || data.telefono_normalizado || ''
+            }, STATE.slug);
+            return { consumido: true, items_carrito: itemsMagic };
+          }
           abrirModalLoginWhatsappOtp({
             pasoInicial: 'PASO_NOMBRE',
             registroToken: data.registro_token,
             telefono: data.telefono_display || data.telefono_normalizado || ''
           });
-          return true;
+          return { consumido: true, items_carrito: itemsMagic };
         }
       } catch (_) {
         mostrarToastTienda('No pudimos validar el enlace de acceso directo.');
       }
-      return false;
+      return { consumido: false, items_carrito: [] };
+    }
+
+    function aplicarCarritoPrearmadoTienda(itemsRaw, { abrirCheckout = true } = {}) {
+      if (esModoPreviewAparienciaTienda()) return 0;
+      const listaNorm = [];
+      if (Array.isArray(itemsRaw)) {
+        for (const it of itemsRaw) {
+          if (!it || typeof it !== 'object') continue;
+          const cant = Math.max(0, Math.round(Number(it.cantidad || 0)));
+          if (cant < 1) continue;
+          listaNorm.push({
+            oferta_id: it.oferta_id ? Number(it.oferta_id) : 0,
+            sku: String(it.sku || it.sku_nodo || '').trim(),
+            cantidad: Math.min(999, cant)
+          });
+        }
+      } else if (typeof itemsRaw === 'string' && itemsRaw.trim()) {
+        const pares = itemsRaw.split(',').map(x => x.trim()).filter(Boolean);
+        for (const par of pares.slice(0, 30)) {
+          const [claveRaw, cantRaw] = par.split(':');
+          const clave = String(claveRaw || '').trim();
+          const cant = Math.max(0, Math.round(Number(cantRaw || 1)));
+          if (!clave || cant < 1) continue;
+          if (/^OF_\d+$/i.test(clave)) {
+            listaNorm.push({ oferta_id: Number(clave.slice(3)), sku: '', cantidad: Math.min(999, cant) });
+          } else {
+            listaNorm.push({ oferta_id: 0, sku: clave, cantidad: Math.min(999, cant) });
+          }
+        }
+      }
+
+      if (listaNorm.length === 0 || !Array.isArray(STATE.productos) || STATE.productos.length === 0) {
+        return 0;
+      }
+
+      let cargados = 0;
+      const nuevoCarrito = {};
+      for (const item of listaNorm) {
+        const prod = STATE.productos.find(p =>
+          (item.oferta_id > 0 && Number(p.oferta_id) === item.oferta_id) ||
+          (item.sku && String(p.sku_nodo || '').trim().toUpperCase() === item.sku.toUpperCase())
+        );
+        if (!prod) continue;
+        const oid = Number(prod.oferta_id);
+        nuevoCarrito[oid] = (Number(nuevoCarrito[oid] || 0)) + item.cantidad;
+        cargados += item.cantidad;
+      }
+
+      try {
+        const uClean = new URL(window.location.href);
+        if (uClean.searchParams.has('carrito')) {
+          uClean.searchParams.delete('carrito');
+          window.history.replaceState({}, '', uClean.pathname + uClean.search + uClean.hash);
+        }
+      } catch (_) {}
+
+      if (cargados <= 0) return 0;
+      STATE.carrito = nuevoCarrito;
+      depurarCarritoPorDisponibilidadStock();
+      renderCatalogo();
+      actualizarBarraCarrito();
+      const resFin = calcularResumenCarrito();
+      if (resFin.unidades > 0) {
+        mostrarToastTienda('🛒 Tu pedido ya está cargado, confirmá tu entrega', 4200);
+        if (abrirCheckout) {
+          abrirModalCheckout();
+        }
+      }
+      return resFin.unidades;
     }
 
     // =========================================================================
@@ -23603,8 +23772,12 @@
     // =========================================================================
     let _chkOtpTimer = null;
     let _chkWabaPollTimer = null;
+    let _chkWabaPollInFlight = false;
+    let _chkWabaResumeHandler = null;
     let _authOtpModalTimer = null;
     let _authWabaPollTimer = null;
+    let _authWabaPollInFlight = false;
+    let _authWabaResumeHandler = null;
 
     function esDispositivoEscritorioTienda() {
       try {
@@ -23837,6 +24010,13 @@
         clearInterval(_chkWabaPollTimer);
         _chkWabaPollTimer = null;
       }
+      _chkWabaPollInFlight = false;
+      if (_chkWabaResumeHandler) {
+        document.removeEventListener('visibilitychange', _chkWabaResumeHandler);
+        window.removeEventListener('focus', _chkWabaResumeHandler);
+        window.removeEventListener('pageshow', _chkWabaResumeHandler);
+        _chkWabaResumeHandler = null;
+      }
     }
 
     function cambiarCanalAuthCheckout(nuevoCanal) {
@@ -23875,6 +24055,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             auth_challenge: STATE.authChallenge || '',
+            nombre_completo: String(w.nombre || '').trim(),
             portal_token: STATE.portalToken || undefined,
             visitor_id: obtenerVisitorIdTienda()
           })
@@ -23897,32 +24078,64 @@
         if (data.wa_url && !esDispositivoEscritorioTienda() && !navigator.webdriver) {
           try { window.open(data.wa_url, '_blank', 'noopener'); } catch (_) {}
         }
-        if (_chkWabaPollTimer) clearInterval(_chkWabaPollTimer);
-        _chkWabaPollTimer = setInterval(async () => {
+        if (_chkWabaPollTimer) { clearInterval(_chkWabaPollTimer); _chkWabaPollTimer = null; }
+        if (_chkWabaResumeHandler) {
+          document.removeEventListener('visibilitychange', _chkWabaResumeHandler);
+          window.removeEventListener('focus', _chkWabaResumeHandler);
+          window.removeEventListener('pageshow', _chkWabaResumeHandler);
+          _chkWabaResumeHandler = null;
+        }
+        const chequearEstadoWabaCheckout = async (forzarVisible = false) => {
           if (!STATE.checkoutWiz || STATE.checkoutWiz.pasoActualKey !== 'verificar_whatsapp' || !STATE.checkoutWiz.wabaChallengeId) {
-            if (_chkWabaPollTimer) { clearInterval(_chkWabaPollTimer); _chkWabaPollTimer = null; }
+            _limpiarTimerOtpCheckout();
             return;
           }
+          if (!forzarVisible && document.visibilityState === 'hidden') return;
+          if (_chkWabaPollInFlight) return;
+          _chkWabaPollInFlight = true;
           try {
             const vid = encodeURIComponent(obtenerVisitorIdTienda());
             const rSt = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/waba/estado/${encodeURIComponent(STATE.checkoutWiz.wabaChallengeId)}?visitor_id=${vid}`, { cache: 'no-store' });
             const dSt = await rSt.json().catch(() => ({}));
+            if (!rSt.ok) {
+              _limpiarTimerOtpCheckout();
+              if (STATE.checkoutWiz) {
+                STATE.checkoutWiz.wabaChallengeId = '';
+                STATE.checkoutWiz.wabaEsperando = false;
+                STATE.checkoutWiz.otpError = dSt.error || 'La sesión de validación venció. Tocá el botón para validar nuevamente.';
+                renderContenidoModalCheckout();
+              }
+              return;
+            }
             if (dSt.estado === 'EXPIRADO') {
-              clearInterval(_chkWabaPollTimer);
-              _chkWabaPollTimer = null;
-              STATE.checkoutWiz.wabaChallengeId = '';
-              STATE.checkoutWiz.wabaEsperando = false;
-              STATE.checkoutWiz.otpError = 'El código venció. Tocá el botón para generar uno nuevo.';
-              renderContenidoModalCheckout();
+              _limpiarTimerOtpCheckout();
+              if (STATE.checkoutWiz) {
+                STATE.checkoutWiz.wabaChallengeId = '';
+                STATE.checkoutWiz.wabaEsperando = false;
+                STATE.checkoutWiz.otpError = 'El código venció. Tocá el botón para generar uno nuevo.';
+                renderContenidoModalCheckout();
+              }
               return;
             }
             if (dSt.estado === 'VERIFICADO') {
-              clearInterval(_chkWabaPollTimer);
-              _chkWabaPollTimer = null;
+              _limpiarTimerOtpCheckout();
               await _completarSesionDesdeRespuestaAuthCheckout(dSt);
             }
-          } catch (_) {}
-        }, 2000);
+          } catch (_) {
+            // Reintentar en el próximo ciclo o al volver a primer plano
+          } finally {
+            _chkWabaPollInFlight = false;
+          }
+        };
+        _chkWabaResumeHandler = () => {
+          if (document.visibilityState === 'visible') {
+            chequearEstadoWabaCheckout(true);
+          }
+        };
+        document.addEventListener('visibilitychange', _chkWabaResumeHandler);
+        window.addEventListener('focus', _chkWabaResumeHandler);
+        window.addEventListener('pageshow', _chkWabaResumeHandler);
+        _chkWabaPollTimer = setInterval(() => chequearEstadoWabaCheckout(false), 2000);
       } catch (_) {
         w.wabaCargando = false;
         w.otpError = 'Error de conexión al iniciar validación por WhatsApp.';
@@ -23939,7 +24152,12 @@
         STATE.portalToken = String(data.portal_token).trim();
         const vec = data.vecino || {};
         const waObjVec = normalizarWhatsAppAr(vec.telefono_normalizado || w.telefono || '');
-        if (waObjVec.ok) w.otpVerificadoTel = waObjVec.local10;
+        if (waObjVec.ok) {
+          w.telefono = waObjVec.inputFormateado || waObjVec.local10;
+          w.otpVerificadoTel = waObjVec.local10;
+        }
+        w._forzarOtpCuentaExistente = false;
+        w._otpRequeridoParaTel = '';
         if (vec.saldo_custodia_lamda !== undefined) {
           STATE.saldoCustodiaLamda = Math.max(0, Number(vec.saldo_custodia_lamda || 0));
           w.usarSaldoFavor = !esModoPruebaTiendaActivo() && STATE.saldoCustodiaLamda > 0.01;
@@ -23950,7 +24168,6 @@
           actualizarIndicadorSaldoFavorTienda();
         }
         if (vec.nombre_completo && !String(w.nombre || '').trim()) w.nombre = vec.nombre_completo;
-        if (waObjVec.ok && !String(w.telefono || '').trim()) w.telefono = waObjVec.inputFormateado || waObjVec.local10;
         guardarIdentidadVecinoLocal({
           portal_token: STATE.portalToken,
           telefono_normalizado: vec.telefono_normalizado || waObjVec.local10 || '',
@@ -24006,6 +24223,15 @@
       }
 
       const pasos = obtenerPasosCheckoutWizard();
+      if (w._autoConfirmarTrasOtp) {
+        w._autoConfirmarTrasOtp = false;
+        w.pasoActualKey = pasos.includes('revision')
+          ? 'revision'
+          : (pasos.includes('pago_confirmar') ? 'pago_confirmar' : pasos[pasos.length - 1]);
+        renderContenidoModalCheckout();
+        setTimeout(() => { enviarPedidoVecinal(); }, 60);
+        return true;
+      }
       const idx = pasos.indexOf('verificar_whatsapp');
       const sig = (idx >= 0 && idx < pasos.length - 1) ? pasos[idx + 1] : '';
       if (sig && w.pasoActualKey === 'verificar_whatsapp') {
@@ -24139,6 +24365,8 @@
       w.otpCodigo = clean;
       const inp = document.getElementById('chk-otp-codigo');
       if (inp && inp.value !== clean) inp.value = clean;
+      const inpResp = document.getElementById('chk-waba-respaldo-input');
+      if (inpResp && inpResp.value !== clean) inpResp.value = clean;
       w.otpError = '';
       const errBox = document.getElementById('chk-otp-error-box');
       if (errBox) {
@@ -24366,6 +24594,14 @@
         }
       }
 
+      const usarWabaClickChk = Boolean(
+        !usarEmailChk &&
+        !usarWabaOutboundChk &&
+        canalesChk.waba_click_to_verify_activo
+      );
+      if (usarWabaClickChk && w.wabaChallengeId) {
+        return verificarRespaldoWabaCheckout();
+      }
       if (!waObj.ok || !/^\d{6}$/.test(cleanCode)) {
         w.otpError = 'Ingresá los 6 dígitos que enviamos a tu WhatsApp.';
         renderContenidoModalCheckout();
@@ -24442,6 +24678,13 @@
       if (_authWabaPollTimer) {
         clearInterval(_authWabaPollTimer);
         _authWabaPollTimer = null;
+      }
+      _authWabaPollInFlight = false;
+      if (_authWabaResumeHandler) {
+        document.removeEventListener('visibilitychange', _authWabaResumeHandler);
+        window.removeEventListener('focus', _authWabaResumeHandler);
+        window.removeEventListener('pageshow', _authWabaResumeHandler);
+        _authWabaResumeHandler = null;
       }
     }
 
@@ -24586,19 +24829,35 @@
         if (data.wa_url && !esDispositivoEscritorioTienda() && !navigator.webdriver) {
           try { window.open(data.wa_url, '_blank', 'noopener'); } catch (_) {}
         }
-        if (_authWabaPollTimer) clearInterval(_authWabaPollTimer);
-        _authWabaPollTimer = setInterval(async () => {
+        if (_authWabaPollTimer) { clearInterval(_authWabaPollTimer); _authWabaPollTimer = null; }
+        if (_authWabaResumeHandler) {
+          document.removeEventListener('visibilitychange', _authWabaResumeHandler);
+          window.removeEventListener('focus', _authWabaResumeHandler);
+          window.removeEventListener('pageshow', _authWabaResumeHandler);
+          _authWabaResumeHandler = null;
+        }
+        const chequearEstadoWabaModal = async (forzarVisible = false) => {
           if (!_AUTH_OTP_MODAL_STATE.abierto || !_AUTH_OTP_MODAL_STATE.wabaChallengeId) {
-            if (_authWabaPollTimer) { clearInterval(_authWabaPollTimer); _authWabaPollTimer = null; }
+            _limpiarTimerAuthOtpModal();
             return;
           }
+          if (!forzarVisible && document.visibilityState === 'hidden') return;
+          if (_authWabaPollInFlight) return;
+          _authWabaPollInFlight = true;
           try {
             const vid = encodeURIComponent(obtenerVisitorIdTienda());
             const rSt = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/waba/estado/${encodeURIComponent(_AUTH_OTP_MODAL_STATE.wabaChallengeId)}?visitor_id=${vid}`, { cache: 'no-store' });
             const dSt = await rSt.json().catch(() => ({}));
+            if (!rSt.ok) {
+              _limpiarTimerAuthOtpModal();
+              _AUTH_OTP_MODAL_STATE.wabaChallengeId = '';
+              _AUTH_OTP_MODAL_STATE.wabaEsperando = false;
+              _AUTH_OTP_MODAL_STATE.error = dSt.error || 'La sesión de validación venció. Volvé a intentarlo.';
+              renderModalLoginWhatsappOtp();
+              return;
+            }
             if (dSt.estado === 'EXPIRADO') {
-              clearInterval(_authWabaPollTimer);
-              _authWabaPollTimer = null;
+              _limpiarTimerAuthOtpModal();
               _AUTH_OTP_MODAL_STATE.wabaChallengeId = '';
               _AUTH_OTP_MODAL_STATE.wabaEsperando = false;
               _AUTH_OTP_MODAL_STATE.error = 'La verificación venció. Volvé a intentarlo.';
@@ -24606,8 +24865,7 @@
               return;
             }
             if (dSt.estado === 'VERIFICADO') {
-              clearInterval(_authWabaPollTimer);
-              _authWabaPollTimer = null;
+              _limpiarTimerAuthOtpModal();
               if (dSt.requiere_nombre && dSt.registro_token) {
                 _AUTH_OTP_MODAL_STATE.registroToken = dSt.registro_token;
                 _AUTH_OTP_MODAL_STATE.telefonoNorm = dSt.telefono_normalizado || '';
@@ -24619,8 +24877,21 @@
               }
               await _finalizarIngresoVecinoOtp(dSt);
             }
-          } catch (_) {}
-        }, 2000);
+          } catch (_) {
+            // Reintentar en el próximo ciclo o al volver a primer plano
+          } finally {
+            _authWabaPollInFlight = false;
+          }
+        };
+        _authWabaResumeHandler = () => {
+          if (document.visibilityState === 'visible') {
+            chequearEstadoWabaModal(true);
+          }
+        };
+        document.addEventListener('visibilitychange', _authWabaResumeHandler);
+        window.addEventListener('focus', _authWabaResumeHandler);
+        window.addEventListener('pageshow', _authWabaResumeHandler);
+        _authWabaPollTimer = setInterval(() => chequearEstadoWabaModal(false), 2000);
       } catch (_) {
         s.cargando = false;
         s.error = 'Error de conexión al iniciar validación por WhatsApp.';

@@ -21,6 +21,7 @@ const db = require('../config/database');
 const { asegurarEsquemaEtapa13Nodos } = require('../migrations/asegurarEsquemaEtapa13Nodos');
 const { asegurarEsquemaEtapa15AuthMulticanal } = require('../migrations/asegurarEsquemaEtapa15AuthMulticanal');
 const { asegurarEsquemaEtapa16IdentidadBlindada } = require('../migrations/asegurarEsquemaEtapa16IdentidadBlindada');
+const { asegurarEsquemaEtapa17Nodos } = require('../migrations/asegurarEsquemaEtapa17Nodos');
 const libretaDomiciliosService = require('./nodosLibretaDomiciliosService');
 const {
     CANALES_COMUNICACION_NODOS,
@@ -178,6 +179,7 @@ async function asegurarEsquemaOtp() {
     await asegurarEsquemaEtapa13Nodos(null, { log: false });
     await asegurarEsquemaEtapa15AuthMulticanal(null, { log: false });
     await asegurarEsquemaEtapa16IdentidadBlindada(null, { log: false });
+    await asegurarEsquemaEtapa17Nodos(null, { log: false });
     _esquemaOtpListo = true;
 }
 
@@ -1725,14 +1727,16 @@ async function iniciarClickToVerifyWabaTienda(slug, payload = {}, ctx = {}) {
         const sesRow = await resolverVecinoPorPortalTokenActivo(db, nodo.id, payload.portal_token);
         if (sesRow) vecinoSesionId = Number(sesRow.id);
     }
+    const valNomSug = validarNombreApellidoVecino(payload.nombre_completo || payload.vecino_nombre || '');
+    const nombreSugeridoInicio = valNomSug.ok ? valNomSug.nombreLimpio : null;
 
     const ins = await db.query(
         `INSERT INTO public.nodos_auth_challenges (
             nodo_id, tipo, estado, token_publico, codigo_corto, secreto_hash,
-            vecino_id, ip_origen, visitor_id, es_simulacion, expira_at
-         ) VALUES ($1::int, 'WABA_CLICK_TO_VERIFY', 'PENDIENTE', $2, $3, $4, $5::int, $6, $7, $8::boolean, NOW() + ($9 || ' seconds')::interval)
+            vecino_id, nombre_sugerido, ip_origen, visitor_id, es_simulacion, expira_at
+         ) VALUES ($1::int, 'WABA_CLICK_TO_VERIFY', 'PENDIENTE', $2, $3, $4, $5::int, $6, $7, $8, $9::boolean, NOW() + ($10 || ' seconds')::interval)
          RETURNING id, expira_at`,
-        [nodo.id, tokenPublico, codigoCorto, secretoHash, vecinoSesionId, ipOrigen, visitorId, esModoPrueba, String(OTP_TTL_SEGUNDOS)]
+        [nodo.id, tokenPublico, codigoCorto, secretoHash, vecinoSesionId, nombreSugeridoInicio, ipOrigen, visitorId, esModoPrueba, String(OTP_TTL_SEGUNDOS)]
     );
 
     const marcaLimpia = sanitizarNombreMarcaBlanca(nodo.nombre_marca);
@@ -1930,11 +1934,27 @@ async function procesarWebhookMetaWhatsappAuth(rawBodyBuf, signatureHeader = '',
                         [vecIdEmit, portalTokEmit, formatearCodigoVecinoNodo(row.nodo_id, vecIdEmit)]
                     );
                 } else {
-                    regTokEmit = emitirRegistroTokenOtp({
-                        nodoId: row.nodo_id,
-                        telefonoNormalizado: telNorm,
-                        authProvider: 'WABA_CLICK_TO_VERIFY'
-                    });
+                    const valNomSug = validarNombreApellidoVecino(row.nombre_sugerido || '');
+                    if (valNomSug.ok) {
+                        const authNuevo = await autenticarOActualizarVecinoPorTelefonoTx(client, {
+                            nodo: { id: row.nodo_id },
+                            telNorm,
+                            telDisplay: valWa.display,
+                            nombreOpcional: valNomSug.nombreLimpio,
+                            authProvider: 'WABA_CLICK_TO_VERIFY',
+                            telefonoVerificado: true,
+                            emailVerificado: false
+                        });
+                        portalTokEmit = authNuevo.portal_token;
+                        vecIdEmit = authNuevo.vecino.id;
+                        reqNombre = false;
+                    } else {
+                        regTokEmit = emitirRegistroTokenOtp({
+                            nodoId: row.nodo_id,
+                            telefonoNormalizado: telNorm,
+                            authProvider: 'WABA_CLICK_TO_VERIFY'
+                        });
+                    }
                 }
             }
 
@@ -1970,7 +1990,7 @@ async function procesarWebhookMetaWhatsappAuth(rawBodyBuf, signatureHeader = '',
         if (resultadoMsg) {
             const marcaLimpia = sanitizarNombreMarcaBlanca(resultadoMsg.row.nombre_marca);
             const prefijoPrueba = resultadoMsg.row.modo_prueba ? '🧪 [Modo Prueba] ' : '';
-            const textoRta = `${prefijoPrueba}✅ ¡Listo! Verificamos tu acceso en *${marcaLimpia}*.\n\nVolvé a la ventana de la tienda para continuar.\nSi estás desde una computadora, ingresá este código de respaldo: *${resultadoMsg.codigoRespaldo6}*`;
+            const textoRta = `${prefijoPrueba}✅ ¡Listo! Verificamos tu WhatsApp en *${marcaLimpia}*.\n\n📱 *Desde el celular:* solo volvé a la pantalla de la tienda (avanza sola, no hace falta escribir código).\n💻 *Desde una computadora (o si la pantalla te lo pide):* ingresá *${resultadoMsg.codigoRespaldo6}*`;
             const envioRta = await despacharRespuestaServicioWaba({
                 toWa: resultadoMsg.valWa.wa549,
                 mensajeTexto: textoRta,
@@ -2019,13 +2039,25 @@ async function consultarEstadoClickToVerifyWaba(slug, challengeId, ctx = {}) {
         }
 
         const row = chRes.rows[0];
-        if (row.estado === 'CONSUMIDO' || row.estado === 'REVOCADO') {
+        const visitorReq = String(ctx.visitor_id || '').trim();
+        const noExpirado = new Date(row.expira_at).getTime() > Date.now();
+        const mismoDispositivo = Boolean(row.visitor_id && visitorReq && row.visitor_id === visitorReq);
+
+        if (row.estado === 'REVOCADO') {
             await client.query('COMMIT');
             throw crearErrorOtp(410, 'CHALLENGE_YA_CONSUMIDO', 'Esta verificación ya fue utilizada. Si necesitás ingresar de nuevo, solicitá una nueva.');
         }
 
+        if (row.estado === 'CONSUMIDO') {
+            if (!noExpirado || !mismoDispositivo) {
+                await client.query('COMMIT');
+                throw crearErrorOtp(410, 'CHALLENGE_YA_CONSUMIDO', 'Esta verificación ya fue utilizada. Si necesitás ingresar de nuevo, solicitá una nueva.');
+            }
+            // Idempotente para el mismo navegador dentro de los 5 min (evita 410 si el polling móvil se cortó en segundo plano)
+        }
+
         if (row.estado === 'PENDIENTE') {
-            if (new Date(row.expira_at).getTime() <= Date.now()) {
+            if (!noExpirado) {
                 await client.query(`UPDATE public.nodos_auth_challenges SET estado = 'EXPIRADO' WHERE id = $1::int`, [row.id]);
                 await client.query('COMMIT');
                 return { ok: true, estado: 'EXPIRADO', challenge_id: chId };
@@ -2040,21 +2072,20 @@ async function consultarEstadoClickToVerifyWaba(slug, challengeId, ctx = {}) {
         }
 
         // VERIFICADO -> validar que sea el mismo dispositivo si se informó visitor_id al inicio
-        const visitorReq = String(ctx.visitor_id || '').trim();
         if (row.visitor_id && visitorReq && row.visitor_id !== visitorReq) {
             await client.query('COMMIT');
             throw crearErrorOtp(403, 'CHALLENGE_DISPOSITIVO_DISTINTO', 'Abrí este acceso desde el mismo navegador donde iniciaste la validación o usá el código de 6 dígitos que te enviamos por WhatsApp.');
         }
 
-        await client.query(
-            `UPDATE public.nodos_auth_challenges
-             SET estado = 'CONSUMIDO',
-                 consumido_at = NOW(),
-                 portal_token_emitido = NULL,
-                 registro_token_emitido = NULL
-             WHERE id = $1::int`,
-            [row.id]
-        );
+        if (row.estado === 'VERIFICADO') {
+            await client.query(
+                `UPDATE public.nodos_auth_challenges
+                 SET estado = 'CONSUMIDO',
+                     consumido_at = COALESCE(consumido_at, NOW())
+                 WHERE id = $1::int`,
+                [row.id]
+            );
+        }
 
         const telNorm = String(row.telefono_normalizado || '');
         const valWa = validarWhatsappArgentino10(telNorm);
@@ -2138,10 +2169,16 @@ async function verificarCodigoRespaldoWaba(slug, payload = {}) {
             throw crearErrorOtp(404, 'CHALLENGE_INEXISTENTE', 'Verificación no encontrada.');
         }
         const row = chRes.rows[0];
-        if (row.estado === 'CONSUMIDO' || row.estado === 'REVOCADO') {
+        if (row.estado === 'REVOCADO' || row.respaldo_usado_at !== null) {
+            await client.query('COMMIT');
             throw crearErrorOtp(410, 'CHALLENGE_YA_CONSUMIDO', 'Este código ya fue utilizado.');
         }
-        if (row.estado !== 'VERIFICADO' || !row.telefono_normalizado) {
+        if (row.estado === 'EXPIRADO' || new Date(row.expira_at).getTime() <= Date.now()) {
+            await client.query(`UPDATE public.nodos_auth_challenges SET estado = 'EXPIRADO' WHERE id = $1::int`, [row.id]);
+            await client.query('COMMIT');
+            throw crearErrorOtp(410, 'CHALLENGE_EXPIRADO', 'Este código venció. Iniciá una nueva validación.');
+        }
+        if (!['VERIFICADO', 'CONSUMIDO'].includes(row.estado) || !row.telefono_normalizado) {
             throw crearErrorOtp(400, 'WHATSAPP_AUN_NO_ENVIADO', 'Todavía no recibimos tu mensaje desde WhatsApp.');
         }
         if (Number(row.intentos || 0) >= OTP_MAX_INTENTOS) {
@@ -2163,7 +2200,9 @@ async function verificarCodigoRespaldoWaba(slug, payload = {}) {
 
         await client.query(
             `UPDATE public.nodos_auth_challenges
-             SET estado = 'CONSUMIDO', consumido_at = NOW(), portal_token_emitido = NULL, registro_token_emitido = NULL
+             SET estado = 'CONSUMIDO',
+                 consumido_at = COALESCE(consumido_at, NOW()),
+                 respaldo_usado_at = NOW()
              WHERE id = $1::int`,
             [row.id]
         );
@@ -2711,6 +2750,22 @@ async function generarLinkMagicoAccesoGestor(nodoId, payload = {}, baseUrl = '')
     const ttlMinutos = Math.max(15, Math.min(1440, Math.round(Number(payload.ttl_minutos || 60))));
     const actor = String(payload.actor || nodo.gestor_nombre || 'Titular del Nodo').trim().slice(0, 120);
 
+    const itemsCarritoRaw = Array.isArray(payload.items_carrito) ? payload.items_carrito : [];
+    const itemsCarritoNorm = [];
+    for (const it of itemsCarritoRaw.slice(0, 30)) {
+        if (!it || typeof it !== 'object') continue;
+        const cant = Math.max(0, Math.round(Number(it.cantidad || 0)));
+        if (cant < 1) continue;
+        const ofertaId = Number(it.oferta_id || 0);
+        const sku = String(it.sku || it.sku_nodo || '').trim().replace(/[^A-Za-z0-9._-]/g, '').slice(0, 64);
+        if (!((Number.isInteger(ofertaId) && ofertaId > 0) || sku)) continue;
+        itemsCarritoNorm.push({
+            ...(Number.isInteger(ofertaId) && ofertaId > 0 ? { oferta_id: ofertaId } : {}),
+            ...(sku ? { sku } : {}),
+            cantidad: Math.min(999, cant)
+        });
+    }
+
     const tokenPublico = 'mlk_' + crypto.randomBytes(12).toString('hex');
     const secretoRaw = crypto.randomBytes(18).toString('base64url');
     const secretoHash = hashearCodigoOtp(nid, tokenPublico, secretoRaw);
@@ -2719,18 +2774,34 @@ async function generarLinkMagicoAccesoGestor(nodoId, payload = {}, baseUrl = '')
         `INSERT INTO public.nodos_auth_challenges (
             nodo_id, tipo, estado, token_publico, secreto_hash,
             telefono_normalizado, vecino_id, nombre_sugerido, actor_emisor,
-            es_simulacion, expira_at
-         ) VALUES ($1::int, 'MAGIC_LINK', 'PENDIENTE', $2, $3, $4, $5::int, $6, $7, $8::boolean, NOW() + ($9 || ' minutes')::interval)
+            items_carrito_json, es_simulacion, expira_at
+         ) VALUES ($1::int, 'MAGIC_LINK', 'PENDIENTE', $2, $3, $4, $5::int, $6, $7, $8::jsonb, $9::boolean, NOW() + ($10 || ' minutes')::interval)
          RETURNING id, expira_at`,
-        [nid, tokenPublico, secretoHash, telNorm, vecinoRow ? Number(vecinoRow.id) : null, nombreSugerido, actor, Boolean(nodo.modo_prueba), String(ttlMinutos)]
+        [
+            nid,
+            tokenPublico,
+            secretoHash,
+            telNorm,
+            vecinoRow ? Number(vecinoRow.id) : null,
+            nombreSugerido,
+            actor,
+            itemsCarritoNorm.length > 0 ? JSON.stringify(itemsCarritoNorm) : null,
+            Boolean(nodo.modo_prueba),
+            String(ttlMinutos)
+        ]
     );
 
     const tokenCompleto = `${tokenPublico}.${secretoRaw}`;
     const baseClean = String(baseUrl || 'https://tienda.lamdaser.com').replace(/\/+$/, '');
-    const linkAcceso = `${baseClean}/tienda/${encodeURIComponent(nodo.slug)}?acceso=${encodeURIComponent(tokenCompleto)}`;
+    const serialCarrito = itemsCarritoNorm
+        .map(it => `${it.sku || `OF_${it.oferta_id}`}:${it.cantidad}`)
+        .join(',');
+    const linkAcceso = `${baseClean}/tienda/${encodeURIComponent(nodo.slug)}?acceso=${encodeURIComponent(tokenCompleto)}${serialCarrito ? `&carrito=${encodeURIComponent(serialCarrito)}` : ''}`;
     const marcaLimpia = sanitizarNombreMarcaBlanca(nodo.nombre_marca);
     const saludo = nombreSugerido ? `Hola ${nombreSugerido.split(/\s+/)[0]}!` : '¡Hola!';
-    const msgWa = `${Boolean(nodo.modo_prueba) ? '🧪 [MODO PRUEBA] ' : ''}${saludo} Te comparto tu acceso directo para entrar a ${marcaLimpia} (válido por 1 ingreso):\n${linkAcceso}`;
+    const msgWa = itemsCarritoNorm.length > 0
+        ? `${Boolean(nodo.modo_prueba) ? '🧪 [MODO PRUEBA] ' : ''}${saludo} Te dejé tu pedido ya cargado en ${marcaLimpia} para que lo confirmes en 1 toque (el enlace inicia tu sesión automáticamente y vale por 1 ingreso):\n${linkAcceso}`
+        : `${Boolean(nodo.modo_prueba) ? '🧪 [MODO PRUEBA] ' : ''}${saludo} Te comparto tu acceso directo para entrar a ${marcaLimpia} (válido por 1 ingreso):\n${linkAcceso}`;
     const waUrl = `https://wa.me/${valWa.wa549}?text=${encodeURIComponent(msgWa)}`;
 
     return {
@@ -2738,6 +2809,7 @@ async function generarLinkMagicoAccesoGestor(nodoId, payload = {}, baseUrl = '')
         challenge_id: tokenPublico,
         token_acceso: tokenCompleto,
         link_acceso: linkAcceso,
+        items_carrito: itemsCarritoNorm,
         ttl_minutos: ttlMinutos,
         expira_at: ins.rows[0].expira_at,
         telefono_normalizado: telNorm,
@@ -2811,6 +2883,7 @@ async function consumirLinkMagicoTienda(slug, tokenRaw = '') {
         return {
             ok: true,
             via: 'MAGIC_LINK_GESTOR',
+            items_carrito: Array.isArray(row.items_carrito_json) ? row.items_carrito_json : [],
             ...authRes
         };
     } catch (err) {

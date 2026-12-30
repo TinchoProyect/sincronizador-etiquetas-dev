@@ -16718,6 +16718,26 @@
         "numeric_scale": 4,
         "is_nullable": "YES",
         "column_default": "0"
+      },
+      "respaldo_usado_at": {
+        "ordinal_position": 26,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "items_carrito_json": {
+        "ordinal_position": 27,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "nodos_auth_otp": {
@@ -18551,7 +18571,7 @@
         "numeric_precision": null,
         "numeric_scale": null,
         "is_nullable": "YES",
-        "column_default": "true"
+        "column_default": "false"
       },
       "config_envio_barrial": {
         "ordinal_position": 69,
@@ -18602,6 +18622,16 @@
         "numeric_scale": 2,
         "is_nullable": "YES",
         "column_default": "25.00"
+      },
+      "compra_rapida_migrada_v1": {
+        "ordinal_position": 74,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "true"
       }
     },
     "nodos_movimientos_cta_cte": {

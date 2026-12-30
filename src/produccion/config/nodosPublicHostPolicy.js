@@ -75,6 +75,7 @@ const PUBLIC_NODOS_API_ALLOWLIST = [
 
     // Gestión de Pedidos, Mostrador QR y Reparto del Gestor
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/mostrador\/validar-qr\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/pedidos\/asistido\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/pedidos\/\d+\/(?:estado-entrega|reenviar-recibo-whatsapp|aviso-transferencia-puerta|suspender|reanudar|cancelar|cambiar-medio-pago|validar-pago-manual)\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/postventa\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['PATCH'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/postventa\/\d+\/?$/i, scope: 'GESTOR_TOKEN' },

@@ -15416,8 +15416,11 @@ async function cotizarEnvioPostalTienda(slug, cpRaw = '', subtotalProductos = 0)
  * calcula el horario de corte, los márgenes del gestor + 100% del envío barrial
  * y devuelve el comprobante junto con la etiqueta térmica Zebra lista.
  */
-async function crearPedidoVecinoTienda(slug, payload = {}) {
+async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}) {
     await asegurarEsquemaNodosBarriales();
+    const ctxGestor = (opcionesServidor && opcionesServidor._contextoGestorAsistido)
+        ? opcionesServidor._contextoGestorAsistido
+        : null;
 
     const valNombre = validarNombreApellidoVecino(payload.vecino_nombre || '');
     const vecinoNombre = valNombre.nombreLimpio || String(payload.vecino_nombre || '').trim();
@@ -15501,7 +15504,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             if (vecPrevLoc) {
                 const tokCoinc = Boolean(portalTokenReqLoc && vecPrevLoc.portal_token && portalTokenReqLoc === String(vecPrevLoc.portal_token).trim());
                 const sesVig = tokCoinc && esSesionPortalTokenVigente(vecPrevLoc);
-                if (!sesVig && nodo.otp_requerido_alta !== false) {
+                if (!ctxGestor && !sesVig) {
                     const errAuth = new Error(
                         tokCoinc
                             ? 'Tu sesión venció por inactividad. Validá tu WhatsApp con un código de 6 dígitos para continuar.'
@@ -15513,14 +15516,14 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 }
                 const updV = await client.query(
                     `UPDATE public.nodos_vecinos
-                     SET nombre_completo = $2,
+                     SET nombre_completo = CASE WHEN $4::boolean THEN COALESCE(NULLIF(TRIM(nombre_completo), ''), $2) ELSE $2 END,
                          telefono_whatsapp = $3,
-                         ultimo_acceso_at = NOW(),
+                         ultimo_acceso_at = CASE WHEN $4::boolean THEN ultimo_acceso_at ELSE NOW() END,
                          activo = true,
                          updated_at = NOW()
                      WHERE id = $1::int
                      RETURNING id, portal_token`,
-                    [vecPrevLoc.id, vecinoNombre, vecinoTelefono]
+                    [vecPrevLoc.id, vecinoNombre, vecinoTelefono, Boolean(ctxGestor && !sesVig)]
                 );
                 vecIdLoc = Number(updV.rows[0].id);
                 portalTokLoc = String(updV.rows[0].portal_token || '').trim() || generarPortalTokenVecinoNodo();
@@ -15534,9 +15537,9 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                         nodo_id, nombre_completo, telefono_whatsapp, telefono_normalizado,
                         activo, es_simulacion, portal_token, portal_token_emitido_at, ultimo_acceso_at,
                         pendiente_verificacion_otp, auth_provider
-                     ) VALUES ($1,$2,$3,$4,true,$5,$6,NOW(),NOW(),false,'TIENDA_ALTA')
+                     ) VALUES ($1,$2,$3,$4,true,$5,$6,NOW(),NOW(),true,$7)
                      RETURNING id`,
-                    [nodo.id, vecinoNombre, vecinoTelefono, telNormVecino, esSimulacion, portalTokLoc]
+                    [nodo.id, vecinoNombre, vecinoTelefono, telNormVecino, esSimulacion, portalTokLoc, ctxGestor ? 'GESTOR_ASISTIDO' : 'TIENDA_ALTA']
                 );
                 vecIdLoc = Number(insV.rows[0].id);
                 const codVecLoc = formatearCodigoVecinoNodo(nodo.id, vecIdLoc);
@@ -15997,32 +16000,35 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         );
 
         let altaPorFallbackWaOffline = false;
-        if (vecPrevio) {
-            const tokenCoincide = Boolean(
-                portalTokenReq &&
-                vecPrevio.portal_token &&
-                portalTokenReq === String(vecPrevio.portal_token).trim()
-            );
-            const sesionVigente = tokenCoincide && esSesionPortalTokenVigente(vecPrevio);
-            if (!sesionVigente) {
-                const errAuth = new Error(
-                    tokenCoincide
-                        ? 'Tu sesión venció por inactividad. Validá tu WhatsApp con un código de 6 dígitos para continuar.'
-                        : 'Ese WhatsApp ya tiene una cuenta en esta tienda. Ingresá el código de 6 dígitos que enviamos a tu celular para proteger tus datos.'
+        const preservarIdentidadPorGestor = Boolean(ctxGestor && vecPrevio && !sesionTokenActiva);
+        if (!ctxGestor) {
+            if (vecPrevio) {
+                const tokenCoincide = Boolean(
+                    portalTokenReq &&
+                    vecPrevio.portal_token &&
+                    portalTokenReq === String(vecPrevio.portal_token).trim()
                 );
-                errAuth.statusCode = 401;
-                errAuth.code = tokenCoincide ? 'SESION_EXPIRADA_OTP_REQUERIDO' : 'OTP_REQUERIDO_CUENTA_EXISTENTE';
-                throw errAuth;
-            }
-        } else if (nodo.otp_requerido_alta !== false) {
-            const dispWa = await nodosAuthOtpService.consultarDisponibilidadWhatsappOtp(payload._otp_test_opts || {});
-            if (dispWa && dispWa.fallback_permitido) {
-                altaPorFallbackWaOffline = true;
-            } else {
-                const errOtpAlta = new Error('Validá tu WhatsApp con el código de 6 dígitos para confirmar tu pedido.');
-                errOtpAlta.statusCode = 401;
-                errOtpAlta.code = 'OTP_REQUERIDO_ALTA';
-                throw errOtpAlta;
+                const sesionVigente = tokenCoincide && esSesionPortalTokenVigente(vecPrevio);
+                if (!sesionVigente) {
+                    const errAuth = new Error(
+                        tokenCoincide
+                            ? 'Tu sesión venció por inactividad. Validá tu WhatsApp con un código de 6 dígitos para continuar.'
+                            : 'Ese WhatsApp ya tiene una cuenta en esta tienda. Ingresá el código de 6 dígitos que enviamos a tu celular para proteger tus datos.'
+                    );
+                    errAuth.statusCode = 401;
+                    errAuth.code = tokenCoincide ? 'SESION_EXPIRADA_OTP_REQUERIDO' : 'OTP_REQUERIDO_CUENTA_EXISTENTE';
+                    throw errAuth;
+                }
+            } else if (nodo.otp_requerido_alta !== false || Boolean(payload._otp_test_opts)) {
+                const dispWa = await nodosAuthOtpService.consultarDisponibilidadWhatsappOtp(payload._otp_test_opts || {});
+                if (dispWa && dispWa.fallback_permitido) {
+                    altaPorFallbackWaOffline = true;
+                } else {
+                    const errOtpAlta = new Error('Validá tu WhatsApp con el código de 6 dígitos para confirmar tu pedido.');
+                    errOtpAlta.statusCode = 401;
+                    errOtpAlta.code = 'OTP_REQUERIDO_ALTA';
+                    throw errOtpAlta;
+                }
             }
         }
 
@@ -16131,46 +16137,50 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 }
             }
             if (latPedidoFinal == null || lngPedidoFinal == null) {
-                const errCoord = new Error('Confirmá la ubicación exacta de tu puerta en el mapa para que el repartidor pueda llegar sin demoras.');
-                errCoord.statusCode = 400;
-                errCoord.code = 'COORDENADAS_ENTREGA_OBLIGATORIAS';
-                throw errCoord;
-            }
-
-            // Validación geográfica vinculante (`CoberturaBarrial v1`) e imposición autoritativa del cargo de envío
-            evalCobBarrial = coberturaBarrialHelper.evaluarCoberturaBarrial(
-                latPedidoFinal,
-                lngPedidoFinal,
-                nodo.config_envio_barrial,
-                {
-                    cargoBase: nodo.cargo_envio_barrial,
-                    subtotalProductos: subtotalProductosVecino,
-                    nodoLat: nodo.latitud,
-                    nodoLng: nodo.longitud,
-                    barrioNombre: nodo.barrio_zona
+                if (!ctxGestor) {
+                    const errCoord = new Error('Confirmá la ubicación exacta de tu puerta en el mapa para que el repartidor pueda llegar sin demoras.');
+                    errCoord.statusCode = 400;
+                    errCoord.code = 'COORDENADAS_ENTREGA_OBLIGATORIAS';
+                    throw errCoord;
                 }
-            );
-            if (!evalCobBarrial.permitido || evalCobBarrial.estado === 'FUERA_DE_ZONA') {
-                const altTexto = puedeRetiro
-                    ? 'Podés elegir retiro por el punto o ajustar el pin en el mapa.'
-                    : (puedeEncomienda
-                        ? 'Podés elegir envío por correo o ajustar el pin en el mapa.'
-                        : 'Podés ajustar el pin dentro de la zona de reparto o consultarnos por WhatsApp.');
-                const msgFuera = evalCobBarrial.mensaje_personalizado ||
-                    `Tu ubicación quedó fuera de la zona de reparto barrial de ${nodo.nombre_marca || 'esta tienda'}. ${altTexto}`;
-                const errFueraZonaBarrial = new Error(msgFuera);
-                errFueraZonaBarrial.statusCode = 422;
-                errFueraZonaBarrial.code = 'FUERA_DE_ZONA_BARRIAL';
-                errFueraZonaBarrial.detalle = {
-                    ...evalCobBarrial,
-                    alternativas: {
-                        permitir_retiro_nodo: puedeRetiro,
-                        permitir_encomienda: puedeEncomienda
+                // Pedido asistido por el titular del Nodo: puede registrarse con Calle + Altura sin pin GPS previo
+                cargoEnvioBarrial = Number(nodo.cargo_envio_barrial || 0);
+            } else {
+                // Validación geográfica vinculante (`CoberturaBarrial v1`) e imposición autoritativa del cargo de envío
+                evalCobBarrial = coberturaBarrialHelper.evaluarCoberturaBarrial(
+                    latPedidoFinal,
+                    lngPedidoFinal,
+                    nodo.config_envio_barrial,
+                    {
+                        cargoBase: nodo.cargo_envio_barrial,
+                        subtotalProductos: subtotalProductosVecino,
+                        nodoLat: nodo.latitud,
+                        nodoLng: nodo.longitud,
+                        barrioNombre: nodo.barrio_zona
                     }
-                };
-                throw errFueraZonaBarrial;
+                );
+                if (!evalCobBarrial.permitido || evalCobBarrial.estado === 'FUERA_DE_ZONA') {
+                    const altTexto = puedeRetiro
+                        ? 'Podés elegir retiro por el punto o ajustar el pin en el mapa.'
+                        : (puedeEncomienda
+                            ? 'Podés elegir envío por correo o ajustar el pin en el mapa.'
+                            : 'Podés ajustar el pin dentro de la zona de reparto o consultarnos por WhatsApp.');
+                    const msgFuera = evalCobBarrial.mensaje_personalizado ||
+                        `Tu ubicación quedó fuera de la zona de reparto barrial de ${nodo.nombre_marca || 'esta tienda'}. ${altTexto}`;
+                    const errFueraZonaBarrial = new Error(msgFuera);
+                    errFueraZonaBarrial.statusCode = 422;
+                    errFueraZonaBarrial.code = 'FUERA_DE_ZONA_BARRIAL';
+                    errFueraZonaBarrial.detalle = {
+                        ...evalCobBarrial,
+                        alternativas: {
+                            permitir_retiro_nodo: puedeRetiro,
+                            permitir_encomienda: puedeEncomienda
+                        }
+                    };
+                    throw errFueraZonaBarrial;
+                }
+                cargoEnvioBarrial = Number(evalCobBarrial.cargo_efectivo || 0);
             }
-            cargoEnvioBarrial = Number(evalCobBarrial.cargo_efectivo || 0);
         }
         const esFueraZonaCoordinar = Boolean(evalCobBarrial && evalCobBarrial.estado === 'COORDINAR_FUERA_ZONA');
         if (esFueraZonaCoordinar) {
@@ -16290,7 +16300,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             ? String(payload.gps_origen || postalRaw?.gps_origen || 'VECINO_GPS').trim().slice(0, 30)
             : null;
 
-        const deseaUsarSaldoFavor = payload.usar_saldo_favor === true || payload.usar_saldo_favor === 'true';
+        const deseaUsarSaldoFavor = !ctxGestor && (payload.usar_saldo_favor === true || payload.usar_saldo_favor === 'true');
         const custodiaDisponible = (!esSimulacion && vecPrevio)
             ? Math.max(0, Number(Number(vecPrevio.saldo_custodia_lamda || 0).toFixed(2)))
             : 0;
@@ -16409,11 +16419,11 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         if (vecPrevio) {
             upVec = await client.query(
                 `UPDATE public.nodos_vecinos SET
-                    nombre_completo = $2,
+                    nombre_completo = CASE WHEN $23::boolean THEN COALESCE(NULLIF(TRIM(nombre_completo), ''), $2) ELSE $2 END,
                     telefono_whatsapp = $3,
                     telefono_normalizado = $21,
-                    telefono_verificado_at = CASE WHEN $22::boolean THEN NULL ELSE telefono_verificado_at END,
-                    pendiente_verificacion_otp = CASE WHEN $22::boolean THEN true ELSE pendiente_verificacion_otp END,
+                    telefono_verificado_at = CASE WHEN $22::boolean AND NOT $23::boolean THEN NULL ELSE telefono_verificado_at END,
+                    pendiente_verificacion_otp = CASE WHEN $22::boolean AND NOT $23::boolean THEN true ELSE pendiente_verificacion_otp END,
                     direccion_calle = CASE
                         WHEN $10::boolean THEN COALESCE(NULLIF($4::varchar, ''), direccion_calle)
                         ELSE direccion_calle
@@ -16457,7 +16467,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     domicilio_entrecalles = CASE WHEN $10::boolean THEN $18::varchar ELSE domicilio_entrecalles END,
                     domicilio_referencia = CASE WHEN $10::boolean THEN $19::varchar ELSE domicilio_referencia END,
                     domicilios_guardados = $20::jsonb,
-                    ultimo_acceso_at = NOW(),
+                    ultimo_acceso_at = CASE WHEN $23::boolean THEN ultimo_acceso_at ELSE NOW() END,
                     activo = true,
                     updated_at = NOW()
                  WHERE id = $1
@@ -16484,11 +16494,15 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     domEspejoBarrial ? domEspejoBarrial.domicilio_referencia : null,
                     JSON.stringify(domiciliosGuardadosFinal),
                     telNormVecino,
-                    cambioTelefonoVecPrevio
+                    cambioTelefonoVecPrevio,
+                    preservarIdentidadPorGestor
                 ]
             );
         } else {
             const tokenNuevoFallback = generarPortalTokenVecinoNodo();
+            const authProviderAlta = ctxGestor
+                ? 'GESTOR_ASISTIDO'
+                : (altaPorFallbackWaOffline ? 'FALLBACK_WA_OFFLINE' : 'TIENDA_ALTA');
             upVec = await client.query(
                 `INSERT INTO public.nodos_vecinos (
                     nodo_id, nombre_completo, telefono_whatsapp, telefono_normalizado,
@@ -16506,7 +16520,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     $11, $12, $13, $14, $15, $16, $17, $18,
                     $19::jsonb, true, $20::boolean,
                     $21, NOW(), NOW(),
-                    $22::boolean, CASE WHEN $22::boolean THEN 'FALLBACK_WA_OFFLINE' ELSE 'TIENDA_ALTA' END
+                    true, $22::varchar
                  )
                  RETURNING id, codigo_vecino, portal_token`,
                 [
@@ -16531,7 +16545,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     JSON.stringify(domiciliosGuardadosFinal),
                     esSimulacion,
                     tokenNuevoFallback,
-                    altaPorFallbackWaOffline
+                    authProviderAlta
                 ]
             );
         }
@@ -16920,15 +16934,18 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         await client.query(
             `INSERT INTO public.nodos_pedidos_eventos_tracking (
                 pedido_id, nodo_id, hito_numero, estado_operativo, origen_evento, actor, detalle
-             ) VALUES ($1, $2, 1, $5, 'TIENDA_VECINO', $3, $4)`,
+             ) VALUES ($1, $2, 1, $5, $6, $3, $4)`,
             [
                 pedidoRow.id,
                 nodo.id,
-                vecinoNombre,
+                ctxGestor ? String(ctxGestor.actor || 'Gestor del Nodo') : vecinoNombre,
                 esFueraZonaCoordinar
                     ? `Solicitud #${codigoPedido} fuera de zona habitual registrada en ${nodo.nombre_marca} (pago bloqueado hasta aprobación del envío)`
-                    : `Pedido #${codigoPedido} registrado en ${nodo.nombre_marca} (${modalidad})`,
-                estadoOperativoFinal
+                    : (ctxGestor
+                        ? `Pedido asistido #${codigoPedido} cargado por ${String(ctxGestor.actor || 'el titular')} en ${nodo.nombre_marca} (${modalidad})`
+                        : `Pedido #${codigoPedido} registrado en ${nodo.nombre_marca} (${modalidad})`),
+                estadoOperativoFinal,
+                ctxGestor ? 'GESTOR_ASISTIDO' : 'TIENDA_VECINO'
             ]
         );
 
@@ -17150,6 +17167,15 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         delete pedidoPublicoRet.ganancia_total_gestor;
         delete pedidoPublicoRet.secuencia_operativa_lamda;
         delete pedidoPublicoRet.estado_delivery_lamda;
+        if (ctxGestor) {
+            delete pedidoPublicoRet.portal_token;
+            delete pedidoPublicoRet.domicilios_libreta;
+            delete pedidoPublicoRet.domicilios_guardados;
+        }
+
+        const vecinoPendienteVerifOtp = vecPrevio
+            ? Boolean(vecPrevio.pendiente_verificacion_otp && !vecPrevio.telefono_verificado_at)
+            : true;
 
         const bcoPedSeguro = esFueraZonaCoordinar
             ? { banco: '', alias: '', cbu: '', titular: '', cuil: '', numero_cuenta: '', es_cuenta_simulada: false }
@@ -17159,6 +17185,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             );
         return {
             fallback_wa_offline: altaPorFallbackWaOffline,
+            vecino_pendiente_verificacion_otp: vecinoPendienteVerifOtp,
             requiere_aprobacion_envio: esFueraZonaCoordinar,
             pago_bloqueado_por_envio: esFueraZonaCoordinar,
             pedido: pedidoPublicoRet,
@@ -17188,6 +17215,71 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
     } finally {
         client.release();
     }
+}
+
+async function crearPedidoAsistidoGestor(nodoId, payload = {}, ctx = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const nid = Number(nodoId || 0);
+    if (!Number.isInteger(nid) || nid <= 0) {
+        const err = new Error('Nodo inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+    const nodoRes = await db.query(
+        `SELECT id, slug, nombre_marca, gestor_nombre, COALESCE(activo, true) AS activo, COALESCE(modo_prueba, false) AS modo_prueba
+         FROM public.nodos_maestro
+         WHERE id = $1::int LIMIT 1`,
+        [nid]
+    );
+    if (nodoRes.rows.length === 0 || nodoRes.rows[0].activo === false) {
+        const err = new Error('Tienda no encontrada o archivada.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const nodo = nodoRes.rows[0];
+    const actor = String(ctx.actor || nodo.gestor_nombre || 'Titular del Nodo').trim().slice(0, 120);
+    const payloadLimpio = { ...(payload || {}) };
+    delete payloadLimpio.portal_token;
+    delete payloadLimpio.usar_saldo_favor;
+    delete payloadLimpio._otp_test_opts;
+    delete payloadLimpio._contextoGestorAsistido;
+
+    const resultado = await crearPedidoVecinoTienda(nodo.slug, payloadLimpio, {
+        _contextoGestorAsistido: { nodoId: Number(nodo.id), actor }
+    });
+
+    const ped = resultado.pedido || {};
+    const pagoInfo = resultado.nodo_pago_info || {};
+    const baseClean = String(ctx.baseUrl || 'https://tienda.lamdaser.com').replace(/\/+$/, '');
+    const seguimientoUrl = ped.tracking_token
+        ? `${baseClean}/tienda/${encodeURIComponent(nodo.slug)}?seguimiento=${encodeURIComponent(ped.tracking_token)}`
+        : `${baseClean}/tienda/${encodeURIComponent(nodo.slug)}`;
+
+    const valWa = validarWhatsappArgentino10(ped.telefono_normalizado || payloadLimpio.vecino_telefono || '');
+    const marcaLimpia = String(nodo.nombre_marca || 'nuestra tienda').replace(/\bLAMDA\b/gi, '').replace(/\s+/g, ' ').trim();
+    const primerNombre = String(ped.vecino_nombre || '').trim().split(/\s+/)[0] || '';
+    const lineasItems = Array.isArray(ped.items)
+        ? ped.items.map(it => `• ${Number(it.cantidad || 1)}x ${it.nombre_publico} ($${Math.round(Number(it.subtotal_vecino || 0)).toLocaleString('es-AR')})`)
+        : [];
+    const esTransf = String(ped.medio_pago || 'TRANSFERENCIA').toUpperCase() === 'TRANSFERENCIA';
+    const msgWa = [
+        `${Boolean(nodo.modo_prueba) ? '🧪 [MODO PRUEBA] ' : ''}¡Hola${primerNombre ? ` ${primerNombre}` : ''}! Ya cargamos tu pedido *#${ped.codigo_pedido}* en *${marcaLimpia}* ✅`,
+        lineasItems.length > 0 ? lineasItems.join('\n') : '',
+        `Total: *$${Math.round(Number(ped.total_vecino || 0)).toLocaleString('es-AR')}*`,
+        (!resultado.pago_bloqueado_por_envio && esTransf && pagoInfo.alias) ? `Alias para transferir: *${pagoInfo.alias}*${pagoInfo.banco ? ` (${pagoInfo.banco})` : ''}` : '',
+        `Seguí tu pedido y avisá el pago acá:\n${seguimientoUrl}`
+    ].filter(Boolean).join('\n\n');
+    const waUrl = valWa.ok
+        ? `https://wa.me/${valWa.wa549}?text=${encodeURIComponent(msgWa)}`
+        : '';
+
+    return {
+        ok: true,
+        ...resultado,
+        seguimiento_url: seguimientoUrl,
+        mensaje_whatsapp: msgWa,
+        wa_url: waUrl
+    };
 }
 
 const _cacheLogosAsimetricosZpl = new Map();
@@ -37993,6 +38085,7 @@ module.exports = {
     obtenerDatosPortalNodo,
     actualizarConfiguracionGestorNodo,
     crearPedidoVecinoTienda,
+    crearPedidoAsistidoGestor,
     generarEtiquetaDePedidoExistente,
     generarEtiquetaFulfillmentMarcaBlanca,
     sincronizarCanastosEstacionNodos,

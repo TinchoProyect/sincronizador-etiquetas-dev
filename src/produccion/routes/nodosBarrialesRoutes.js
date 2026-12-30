@@ -3379,6 +3379,39 @@ router.get('/gestor/:nodoId/actividad-diaria', autenticarGestorSiPublicoOToken, 
 });
 
 /**
+ * POST /api/produccion/nodos/gestor/:nodoId/pedidos/asistido
+ * Permite al titular del Nodo registrar un pedido asistido para un cliente que no pudo completar el checkout.
+ */
+router.post('/gestor/:nodoId/pedidos/asistido', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({
+                ok: false,
+                code: 'GESTOR_WRONG_NODE',
+                error: 'No autorizado para cargar pedidos en otro Nodo.'
+            });
+        }
+        const baseMovil = await obtenerUrlPublicaQrNodos(req);
+        const resultado = await nodosService.crearPedidoAsistidoGestor(
+            req.params.nodoId,
+            req.body || {},
+            {
+                actor: req.body?.actor || req.gestorAuthCtx?.nombre_completo || req.nodoAuth?.gestor_nombre || 'Titular del Nodo',
+                baseUrl: baseMovil
+            }
+        );
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /gestor/:nodoId/pedidos/asistido:', error.message);
+        res.status(error.statusCode || 400).json({
+            ok: false,
+            ...(error.code ? { code: error.code } : {}),
+            error: error.message
+        });
+    }
+});
+
+/**
  * POST /api/produccion/nodos/gestor/:nodoId/vecinos/link-magico
  * Genera un Link Mágico de acceso directo (1 solo uso) para que el titular del Nodo lo envíe desde su propio WhatsApp.
  */
