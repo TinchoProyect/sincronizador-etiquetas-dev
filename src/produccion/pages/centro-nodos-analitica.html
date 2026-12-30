@@ -2717,6 +2717,16 @@
         : '';
 
       const carts = Array.isArray(data.carritos_sin_cerrar) ? data.carritos_sin_cerrar : [];
+      const carritosAdminOcultos = (aud === 'clientes') ? Number(data.resumen_audiencias?.carritos_admin || 0) : 0;
+      const bannerCarritosInternosHtml = carritosAdminOcultos > 0 ? `
+        <div data-testid="banner-carritos-internos-ocultos" style="margin-bottom:10px; background:#fffbeb; border:1px solid #fcd34d; border-left:4px solid #d97706; border-radius:9px; padding:9px 12px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <div style="font-size:0.79rem; color:#78350f; line-height:1.35;">
+            ⚠️ Hay <strong>${carritosAdminOcultos} carrito(s) / validación(es)</strong> oculto(s) por estar marcado(s) como <strong>Interno / Gestor</strong> (por botón manual o lista de teléfonos internos).
+          </div>
+          <button type="button" class="btn solid-dark" data-testid="btn-mostrar-carritos-internos-ocultos" style="padding:5px 10px; font-size:0.74rem; font-weight:800;" onclick="cambiarAudienciaYRangoActividad('${ctxCacheKey}', 'todos')">
+            👁️ Mostrar todos para revisar o recuperar
+          </button>
+        </div>` : '';
       const cartsHtml = `
         <div class="panel-card" style="margin-bottom:14px;">
           <div class="panel-title">
@@ -2730,6 +2740,7 @@
               </button>
             </div>
           </div>
+          ${bannerCarritosInternosHtml}
           ${carts.length === 0
             ? `<div style="padding:14px 4px; font-size:0.83rem; color:var(--muted);">No hay carritos pendientes sin confirmar para este filtro.</div>`
             : `<div class="table-wrap">
@@ -2791,12 +2802,14 @@
                           </td>
                           <td style="text-align:right; white-space:nowrap;">
                             <div style="display:inline-flex; gap:5px; flex-wrap:wrap; justify-content:flex-end;">
-                              ${!c.es_admin_gestor ? `<button type="button" class="btn" data-testid="btn-centro-armar-pedido-carrito-${idxCart}" style="padding:4px 8px; font-size:0.73rem; border-color:#1d4ed8; background:#eff6ff; color:#1d4ed8; font-weight:800;" onclick="abrirModalArmarPedidoCarritoCentro('${ctxCacheKey}', ${idxCart})">🛒 Armar pedido</button>` : ''}
+                              <button type="button" class="btn" data-testid="btn-centro-armar-pedido-carrito-${idxCart}" style="padding:4px 8px; font-size:0.73rem; border-color:#1d4ed8; background:#eff6ff; color:#1d4ed8; font-weight:800;" onclick="abrirModalArmarPedidoCarritoCentro('${ctxCacheKey}', ${idxCart})">🛒 Armar pedido</button>
                               ${telRaw ? `<button type="button" class="btn" style="padding:4px 8px; font-size:0.73rem; border-color:#86efac; background:#f0fdf4; color:#15803d;" onclick="abrirContactoInternoCarrito('${ctxCacheKey}', ${idxCart})">Contactar</button>` : ''}
-                              ${(c.visitor_id && !String(c.visitor_id).startsWith('ch_orphan_'))
+                              ${c.visitor_id
                                 ? (c.es_admin_gestor
-                                    ? `<button type="button" class="btn" style="padding:4px 8px; font-size:0.72rem;" onclick="clasificarVisitanteDesdeCentro('${esc(c.visitor_id)}', 'CLIENTE', false, '${ctxCacheKey}', this)">Marcar cliente</button>`
-                                    : `<button type="button" class="btn" style="padding:4px 8px; font-size:0.72rem;" onclick="clasificarVisitanteDesdeCentro('${esc(c.visitor_id)}', 'LAMDA_SUPERADMIN', ${telRaw ? 'true' : 'false'}, '${ctxCacheKey}', this)">Marcar interno</button>`)
+                                    ? `<button type="button" class="btn" data-testid="btn-centro-marcar-cliente-${idxCart}" style="padding:4px 8px; font-size:0.72rem; border-color:#16a34a; color:#15803d; background:#f0fdf4; font-weight:700;" onclick="clasificarVisitanteDesdeCentro('${esc(c.visitor_id)}', 'CLIENTE', false, '${ctxCacheKey}', this)">Marcar cliente</button>`
+                                    : (!String(c.visitor_id).startsWith('ch_orphan_')
+                                        ? `<button type="button" class="btn" data-testid="btn-centro-marcar-interno-${idxCart}" style="padding:4px 8px; font-size:0.72rem;" onclick="clasificarVisitanteDesdeCentro('${esc(c.visitor_id)}', 'LAMDA_SUPERADMIN', ${telRaw ? 'true' : 'false'}, '${ctxCacheKey}', this)">Marcar interno</button>`
+                                        : ''))
                                 : ''}
                             </div>
                           </td>
@@ -3034,6 +3047,24 @@
     }
 
     async function clasificarVisitanteDesdeCentro(visitorId, rol, conTel, contexto = 'ficha', btnEl = null) {
+      if (rol !== 'CLIENTE') {
+        await _asegurarSwalCentro();
+        if (window.Swal?.fire) {
+          const conf = await window.Swal.fire({
+            icon: 'warning',
+            title: '¿Marcar como interno / prueba?',
+            html: `<div style="font-size:0.86rem; text-align:left; line-height:1.45;">
+              Esto <strong>ocultará</strong> este carrito y su actividad de la vista <em>Solo Clientes Reales</em>${conTel ? ' y agregará su teléfono a la lista de <strong>Teléfonos internos</strong>' : ''}.<br><br>
+              Podés revertirlo en cualquier momento cambiando el filtro a <em>Todos los ingresos</em> y tocando <strong>Marcar cliente</strong>.
+            </div>`,
+            showCancelButton: true,
+            confirmButtonText: 'Sí, marcar interno',
+            cancelButtonText: 'Cancelar',
+            confirmButtonColor: '#d97706'
+          });
+          if (!conf.isConfirmed) return;
+        }
+      }
       const origTxt = btnEl ? btnEl.textContent : '';
       if (btnEl) {
         btnEl.disabled = true;
@@ -3065,12 +3096,15 @@
           await cargarActividadNodoFicha(false);
         }
         if (window.Swal?.fire) {
+          const msgToast = rol === 'CLIENTE'
+            ? (data.telefono_quitado_de_internos ? 'Restaurado como cliente real (y quitado de internos)' : 'Restaurado como cliente real')
+            : 'Marcado como interno/prueba';
           window.Swal.fire({
             toast: true,
             position: 'top-end',
             icon: 'success',
-            title: rol === 'CLIENTE' ? 'Marcado como cliente real' : 'Marcado como interno/prueba',
-            timer: 1700,
+            title: msgToast,
+            timer: 2200,
             showConfirmButton: false
           });
         }

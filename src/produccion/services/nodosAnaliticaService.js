@@ -369,6 +369,21 @@ async function clasificarVisitanteManualDesdeCentro(visitorId, {
     const etqLimpia = limpiarTextoCorto(etiqueta, 120) ||
         (rolUp === 'LAMDA_SUPERADMIN' ? 'Interno LAMDA (manual)' : (rolUp === 'NODO_GESTOR' ? 'Gestor Nodo (manual)' : null));
 
+    const matchOrphan = vid.match(/^ch_orphan_(\d+)$/);
+    const orphanChId = matchOrphan ? Number(matchOrphan[1]) : null;
+    let orphanRow = null;
+    if (orphanChId) {
+        const orphRes = await q.query(
+            `SELECT id, nodo_id, vecino_id, nombre_sugerido, telefono_normalizado, visitor_id
+             FROM public.nodos_auth_challenges
+             WHERE id = $1::int
+             LIMIT 1`,
+            [orphanChId]
+        );
+        orphanRow = orphRes.rows[0] || null;
+    }
+    const vidTarget = (orphanRow && orphanRow.visitor_id) ? String(orphanRow.visitor_id).trim() : vid;
+
     const visUpd = await q.query(
         `UPDATE public.nodos_tienda_visitantes
          SET rol_trafico = $2::varchar,
@@ -376,7 +391,7 @@ async function clasificarVisitanteManualDesdeCentro(visitorId, {
              etiqueta_dispositivo = CASE WHEN $3::boolean THEN COALESCE($4::varchar, etiqueta_dispositivo, 'Interno') ELSE NULL END
          WHERE visitor_id = $1::varchar
          RETURNING visitor_id, vecino_nombre, vecino_telefono, telefono_normalizado`,
-        [vid, rolUp, esAdmin, etqLimpia]
+        [vidTarget, rolUp, esAdmin, etqLimpia]
     );
 
     const evUpd = await q.query(
@@ -385,7 +400,7 @@ async function clasificarVisitanteManualDesdeCentro(visitorId, {
              es_admin_gestor = $3::boolean
          WHERE visitor_id = $1::varchar
            AND es_ia_bot = false`,
-        [vid, rolUp, esAdmin]
+        [vidTarget, rolUp, esAdmin]
     );
 
     const cartUpd = await q.query(
@@ -394,7 +409,7 @@ async function clasificarVisitanteManualDesdeCentro(visitorId, {
              es_admin_gestor = $3::boolean
          WHERE visitor_id = $1::varchar
          RETURNING nodo_id, vecino_id, vecino_nombre, vecino_telefono, telefono_normalizado`,
-        [vid, rolUp, esAdmin]
+        [vidTarget, rolUp, esAdmin]
     );
 
     let rowVis = visUpd.rows[0] || null;
@@ -414,7 +429,7 @@ async function clasificarVisitanteManualDesdeCentro(visitorId, {
                 etiqueta_dispositivo = CASE WHEN EXCLUDED.es_admin_gestor THEN COALESCE(EXCLUDED.etiqueta_dispositivo, public.nodos_tienda_visitantes.etiqueta_dispositivo, 'Interno') ELSE NULL END
              RETURNING visitor_id, vecino_nombre, vecino_telefono, telefono_normalizado`,
             [
-                vid,
+                vidTarget,
                 refCart.nodo_id ? Number(refCart.nodo_id) : null,
                 refCart.vecino_id ? Number(refCart.vecino_id) : null,
                 refCart.vecino_nombre || null,
@@ -428,22 +443,99 @@ async function clasificarVisitanteManualDesdeCentro(visitorId, {
         rowVis = insVis.rows[0] || null;
     }
 
-    if (!rowVis && (cartUpd.rowCount || 0) === 0 && (evUpd.rowCount || 0) === 0) {
+    if (!rowVis && !orphanRow && (cartUpd.rowCount || 0) === 0 && (evUpd.rowCount || 0) === 0) {
         const err = new Error('Visitante no encontrado.');
         err.statusCode = 404;
         throw err;
     }
+
+    const chTelsRes = await q.query(
+        `SELECT telefono_normalizado, nombre_sugerido
+         FROM public.nodos_auth_challenges
+         WHERE ($1::varchar IS NOT NULL AND visitor_id = $1::varchar)
+            OR ($2::int IS NOT NULL AND id = $2::int)`,
+        [vidTarget || null, orphanChId || null]
+    );
+    const telsSet = new Set();
+    const agregarTelCand = (raw) => {
+        const n = normalizarTelefonoSimple(raw);
+        if (n) telsSet.add(n);
+    };
+    agregarTelCand(rowVis?.telefono_normalizado);
+    agregarTelCand(rowVis?.vecino_telefono);
+    for (const rc of (cartUpd.rows || [])) {
+        agregarTelCand(rc.telefono_normalizado);
+        agregarTelCand(rc.vecino_telefono);
+    }
+    for (const rch of (chTelsRes.rows || [])) {
+        agregarTelCand(rch.telefono_normalizado);
+    }
+    const telPrincipalRef = rowVis?.telefono_normalizado
+        || orphanRow?.telefono_normalizado
+        || chTelsRes.rows.find(r => r.telefono_normalizado)?.telefono_normalizado
+        || Array.from(telsSet)[0]
+        || null;
+    const nombreRef = rowVis?.vecino_nombre
+        || orphanRow?.nombre_sugerido
+        || chTelsRes.rows.find(r => r.nombre_sugerido)?.nombre_sugerido
+        || null;
+
     let telAgregado = false;
-    if (agregar_telefono_interno && esAdmin && rowVis?.telefono_normalizado) {
+    let telQuitado = false;
+    if (esAdmin && agregar_telefono_interno && telPrincipalRef) {
         const actuales = await obtenerTelefonosInternosPrueba(q, { forzar: true });
-        if (!actuales.some(t => telefonosCoinciden(t.telefono_normalizado, rowVis.telefono_normalizado))) {
+        if (!actuales.some(t => telefonosCoinciden(t.telefono_normalizado, telPrincipalRef))) {
             actuales.push({
-                telefono_normalizado: rowVis.telefono_normalizado,
-                telefono_display: rowVis.vecino_telefono || rowVis.telefono_normalizado,
-                etiqueta: rowVis.vecino_nombre ? `${rowVis.vecino_nombre} (Interno)` : (etqLimpia || 'Equipo Interno LAMDA')
+                telefono_normalizado: normalizarTelefonoSimple(telPrincipalRef) || telPrincipalRef,
+                telefono_display: rowVis?.vecino_telefono || telPrincipalRef,
+                etiqueta: nombreRef ? `${nombreRef} (Interno)` : (etqLimpia || 'Equipo Interno LAMDA')
             });
             await guardarTelefonosInternosPrueba(actuales, q);
             telAgregado = true;
+        }
+    } else if (!esAdmin && telsSet.size > 0) {
+        const listaTels = Array.from(telsSet);
+        const actuales = await obtenerTelefonosInternosPrueba(q, { forzar: true });
+        const filtrados = actuales.filter(t => !listaTels.some(cand => telefonosCoinciden(t.telefono_normalizado, cand)));
+        if (filtrados.length < actuales.length) {
+            await guardarTelefonosInternosPrueba(filtrados, q);
+            telQuitado = true;
+        }
+        const sufijos10 = listaTels.map(t => t.slice(-10)).filter(s => s.length >= 8);
+        if (sufijos10.length > 0) {
+            const visTelUpd = await q.query(
+                `UPDATE public.nodos_tienda_visitantes
+                 SET rol_trafico = 'CLIENTE',
+                     es_admin_gestor = false,
+                     etiqueta_dispositivo = NULL
+                 WHERE (telefono_normalizado = ANY($1::text[])
+                        OR RIGHT(REGEXP_REPLACE(COALESCE(telefono_normalizado, ''), '[^0-9]', '', 'g'), 10) = ANY($2::text[]))
+                   AND (rol_trafico <> 'CLIENTE' OR es_admin_gestor = true)
+                 RETURNING visitor_id`,
+                [listaTels, sufijos10]
+            );
+            const vidsExtra = visTelUpd.rows.map(r => r.visitor_id).filter(Boolean);
+            if (vidsExtra.length > 0) {
+                await q.query(
+                    `UPDATE public.nodos_tienda_eventos
+                     SET rol_trafico = 'CLIENTE',
+                         es_admin_gestor = false
+                     WHERE visitor_id = ANY($1::varchar[])
+                       AND es_ia_bot = false
+                       AND (rol_trafico <> 'CLIENTE' OR es_admin_gestor = true)`,
+                    [vidsExtra]
+                );
+            }
+            await q.query(
+                `UPDATE public.nodos_tienda_carritos_activos
+                 SET rol_trafico = 'CLIENTE',
+                     es_admin_gestor = false
+                 WHERE (telefono_normalizado = ANY($1::text[])
+                        OR RIGHT(REGEXP_REPLACE(COALESCE(telefono_normalizado, ''), '[^0-9]', '', 'g'), 10) = ANY($2::text[])
+                        OR ($3::text[] IS NOT NULL AND visitor_id = ANY($3::varchar[])))
+                   AND (rol_trafico <> 'CLIENTE' OR es_admin_gestor = true)`,
+                [listaTels, sufijos10, vidsExtra.length > 0 ? vidsExtra : null]
+            );
         }
     }
 
@@ -452,7 +544,8 @@ async function clasificarVisitanteManualDesdeCentro(visitorId, {
         visitor_id: vid,
         rol_trafico: rolUp,
         es_admin_gestor: esAdmin,
-        telefono_agregado_a_internos: telAgregado
+        telefono_agregado_a_internos: telAgregado,
+        telefono_quitado_de_internos: telQuitado
     };
 }
 
@@ -2685,57 +2778,68 @@ async function obtenerRadarAnaliticaNodos({
              LIMIT 15`,
             pulsoParams
         ),
-        aud === 'admin_gestor'
-            ? Promise.resolve({ rows: [] })
-            : db.query(
-                `SELECT DISTINCT ON (ch.nodo_id, COALESCE(NULLIF(TRIM(ch.telefono_normalizado), ''), NULLIF(TRIM(ch.visitor_id), ''), ch.id::text))
-                    ch.id AS challenge_id,
-                    ch.visitor_id,
-                    ch.nodo_id,
-                    nm.slug AS nodo_slug,
-                    nm.nombre_marca AS nodo_nombre,
-                    nm.color_primario AS nodo_color,
-                    COALESCE(nv.id, ch.vecino_id) AS vecino_id,
-                    COALESCE(nv.nombre_completo, NULLIF(TRIM(ch.nombre_sugerido), '')) AS vecino_nombre,
-                    COALESCE(nv.telefono_whatsapp, NULLIF(TRIM(ch.telefono_normalizado), '')) AS vecino_telefono,
-                    COALESCE(nv.telefono_normalizado, NULLIF(TRIM(ch.telefono_normalizado), '')) AS telefono_normalizado,
-                    COALESCE(ch.es_simulacion, false) AS es_simulacion,
-                    ch.items_carrito_json,
-                    ch.estado,
-                    ch.verificado_at,
-                    ch.created_at,
-                    COALESCE(v.es_admin_gestor, false) AS vis_es_admin,
-                    TO_CHAR(COALESCE(ch.verificado_at, ch.created_at) AT TIME ZONE 'America/Argentina/Buenos_Aires', 'DD/MM/YYYY HH24:MI') AS actualizado_art,
-                    EXTRACT(EPOCH FROM (NOW() - COALESCE(ch.verificado_at, ch.created_at)))::int AS segundos_inactivo
-                 FROM public.nodos_auth_challenges ch
-                 JOIN public.nodos_maestro nm ON nm.id = ch.nodo_id
-                 LEFT JOIN public.nodos_tienda_visitantes v ON v.visitor_id = ch.visitor_id
-                 LEFT JOIN public.nodos_vecinos nv
-                   ON nv.nodo_id = ch.nodo_id
-                  AND (nv.id = ch.vecino_id OR (ch.telefono_normalizado IS NOT NULL AND nv.telefono_normalizado = ch.telefono_normalizado))
-                 WHERE ch.created_at >= NOW() - INTERVAL '14 days'
-                   AND ch.tipo IN ('WABA_CLICK_TO_VERIFY', 'WABA_OUTBOUND_OTP', 'EMAIL_OTP')
-                   AND (NULLIF(TRIM(ch.telefono_normalizado), '') IS NOT NULL OR NULLIF(TRIM(ch.nombre_sugerido), '') IS NOT NULL)
-                   AND ($1::int IS NULL OR ch.nodo_id = $1::int)
-                   AND ($2::boolean = true OR COALESCE(ch.es_simulacion, false) = false)
-                   AND NOT EXISTS (
-                       SELECT 1 FROM public.nodos_pedidos_vecinos npv
-                       WHERE npv.nodo_id = ch.nodo_id
-                         AND COALESCE(npv.estado_operativo, '') NOT ILIKE '%ANULAD%'
-                         AND (
-                             (ch.vecino_id IS NOT NULL AND npv.vecino_id = ch.vecino_id)
-                             OR (NULLIF(TRIM(ch.telefono_normalizado), '') IS NOT NULL
-                                 AND RIGHT(REGEXP_REPLACE(COALESCE(npv.vecino_telefono, ''), '[^0-9]', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(ch.telefono_normalizado, '[^0-9]', '', 'g'), 10))
-                         )
-                         AND npv.created_at >= ch.created_at - INTERVAL '2 hours'
-                   )
-                 ORDER BY ch.nodo_id,
-                          COALESCE(NULLIF(TRIM(ch.telefono_normalizado), ''), NULLIF(TRIM(ch.visitor_id), ''), ch.id::text),
-                          (ch.verificado_at IS NOT NULL) DESC,
-                          ch.id DESC
-                 LIMIT 30`,
-                [filtroNodoId || null, Boolean(incluirSimulacionRadar)]
-            ),
+        db.query(
+            `SELECT DISTINCT ON (ch.nodo_id, COALESCE(NULLIF(TRIM(ch.telefono_normalizado), ''), NULLIF(TRIM(ch.visitor_id), ''), ch.id::text))
+                ch.id AS challenge_id,
+                ch.visitor_id,
+                ch.nodo_id,
+                nm.slug AS nodo_slug,
+                nm.nombre_marca AS nodo_nombre,
+                nm.color_primario AS nodo_color,
+                COALESCE(nv.id, ch.vecino_id) AS vecino_id,
+                COALESCE(nv.nombre_completo, NULLIF(TRIM(ch.nombre_sugerido), '')) AS vecino_nombre,
+                COALESCE(nv.telefono_whatsapp, NULLIF(TRIM(ch.telefono_normalizado), '')) AS vecino_telefono,
+                COALESCE(nv.telefono_normalizado, NULLIF(TRIM(ch.telefono_normalizado), '')) AS telefono_normalizado,
+                COALESCE(ch.es_simulacion, false) AS es_simulacion,
+                ch.items_carrito_json,
+                ch.estado,
+                ch.verificado_at,
+                ch.created_at,
+                COALESCE(v.es_admin_gestor, false) AS vis_es_admin,
+                v.rol_trafico AS vis_rol_trafico,
+                v.etiqueta_dispositivo AS vis_etiqueta,
+                TO_CHAR(COALESCE(ch.verificado_at, ch.created_at) AT TIME ZONE 'America/Argentina/Buenos_Aires', 'DD/MM/YYYY HH24:MI') AS actualizado_art,
+                EXTRACT(EPOCH FROM (NOW() - COALESCE(ch.verificado_at, ch.created_at)))::int AS segundos_inactivo
+             FROM public.nodos_auth_challenges ch
+             JOIN public.nodos_maestro nm ON nm.id = ch.nodo_id
+             LEFT JOIN public.nodos_tienda_visitantes v ON v.visitor_id = ch.visitor_id
+             LEFT JOIN public.nodos_vecinos nv
+               ON nv.nodo_id = ch.nodo_id
+              AND (nv.id = ch.vecino_id OR (ch.telefono_normalizado IS NOT NULL AND nv.telefono_normalizado = ch.telefono_normalizado))
+             WHERE ch.created_at >= NOW() - INTERVAL '14 days'
+               AND ch.tipo IN ('WABA_CLICK_TO_VERIFY', 'WABA_OUTBOUND_OTP', 'EMAIL_OTP')
+               AND (NULLIF(TRIM(ch.telefono_normalizado), '') IS NOT NULL OR NULLIF(TRIM(ch.nombre_sugerido), '') IS NOT NULL)
+               AND ($1::int IS NULL OR ch.nodo_id = $1::int)
+               AND ($2::boolean = true OR COALESCE(ch.es_simulacion, false) = false)
+               AND NOT EXISTS (
+                   SELECT 1 FROM public.nodos_tienda_carritos_activos ca
+                   WHERE ca.nodo_id = ch.nodo_id
+                     AND ca.estado IN ('EN_TIENDA', 'ABANDONADO')
+                     AND ca.unidades > 0
+                     AND (
+                         (ch.visitor_id IS NOT NULL AND ca.visitor_id = ch.visitor_id)
+                         OR (NULLIF(TRIM(ch.telefono_normalizado), '') IS NOT NULL
+                             AND RIGHT(REGEXP_REPLACE(COALESCE(ca.telefono_normalizado, ''), '[^0-9]', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(ch.telefono_normalizado, '[^0-9]', '', 'g'), 10))
+                     )
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM public.nodos_pedidos_vecinos npv
+                   WHERE npv.nodo_id = ch.nodo_id
+                     AND COALESCE(npv.estado_operativo, '') NOT ILIKE '%ANULAD%'
+                     AND (
+                         (ch.vecino_id IS NOT NULL AND npv.vecino_id = ch.vecino_id)
+                         OR (NULLIF(TRIM(ch.telefono_normalizado), '') IS NOT NULL
+                             AND RIGHT(REGEXP_REPLACE(COALESCE(npv.vecino_telefono, ''), '[^0-9]', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(ch.telefono_normalizado, '[^0-9]', '', 'g'), 10))
+                     )
+                     AND npv.created_at >= ch.created_at - INTERVAL '2 hours'
+               )
+             ORDER BY ch.nodo_id,
+                      COALESCE(NULLIF(TRIM(ch.telefono_normalizado), ''), NULLIF(TRIM(ch.visitor_id), ''), ch.id::text),
+                      (ch.verificado_at IS NOT NULL) DESC,
+                      ch.id DESC
+             LIMIT 30`,
+            [filtroNodoId || null, Boolean(incluirSimulacionRadar)]
+        ),
         obtenerTelefonosInternosPrueba()
     ]);
 
@@ -2802,13 +2906,22 @@ async function obtenerRadarAnaliticaNodos({
     const vistosVisSet = new Set(carritosSinCerrar.map(c => String(c.visitor_id || '').trim()).filter(Boolean));
     const vistosTelSet = new Set(carritosSinCerrar.map(c => normalizarTelefonoSimple(c.telefono_normalizado || c.vecino_telefono)).filter(Boolean));
     const listaTelsInternos = Array.isArray(telsInternosRadar) ? telsInternosRadar : [];
+    let orphansClientesCount = 0;
+    let orphansAdminCount = 0;
     for (const ch of (authSinPedidoRes?.rows || [])) {
-        if (ch.vis_es_admin) continue;
         const telCh = normalizarTelefonoSimple(ch.telefono_normalizado || ch.vecino_telefono || '');
         const visCh = String(ch.visitor_id || '').trim();
         if (visCh && vistosVisSet.has(visCh)) continue;
         if (telCh && vistosTelSet.has(telCh)) continue;
-        if (telCh && listaTelsInternos.some(t => telefonosCoinciden(t.telefono_normalizado, telCh))) continue;
+        const esTelInterno = Boolean(telCh && listaTelsInternos.some(t => telefonosCoinciden(t.telefono_normalizado, telCh)));
+        const esAdminCh = Boolean(ch.vis_es_admin) || esTelInterno;
+        if (visCh) vistosVisSet.add(visCh);
+        if (telCh) vistosTelSet.add(telCh);
+        if (esAdminCh) orphansAdminCount++;
+        else orphansClientesCount++;
+
+        if (aud === 'clientes' && esAdminCh) continue;
+        if (aud === 'admin_gestor' && !esAdminCh) continue;
 
         const rawItemsCh = Array.isArray(ch.items_carrito_json) ? ch.items_carrito_json : [];
         const itemsCh = normalizarItemsCarritoLamda(rawItemsCh);
@@ -2816,8 +2929,6 @@ async function obtenerRadarAnaliticaNodos({
         const subtotalCh = itemsCh.reduce((acc, it) => acc + Number(it.subtotal || 0), 0);
         const minInactCh = Math.max(0, Math.round(Number(ch.segundos_inactivo || 0) / 60));
         const vidOut = visCh || `ch_orphan_${ch.challenge_id}`;
-        if (visCh) vistosVisSet.add(visCh);
-        if (telCh) vistosTelSet.add(telCh);
 
         carritosSinCerrar.push({
             visitor_id: vidOut,
@@ -2831,10 +2942,10 @@ async function obtenerRadarAnaliticaNodos({
             vecino_nombre: ch.vecino_nombre || null,
             vecino_telefono: ch.vecino_telefono || ch.telefono_normalizado || null,
             telefono_normalizado: ch.telefono_normalizado || null,
-            rol_trafico: 'CLIENTE',
-            es_admin_gestor: false,
+            rol_trafico: esAdminCh ? (ch.vis_rol_trafico || 'LAMDA_SUPERADMIN') : 'CLIENTE',
+            es_admin_gestor: esAdminCh,
             es_simulacion: Boolean(ch.es_simulacion),
-            etiqueta_dispositivo: null,
+            etiqueta_dispositivo: esAdminCh ? (ch.vis_etiqueta || 'Interno (teléfono marcado)') : null,
             dispositivo_modo: 'Celular',
             sistema_operativo: 'Otro',
             origen_trafico: 'WhatsApp Auth',
@@ -3137,8 +3248,8 @@ async function obtenerRadarAnaliticaNodos({
             visitantes_clientes: visitantesRealesPeriodo,
             visitantes_admin_gestor: visitantesAdminPeriodo,
             ultima_actividad_periodo_arg: ra.ultima_actividad_periodo_arg || null,
-            carritos_clientes: Number(cr.carritos_clientes || 0),
-            carritos_admin: Number(cr.carritos_admin || 0),
+            carritos_clientes: Number(cr.carritos_clientes || 0) + orphansClientesCount,
+            carritos_admin: Number(cr.carritos_admin || 0) + orphansAdminCount,
             eventos_simulacion: Number(sp.eventos_simulacion || 0),
             visitantes_simulacion: Number(sp.visitantes_simulacion || 0),
             eventos_simulacion_clientes: Number(sp.eventos_simulacion_clientes || 0),
@@ -4133,6 +4244,7 @@ module.exports = {
     formatearAntiguedadLegible,
     obtenerTelefonosInternosPrueba,
     guardarTelefonosInternosPrueba,
+    telefonosCoinciden,
     clasificarRolTraficoServidor,
     clasificarVisitanteManualDesdeCentro,
     detectarAgenteOSistemaNodo,

@@ -221,6 +221,56 @@ async function httpJson(url, opts = {}) {
     assert(visCreated.rows.length === 1 && visCreated.rows[0].es_admin_gestor === true, 'clasificarVisitanteManualDesdeCentro debe crear fila en nodos_tienda_visitantes si faltaba');
     console.log('✅ TEST 1D: clasificarVisitanteManualDesdeCentro reclasifica carrito sin visitante previo (sin 404)');
 
+    // 1E: Reclasificar ida y vuelta (Marcar interno con teléfono -> oculto en clientes pero contado en carritos_admin -> visible en todos -> Marcar cliente quita teléfono y restaura)
+    const internosPre1E = await nodosAnaliticaService.obtenerTelefonosInternosPrueba(db, { forzar: true });
+    try {
+      const markInt = await nodosAnaliticaService.clasificarVisitanteManualDesdeCentro(testVisitorId, {
+        rol_trafico: 'LAMDA_SUPERADMIN',
+        agregar_telefono_interno: true
+      });
+      assert.strictEqual(markInt.ok, true);
+      assert.strictEqual(markInt.telefono_agregado_a_internos, true, 'Debe agregar teléfono a internos al marcar interno');
+
+      const radarOculto = await nodosAnaliticaService.obtenerRadarAnaliticaNodos({ nodo_id: nodoParaiso.id, audiencia: 'clientes', incluir_simulacion: 'true' });
+      assert(!(radarOculto.carritos_sin_cerrar || []).some(c => c.visitor_id === testVisitorId), 'En Solo Clientes Reales el carrito marcado interno no debe listarse');
+      assert(Number(radarOculto.resumen_audiencias?.carritos_admin || 0) >= 1, 'resumen_audiencias.carritos_admin debe advertir que hay >=1 carrito interno oculto');
+
+      const radarTodos = await nodosAnaliticaService.obtenerRadarAnaliticaNodos({ nodo_id: nodoParaiso.id, audiencia: 'todos', incluir_simulacion: 'true' });
+      const hitTodos = (radarTodos.carritos_sin_cerrar || []).find(c => c.visitor_id === testVisitorId);
+      assert(hitTodos && hitTodos.es_admin_gestor === true, 'En audiencia=todos debe verse el carrito con es_admin_gestor=true');
+
+      const markCli = await nodosAnaliticaService.clasificarVisitanteManualDesdeCentro(testVisitorId, {
+        rol_trafico: 'CLIENTE'
+      });
+      assert.strictEqual(markCli.ok, true);
+      assert.strictEqual(markCli.telefono_quitado_de_internos, true, 'Al marcar cliente debe quitar el teléfono de telefonos_internos_prueba');
+
+      const internosPost1E = await nodosAnaliticaService.obtenerTelefonosInternosPrueba(db, { forzar: true });
+      assert(!internosPost1E.some(t => nodosAnaliticaService.telefonosCoinciden(t.telefono_normalizado, testTel10)), 'El teléfono no debe quedar en telefonos_internos_prueba');
+
+      const radarRestaurado = await nodosAnaliticaService.obtenerRadarAnaliticaNodos({ nodo_id: nodoParaiso.id, audiencia: 'clientes', incluir_simulacion: 'true' });
+      assert((radarRestaurado.carritos_sin_cerrar || []).some(c => c.visitor_id === testVisitorId), 'El carrito debe volver a aparecer en Solo Clientes Reales tras revertir');
+
+      // Subcaso huérfano: marcar teléfono huérfano en internos -> contado en carritos_admin -> visible en todos -> revertir con ch_orphan_<id>
+      const chOrphRow = await db.query('SELECT id FROM public.nodos_auth_challenges WHERE token_publico = $1 LIMIT 1', [testOrphanChallenge]);
+      const orphanVid = `ch_orphan_${chOrphRow.rows[0].id}`;
+      const markOrphInt = await nodosAnaliticaService.clasificarVisitanteManualDesdeCentro(orphanVid, {
+        rol_trafico: 'LAMDA_SUPERADMIN',
+        agregar_telefono_interno: true
+      });
+      assert.strictEqual(markOrphInt.telefono_agregado_a_internos, true, 'Debe permitir marcar interno un ch_orphan con teléfono');
+      const rOrphCli = await nodosAnaliticaService.obtenerRadarAnaliticaNodos({ nodo_id: nodoParaiso.id, audiencia: 'clientes', incluir_simulacion: 'true' });
+      assert(!(rOrphCli.carritos_sin_cerrar || []).some(c => c.telefono_normalizado === testOrphanTel), 'Huérfano interno no debe aparecer en clientes');
+      assert(Number(rOrphCli.resumen_audiencias?.carritos_admin || 0) >= 1, 'Huérfano interno debe sumarse a carritos_admin');
+      const rOrphAll = await nodosAnaliticaService.obtenerRadarAnaliticaNodos({ nodo_id: nodoParaiso.id, audiencia: 'todos', incluir_simulacion: 'true' });
+      assert((rOrphAll.carritos_sin_cerrar || []).some(c => c.telefono_normalizado === testOrphanTel && c.es_admin_gestor === true), 'Huérfano interno debe aparecer en todos con es_admin_gestor=true');
+      const markOrphCli = await nodosAnaliticaService.clasificarVisitanteManualDesdeCentro(orphanVid, { rol_trafico: 'CLIENTE' });
+      assert.strictEqual(markOrphCli.telefono_quitado_de_internos, true, 'Al marcar cliente un ch_orphan debe quitar el teléfono de internos');
+      console.log('✅ TEST 1E: Ciclo interno <-> cliente (incluye teléfonos internos, carritos_admin y ch_orphan_*) verificado');
+    } finally {
+      await nodosAnaliticaService.guardarTelefonosInternosPrueba(internosPre1E, db);
+    }
+
     // 2. Verificar bloqueo 403 en host público para /admin/:nodoId/pedidos/asistido y rescate exitoso en host interno
     const pubBlockAdmin = await httpJson(`${baseUrl}/api/produccion/nodos/admin/${nodoParaiso.id}/pedidos/asistido`, {
       method: 'POST',

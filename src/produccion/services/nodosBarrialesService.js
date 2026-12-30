@@ -17337,6 +17337,59 @@ async function _marcarCarritoAbiertoConvertidoAsistido(nodoId, { visitorId = nul
                )`,
             [nid, vis, tel, pedidoId ? Number(pedidoId) : null]
         );
+        // Si el comprador había sido marcado accidentalmente como interno/prueba, restaurarlo a CLIENTE real
+        try {
+            const analitica = require('./nodosAnaliticaService');
+            let debeRestaurar = false;
+            if (vis) {
+                const chkVis = await db.query(
+                    `SELECT es_admin_gestor FROM public.nodos_tienda_visitantes WHERE visitor_id = $1::varchar LIMIT 1`,
+                    [vis]
+                );
+                if (chkVis.rows[0]?.es_admin_gestor) debeRestaurar = true;
+                if (!debeRestaurar) {
+                    const chkCart = await db.query(
+                        `SELECT 1 FROM public.nodos_tienda_carritos_activos WHERE visitor_id = $1::varchar AND es_admin_gestor = true LIMIT 1`,
+                        [vis]
+                    );
+                    if (chkCart.rows.length > 0) debeRestaurar = true;
+                }
+            }
+            if (!debeRestaurar && tel) {
+                const internos = await analitica.obtenerTelefonosInternosPrueba(db, { forzar: true });
+                if (internos.some(t => analitica.telefonosCoinciden(t.telefono_normalizado, tel))) {
+                    debeRestaurar = true;
+                }
+            }
+            if (debeRestaurar && vis) {
+                await analitica.clasificarVisitanteManualDesdeCentro(vis, { rol_trafico: 'CLIENTE' });
+            } else if (debeRestaurar && tel) {
+                const internos = await analitica.obtenerTelefonosInternosPrueba(db, { forzar: true });
+                const filtrados = internos.filter(t => !analitica.telefonosCoinciden(t.telefono_normalizado, tel));
+                if (filtrados.length < internos.length) {
+                    await analitica.guardarTelefonosInternosPrueba(filtrados, db);
+                }
+                const suf10 = String(tel).replace(/\D+/g, '').slice(-10);
+                if (suf10.length >= 8) {
+                    await db.query(
+                        `UPDATE public.nodos_tienda_visitantes
+                         SET rol_trafico = 'CLIENTE', es_admin_gestor = false, etiqueta_dispositivo = NULL
+                         WHERE RIGHT(REGEXP_REPLACE(COALESCE(telefono_normalizado, ''), '[^0-9]', '', 'g'), 10) = $1::text
+                           AND es_admin_gestor = true`,
+                        [suf10]
+                    );
+                    await db.query(
+                        `UPDATE public.nodos_tienda_carritos_activos
+                         SET rol_trafico = 'CLIENTE', es_admin_gestor = false
+                         WHERE RIGHT(REGEXP_REPLACE(COALESCE(telefono_normalizado, ''), '[^0-9]', '', 'g'), 10) = $1::text
+                           AND es_admin_gestor = true`,
+                        [suf10]
+                    );
+                }
+            }
+        } catch (errRest) {
+            console.warn('⚠️ [Nodos] No se pudo restaurar audiencia CLIENTE tras pedido asistido:', errRest.message);
+        }
         return Number(res.rowCount || 0);
     } catch (err) {
         console.warn('⚠️ [Nodos] No se pudo marcar carrito convertido:', err.message);
