@@ -15746,11 +15746,69 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
         let domEstructurado = null;
         let direccionBarrialValidada = '';
         let entrecallesBarrialValidada = '';
+        let esDomicilioProvisorioAsistido = false;
+        const _esTextoDirProvisorio = (txt) => {
+            const s = String(txt || '').trim().toLowerCase();
+            return !s || s === 'domicilio a confirmar' || s === 'a confirmar' || s === 'ubicacion marcada en mapa' || s === 'ubicación marcada en mapa';
+        };
         if (modalidad === 'ENVIO_BARRIAL') {
-            domEstructurado = normalizarDomicilioEstructuradoVecino(payload);
-            const resumenDom = construirResumenDomicilioDerivado(domEstructurado);
-            direccionBarrialValidada = resumenDom.direccion_entrega;
-            entrecallesBarrialValidada = resumenDom.entrecalles_referencia;
+            const pideConfirmarLuego = Boolean(ctxGestor) && (
+                payload.domicilio_a_confirmar === true ||
+                String(payload.domicilio_a_confirmar || '').trim().toLowerCase() === 'true'
+            );
+            const calleReqRaw = String(payload.domicilio_calle || payload.direccion_entrega || '').trim();
+            if (ctxGestor && (pideConfirmarLuego || _esTextoDirProvisorio(calleReqRaw))) {
+                let payloadDomEfectivo = null;
+                if (!pideConfirmarLuego) {
+                    const prevDirRes = await client.query(
+                        `SELECT tipo_domicilio, domicilio_tipo_otro, domicilio_calle, domicilio_altura,
+                                domicilio_sin_numero, domicilio_piso_depto, domicilio_entrecalles,
+                                domicilio_referencia, direccion_calle, entrecalles_referencia
+                         FROM public.nodos_vecinos
+                         WHERE nodo_id = $1::int AND telefono_normalizado = $2
+                         LIMIT 1`,
+                        [nodo.id, telNormVecino]
+                    );
+                    const prevD = prevDirRes.rows[0] || null;
+                    if (prevD && !_esTextoDirProvisorio(prevD.domicilio_calle || prevD.direccion_calle)) {
+                        payloadDomEfectivo = {
+                            tipo_domicilio: prevD.tipo_domicilio || 'CASA',
+                            domicilio_tipo_otro: prevD.domicilio_tipo_otro || '',
+                            domicilio_calle: prevD.domicilio_calle || '',
+                            domicilio_altura: prevD.domicilio_altura || '',
+                            domicilio_sin_numero: Boolean(prevD.domicilio_sin_numero),
+                            domicilio_piso_depto: prevD.domicilio_piso_depto || '',
+                            domicilio_entrecalles: prevD.domicilio_entrecalles || '',
+                            domicilio_referencia: prevD.domicilio_referencia || '',
+                            direccion_entrega: prevD.direccion_calle || '',
+                            entrecalles_referencia: prevD.entrecalles_referencia || ''
+                        };
+                    }
+                }
+                if (payloadDomEfectivo) {
+                    domEstructurado = normalizarDomicilioEstructuradoVecino(payloadDomEfectivo);
+                    const resumenDom = construirResumenDomicilioDerivado(domEstructurado);
+                    direccionBarrialValidada = resumenDom.direccion_entrega;
+                    entrecallesBarrialValidada = resumenDom.entrecalles_referencia;
+                } else {
+                    esDomicilioProvisorioAsistido = true;
+                    const coordsProvisionales = _sanitizarCoordenadasGeo(payload.latitud ?? postalRaw?.latitud, payload.longitud ?? postalRaw?.longitud);
+                    const etiquetaProv = coordsProvisionales ? 'Ubicación marcada en mapa' : 'Domicilio a confirmar';
+                    domEstructurado = normalizarDomicilioEstructuradoVecino({
+                        ...payload,
+                        domicilio_calle: etiquetaProv,
+                        domicilio_altura: 'S/N',
+                        domicilio_sin_numero: true
+                    });
+                    direccionBarrialValidada = etiquetaProv;
+                    entrecallesBarrialValidada = String(payload.domicilio_referencia || payload.domicilio_entrecalles || '').trim();
+                }
+            } else {
+                domEstructurado = normalizarDomicilioEstructuradoVecino(payload);
+                const resumenDom = construirResumenDomicilioDerivado(domEstructurado);
+                direccionBarrialValidada = resumenDom.direccion_entrega;
+                entrecallesBarrialValidada = resumenDom.entrecalles_referencia;
+            }
         }
 
         const franjaReqPayload = (postalRaw && (
@@ -16125,7 +16183,9 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
             if (coordsBarrialReq) {
                 latPedidoFinal = coordsBarrialReq.lat;
                 lngPedidoFinal = coordsBarrialReq.lng;
-                gpsOrigenPedidoFinal = String(payload.gps_origen || postalRaw?.gps_origen || 'VECINO_GPS').trim().slice(0, 30);
+                gpsOrigenPedidoFinal = ctxGestor
+                    ? (ctxGestor.esAdminLamda ? 'ADMIN_LAMDA_MAPA' : 'GESTOR_MAPA')
+                    : String(payload.gps_origen || postalRaw?.gps_origen || 'VECINO_GPS').trim().slice(0, 30);
             } else if (!cambioDirBarrial && vecPrevio && vecPrevio.latitud != null && vecPrevio.longitud != null) {
                 const coordsPrev = _sanitizarCoordenadasGeo(vecPrevio.latitud, vecPrevio.longitud);
                 if (coordsPrev) {
@@ -16143,7 +16203,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
                     errCoord.code = 'COORDENADAS_ENTREGA_OBLIGATORIAS';
                     throw errCoord;
                 }
-                // Pedido asistido por el titular del Nodo: puede registrarse con Calle + Altura sin pin GPS previo
+                // Pedido asistido por el titular del Nodo o Admin LAMDA: puede registrarse sin pin GPS previo
                 cargoEnvioBarrial = Number(nodo.cargo_envio_barrial || 0);
             } else {
                 // Validación geográfica vinculante (`CoberturaBarrial v1`) e imposición autoritativa del cargo de envío
@@ -16160,26 +16220,32 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
                     }
                 );
                 if (!evalCobBarrial.permitido || evalCobBarrial.estado === 'FUERA_DE_ZONA') {
-                    const altTexto = puedeRetiro
-                        ? 'Podés elegir retiro por el punto o ajustar el pin en el mapa.'
-                        : (puedeEncomienda
-                            ? 'Podés elegir envío por correo o ajustar el pin en el mapa.'
-                            : 'Podés ajustar el pin dentro de la zona de reparto o consultarnos por WhatsApp.');
-                    const msgFuera = evalCobBarrial.mensaje_personalizado ||
-                        `Tu ubicación quedó fuera de la zona de reparto barrial de ${nodo.nombre_marca || 'esta tienda'}. ${altTexto}`;
-                    const errFueraZonaBarrial = new Error(msgFuera);
-                    errFueraZonaBarrial.statusCode = 422;
-                    errFueraZonaBarrial.code = 'FUERA_DE_ZONA_BARRIAL';
-                    errFueraZonaBarrial.detalle = {
-                        ...evalCobBarrial,
-                        alternativas: {
-                            permitir_retiro_nodo: puedeRetiro,
-                            permitir_encomienda: puedeEncomienda
-                        }
-                    };
-                    throw errFueraZonaBarrial;
+                    if (ctxGestor && Boolean(payload.permitir_fuera_zona)) {
+                        cargoEnvioBarrial = Number(nodo.cargo_envio_barrial || 0);
+                        evalCobBarrial = null;
+                    } else {
+                        const altTexto = puedeRetiro
+                            ? 'Podés elegir retiro por el punto o ajustar el pin en el mapa.'
+                            : (puedeEncomienda
+                                ? 'Podés elegir envío por correo o ajustar el pin en el mapa.'
+                                : 'Podés ajustar el pin dentro de la zona de reparto o consultarnos por WhatsApp.');
+                        const msgFuera = evalCobBarrial.mensaje_personalizado ||
+                            `Tu ubicación quedó fuera de la zona de reparto barrial de ${nodo.nombre_marca || 'esta tienda'}. ${altTexto}`;
+                        const errFueraZonaBarrial = new Error(msgFuera);
+                        errFueraZonaBarrial.statusCode = 422;
+                        errFueraZonaBarrial.code = 'FUERA_DE_ZONA_BARRIAL';
+                        errFueraZonaBarrial.detalle = {
+                            ...evalCobBarrial,
+                            alternativas: {
+                                permitir_retiro_nodo: puedeRetiro,
+                                permitir_encomienda: puedeEncomienda
+                            }
+                        };
+                        throw errFueraZonaBarrial;
+                    }
+                } else {
+                    cargoEnvioBarrial = Number(evalCobBarrial.cargo_efectivo || 0);
                 }
-                cargoEnvioBarrial = Number(evalCobBarrial.cargo_efectivo || 0);
             }
         }
         const esFueraZonaCoordinar = Boolean(evalCobBarrial && evalCobBarrial.estado === 'COORDINAR_FUERA_ZONA');
@@ -16364,7 +16430,12 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
             Array.isArray(payload.domicilios_guardados) ? payload.domicilios_guardados : (vecPrevio?.domicilios_guardados || []),
             vecPrevio
         );
-        if (modalidad === 'ENVIO_BARRIAL' && domEstructurado && domEstructurado.domicilio_calle) {
+        const guardarDomBarrialEnPerfil = modalidad === 'ENVIO_BARRIAL'
+            && domEstructurado
+            && domEstructurado.domicilio_calle
+            && (!esDomicilioProvisorioAsistido || latPedidoFinal != null);
+        const gpsVerificadoPorRolAsistido = Boolean(ctxGestor && latPedidoFinal != null);
+        if (guardarDomBarrialEnPerfil) {
             domiciliosGuardadosFinal = fusionarDomicilioEnLibretaVecino(domiciliosGuardadosFinal, {
                 id: payload.domicilio_id || undefined,
                 ambito: 'BARRIAL',
@@ -16449,6 +16520,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
                         ELSE gps_origen
                     END,
                     gps_verificado_gestor = CASE
+                        WHEN $7::numeric IS NOT NULL AND $24::boolean THEN true
                         WHEN $7::numeric IS NOT NULL THEN false
                         WHEN $11::boolean THEN false
                         ELSE gps_verificado_gestor
@@ -16476,14 +16548,14 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
                     vecPrevio.id,
                     vecinoNombre,
                     vecinoTelefono,
-                    modalidad === 'ENVIO_BARRIAL' ? dirEspejoVecino : '',
-                    modalidad === 'ENVIO_BARRIAL' ? entreEspejoVecino : '',
+                    guardarDomBarrialEnPerfil ? dirEspejoVecino : '',
+                    guardarDomBarrialEnPerfil ? entreEspejoVecino : '',
                     payload.observaciones_vecino || '',
-                    modalidad === 'ENVIO_BARRIAL' ? latEspejoVecino : null,
-                    modalidad === 'ENVIO_BARRIAL' ? lngEspejoVecino : null,
-                    modalidad === 'ENVIO_BARRIAL' ? gpsEspejoVecino : null,
-                    modalidad === 'ENVIO_BARRIAL',
-                    cambioDireccionEnvio && payload.marcar_domicilio_default !== false,
+                    guardarDomBarrialEnPerfil ? latEspejoVecino : null,
+                    guardarDomBarrialEnPerfil ? lngEspejoVecino : null,
+                    guardarDomBarrialEnPerfil ? gpsEspejoVecino : null,
+                    guardarDomBarrialEnPerfil,
+                    guardarDomBarrialEnPerfil && cambioDireccionEnvio && payload.marcar_domicilio_default !== false,
                     domEspejoBarrial ? domEspejoBarrial.tipo_domicilio : 'CASA',
                     domEspejoBarrial ? domEspejoBarrial.domicilio_tipo_otro : null,
                     domEspejoBarrial ? domEspejoBarrial.domicilio_calle : null,
@@ -16495,13 +16567,14 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
                     JSON.stringify(domiciliosGuardadosFinal),
                     telNormVecino,
                     cambioTelefonoVecPrevio,
-                    preservarIdentidadPorGestor
+                    preservarIdentidadPorGestor,
+                    gpsVerificadoPorRolAsistido
                 ]
             );
         } else {
             const tokenNuevoFallback = generarPortalTokenVecinoNodo();
             const authProviderAlta = ctxGestor
-                ? 'GESTOR_ASISTIDO'
+                ? (ctxGestor.esAdminLamda ? 'ADMIN_LAMDA_ASISTIDO' : 'GESTOR_ASISTIDO')
                 : (altaPorFallbackWaOffline ? 'FALLBACK_WA_OFFLINE' : 'TIENDA_ALTA');
             upVec = await client.query(
                 `INSERT INTO public.nodos_vecinos (
@@ -16516,7 +16589,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
                  ) VALUES (
                     $1, $2, $3, $4,
                     $5, $6, $7,
-                    $8::numeric, $9::numeric, $10::varchar, false, CASE WHEN $8::numeric IS NOT NULL THEN NOW() ELSE NULL END,
+                    $8::numeric, $9::numeric, $10::varchar, $23::boolean, CASE WHEN $8::numeric IS NOT NULL THEN NOW() ELSE NULL END,
                     $11, $12, $13, $14, $15, $16, $17, $18,
                     $19::jsonb, true, $20::boolean,
                     $21, NOW(), NOW(),
@@ -16528,24 +16601,25 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
                     vecinoNombre,
                     vecinoTelefono,
                     telNormVecino,
-                    modalidad === 'ENVIO_BARRIAL' ? dirEspejoVecino : '',
-                    modalidad === 'ENVIO_BARRIAL' ? entreEspejoVecino : '',
+                    guardarDomBarrialEnPerfil ? dirEspejoVecino : '',
+                    guardarDomBarrialEnPerfil ? entreEspejoVecino : '',
                     payload.observaciones_vecino || '',
-                    modalidad === 'ENVIO_BARRIAL' ? latEspejoVecino : null,
-                    modalidad === 'ENVIO_BARRIAL' ? lngEspejoVecino : null,
-                    modalidad === 'ENVIO_BARRIAL' ? gpsEspejoVecino : null,
-                    domEspejoBarrial ? domEspejoBarrial.tipo_domicilio : 'CASA',
-                    domEspejoBarrial ? domEspejoBarrial.domicilio_tipo_otro : null,
-                    domEspejoBarrial ? domEspejoBarrial.domicilio_calle : null,
-                    domEspejoBarrial ? domEspejoBarrial.domicilio_altura : null,
-                    domEspejoBarrial ? Boolean(domEspejoBarrial.domicilio_sin_numero) : false,
-                    domEspejoBarrial ? domEspejoBarrial.domicilio_piso_depto : null,
-                    domEspejoBarrial ? domEspejoBarrial.domicilio_entrecalles : null,
-                    domEspejoBarrial ? domEspejoBarrial.domicilio_referencia : null,
+                    guardarDomBarrialEnPerfil ? latEspejoVecino : null,
+                    guardarDomBarrialEnPerfil ? lngEspejoVecino : null,
+                    guardarDomBarrialEnPerfil ? gpsEspejoVecino : null,
+                    domEspejoBarrial && guardarDomBarrialEnPerfil ? domEspejoBarrial.tipo_domicilio : 'CASA',
+                    domEspejoBarrial && guardarDomBarrialEnPerfil ? domEspejoBarrial.domicilio_tipo_otro : null,
+                    domEspejoBarrial && guardarDomBarrialEnPerfil ? domEspejoBarrial.domicilio_calle : null,
+                    domEspejoBarrial && guardarDomBarrialEnPerfil ? domEspejoBarrial.domicilio_altura : null,
+                    domEspejoBarrial && guardarDomBarrialEnPerfil ? Boolean(domEspejoBarrial.domicilio_sin_numero) : false,
+                    domEspejoBarrial && guardarDomBarrialEnPerfil ? domEspejoBarrial.domicilio_piso_depto : null,
+                    domEspejoBarrial && guardarDomBarrialEnPerfil ? domEspejoBarrial.domicilio_entrecalles : null,
+                    domEspejoBarrial && guardarDomBarrialEnPerfil ? domEspejoBarrial.domicilio_referencia : null,
                     JSON.stringify(domiciliosGuardadosFinal),
                     esSimulacion,
                     tokenNuevoFallback,
-                    authProviderAlta
+                    authProviderAlta,
+                    Boolean(guardarDomBarrialEnPerfil && gpsVerificadoPorRolAsistido)
                 ]
             );
         }
@@ -16559,6 +16633,29 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
                 'UPDATE public.nodos_vecinos SET codigo_vecino = $1, portal_token = $2 WHERE id = $3',
                 [codigoVecino, portalTokenVecino, vecinoId]
             );
+        }
+        // Si el teléfono ya había validado WABA anteriormente en nodos_auth_challenges, heredar la verificación
+        if (ctxGestor && telNormVecino) {
+            const chVerifRes = await client.query(
+                `SELECT verificado_at
+                 FROM public.nodos_auth_challenges
+                 WHERE nodo_id = $1::int
+                   AND telefono_normalizado = $2
+                   AND estado IN ('VERIFICADO', 'CONSUMIDO')
+                   AND verificado_at IS NOT NULL
+                 ORDER BY verificado_at DESC, id DESC
+                 LIMIT 1`,
+                [nodo.id, telNormVecino]
+            );
+            if (chVerifRes.rows.length > 0 && chVerifRes.rows[0].verificado_at) {
+                await client.query(
+                    `UPDATE public.nodos_vecinos
+                     SET telefono_verificado_at = COALESCE(telefono_verificado_at, $2::timestamptz),
+                         pendiente_verificacion_otp = false
+                     WHERE id = $1::int`,
+                    [vecinoId, chVerifRes.rows[0].verificado_at]
+                );
+            }
         }
         if (esPedidoPostal && datosPostalesValidados) {
             await client.query(
@@ -16587,7 +16684,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
 
         // Registrar / actualizar domicilio relacional en libreta + franja horaria estructurada
         const tieneDomicilioParaLibreta = Boolean(
-            (modalidad === 'ENVIO_BARRIAL' && domEstructurado && domEstructurado.domicilio_calle) ||
+            (guardarDomBarrialEnPerfil && domEstructurado && domEstructurado.domicilio_calle) ||
             (esPedidoPostal && datosPostalesValidados && datosPostalesValidados.modalidad_postal === 'DOMICILIO' && datosPostalesValidados.calle)
         );
         let domLibretaPedido = null;
@@ -17217,6 +17314,36 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
     }
 }
 
+async function _marcarCarritoAbiertoConvertidoAsistido(nodoId, { visitorId = null, telNorm = null, pedidoId = null } = {}) {
+    const nid = Number(nodoId || 0);
+    const vis = String(visitorId || '').trim() || null;
+    const tel = String(telNorm || '').trim() || null;
+    if (!nid || (!vis && !tel)) return 0;
+    try {
+        const res = await db.query(
+            `UPDATE public.nodos_tienda_carritos_activos
+             SET estado = 'CONVERTIDO',
+                 unidades = 0,
+                 subtotal = 0.00,
+                 items_json = '[]'::jsonb,
+                 ultimo_paso_checkout = 'Pedido asistido confirmado',
+                 pedido_id_convertido = COALESCE($4::int, pedido_id_convertido),
+                 actualizado_at = NOW()
+             WHERE nodo_id = $1::int
+               AND estado IN ('EN_TIENDA', 'ABANDONADO')
+               AND (
+                   ($2::varchar IS NOT NULL AND visitor_id = $2::varchar)
+                   OR ($3::varchar IS NOT NULL AND telefono_normalizado = $3::varchar)
+               )`,
+            [nid, vis, tel, pedidoId ? Number(pedidoId) : null]
+        );
+        return Number(res.rowCount || 0);
+    } catch (err) {
+        console.warn('⚠️ [Nodos] No se pudo marcar carrito convertido:', err.message);
+        return 0;
+    }
+}
+
 async function crearPedidoAsistidoGestor(nodoId, payload = {}, ctx = {}) {
     await asegurarEsquemaNodosBarriales();
     const nid = Number(nodoId || 0);
@@ -17238,6 +17365,7 @@ async function crearPedidoAsistidoGestor(nodoId, payload = {}, ctx = {}) {
     }
     const nodo = nodoRes.rows[0];
     const actor = String(ctx.actor || nodo.gestor_nombre || 'Titular del Nodo').trim().slice(0, 120);
+    const visitorIdOrig = String(payload.visitor_id || '').trim() || null;
     const payloadLimpio = { ...(payload || {}) };
     delete payloadLimpio.portal_token;
     delete payloadLimpio.usar_saldo_favor;
@@ -17245,10 +17373,15 @@ async function crearPedidoAsistidoGestor(nodoId, payload = {}, ctx = {}) {
     delete payloadLimpio._contextoGestorAsistido;
 
     const resultado = await crearPedidoVecinoTienda(nodo.slug, payloadLimpio, {
-        _contextoGestorAsistido: { nodoId: Number(nodo.id), actor }
+        _contextoGestorAsistido: { nodoId: Number(nodo.id), actor, esAdminLamda: false }
     });
 
     const ped = resultado.pedido || {};
+    await _marcarCarritoAbiertoConvertidoAsistido(nodo.id, {
+        visitorId: visitorIdOrig,
+        telNorm: ped.telefono_normalizado || normalizarTelefonoVecinoNodo(payloadLimpio.vecino_telefono || ''),
+        pedidoId: ped.id || null
+    });
     const pagoInfo = resultado.nodo_pago_info || {};
     const baseClean = String(ctx.baseUrl || 'https://tienda.lamdaser.com').replace(/\/+$/, '');
     const seguimientoUrl = ped.tracking_token
@@ -17279,6 +17412,61 @@ async function crearPedidoAsistidoGestor(nodoId, payload = {}, ctx = {}) {
         seguimiento_url: seguimientoUrl,
         mensaje_whatsapp: msgWa,
         wa_url: waUrl
+    };
+}
+
+/**
+ * Crea un pedido asistido desde la administración interna de LAMDA (ej. Centro de Nodos).
+ * Cumple Regla 5: NO genera ni retorna enlaces `wa.me` ni `mailto:`.
+ */
+async function crearPedidoAsistidoAdmin(nodoId, payload = {}, ctx = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const nid = Number(nodoId || 0);
+    if (!Number.isInteger(nid) || nid <= 0) {
+        const err = new Error('Nodo inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+    const nodoRes = await db.query(
+        `SELECT id, slug, nombre_marca, COALESCE(activo, true) AS activo, COALESCE(modo_prueba, false) AS modo_prueba
+         FROM public.nodos_maestro
+         WHERE id = $1::int LIMIT 1`,
+        [nid]
+    );
+    if (nodoRes.rows.length === 0 || nodoRes.rows[0].activo === false) {
+        const err = new Error('Nodo no encontrado o archivado.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const nodo = nodoRes.rows[0];
+    const actor = String(ctx.actor || 'Admin LAMDA').trim().slice(0, 120);
+    const visitorIdOrig = String(payload.visitor_id || '').trim() || null;
+    const payloadLimpio = { ...(payload || {}) };
+    delete payloadLimpio.portal_token;
+    delete payloadLimpio.usar_saldo_favor;
+    delete payloadLimpio._otp_test_opts;
+    delete payloadLimpio._contextoGestorAsistido;
+
+    const resultado = await crearPedidoVecinoTienda(nodo.slug, payloadLimpio, {
+        _contextoGestorAsistido: { nodoId: Number(nodo.id), actor, esAdminLamda: true }
+    });
+
+    const ped = resultado.pedido || {};
+    await _marcarCarritoAbiertoConvertidoAsistido(nodo.id, {
+        visitorId: visitorIdOrig,
+        telNorm: ped.telefono_normalizado || normalizarTelefonoVecinoNodo(payloadLimpio.vecino_telefono || ''),
+        pedidoId: ped.id || null
+    });
+
+    const baseClean = String(ctx.baseUrl || 'https://tienda.lamdaser.com').replace(/\/+$/, '');
+    const seguimientoUrl = ped.tracking_token
+        ? `${baseClean}/tienda/${encodeURIComponent(nodo.slug)}?seguimiento=${encodeURIComponent(ped.tracking_token)}`
+        : `${baseClean}/tienda/${encodeURIComponent(nodo.slug)}`;
+
+    return {
+        ok: true,
+        ...resultado,
+        seguimiento_url: seguimientoUrl
     };
 }
 
@@ -32696,9 +32884,19 @@ async function actualizarCoordenadasPedidoYVecinoGestor(nodoId, pedidoId, payloa
     const dirEditada = String(payload.direccion_entrega || '').trim();
     const dirFinal = dirEditada || ped.direccion_entrega || '';
     const normDirFinal = _normalizarTextoDirCoordenadas(dirFinal);
+    const esDirEditadaReal = Boolean(dirEditada && dirEditada.toLowerCase() !== 'domicilio a confirmar');
+    let domNormEdit = null;
+    if (esDirEditadaReal) {
+        try {
+            domNormEdit = normalizarDomicilioEstructuradoVecino({ direccion_entrega: dirEditada }, { permitirVacio: true });
+        } catch (_) {
+            domNormEdit = null;
+        }
+    }
 
     const client = await db.connect();
     let pedidosSincronizados = 1;
+    let domIdEfectivo = ped.domicilio_vecino_id ? Number(ped.domicilio_vecino_id) : null;
     try {
         await client.query('BEGIN');
 
@@ -32713,15 +32911,26 @@ async function actualizarCoordenadasPedidoYVecinoGestor(nodoId, pedidoId, payloa
             [coords.lat, coords.lng, dirEditada, pid, nid]
         );
 
-        if (ped.domicilio_vecino_id) {
+        if (domIdEfectivo) {
             await client.query(
                 `UPDATE public.nodos_vecinos_domicilios
                  SET latitud = $1::numeric,
                      longitud = $2::numeric,
                      gps_origen = 'GESTOR_MAPA',
+                     calle = CASE WHEN $3 <> '' THEN $3 ELSE calle END,
+                     altura = CASE WHEN $4 <> '' THEN $4 ELSE altura END,
+                     sin_numero = CASE WHEN $3 <> '' THEN $5::boolean ELSE sin_numero END,
                      updated_at = NOW()
-                 WHERE id = $3::int AND nodo_id = $4::int`,
-                [coords.lat, coords.lng, Number(ped.domicilio_vecino_id), nid]
+                 WHERE id = $6::int AND nodo_id = $7::int`,
+                [
+                    coords.lat,
+                    coords.lng,
+                    domNormEdit?.domicilio_calle || '',
+                    domNormEdit?.domicilio_altura || '',
+                    Boolean(domNormEdit?.domicilio_sin_numero),
+                    domIdEfectivo,
+                    nid
+                ]
             );
         }
 
@@ -32734,27 +32943,82 @@ async function actualizarCoordenadasPedidoYVecinoGestor(nodoId, pedidoId, payloa
                      gps_verificado_gestor = true,
                      gps_updated_at = NOW(),
                      direccion_calle = CASE WHEN $3 <> '' THEN $3 ELSE direccion_calle END,
+                     domicilio_calle = CASE WHEN $6 <> '' THEN $6 ELSE domicilio_calle END,
+                     domicilio_altura = CASE WHEN $7 <> '' THEN $7 ELSE domicilio_altura END,
+                     domicilio_sin_numero = CASE WHEN $6 <> '' THEN $8::boolean ELSE domicilio_sin_numero END,
                      updated_at = NOW()
                  WHERE id = $4::int AND nodo_id = $5::int`,
-                [coords.lat, coords.lng, dirEditada, Number(ped.vecino_id), nid]
+                [
+                    coords.lat,
+                    coords.lng,
+                    dirEditada,
+                    Number(ped.vecino_id),
+                    nid,
+                    domNormEdit?.domicilio_calle || '',
+                    domNormEdit?.domicilio_altura || '',
+                    Boolean(domNormEdit?.domicilio_sin_numero)
+                ]
             );
 
-            if (!ped.domicilio_vecino_id) {
-                await client.query(
+            if (!domIdEfectivo) {
+                const updDom = await client.query(
                     `UPDATE public.nodos_vecinos_domicilios
                      SET latitud = $1::numeric,
                          longitud = $2::numeric,
                          gps_origen = 'GESTOR_MAPA',
+                         calle = CASE WHEN $5 <> '' THEN $5 ELSE calle END,
+                         altura = CASE WHEN $6 <> '' THEN $6 ELSE altura END,
+                         sin_numero = CASE WHEN $5 <> '' THEN $7::boolean ELSE sin_numero END,
                          updated_at = NOW()
                      WHERE vecino_id = $3::int
                        AND nodo_id = $4::int
-                       AND ambito = 'BARRIAL'
-                       AND es_predeterminado = true`,
-                    [coords.lat, coords.lng, Number(ped.vecino_id), nid]
+                       AND ambito IN ('BARRIAL', 'LOCAL')
+                       AND es_predeterminado = true
+                       AND COALESCE(activo, true) = true
+                     RETURNING id`,
+                    [
+                        coords.lat,
+                        coords.lng,
+                        Number(ped.vecino_id),
+                        nid,
+                        domNormEdit?.domicilio_calle || '',
+                        domNormEdit?.domicilio_altura || '',
+                        Boolean(domNormEdit?.domicilio_sin_numero)
+                    ]
                 );
+                if (updDom.rows.length > 0) {
+                    domIdEfectivo = Number(updDom.rows[0].id);
+                } else {
+                    const calleCrear = domNormEdit?.domicilio_calle || (esDirEditadaReal ? dirEditada : 'Ubicación marcada en mapa');
+                    const altCrear = domNormEdit?.domicilio_altura || 'S/N';
+                    const sinNumCrear = domNormEdit ? Boolean(domNormEdit.domicilio_sin_numero) : true;
+                    const resLib = await libretaDomiciliosService.registrarOActualizarDomicilioDesdePedidoTx(client, {
+                        vecinoId: Number(ped.vecino_id),
+                        nodoId: nid,
+                        ambito: 'BARRIAL',
+                        calle: calleCrear,
+                        altura: altCrear,
+                        sinNumero: sinNumCrear,
+                        latitud: coords.lat,
+                        longitud: coords.lng,
+                        gpsOrigen: 'GESTOR_MAPA',
+                        marcarPredeterminado: true
+                    });
+                    if (resLib?.domicilio?.id) {
+                        domIdEfectivo = Number(resLib.domicilio.id);
+                    }
+                }
+                if (domIdEfectivo) {
+                    await client.query(
+                        `UPDATE public.nodos_pedidos_vecinos
+                         SET domicilio_vecino_id = COALESCE(domicilio_vecino_id, $1::int)
+                         WHERE id = $2::int`,
+                        [domIdEfectivo, pid]
+                    );
+                }
             }
 
-            // Sincronizar otros pedidos abiertos del mismo vecino que compartan la misma puerta
+            // Sincronizar otros pedidos abiertos del mismo vecino que compartan la misma puerta o estuvieran "a confirmar"
             const otrosRes = await client.query(
                 `SELECT id, direccion_entrega
                  FROM public.nodos_pedidos_vecinos
@@ -32767,16 +33031,20 @@ async function actualizarCoordenadasPedidoYVecinoGestor(nodoId, pedidoId, payloa
                 [nid, Number(ped.vecino_id), pid]
             );
             for (const o of otrosRes.rows) {
+                const dirOTxt = String(o.direccion_entrega || '').trim().toLowerCase();
                 const normO = _normalizarTextoDirCoordenadas(o.direccion_entrega || '');
-                if (!normDirFinal || !normO || normO === normDirFinal) {
+                const esProvO = !dirOTxt || dirOTxt === 'domicilio a confirmar';
+                if (esProvO || !normDirFinal || !normO || normO === normDirFinal) {
                     await client.query(
                         `UPDATE public.nodos_pedidos_vecinos
                          SET latitud = $1::numeric,
                              longitud = $2::numeric,
                              gps_origen = 'GESTOR_MAPA',
+                             direccion_entrega = CASE WHEN ($4 <> '' AND ($5::boolean OR COALESCE(NULLIF(TRIM(direccion_entrega), ''), 'Domicilio a confirmar') = 'Domicilio a confirmar')) THEN $4 ELSE direccion_entrega END,
+                             domicilio_vecino_id = COALESCE(domicilio_vecino_id, $6::int),
                              updated_at = NOW()
                          WHERE id = $3::int`,
-                        [coords.lat, coords.lng, Number(o.id)]
+                        [coords.lat, coords.lng, Number(o.id), dirEditada, esDirEditadaReal, domIdEfectivo]
                     );
                     pedidosSincronizados += 1;
                 }
@@ -34794,6 +35062,9 @@ async function obtenerCompradoresRegistradosNodo(nodoId) {
             `SELECT id, nodo_id, codigo_vecino, nombre_completo,
                     telefono_whatsapp, telefono_normalizado,
                     direccion_calle, entrecalles_referencia, notas_entrega,
+                    latitud::double precision AS latitud, longitud::double precision AS longitud,
+                    gps_origen, COALESCE(gps_verificado_gestor, false) AS gps_verificado_gestor,
+                    domicilio_calle, domicilio_altura, COALESCE(domicilio_sin_numero, false) AS domicilio_sin_numero,
                     dni_cuil, email_contacto, cp_habitual, provincia_habitual, localidad_habitual,
                     saldo_actual, COALESCE(saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda,
                     COALESCE(saldo_custodia_gestor, 0)::numeric(14,2) AS saldo_custodia_gestor,
@@ -34932,6 +35203,13 @@ async function obtenerCompradoresRegistradosNodo(nodoId) {
             direccion_calle: v.direccion_calle || '',
             entrecalles_referencia: v.entrecalles_referencia || '',
             notas_entrega: v.notas_entrega || '',
+            latitud: v.latitud !== null && v.latitud !== undefined ? Number(v.latitud) : null,
+            longitud: v.longitud !== null && v.longitud !== undefined ? Number(v.longitud) : null,
+            gps_origen: v.gps_origen || null,
+            gps_verificado_gestor: Boolean(v.gps_verificado_gestor),
+            domicilio_calle: v.domicilio_calle || '',
+            domicilio_altura: v.domicilio_altura || '',
+            domicilio_sin_numero: Boolean(v.domicilio_sin_numero),
             dni_cuil: v.dni_cuil || '',
             email_contacto: v.email_contacto || '',
             cp_habitual: v.cp_habitual || '',
@@ -36333,6 +36611,7 @@ function _construirContextoClientesFinalesNodos(filtros = {}) {
                 COALESCE(v.email_contacto, '') AS email_contacto,
                 COALESCE(v.direccion_calle, '') AS direccion_calle,
                 COALESCE(v.entrecalles_referencia, '') AS entrecalles_referencia,
+                COALESCE(v.gps_verificado_gestor, false) AS gps_verificado_gestor,
                 COALESCE(v.localidad_habitual, '') AS localidad_habitual,
                 COALESCE(v.provincia_habitual, '') AS provincia_habitual,
                 COALESCE(v.saldo_actual, 0)::numeric(14,2) AS saldo_actual,
@@ -36732,6 +37011,8 @@ async function obtenerMapaClientesFinalesNodos(filtros = {}) {
                  f.latitud,
                  f.longitud,
                  f.gps_origen,
+                 f.gps_verificado_gestor,
+                 f.entrecalles_referencia,
                  f.direccion_mapa_efectiva AS direccion_legible,
                  COALESCE(NULLIF(TRIM(f.dom_pred_localidad), ''), NULLIF(TRIM(f.localidad_habitual), ''), '') AS localidad,
                  f.pedidos_pagados,
@@ -36786,8 +37067,10 @@ async function obtenerMapaClientesFinalesNodos(filtros = {}) {
             nodo_color_primario: r.nodo_color_primario || '#4f46e5',
             nodo_modo_prueba: Boolean(r.nodo_modo_prueba),
             direccion_legible: r.direccion_legible || '',
+            entrecalles_referencia: r.entrecalles_referencia || '',
             localidad: r.localidad || '',
             gps_origen: r.gps_origen || null,
+            gps_verificado_gestor: Boolean(r.gps_verificado_gestor),
             pedidos_pagados: Number(r.pedidos_pagados || 0),
             pedidos_cortesia: Number(r.pedidos_cortesia || 0),
             pedidos_pendientes: Number(r.pedidos_pendientes || 0),
@@ -37093,14 +37376,266 @@ async function actualizarDatosAdminClienteFinalNodo(vecinoId, payload = {}) {
          RETURNING id, nodo_id, codigo_vecino, nombre_completo, telefono_whatsapp, telefono_normalizado, dni_cuil, email_contacto, notas_entrega`,
         [vid, nombre, dni, email, notas]
     );
-
     if (upd.rows.length === 0) {
         const err = new Error('Cliente final no encontrado.');
         err.statusCode = 404;
         throw err;
     }
-
     return { ok: true, cliente: upd.rows[0] };
+}
+
+/**
+ * Actualiza/corrige manualmente el pin exacto de entrega de un cliente final (Gestor Titular o Admin LAMDA).
+ * Sincroniza en una sola transacción: `nodos_vecinos`, domicilio predeterminado en `nodos_vecinos_domicilios`
+ * y todos los pedidos abiertos (`hito_tracking_actual < 6`, no anulados) de ese cliente.
+ */
+async function actualizarUbicacionEntregaClienteFinalNodo(vecinoId, payload = {}, opts = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const vid = parseInt(String(vecinoId || '').trim(), 10);
+    if (!Number.isFinite(vid) || vid <= 0) {
+        const err = new Error('Identificador de cliente inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const coords = _sanitizarCoordenadasGeo(payload.latitud, payload.longitud);
+    if (!coords) {
+        const err = new Error('Coordenadas geográficas inválidas. Seleccioná un punto válido en el mapa.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const nodoIdEsperado = opts.nodoIdEsperado ? Number(opts.nodoIdEsperado) : null;
+    const origenGps = String(opts.origenGps || 'GESTOR_MAPA').trim().slice(0, 30) || 'GESTOR_MAPA';
+
+    const rawDir = String(payload.domicilio_calle || payload.direccion_entrega || '').trim();
+    const esDirRealEditada = Boolean(rawDir && rawDir.toLowerCase() !== 'domicilio a confirmar');
+    let domNorm = null;
+    if (esDirRealEditada) {
+        domNorm = normalizarDomicilioEstructuradoVecino({
+            domicilio_calle: payload.domicilio_calle || '',
+            domicilio_altura: payload.domicilio_altura || '',
+            domicilio_sin_numero: Boolean(payload.domicilio_sin_numero),
+            domicilio_piso_depto: payload.domicilio_piso_depto || '',
+            domicilio_entrecalles: payload.domicilio_entrecalles || '',
+            domicilio_referencia: payload.domicilio_referencia || '',
+            direccion_entrega: payload.direccion_entrega || '',
+            entrecalles_referencia: payload.entrecalles_referencia || ''
+        }, { permitirVacio: true });
+    }
+    const resumenDirEdit = domNorm ? construirResumenDomicilioDerivado(domNorm) : null;
+    const dirResumenNueva = String(resumenDirEdit?.direccion_entrega || (esDirRealEditada ? rawDir : '')).trim();
+    const entrecallesEditInput = String(
+        payload.entrecalles_referencia !== undefined
+            ? payload.entrecalles_referencia
+            : (domNorm?.domicilio_entrecalles || payload.domicilio_referencia || '')
+    ).trim();
+
+    const client = await db.connect();
+    let vec = null;
+    let nodoRow = null;
+    let domIdEfectivo = null;
+    let pedidosSincronizados = 0;
+    let dirLegibleFinal = '';
+    try {
+        await client.query('BEGIN');
+
+        const vecRes = await client.query(
+            `SELECT v.id, v.nodo_id, v.direccion_calle, v.entrecalles_referencia,
+                    v.domicilio_calle, v.domicilio_altura, v.domicilio_sin_numero,
+                    v.domicilios_guardados, v.latitud, v.longitud,
+                    nm.latitud AS nodo_lat, nm.longitud AS nodo_lng,
+                    nm.barrio_zona, nm.cargo_envio_barrial, nm.config_envio_barrial
+             FROM public.nodos_vecinos v
+             JOIN public.nodos_maestro nm ON nm.id = v.nodo_id
+             WHERE v.id = $1::int
+             LIMIT 1
+             FOR UPDATE OF v`,
+            [vid]
+        );
+        if (vecRes.rows.length === 0) {
+            const err = new Error('Cliente final no encontrado.');
+            err.statusCode = 404;
+            throw err;
+        }
+        vec = vecRes.rows[0];
+        if (nodoIdEsperado && Number(vec.nodo_id) !== nodoIdEsperado) {
+            const err = new Error('No autorizado para editar ubicaciones de clientes de otro Nodo.');
+            err.statusCode = 403;
+            throw err;
+        }
+        nodoRow = {
+            latitud: vec.nodo_lat,
+            longitud: vec.nodo_lng,
+            barrio_zona: vec.barrio_zona,
+            cargo_envio_barrial: vec.cargo_envio_barrial,
+            config_envio_barrial: vec.config_envio_barrial
+        };
+
+        const dirPrevVec = String(vec.direccion_calle || '').trim();
+        const dirPrevEsProv = !dirPrevVec || dirPrevVec.toLowerCase() === 'domicilio a confirmar';
+        const debeActualizarDir = Boolean(dirResumenNueva) || dirPrevEsProv;
+        dirLegibleFinal = dirResumenNueva || (dirPrevEsProv ? 'Ubicación marcada en mapa' : dirPrevVec);
+        const calleFinal = domNorm?.domicilio_calle || (esDirRealEditada ? rawDir : (dirPrevEsProv ? 'Ubicación marcada en mapa' : (vec.domicilio_calle || dirPrevVec)));
+        const alturaFinal = domNorm?.domicilio_altura || (esDirRealEditada ? 'S/N' : (dirPrevEsProv ? 'S/N' : (vec.domicilio_altura || 'S/N')));
+        const sinNumFinal = domNorm ? Boolean(domNorm.domicilio_sin_numero) : (esDirRealEditada ? true : (dirPrevEsProv ? true : Boolean(vec.domicilio_sin_numero)));
+        const entreFinal = entrecallesEditInput || vec.entrecalles_referencia || '';
+
+        let domsJson = normalizarDomiciliosGuardadosVecino(vec.domicilios_guardados || [], vec);
+        domsJson = fusionarDomicilioEnLibretaVecino(domsJson, {
+            ambito: 'BARRIAL',
+            domicilio_calle: calleFinal,
+            domicilio_altura: alturaFinal,
+            domicilio_sin_numero: sinNumFinal,
+            domicilio_entrecalles: entrecallesEditInput || undefined,
+            latitud: coords.lat,
+            longitud: coords.lng,
+            gps_origen: origenGps
+        }, { marcarDefault: true });
+
+        await client.query(
+            `UPDATE public.nodos_vecinos
+             SET latitud = $2::numeric,
+                 longitud = $3::numeric,
+                 gps_origen = $4::varchar,
+                 gps_verificado_gestor = true,
+                 gps_updated_at = NOW(),
+                 direccion_calle = CASE WHEN $5::boolean THEN $6::varchar ELSE direccion_calle END,
+                 entrecalles_referencia = CASE WHEN $7 <> '' THEN $7::varchar ELSE entrecalles_referencia END,
+                 domicilio_calle = CASE WHEN $5::boolean THEN $8::varchar ELSE domicilio_calle END,
+                 domicilio_altura = CASE WHEN $5::boolean THEN $9::varchar ELSE domicilio_altura END,
+                 domicilio_sin_numero = CASE WHEN $5::boolean THEN $10::boolean ELSE domicilio_sin_numero END,
+                 domicilios_guardados = $11::jsonb,
+                 updated_at = NOW()
+             WHERE id = $1::int`,
+            [
+                vid,
+                coords.lat,
+                coords.lng,
+                origenGps,
+                debeActualizarDir,
+                dirLegibleFinal,
+                entrecallesEditInput,
+                calleFinal,
+                alturaFinal,
+                sinNumFinal,
+                JSON.stringify(domsJson)
+            ]
+        );
+
+        // 2. Sincronizar domicilio predeterminado en nodos_vecinos_domicilios
+        const domExistRes = await client.query(
+            `SELECT id
+             FROM public.nodos_vecinos_domicilios
+             WHERE vecino_id = $1::int
+               AND nodo_id = $2::int
+               AND COALESCE(activo, true) = true
+               AND ambito IN ('BARRIAL', 'LOCAL')
+             ORDER BY es_predeterminado DESC, id DESC
+             LIMIT 1`,
+            [vid, Number(vec.nodo_id)]
+        );
+        if (domExistRes.rows.length > 0) {
+            domIdEfectivo = Number(domExistRes.rows[0].id);
+            await client.query(
+                `UPDATE public.nodos_vecinos_domicilios
+                 SET latitud = $2::double precision,
+                     longitud = $3::double precision,
+                     gps_origen = $4::varchar,
+                     calle = CASE WHEN $5::boolean THEN $6::varchar ELSE calle END,
+                     altura = CASE WHEN $5::boolean THEN $7::varchar ELSE altura END,
+                     sin_numero = CASE WHEN $5::boolean THEN $8::boolean ELSE sin_numero END,
+                     entrecalles = CASE WHEN $9 <> '' THEN $9::varchar ELSE entrecalles END,
+                     updated_at = NOW()
+                 WHERE id = $1::int`,
+                [domIdEfectivo, coords.lat, coords.lng, origenGps, debeActualizarDir, calleFinal, alturaFinal, sinNumFinal, entrecallesEditInput]
+            );
+        } else {
+            const resLib = await libretaDomiciliosService.registrarOActualizarDomicilioDesdePedidoTx(client, {
+                vecinoId: vid,
+                nodoId: Number(vec.nodo_id),
+                ambito: 'BARRIAL',
+                calle: calleFinal || 'Ubicación marcada en mapa',
+                altura: alturaFinal || 'S/N',
+                sinNumero: sinNumFinal,
+                entrecalles: entreFinal || null,
+                latitud: coords.lat,
+                longitud: coords.lng,
+                gpsOrigen: origenGps,
+                marcarPredeterminado: true
+            });
+            domIdEfectivo = resLib?.domicilio?.id ? Number(resLib.domicilio.id) : null;
+        }
+
+        // 3. Sincronizar todos los pedidos abiertos de envío barrial / reparto manual de este cliente
+        const updPedRes = await client.query(
+            `UPDATE public.nodos_pedidos_vecinos
+             SET latitud = $3::numeric,
+                 longitud = $4::numeric,
+                 gps_origen = $5::varchar,
+                 domicilio_vecino_id = COALESCE(domicilio_vecino_id, $6::int),
+                 direccion_entrega = CASE
+                     WHEN $7::boolean AND ($8::boolean OR COALESCE(NULLIF(TRIM(direccion_entrega), ''), 'Domicilio a confirmar') = 'Domicilio a confirmar')
+                     THEN $9::varchar
+                     ELSE direccion_entrega
+                 END,
+                 entrecalles_referencia = CASE WHEN $10 <> '' THEN $10::varchar ELSE entrecalles_referencia END,
+                 updated_at = NOW()
+             WHERE nodo_id = $1::int
+               AND vecino_id = $2::int
+               AND (modalidad_entrega = 'ENVIO_BARRIAL' OR COALESCE(incluido_reparto_manual, false) = true)
+               AND COALESCE(hito_tracking_actual, 1) < 6
+               AND UPPER(COALESCE(estado_operativo, '')) NOT IN ('ANULADO', 'CANCELADO', 'DEVUELTO_SIN_ENTREGAR')`,
+            [
+                Number(vec.nodo_id),
+                vid,
+                coords.lat,
+                coords.lng,
+                origenGps,
+                domIdEfectivo,
+                debeActualizarDir,
+                Boolean(dirResumenNueva),
+                dirLegibleFinal,
+                entrecallesEditInput
+            ]
+        );
+        pedidosSincronizados = Number(updPedRes.rowCount || 0);
+
+        await client.query('COMMIT');
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+    } finally {
+        client.release();
+    }
+
+    const cobertura = coberturaBarrialHelper.evaluarCoberturaBarrial(
+        coords.lat,
+        coords.lng,
+        nodoRow.config_envio_barrial,
+        {
+            cargoBase: nodoRow.cargo_envio_barrial,
+            subtotalProductos: 0,
+            nodoLat: nodoRow.latitud,
+            nodoLng: nodoRow.longitud,
+            barrioNombre: nodoRow.barrio_zona
+        }
+    );
+
+    return {
+        ok: true,
+        vecino_id: vid,
+        nodo_id: Number(vec.nodo_id),
+        domicilio_vecino_id: domIdEfectivo,
+        latitud: coords.lat,
+        longitud: coords.lng,
+        direccion_legible: dirLegibleFinal,
+        gps_origen: origenGps,
+        gps_verificado_gestor: true,
+        pedidos_sincronizados: pedidosSincronizados,
+        cobertura
+    };
 }
 
 /**
@@ -38086,6 +38621,7 @@ module.exports = {
     actualizarConfiguracionGestorNodo,
     crearPedidoVecinoTienda,
     crearPedidoAsistidoGestor,
+    crearPedidoAsistidoAdmin,
     generarEtiquetaDePedidoExistente,
     generarEtiquetaFulfillmentMarcaBlanca,
     sincronizarCanastosEstacionNodos,
@@ -38176,6 +38712,7 @@ module.exports = {
     obtenerMapaClientesFinalesNodos,
     obtenerFichaClienteFinalNodo,
     actualizarDatosAdminClienteFinalNodo,
+    actualizarUbicacionEntregaClienteFinalNodo,
     listarSolicitudesCambioTelefonoNodos,
     descartarSolicitudCambioTelefonoNodo,
     migrarOFusionarTelefonoClienteFinalNodo,

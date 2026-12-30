@@ -3412,6 +3412,31 @@ router.post('/gestor/:nodoId/pedidos/asistido', autenticarGestorSiPublicoOToken,
 });
 
 /**
+ * PUT /api/produccion/nodos/gestor/:nodoId/vecinos/:vecinoId/ubicacion
+ * Permite al titular del Nodo fijar o corregir manualmente el pin de entrega de cualquier cliente.
+ */
+router.put('/gestor/:nodoId/vecinos/:vecinoId/ubicacion', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({
+                ok: false,
+                code: 'GESTOR_WRONG_NODE',
+                error: 'No autorizado para editar ubicaciones de clientes de otro Nodo.'
+            });
+        }
+        const data = await nodosService.actualizarUbicacionEntregaClienteFinalNodo(
+            req.params.vecinoId,
+            req.body || {},
+            { nodoIdEsperado: Number(req.params.nodoId), origenGps: 'GESTOR_MAPA' }
+        );
+        return res.json(data);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en PUT /gestor/:nodoId/vecinos/:vecinoId/ubicacion:', error.message);
+        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * POST /api/produccion/nodos/gestor/:nodoId/vecinos/link-magico
  * Genera un Link Mágico de acceso directo (1 solo uso) para que el titular del Nodo lo envíe desde su propio WhatsApp.
  */
@@ -6519,6 +6544,52 @@ router.get('/clientes-finales/:vecinoId/ficha', bloquearEnHostPublicoTienda, asy
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en GET /clientes-finales/:vecinoId/ficha:', error);
         return res.status(error.statusCode || 500).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/produccion/nodos/admin/:nodoId/pedidos/asistido
+ * Permite al Administrador de LAMDA rescatar un carrito abierto o cargar un pedido asistido (cero `wa.me`/`mailto:`).
+ */
+router.post('/admin/:nodoId/pedidos/asistido', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const baseMovil = await obtenerUrlPublicaQrNodos(req);
+        const resultado = await nodosService.crearPedidoAsistidoAdmin(
+            req.params.nodoId,
+            req.body || {},
+            {
+                actor: req.body?.actor || 'Admin LAMDA',
+                baseUrl: baseMovil
+            }
+        );
+        return res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /admin/:nodoId/pedidos/asistido:', error.message);
+        return res.status(error.statusCode || 400).json({
+            ok: false,
+            ...(error.code ? { code: error.code } : {}),
+            error: error.message
+        });
+    }
+});
+
+router.put('/clientes-finales/:vecinoId/ubicacion', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const data = await nodosService.actualizarUbicacionEntregaClienteFinalNodo(
+            req.params.vecinoId,
+            req.body || {},
+            { origenGps: 'ADMIN_LAMDA_MAPA' }
+        );
+        return res.json(data);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en PUT /clientes-finales/:vecinoId/ubicacion:', error.message);
+        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
     }
 });
 

@@ -2570,10 +2570,10 @@ async function obtenerRadarAnaliticaNodos({
                 nm.slug AS nodo_slug,
                 nm.nombre_marca AS nodo_nombre,
                 nm.color_primario AS nodo_color,
-                COALESCE(nv.id, c.vecino_id, v.vecino_id) AS vecino_id,
-                COALESCE(nv.nombre_completo, c.vecino_nombre, v.vecino_nombre) AS vecino_nombre,
-                COALESCE(nv.telefono_whatsapp, c.vecino_telefono, v.vecino_telefono) AS vecino_telefono,
-                COALESCE(nv.telefono_normalizado, c.telefono_normalizado, v.telefono_normalizado) AS telefono_normalizado,
+                COALESCE(nv.id, c.vecino_id, v.vecino_id, ch.vecino_id) AS vecino_id,
+                COALESCE(nv.nombre_completo, NULLIF(TRIM(c.vecino_nombre), ''), NULLIF(TRIM(v.vecino_nombre), ''), NULLIF(TRIM(ch.nombre_sugerido), '')) AS vecino_nombre,
+                COALESCE(nv.telefono_whatsapp, NULLIF(TRIM(c.vecino_telefono), ''), NULLIF(TRIM(v.vecino_telefono), ''), NULLIF(TRIM(ch.telefono_normalizado), '')) AS vecino_telefono,
+                COALESCE(nv.telefono_normalizado, NULLIF(TRIM(c.telefono_normalizado), ''), NULLIF(TRIM(v.telefono_normalizado), ''), NULLIF(TRIM(ch.telefono_normalizado), '')) AS telefono_normalizado,
                 v.identificado_via,
                 c.rol_trafico,
                 c.es_admin_gestor,
@@ -2593,7 +2593,16 @@ async function obtenerRadarAnaliticaNodos({
              FROM public.nodos_tienda_carritos_activos c
              JOIN public.nodos_maestro nm ON nm.id = c.nodo_id
              LEFT JOIN public.nodos_tienda_visitantes v ON v.visitor_id = c.visitor_id
-             LEFT JOIN public.nodos_vecinos nv ON nv.id = COALESCE(c.vecino_id, v.vecino_id)
+             LEFT JOIN LATERAL (
+                 SELECT ch1.nombre_sugerido, ch1.telefono_normalizado, ch1.vecino_id
+                 FROM public.nodos_auth_challenges ch1
+                 WHERE ch1.nodo_id = c.nodo_id
+                   AND ch1.visitor_id = c.visitor_id
+                   AND (ch1.telefono_normalizado IS NOT NULL OR ch1.nombre_sugerido IS NOT NULL)
+                 ORDER BY (ch1.estado IN ('VERIFICADO', 'CONSUMIDO')) DESC, ch1.id DESC
+                 LIMIT 1
+             ) ch ON c.visitor_id IS NOT NULL
+             LEFT JOIN public.nodos_vecinos nv ON nv.id = COALESCE(c.vecino_id, v.vecino_id, ch.vecino_id)
              WHERE ${cartConds.join(' AND ')}
              ORDER BY c.actualizado_at DESC
              LIMIT 60`,
@@ -3259,7 +3268,16 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
                 c.id,
                 c.visitor_id,
                 c.vecino_id,
+                c.vecino_nombre,
+                c.vecino_telefono,
                 c.telefono_normalizado,
+                v.vecino_id AS vis_vecino_id,
+                v.vecino_nombre AS vis_nombre,
+                v.vecino_telefono AS vis_telefono,
+                v.telefono_normalizado AS vis_tel_norm,
+                ch.vecino_id AS ch_vecino_id,
+                ch.nombre_sugerido AS ch_nombre_sugerido,
+                ch.telefono_normalizado AS ch_telefono_normalizado,
                 c.estado,
                 c.unidades,
                 c.subtotal,
@@ -3269,6 +3287,15 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
                 TO_CHAR(c.actualizado_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'HH24:MI') AS hora_art
              FROM public.nodos_tienda_carritos_activos c
              LEFT JOIN public.nodos_tienda_visitantes v ON v.visitor_id = c.visitor_id
+             LEFT JOIN LATERAL (
+                 SELECT ch1.nombre_sugerido, ch1.telefono_normalizado, ch1.vecino_id
+                 FROM public.nodos_auth_challenges ch1
+                 WHERE ch1.nodo_id = c.nodo_id
+                   AND ch1.visitor_id = c.visitor_id
+                   AND (ch1.telefono_normalizado IS NOT NULL OR ch1.nombre_sugerido IS NOT NULL)
+                 ORDER BY (ch1.estado IN ('VERIFICADO', 'CONSUMIDO')) DESC, ch1.id DESC
+                 LIMIT 1
+             ) ch ON c.visitor_id IS NOT NULL
              WHERE c.nodo_id = $1::int
                AND c.es_admin_gestor = false
                AND ($3::boolean = true OR COALESCE(c.es_simulacion, false) = false)
@@ -3566,12 +3593,29 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
     for (const cart of carritosRes.rows) {
         const dia = diasMap.get(cart.fecha_iso);
         if (!dia) continue;
+        const telCartFallback = String(
+            cart.vecino_telefono ||
+            cart.telefono_normalizado ||
+            cart.vis_telefono ||
+            cart.vis_tel_norm ||
+            cart.ch_telefono_normalizado ||
+            ''
+        ).trim() || null;
+        const nomCartFallback = String(
+            cart.vecino_nombre ||
+            cart.vis_nombre ||
+            cart.ch_nombre_sugerido ||
+            ''
+        ).trim() || null;
         const persona = resolverPersonaNodo({
-            vecinoId: cart.vecino_id,
-            telefono: cart.telefono_normalizado,
+            vecinoId: cart.vecino_id || cart.ch_vecino_id,
+            visVecinoId: cart.vis_vecino_id,
+            telefono: cart.telefono_normalizado || cart.vis_tel_norm || cart.ch_telefono_normalizado,
             visitorId: cart.visitor_id,
             fallbackId: `cart_${cart.id}`
         });
+        const nombreFinalCart = (persona.es_identificado && persona.nombre) ? persona.nombre : nomCartFallback;
+        const telFinalCart = (persona.es_identificado && persona.telefono) ? String(persona.telefono) : telCartFallback;
         const rawItems = Array.isArray(cart.items_json) ? cart.items_json : [];
         const itemsResueltos = rawItems.slice(0, 10).map((it) => {
             const refOf = it?.oferta_id ? catByOferta.get(Number(it.oferta_id)) : null;
@@ -3593,10 +3637,11 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
         });
         dia.carritos_sin_cerrar.push({
             estado: cart.estado,
-            es_identificado: persona.es_identificado,
+            visitor_id: cart.visitor_id || null,
+            es_identificado: Boolean(persona.es_identificado || nombreFinalCart || telFinalCart),
             cliente_vecino_id: persona.vecino_id ? Number(persona.vecino_id) : null,
-            cliente_nombre: persona.es_identificado ? persona.nombre : null,
-            cliente_telefono: (persona.es_identificado && persona.telefono) ? String(persona.telefono) : null,
+            cliente_nombre: nombreFinalCart || null,
+            cliente_telefono: telFinalCart || null,
             unidades: Number(cart.unidades || 0),
             subtotal: Number(cart.subtotal || 0),
             ultimo_paso_checkout: cart.ultimo_paso_checkout || null,

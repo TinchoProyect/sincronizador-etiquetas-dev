@@ -976,7 +976,10 @@
         </div>
 
         <div class="drawer-sec">
-          <h3><span>📍 Libreta de Domicilios (${doms.length})</span></h3>
+          <h3>
+            <span>📍 Libreta de Domicilios (${doms.length})</span>
+            <button type="button" class="mini-btn" data-testid="btn-ficha-editar-pin-${Number(c.vecino_id)}" onclick="abrirModalUbicacionClienteAdmin(${Number(c.vecino_id)})" style="border-color:#93c5fd; background:#eff6ff; color:#1d4ed8;">📍 Ubicar / Corregir pin en mapa</button>
+          </h3>
           ${doms.length === 0
             ? `<div style="font-size:0.82rem; color:#64748b;">Domicilio legacy: ${esc(c.direccion_calle || 'Sin domicilios registrados')}</div>`
             : doms.map(d => {
@@ -1572,7 +1575,10 @@
                   </div>
                   <div style="color:#475569; margin-top:3px;">📱 ${esc(c.telefono_whatsapp || c.email_contacto || 'Sin contacto')}</div>
                 </div>
-                <button type="button" class="btn-ficha" style="padding:5px 9px; font-size:0.74rem;" onclick="abrirFicha(${Number(c.vecino_id)})">Ver ficha</button>
+                <div style="display:flex; flex-direction:column; gap:5px; flex-shrink:0;">
+                  <button type="button" class="btn-ficha" data-testid="btn-sin-ubi-ubicar-${Number(c.vecino_id)}" style="padding:5px 9px; font-size:0.74rem; background:#0284c7;" onclick="abrirModalUbicacionClienteAdmin(${Number(c.vecino_id)})">📍 Ubicar en mapa</button>
+                  <button type="button" class="btn-ficha" style="padding:5px 9px; font-size:0.74rem; background:#334155;" onclick="abrirFicha(${Number(c.vecino_id)})">Ver ficha</button>
+                </div>
               </div>
             `;
           }).join('');
@@ -1680,7 +1686,11 @@
             ${c.telefono_whatsapp ? `<div>📱 ${esc(c.telefono_whatsapp)}</div>` : ''}
             ${dirTxt ? `<div>📍 ${esc(dirTxt)}</div>` : ''}
             ${badges.length > 0 ? `<div style="display:flex; gap:4px; flex-wrap:wrap; margin:6px 0;">${badges.join('')}</div>` : ''}
-            <button type="button" class="btn-ficha" style="margin-top:6px; width:100%;" onclick="abrirFicha(${Number(c.vecino_id)})">Ver ficha completa</button>
+            ${c.gps_verificado_gestor ? '<div style="font-size:11px; color:#15803d; font-weight:700; margin-bottom:4px;">✔ Ubicación verificada manualmente</div>' : ''}
+            <div style="display:flex; gap:6px; margin-top:6px;">
+              <button type="button" class="btn-ficha" data-testid="btn-mapa-admin-editar-pin-${Number(c.vecino_id)}" style="flex:1; background:#0284c7;" onclick="abrirModalUbicacionClienteAdmin(${Number(c.vecino_id)})">📍 Mover / Corregir pin</button>
+              <button type="button" class="btn-ficha" style="flex:1; background:#334155;" onclick="abrirFicha(${Number(c.vecino_id)})">Ver ficha</button>
+            </div>
           </div>
         `);
         boundsPts.push([c.lat, c.lng]);
@@ -1692,6 +1702,348 @@
       } else {
         state.mapaBounds = null;
         map.setView([-34.9205, -57.9536], 12);
+      }
+    }
+
+    let _admPinMap = null;
+    let _admPinMarker = null;
+    let _admPinDraft = null;
+
+    function _dibujarZonasEnMapaAdminPin(map, layerGroup, nodoGeo) {
+      if (!map || !layerGroup || !nodoGeo) return [];
+      const boundsPts = [];
+      const cfg = nodoGeo.config_envio_barrial;
+      const colN = nodoGeo.color_primario || '#16a34a';
+      const dibujarZona = (zona, opts = {}) => {
+        if (!zona) return;
+        const ptsRaw = Array.isArray(zona.poligono) ? zona.poligono
+          : (Array.isArray(zona.poligono_json) ? zona.poligono_json : []);
+        const ring = ptsRaw.map(p => Array.isArray(p)
+          ? [Number(p[0]), Number(p[1])]
+          : [Number(p?.lat), Number(p?.lng)]
+        ).filter(([la, ln]) => Number.isFinite(la) && Number.isFinite(ln));
+        const cLat = Number(zona.centro?.lat);
+        const cLng = Number(zona.centro?.lng);
+        const rad = Number(zona.radio_metros);
+        if (zona.tipo === 'RADIO' && Number.isFinite(cLat) && Number.isFinite(cLng) && Number.isFinite(rad) && rad > 0) {
+          window.L.circle([cLat, cLng], { ...opts, radius: rad }).addTo(layerGroup);
+          boundsPts.push([cLat, cLng]);
+        } else if (ring.length >= 3) {
+          window.L.polygon(ring, opts).addTo(layerGroup);
+          ring.forEach(pt => boundsPts.push(pt));
+        } else if (Number.isFinite(cLat) && Number.isFinite(cLng) && Number.isFinite(rad) && rad > 0) {
+          window.L.circle([cLat, cLng], { ...opts, radius: rad }).addTo(layerGroup);
+          boundsPts.push([cLat, cLng]);
+        }
+      };
+      if (cfg && (cfg.cobertura_efectiva_activa || cfg.activo)) {
+        if (cfg.zona_base) {
+          dibujarZona(cfg.zona_base, {
+            color: cfg.zona_base.color || colN,
+            weight: 2,
+            opacity: 0.85,
+            fillColor: cfg.zona_base.color || colN,
+            fillOpacity: 0.12
+          });
+        }
+        if (cfg.zona_extendida && (cfg.zona_extendida.activa || cfg.zona_extendida.habilitada)) {
+          dibujarZona(cfg.zona_extendida, {
+            color: '#d97706',
+            weight: 1.8,
+            dashArray: '5,4',
+            fillColor: '#f59e0b',
+            fillOpacity: 0.08
+          });
+        }
+      }
+      if (Number.isFinite(Number(nodoGeo.lat)) && Number.isFinite(Number(nodoGeo.lng)) && (Math.abs(nodoGeo.lat) > 0.0001 || Math.abs(nodoGeo.lng) > 0.0001)) {
+        const iconSede = window.L.divIcon({
+          className: '',
+          html: `<div class="nodo-sede-pin" style="background:${esc(colN)};">🏪 ${esc(nodoGeo.nombre_marca)}</div>`,
+          iconSize: [0, 0],
+          iconAnchor: [40, 12]
+        });
+        window.L.marker([Number(nodoGeo.lat), Number(nodoGeo.lng)], { icon: iconSede }).addTo(layerGroup);
+        boundsPts.push([Number(nodoGeo.lat), Number(nodoGeo.lng)]);
+      }
+      return boundsPts;
+    }
+
+    function _actualizarEstadoCoberturaModalAdminPin(nodoGeo) {
+      const box = document.getElementById('adm-pin-cob-badge');
+      if (!box) return;
+      if (!_admPinDraft) {
+        box.style.background = '#f8fafc';
+        box.style.color = '#475569';
+        box.style.borderColor = '#cbd5e1';
+        box.textContent = '👆 Hacé clic en el mapa o arrastrá el pin hasta la puerta exacta.';
+        return;
+      }
+      let txtExtra = '';
+      if (window.CoberturaBarrialHelper && nodoGeo) {
+        try {
+          const ev = window.CoberturaBarrialHelper.evaluarCoberturaBarrial(
+            _admPinDraft.lat,
+            _admPinDraft.lng,
+            nodoGeo.config_envio_barrial,
+            {
+              nodoLat: nodoGeo.lat,
+              nodoLng: nodoGeo.lng,
+              barrioNombre: nodoGeo.barrio_zona
+            }
+          );
+          if (ev.estado === 'FUERA_DE_ZONA') {
+            box.style.background = '#fffbeb';
+            box.style.color = '#92400e';
+            box.style.borderColor = '#f59e0b';
+            txtExtra = ` · ⚠️ Fuera del área estándar (${ev.mensaje_personalizado || 'podés guardarlo igual'})`;
+          } else {
+            box.style.background = '#f0fdf4';
+            box.style.color = '#166534';
+            box.style.borderColor = '#86efac';
+            txtExtra = ev.zona_nombre ? ` · ✅ Dentro de ${ev.zona_nombre}` : ' · ✅ Ubicación lista';
+          }
+        } catch (_) {
+          box.style.background = '#f0fdf4';
+          box.style.color = '#166534';
+          box.style.borderColor = '#86efac';
+        }
+      } else {
+        box.style.background = '#f0fdf4';
+        box.style.color = '#166534';
+        box.style.borderColor = '#86efac';
+      }
+      box.textContent = `📍 Pin: ${_admPinDraft.lat.toFixed(6)}, ${_admPinDraft.lng.toFixed(6)}${txtExtra}`;
+    }
+
+    async function abrirModalUbicacionClienteAdmin(vecinoId) {
+      const vid = Number(vecinoId);
+      if (!vid) return;
+      let cliente = null;
+      const listUb = Array.isArray(state.mapaData?.ubicados) ? state.mapaData.ubicados : [];
+      const listSin = Array.isArray(state.mapaData?.sin_ubicacion) ? state.mapaData.sin_ubicacion : [];
+      cliente = listUb.find(x => Number(x.vecino_id) === vid) || listSin.find(x => Number(x.vecino_id) === vid) || null;
+
+      if (!cliente && state.fichaActual?.cliente && Number(state.fichaActual.cliente.vecino_id) === vid) {
+        const fc = state.fichaActual.cliente;
+        const domPred = (state.fichaActual.domicilios || []).find(d => d.es_predeterminado) || (state.fichaActual.domicilios || [])[0] || null;
+        cliente = {
+          vecino_id: vid,
+          nodo_id: Number(fc.nodo_id),
+          nodo_nombre_marca: fc.nodo_nombre_marca,
+          nombre_completo: fc.nombre_completo,
+          direccion_legible: domPred?.direccion_legible || fc.direccion_calle || '',
+          entrecalles_referencia: domPred?.entrecalles || fc.entrecalles_referencia || '',
+          localidad: domPred?.localidad_barrio || fc.localidad_habitual || '',
+          lat: domPred?.latitud != null ? Number(domPred.latitud) : (fc.latitud != null ? Number(fc.latitud) : null),
+          lng: domPred?.longitud != null ? Number(domPred.longitud) : (fc.longitud != null ? Number(fc.longitud) : null)
+        };
+      }
+      if (!cliente) {
+        try {
+          const rf = await fetch(`/api/produccion/nodos/clientes-finales/${vid}/ficha`, { cache: 'no-store' });
+          const jf = await rf.json();
+          if (rf.ok && jf.ok && jf.cliente) {
+            const fc = jf.cliente;
+            const domPred = (jf.domicilios || []).find(d => d.es_predeterminado) || (jf.domicilios || [])[0] || null;
+            cliente = {
+              vecino_id: vid,
+              nodo_id: Number(fc.nodo_id),
+              nodo_nombre_marca: fc.nodo_nombre_marca,
+              nombre_completo: fc.nombre_completo,
+              direccion_legible: domPred?.direccion_legible || fc.direccion_calle || '',
+              entrecalles_referencia: domPred?.entrecalles || fc.entrecalles_referencia || '',
+              localidad: domPred?.localidad_barrio || fc.localidad_habitual || '',
+              lat: domPred?.latitud != null ? Number(domPred.latitud) : (fc.latitud != null ? Number(fc.latitud) : null),
+              lng: domPred?.longitud != null ? Number(domPred.longitud) : (fc.longitud != null ? Number(fc.longitud) : null)
+            };
+          }
+        } catch (_) {}
+      }
+      if (!cliente) {
+        return Swal.fire({ icon: 'error', title: 'Cliente no encontrado', text: 'No se pudo cargar la información del cliente.' });
+      }
+
+      let nodoGeo = (state.mapaData?.nodos_geo || []).find(n => Number(n.id) === Number(cliente.nodo_id)) || null;
+      if (!nodoGeo) {
+        try {
+          const rm = await fetch(`/api/produccion/nodos/clientes-finales/mapa?nodo_id=${Number(cliente.nodo_id)}`, { cache: 'no-store' });
+          const jm = await rm.json();
+          if (rm.ok && jm.ok && Array.isArray(jm.nodos_geo)) {
+            nodoGeo = jm.nodos_geo.find(n => Number(n.id) === Number(cliente.nodo_id)) || jm.nodos_geo[0] || null;
+          }
+        } catch (_) {}
+      }
+
+      const tieneCoords = Number.isFinite(Number(cliente.lat)) && Number.isFinite(Number(cliente.lng)) && (Math.abs(Number(cliente.lat)) > 0.0001 || Math.abs(Number(cliente.lng)) > 0.0001);
+      const latIni = tieneCoords ? Number(cliente.lat) : (Number(nodoGeo?.lat) || -34.9205);
+      const lngIni = tieneCoords ? Number(cliente.lng) : (Number(nodoGeo?.lng) || -57.9536);
+      _admPinDraft = tieneCoords ? { lat: latIni, lng: lngIni } : null;
+
+      const dirInicial = String(cliente.direccion_legible || '').trim().toLowerCase() === 'domicilio a confirmar'
+        ? ''
+        : String(cliente.direccion_legible || '').trim();
+      const queryIni = [dirInicial, cliente.localidad || nodoGeo?.barrio_zona || ''].filter(Boolean).join(', ');
+
+      const modalRes = await Swal.fire({
+        title: `📍 Ubicación de ${cliente.nombre_completo}`,
+        width: 720,
+        html: `
+          <div style="text-align:left; font-size:0.84rem; display:flex; flex-direction:column; gap:9px;">
+            <div style="font-size:0.78rem; color:#475569;">
+              Nodo: <strong>${esc(cliente.nodo_nombre_marca || nodoGeo?.nombre_marca || '')}</strong> · Al guardar se actualiza la ficha del cliente, su domicilio predeterminado y todos sus pedidos abiertos de entrega.
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <input id="adm-pin-search" type="text" value="${esc(queryIni)}" placeholder="Buscar calle, altura y localidad (ej: Calle 12 1234, La Plata)"
+                style="flex:1; min-width:200px; padding:8px 10px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.84rem;">
+              <button type="button" id="adm-pin-btn-buscar" class="btn-ficha" style="background:#0f172a;">🔎 Buscar</button>
+              <button type="button" id="adm-pin-btn-inverso" class="mini-btn" style="padding:7px 10px;">📍 Sugerir calle desde el pin</button>
+            </div>
+            <div id="adm-pin-leaflet-map" style="width:100%; height:310px; border-radius:9px; border:1px solid #cbd5e1; background:#e2e8f0;"></div>
+            <div id="adm-pin-cob-badge" style="padding:7px 10px; border-radius:7px; border:1px solid #cbd5e1; background:#f8fafc; font-size:0.78rem; font-weight:700;"></div>
+            <div style="display:grid; grid-template-columns:1.2fr 1fr; gap:8px;">
+              <div>
+                <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Dirección escrita (Calle y altura o S/N)</label>
+                <input id="adm-pin-dir" type="text" value="${esc(dirInicial)}" placeholder="Ej: Calle 45 1234"
+                  style="width:100%; padding:8px 10px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.84rem;">
+              </div>
+              <div>
+                <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Entrecalles / Referencia (opc.)</label>
+                <input id="adm-pin-ref" type="text" value="${esc(cliente.entrecalles_referencia || '')}" placeholder="Ej: Portón verde, timbre 2"
+                  style="width:100%; padding:8px 10px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.84rem;">
+              </div>
+            </div>
+          </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: '📌 Guardar ubicación exacta',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#15803d',
+        didOpen: () => {
+          const canvas = document.getElementById('adm-pin-leaflet-map');
+          if (!canvas || !window.L) return;
+          if (_admPinMap) {
+            try { _admPinMap.remove(); } catch (_) {}
+            _admPinMap = null;
+            _admPinMarker = null;
+          }
+          const map = window.L.map(canvas, { zoomAnimation: false, fadeAnimation: false }).setView([latIni, lngIni], tieneCoords ? 16 : 14);
+          window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© OpenStreetMap',
+            maxZoom: 19
+          }).addTo(map);
+          const layerZonas = window.L.layerGroup().addTo(map);
+          const bPts = _dibujarZonasEnMapaAdminPin(map, layerZonas, nodoGeo);
+          const marker = window.L.marker([latIni, lngIni], { draggable: true }).addTo(map);
+          const setDraft = (la, ln) => {
+            _admPinDraft = { lat: Number(la.toFixed(7)), lng: Number(ln.toFixed(7)) };
+            marker.setLatLng([_admPinDraft.lat, _admPinDraft.lng]);
+            _actualizarEstadoCoberturaModalAdminPin(nodoGeo);
+          };
+          marker.on('dragend', () => {
+            const p = marker.getLatLng();
+            if (p) setDraft(p.lat, p.lng);
+          });
+          map.on('click', (ev) => {
+            if (ev?.latlng) setDraft(ev.latlng.lat, ev.latlng.lng);
+          });
+          _admPinMap = map;
+          _admPinMarker = marker;
+          _actualizarEstadoCoberturaModalAdminPin(nodoGeo);
+          if (!tieneCoords && bPts.length > 0) {
+            try { map.fitBounds(window.L.latLngBounds(bPts), { padding: [24, 24], maxZoom: 15, animate: false }); } catch (_) {}
+          }
+          setTimeout(() => { try { map.invalidateSize(); } catch (_) {} }, 120);
+
+          document.getElementById('adm-pin-btn-buscar')?.addEventListener('click', async () => {
+            const q = String(document.getElementById('adm-pin-search')?.value || '').trim();
+            if (!q) return;
+            const badge = document.getElementById('adm-pin-cob-badge');
+            if (badge) badge.textContent = '🔎 Buscando en GeoRef AR / OSM...';
+            try {
+              const r = await fetch(`/api/produccion/nodos/geocodificar-ar?q=${encodeURIComponent(q)}`);
+              const j = await r.json();
+              const it = Array.isArray(j?.resultados) ? j.resultados[0] : null;
+              if (!it) {
+                if (badge) badge.textContent = '⚠️ Sin coincidencia exacta. Mové el pin manualmente en el mapa.';
+                return;
+              }
+              setDraft(Number(it.lat), Number(it.lng));
+              map.setView([Number(it.lat), Number(it.lng)], 16);
+              const dirEl = document.getElementById('adm-pin-dir');
+              if (dirEl && !dirEl.value.trim()) {
+                dirEl.value = String(it.display_name || q).split(',')[0].trim();
+              }
+            } catch (_) {
+              if (badge) badge.textContent = '❌ Error consultando geocodificador. Arrastrá el pin en el mapa.';
+            }
+          });
+
+          document.getElementById('adm-pin-btn-inverso')?.addEventListener('click', async () => {
+            const p = _admPinDraft || (marker.getLatLng() ? { lat: marker.getLatLng().lat, lng: marker.getLatLng().lng } : null);
+            if (!p) return;
+            const badge = document.getElementById('adm-pin-cob-badge');
+            if (badge) badge.textContent = '🔎 Consultando calle en esa coordenada...';
+            try {
+              const r = await fetch(`/api/produccion/nodos/geocodificar-inverso?lat=${p.lat}&lng=${p.lng}`);
+              const j = await r.json();
+              const sugerida = [j?.calle, j?.altura].filter(Boolean).join(' ').trim() || String(j?.direccion || '').trim();
+              if (sugerida) {
+                const dirEl = document.getElementById('adm-pin-dir');
+                if (dirEl) dirEl.value = sugerida;
+              }
+              _actualizarEstadoCoberturaModalAdminPin(nodoGeo);
+            } catch (_) {
+              _actualizarEstadoCoberturaModalAdminPin(nodoGeo);
+            }
+          });
+        },
+        willClose: () => {
+          if (_admPinMap) {
+            try { _admPinMap.remove(); } catch (_) {}
+            _admPinMap = null;
+            _admPinMarker = null;
+          }
+        },
+        preConfirm: () => {
+          if (!_admPinDraft) {
+            Swal.showValidationMessage('Hacé clic en el mapa o arrastrá el pin hasta la ubicación del cliente.');
+            return false;
+          }
+          return {
+            latitud: _admPinDraft.lat,
+            longitud: _admPinDraft.lng,
+            direccion_entrega: String(document.getElementById('adm-pin-dir')?.value || '').trim(),
+            entrecalles_referencia: String(document.getElementById('adm-pin-ref')?.value || '').trim()
+          };
+        }
+      });
+
+      if (!modalRes.isConfirmed || !modalRes.value) return;
+      try {
+        const resp = await fetch(`/api/produccion/nodos/clientes-finales/${vid}/ubicacion`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(modalRes.value)
+        });
+        const json = await resp.json();
+        if (!resp.ok || !json.ok) {
+          throw new Error(json.error || 'No se pudo guardar la ubicación.');
+        }
+        const drawerOpen = document.getElementById('drawer-ficha')?.classList.contains('open');
+        if (drawerOpen && Number(state.fichaActual?.cliente?.vecino_id) === vid) {
+          await abrirFicha(vid);
+        }
+        await cargarListado();
+        Swal.fire({
+          icon: 'success',
+          title: 'Ubicación guardada y verificada',
+          text: `Se sincronizó la ficha, el domicilio predeterminado y ${Number(json.pedidos_sincronizados || 0)} pedido(s) abierto(s).`,
+          timer: 2000,
+          showConfirmButton: false
+        });
+      } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error', text: err.message });
       }
     }
   </script>

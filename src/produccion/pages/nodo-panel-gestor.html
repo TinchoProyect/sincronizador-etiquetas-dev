@@ -12887,6 +12887,16 @@
                       <button type="button" class="btn-soft" style="min-height:38px; font-size:0.82rem; padding:6px 10px;" onclick="enviarWhatsAppVecinoPedidoPrueba(${p.id})">
                         📲 Detalle WA
                       </button>
+                      ${(!esPostal && esEnvio && hito < 6 && !['ANULADO', 'DEVUELTO_SIN_ENTREGAR'].includes(estOpPedUp)) ? (() => {
+                        const sinPinOPend = !(p.latitud != null && p.longitud != null && (Math.abs(Number(p.latitud)) > 0.0001 || Math.abs(Number(p.longitud)) > 0.0001)) || String(p.direccion_entrega || '').trim().toLowerCase() === 'domicilio a confirmar';
+                        return `
+                          <button type="button" class="btn-soft" data-testid="btn-pin-pedido-gestor-${p.id}"
+                            style="min-height:38px; font-size:0.82rem; padding:6px 10px; ${sinPinOPend ? 'border-color:#f59e0b; background:#fffbeb; color:#92400e; font-weight:900;' : 'border-color:#7dd3fc; background:#f0f9ff; color:#0369a1; font-weight:800;'}"
+                            onclick="abrirModalPinCasaGestor(${p.id})">
+                            ${sinPinOPend ? '📍 Ubicar pin en mapa' : '📍 Corregir pin'}
+                          </button>
+                        `;
+                      })() : ''}
                       ${capsPed.puede_editar_gestor ? `
                         <button type="button" class="btn-soft" data-testid="btn-editar-pedido-gestor-${p.id}" style="min-height:38px; font-size:0.82rem; padding:6px 10px; border-color:#93c5fd; color:#1d4ed8;" onclick="abrirModalEditarPedidoGestor(${p.id})">
                           ✏️ Editar
@@ -14250,6 +14260,7 @@
     // =========================================================================
     const _PEDIDO_ASISTIDO_STATE = {
       abierto: false,
+      visitorId: '',
       busqueda: '',
       items: {}, // { [ofertaId]: cantidad }
       modo: '', // '' | 'LINK_CARRITO' | 'PEDIDO_DIRECTO'
@@ -14260,13 +14271,67 @@
       calle: '',
       altura: '',
       sinNumero: false,
+      domicilioAConfirmar: false,
       entrecalles: '',
       referencia: '',
+      mapaAbierto: false,
+      latitud: null,
+      longitud: null,
       medioPago: '',
       cargando: false,
       error: '',
       resultado: null // { tipo: 'LINK' | 'PEDIDO', ... }
     };
+    let _paLeafletMap = null;
+    let _paLeafletMarker = null;
+
+    function _dibujarCoberturaYSedeGestorEnMapa(map, layerGroup) {
+      const pts = [];
+      const nodo = GSTATE.nodo;
+      if (!map || !layerGroup || !nodo || !window.L) return pts;
+      const cfgRaw = nodo.config_envio_barrial;
+      const cfg = (window.CoberturaBarrialHelper && typeof window.CoberturaBarrialHelper.normalizarConfigEnvioBarrial === 'function')
+        ? window.CoberturaBarrialHelper.normalizarConfigEnvioBarrial(cfgRaw, nodo)
+        : cfgRaw;
+      const col = nodo.color_primario || '#16a34a';
+      const drawZ = (z, opts = {}) => {
+        if (!z) return;
+        const raw = Array.isArray(z.poligono) ? z.poligono : (Array.isArray(z.poligono_json) ? z.poligono_json : []);
+        const ring = raw.map(p => Array.isArray(p) ? [Number(p[0]), Number(p[1])] : [Number(p?.lat), Number(p?.lng)]).filter(([la, ln]) => Number.isFinite(la) && Number.isFinite(ln));
+        const cLat = Number(z.centro?.lat);
+        const cLng = Number(z.centro?.lng);
+        const rad = Number(z.radio_metros);
+        if (z.tipo === 'RADIO' && Number.isFinite(cLat) && Number.isFinite(cLng) && Number.isFinite(rad) && rad > 0) {
+          window.L.circle([cLat, cLng], { ...opts, radius: rad }).addTo(layerGroup);
+          pts.push([cLat, cLng]);
+        } else if (ring.length >= 3) {
+          window.L.polygon(ring, opts).addTo(layerGroup);
+          ring.forEach(pt => pts.push(pt));
+        } else if (Number.isFinite(cLat) && Number.isFinite(cLng) && Number.isFinite(rad) && rad > 0) {
+          window.L.circle([cLat, cLng], { ...opts, radius: rad }).addTo(layerGroup);
+          pts.push([cLat, cLng]);
+        }
+      };
+      if (cfg && (cfg.cobertura_efectiva_activa || cfg.activo)) {
+        if (cfg.zona_base) drawZ(cfg.zona_base, { color: cfg.zona_base.color || col, weight: 2, opacity: 0.85, fillColor: cfg.zona_base.color || col, fillOpacity: 0.12 });
+        if (cfg.zona_extendida && (cfg.zona_extendida.activa || cfg.zona_extendida.habilitada)) drawZ(cfg.zona_extendida, { color: '#d97706', weight: 1.6, dashArray: '5,4', fillColor: '#f59e0b', fillOpacity: 0.08 });
+      }
+      const nLat = Number(nodo.latitud);
+      const nLng = Number(nodo.longitud);
+      if (Number.isFinite(nLat) && Number.isFinite(nLng) && (Math.abs(nLat) > 0.0001 || Math.abs(nLng) > 0.0001)) {
+        window.L.circleMarker([nLat, nLng], { radius: 7, color: '#0f172a', weight: 2, fillColor: col, fillOpacity: 1 }).addTo(layerGroup).bindTooltip(`🏪 ${nodo.nombre_marca || 'Sede'}`);
+        pts.push([nLat, nLng]);
+      }
+      return pts;
+    }
+
+    function _destruirMapaPedidoAsistido() {
+      if (_paLeafletMap) {
+        try { _paLeafletMap.remove(); } catch (_) {}
+      }
+      _paLeafletMap = null;
+      _paLeafletMarker = null;
+    }
 
     function _obtenerOfertasPublicadasAsistido() {
       return (GSTATE.ofertas || []).filter(o =>
@@ -14355,7 +14420,9 @@
         }
       }
 
+      _destruirMapaPedidoAsistido();
       _PEDIDO_ASISTIDO_STATE.abierto = true;
+      _PEDIDO_ASISTIDO_STATE.visitorId = String(preset.visitor_id || '').trim();
       _PEDIDO_ASISTIDO_STATE.busqueda = '';
       _PEDIDO_ASISTIDO_STATE.items = itemsInit;
       _PEDIDO_ASISTIDO_STATE.modo = preset.modo ? String(preset.modo) : '';
@@ -14366,8 +14433,12 @@
       _PEDIDO_ASISTIDO_STATE.calle = String(preset.calle || '').trim();
       _PEDIDO_ASISTIDO_STATE.altura = String(preset.altura || '').trim();
       _PEDIDO_ASISTIDO_STATE.sinNumero = Boolean(preset.sin_numero);
+      _PEDIDO_ASISTIDO_STATE.domicilioAConfirmar = Boolean(preset.domicilio_a_confirmar);
       _PEDIDO_ASISTIDO_STATE.entrecalles = String(preset.entrecalles || '').trim();
       _PEDIDO_ASISTIDO_STATE.referencia = String(preset.referencia || '').trim();
+      _PEDIDO_ASISTIDO_STATE.mapaAbierto = false;
+      _PEDIDO_ASISTIDO_STATE.latitud = preset.latitud != null ? Number(preset.latitud) : null;
+      _PEDIDO_ASISTIDO_STATE.longitud = preset.longitud != null ? Number(preset.longitud) : null;
       _PEDIDO_ASISTIDO_STATE.medioPago = pagos[0] || 'TRANSFERENCIA';
       _PEDIDO_ASISTIDO_STATE.cargando = false;
       _PEDIDO_ASISTIDO_STATE.error = '';
@@ -14385,15 +14456,18 @@
       }
       abrirModalPedidoAsistidoGestor({
         modo,
+        visitor_id: cart.visitor_id || '',
         vecino_id: cart.cliente_vecino_id || '',
         nombre_completo: cart.cliente_nombre || '',
         telefono: cart.cliente_telefono || '',
+        domicilio_a_confirmar: true,
         items: Array.isArray(cart.items) ? cart.items : []
       });
     }
 
     function cerrarModalPedidoAsistidoGestor() {
       if (_PEDIDO_ASISTIDO_STATE.cargando) return;
+      _destruirMapaPedidoAsistido();
       _PEDIDO_ASISTIDO_STATE.abierto = false;
       const wrap = document.getElementById('modal-pedido-asistido-gestor');
       if (wrap) wrap.style.display = 'none';
@@ -14540,7 +14614,8 @@
       const mods = _obtenerModalidadesHabilitadasAsistido();
       const pagos = _obtenerMediosPagoHabilitadosAsistido();
       const esEnvio = s.modalidad === 'ENVIO_BARRIAL';
-      const dirOk = !esEnvio || (String(s.calle || '').trim().length >= 2 && (s.sinNumero || String(s.altura || '').trim().length >= 1));
+      const tienePinPa = s.latitud != null && s.longitud != null && Number.isFinite(Number(s.latitud)) && Number.isFinite(Number(s.longitud));
+      const dirOk = !esEnvio || s.domicilioAConfirmar || tienePinPa || (String(s.calle || '').trim().length >= 2 && (s.sinNumero || String(s.altura || '').trim().length >= 1));
 
       let resultadoHtml = '';
       if (s.resultado?.tipo === 'LINK') {
@@ -14717,21 +14792,29 @@
                     </select>
                   ` : ''}
                   ${esEnvio ? `
-                    <div style="display:grid; grid-template-columns:2fr 1fr; gap:8px;">
-                      <input type="text" id="pa-calle" data-testid="pa-calle" ${!paso3Habilitado ? 'disabled' : ''}
-                        value="${esc(s.calle)}" placeholder="Calle *"
-                        oninput="_PEDIDO_ASISTIDO_STATE.calle=this.value; actualizarEstadoPaso3AsistidoDom();"
-                        style="width:100%; padding:8px 10px; border-radius:9px; border:1.5px solid var(--border); font-size:0.84rem;">
-                      <input type="text" id="pa-altura" data-testid="pa-altura" ${(!paso3Habilitado || s.sinNumero) ? 'disabled' : ''}
-                        value="${esc(s.altura)}" placeholder="${s.sinNumero ? 'S/N' : 'Altura *'}"
-                        oninput="_PEDIDO_ASISTIDO_STATE.altura=this.value; actualizarEstadoPaso3AsistidoDom();"
-                        style="width:100%; padding:8px 10px; border-radius:9px; border:1.5px solid var(--border); font-size:0.84rem;">
-                    </div>
-                    <label style="font-size:0.75rem; display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
-                      <input type="checkbox" ${s.sinNumero ? 'checked' : ''} ${!paso3Habilitado ? 'disabled' : ''}
-                        onchange="_PEDIDO_ASISTIDO_STATE.sinNumero=this.checked; renderModalPedidoAsistidoGestor();">
-                      Domicilio sin número (S/N)
+                    <label style="font-size:0.78rem; font-weight:800; color:#92400e; background:#fffbeb; border:1px solid #fde68a; border-radius:9px; padding:7px 9px; display:flex; align-items:center; gap:7px; cursor:pointer;">
+                      <input type="checkbox" id="pa-chk-domicilio-a-confirmar" data-testid="pa-chk-domicilio-a-confirmar"
+                        ${s.domicilioAConfirmar ? 'checked' : ''} ${!paso3Habilitado ? 'disabled' : ''}
+                        onchange="_PEDIDO_ASISTIDO_STATE.domicilioAConfirmar=this.checked; renderModalPedidoAsistidoGestor();">
+                      ⏳ Domicilio / ubicación a confirmar luego (cargar pedido ya)
                     </label>
+                    ${!s.domicilioAConfirmar ? `
+                      <div style="display:grid; grid-template-columns:2fr 1fr; gap:8px;">
+                        <input type="text" id="pa-calle" data-testid="pa-calle" ${!paso3Habilitado ? 'disabled' : ''}
+                          value="${esc(s.calle)}" placeholder="Calle *"
+                          oninput="_PEDIDO_ASISTIDO_STATE.calle=this.value; actualizarEstadoPaso3AsistidoDom();"
+                          style="width:100%; padding:8px 10px; border-radius:9px; border:1.5px solid var(--border); font-size:0.84rem;">
+                        <input type="text" id="pa-altura" data-testid="pa-altura" ${(!paso3Habilitado || s.sinNumero) ? 'disabled' : ''}
+                          value="${esc(s.altura)}" placeholder="${s.sinNumero ? 'S/N' : 'Altura *'}"
+                          oninput="_PEDIDO_ASISTIDO_STATE.altura=this.value; actualizarEstadoPaso3AsistidoDom();"
+                          style="width:100%; padding:8px 10px; border-radius:9px; border:1.5px solid var(--border); font-size:0.84rem;">
+                      </div>
+                      <label style="font-size:0.75rem; display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+                        <input type="checkbox" ${s.sinNumero ? 'checked' : ''} ${!paso3Habilitado ? 'disabled' : ''}
+                          onchange="_PEDIDO_ASISTIDO_STATE.sinNumero=this.checked; renderModalPedidoAsistidoGestor();">
+                        Domicilio sin número (S/N)
+                      </label>
+                    ` : ''}
                     <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
                       <input type="text" id="pa-entrecalles" ${!paso3Habilitado ? 'disabled' : ''}
                         value="${esc(s.entrecalles)}" placeholder="Entrecalles (opc.)"
@@ -14742,6 +14825,26 @@
                         oninput="_PEDIDO_ASISTIDO_STATE.referencia=this.value;"
                         style="width:100%; padding:8px 10px; border-radius:9px; border:1px solid var(--border); font-size:0.82rem;">
                     </div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+                      <button type="button" class="btn-soft" data-testid="pa-btn-toggle-mapa" ${!paso3Habilitado ? 'disabled' : ''}
+                        onclick="toggleMapaPedidoAsistidoGestor()"
+                        style="padding:6px 10px; font-size:0.77rem; font-weight:800; border-color:#7dd3fc; background:#f0f9ff; color:#0369a1;">
+                        ${s.mapaAbierto ? '🗺️ Ocultar mapa' : '🗺️ Marcar casa en el mapa (opcional)'}
+                      </button>
+                      <span id="pa-pin-status-lbl" style="font-size:0.74rem; font-weight:800; color:${tienePinPa ? '#15803d' : 'var(--muted)'};">
+                        ${tienePinPa ? `📍 Pin: ${Number(s.latitud).toFixed(5)}, ${Number(s.longitud).toFixed(5)}` : 'Sin pin por ahora'}
+                      </span>
+                    </div>
+                    ${s.mapaAbierto ? `
+                      <div style="display:flex; flex-direction:column; gap:6px;">
+                        <div style="display:flex; gap:6px;">
+                          <input type="text" id="pa-map-search" placeholder="Buscar calle y localidad..."
+                            style="flex:1; min-width:0; padding:7px 9px; border-radius:8px; border:1px solid var(--border); font-size:0.8rem;">
+                          <button type="button" class="btn-soft" onclick="buscarDireccionMapaPedidoAsistidoGestor()" style="padding:6px 10px; font-size:0.77rem; font-weight:800;">🔎 Buscar</button>
+                        </div>
+                        <div id="pa-leaflet-map" style="width:100%; height:200px; border-radius:10px; border:1px solid var(--border); background:#f3efe9;"></div>
+                      </div>
+                    ` : ''}
                   ` : ''}
                   ${pagos.length > 1 ? `
                     <select id="pa-medio-pago" ${!paso3Habilitado ? 'disabled' : ''}
@@ -14772,6 +14875,79 @@
           </div>
         </div>
       `;
+      if (s.mapaAbierto && paso3Habilitado && esEnvio) {
+        inicializarMapaPedidoAsistidoGestor();
+      } else {
+        _destruirMapaPedidoAsistido();
+      }
+    }
+
+    function toggleMapaPedidoAsistidoGestor() {
+      _PEDIDO_ASISTIDO_STATE.mapaAbierto = !_PEDIDO_ASISTIDO_STATE.mapaAbierto;
+      renderModalPedidoAsistidoGestor();
+    }
+
+    function inicializarMapaPedidoAsistidoGestor() {
+      setTimeout(() => {
+        const canvas = document.getElementById('pa-leaflet-map');
+        if (!canvas || !window.L) return;
+        _destruirMapaPedidoAsistido();
+        const s = _PEDIDO_ASISTIDO_STATE;
+        const tienePin = s.latitud != null && s.longitud != null && Number.isFinite(Number(s.latitud));
+        const lat0 = tienePin ? Number(s.latitud) : (Number(GSTATE.nodo?.latitud) || -34.92145);
+        const lng0 = tienePin ? Number(s.longitud) : (Number(GSTATE.nodo?.longitud) || -57.95453);
+        const map = window.L.map(canvas, { zoomControl: true }).setView([lat0, lng0], tienePin ? 16 : 14);
+        window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap', maxZoom: 19 }).addTo(map);
+        const lg = window.L.layerGroup().addTo(map);
+        const bPts = _dibujarCoberturaYSedeGestorEnMapa(map, lg);
+        const marker = window.L.marker([lat0, lng0], { draggable: true }).addTo(map);
+        const setPin = (la, ln) => {
+          s.latitud = Number(la.toFixed(7));
+          s.longitud = Number(ln.toFixed(7));
+          marker.setLatLng([s.latitud, s.longitud]);
+          const lbl = document.getElementById('pa-pin-status-lbl');
+          if (lbl) {
+            lbl.style.color = '#15803d';
+            lbl.textContent = `📍 Pin: ${s.latitud.toFixed(5)}, ${s.longitud.toFixed(5)}`;
+          }
+          actualizarEstadoPaso3AsistidoDom();
+        };
+        marker.on('dragend', () => { const p = marker.getLatLng(); if (p) setPin(p.lat, p.lng); });
+        map.on('click', (ev) => { if (ev?.latlng) setPin(ev.latlng.lat, ev.latlng.lng); });
+        _paLeafletMap = map;
+        _paLeafletMarker = marker;
+        if (!tienePin && bPts.length > 0) {
+          try { map.fitBounds(window.L.latLngBounds(bPts), { padding: [20, 20], maxZoom: 15, animate: false }); } catch (_) {}
+        }
+        setTimeout(() => { try { map.invalidateSize(); } catch (_) {} }, 120);
+      }, 60);
+    }
+
+    async function buscarDireccionMapaPedidoAsistidoGestor() {
+      const q = String(document.getElementById('pa-map-search')?.value || '').trim();
+      if (!q || !GSTATE.nodo?.id || !_paLeafletMap || !_paLeafletMarker) return;
+      const lbl = document.getElementById('pa-pin-status-lbl');
+      if (lbl) lbl.textContent = '🔎 Buscando...';
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/geocodificar?q=${encodeURIComponent(q)}`);
+        const data = await leerRespuestaJsonSegura(resp);
+        const item = Array.isArray(data?.resultados) ? data.resultados[0] : null;
+        if (!item) {
+          if (lbl) lbl.textContent = '⚠️ Sin coincidencia. Mové el pin en el mapa.';
+          return;
+        }
+        _PEDIDO_ASISTIDO_STATE.latitud = Number(Number(item.lat).toFixed(7));
+        _PEDIDO_ASISTIDO_STATE.longitud = Number(Number(item.lng).toFixed(7));
+        _paLeafletMarker.setLatLng([_PEDIDO_ASISTIDO_STATE.latitud, _PEDIDO_ASISTIDO_STATE.longitud]);
+        _paLeafletMap.setView([_PEDIDO_ASISTIDO_STATE.latitud, _PEDIDO_ASISTIDO_STATE.longitud], 16);
+        if (lbl) {
+          lbl.style.color = '#15803d';
+          lbl.textContent = `📍 Pin: ${_PEDIDO_ASISTIDO_STATE.latitud.toFixed(5)}, ${_PEDIDO_ASISTIDO_STATE.longitud.toFixed(5)}`;
+        }
+        actualizarEstadoPaso3AsistidoDom();
+      } catch (_) {
+        if (lbl) lbl.textContent = '❌ Error al buscar. Arrastrá el pin.';
+      }
     }
 
     function actualizarEstadoPaso3AsistidoDom() {
@@ -14794,7 +14970,8 @@
           if (el.id === 'pa-altura' && s.sinNumero) el.disabled = true;
           else if (el.id === 'pa-btn-confirmar-pedido') {
             const esEnvio = s.modalidad === 'ENVIO_BARRIAL';
-            const dirOk = !esEnvio || (String(s.calle || '').trim().length >= 2 && (s.sinNumero || String(s.altura || '').trim().length >= 1));
+            const tienePinPa = s.latitud != null && s.longitud != null && Number.isFinite(Number(s.latitud));
+            const dirOk = !esEnvio || s.domicilioAConfirmar || tienePinPa || (String(s.calle || '').trim().length >= 2 && (s.sinNumero || String(s.altura || '').trim().length >= 1));
             el.disabled = !paso2Ok || !dirOk || s.cargando;
           } else {
             el.disabled = !paso2Ok;
@@ -14876,6 +15053,7 @@
       renderModalPedidoAsistidoGestor();
       try {
         const payload = {
+          ...(s.visitorId ? { visitor_id: s.visitorId } : {}),
           vecino_nombre: String(s.nombre || '').trim(),
           vecino_telefono: wa10,
           modalidad_entrega: s.modalidad || 'RETIRO_NODO',
@@ -14883,11 +15061,14 @@
           items: itemsSel.map(it => ({ oferta_id: it.oferta_id, cantidad: it.cantidad })),
           ...(s.modalidad === 'ENVIO_BARRIAL' ? {
             tipo_domicilio: 'CASA',
-            domicilio_calle: String(s.calle || '').trim(),
-            domicilio_altura: s.sinNumero ? 'S/N' : String(s.altura || '').trim(),
-            domicilio_sin_numero: Boolean(s.sinNumero),
+            domicilio_a_confirmar: Boolean(s.domicilioAConfirmar || !String(s.calle || '').trim()),
+            domicilio_calle: s.domicilioAConfirmar ? '' : String(s.calle || '').trim(),
+            domicilio_altura: s.domicilioAConfirmar ? '' : (s.sinNumero ? 'S/N' : String(s.altura || '').trim()),
+            domicilio_sin_numero: Boolean(s.sinNumero || s.domicilioAConfirmar),
             domicilio_entrecalles: String(s.entrecalles || '').trim(),
-            domicilio_referencia: String(s.referencia || '').trim()
+            domicilio_referencia: String(s.referencia || '').trim(),
+            permitir_fuera_zona: true,
+            ...(s.latitud != null && s.longitud != null ? { latitud: Number(s.latitud), longitud: Number(s.longitud) } : {})
           } : {})
         };
         const resp = await fetchGestor(`/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/pedidos/asistido`, {
@@ -15001,6 +15182,11 @@
               </div>
 
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="btn-soft" data-testid="btn-gestor-pin-comprador-${Number(c.vecino_id)}"
+                  style="padding:8px 10px; font-size:0.78rem; font-weight:800; ${!(c.latitud != null && c.longitud != null) ? 'border-color:#f59e0b; background:#fffbeb; color:#92400e;' : 'border-color:#7dd3fc; background:#f0f9ff; color:#0369a1;'}"
+                  onclick="abrirModalPinCompradorGestor(${Number(c.vecino_id)})">
+                  ${(c.latitud != null && c.longitud != null) ? '📍 Corregir pin' : '📍 Ubicar en mapa'}
+                </button>
                 <button type="button" class="btn-soft" data-testid="btn-gestor-link-magico-${Number(c.vecino_id)}"
                   style="padding:8px 10px; font-size:0.78rem; font-weight:800;"
                   onclick="abrirModalLinkMagicoGestor({ vecino_id: ${Number(c.vecino_id)}, nombre_completo: '${esc(c.nombre_completo || '').replace(/'/g, '')}', telefono: '${esc(telDisplay).replace(/'/g, '')}' })" ${telDisplay ? '' : 'disabled'}>
@@ -15120,19 +15306,33 @@
             </div>
           </div>
 
-          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-            <button type="button" onclick="filtrarEstadoCompradoresGestor('TODOS')"
-              style="${btnEstilo('TODOS')} padding:7px 12px; border-radius:999px; font-size:0.78rem; font-weight:800; cursor:pointer;">
-              Todos (${total})
-            </button>
-            <button type="button" onclick="filtrarEstadoCompradoresGestor('ACTIVOS')"
-              style="${btnEstilo('ACTIVOS')} padding:7px 12px; border-radius:999px; font-size:0.78rem; font-weight:800; cursor:pointer;">
-              Con pedido activo (${activos})
-            </button>
-            <button type="button" onclick="filtrarEstadoCompradoresGestor('RECURRENTES')"
-              style="${btnEstilo('RECURRENTES')} padding:7px 12px; border-radius:999px; font-size:0.78rem; font-weight:800; cursor:pointer;">
-              Recurrentes (${recurrentes})
-            </button>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; justify-content:space-between; align-items:center;">
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" onclick="filtrarEstadoCompradoresGestor('TODOS')"
+                style="${btnEstilo('TODOS')} padding:7px 12px; border-radius:999px; font-size:0.78rem; font-weight:800; cursor:pointer;">
+                Todos (${total})
+              </button>
+              <button type="button" onclick="filtrarEstadoCompradoresGestor('ACTIVOS')"
+                style="${btnEstilo('ACTIVOS')} padding:7px 12px; border-radius:999px; font-size:0.78rem; font-weight:800; cursor:pointer;">
+                Con pedido activo (${activos})
+              </button>
+              <button type="button" onclick="filtrarEstadoCompradoresGestor('RECURRENTES')"
+                style="${btnEstilo('RECURRENTES')} padding:7px 12px; border-radius:999px; font-size:0.78rem; font-weight:800; cursor:pointer;">
+                Recurrentes (${recurrentes})
+              </button>
+            </div>
+            <div style="display:inline-flex; gap:4px; background:var(--surface-warm); padding:3px; border-radius:999px; border:1px solid var(--border);">
+              <button type="button" data-testid="btn-gestor-clientes-lista"
+                onclick="cambiarVistaCompradoresGestor('LISTA')"
+                style="${GSTATE.vistaCompradores !== 'MAPA' ? 'background:var(--brand); color:#fff;' : 'background:transparent; color:var(--text);'} border:none; padding:6px 12px; border-radius:999px; font-size:0.77rem; font-weight:800; cursor:pointer;">
+                📋 Lista
+              </button>
+              <button type="button" data-testid="btn-gestor-clientes-mapa"
+                onclick="cambiarVistaCompradoresGestor('MAPA')"
+                style="${GSTATE.vistaCompradores === 'MAPA' ? 'background:var(--brand); color:#fff;' : 'background:transparent; color:var(--text);'} border:none; padding:6px 12px; border-radius:999px; font-size:0.77rem; font-weight:800; cursor:pointer;">
+                🗺️ Mapa de clientes
+              </button>
+            </div>
           </div>
 
           <div style="display:flex; gap:8px; align-items:center;">
@@ -15152,10 +15352,106 @@
           </div>
         </div>
 
-        <div id="compradores-lista-container">
-          ${renderizarListaCompradoresHtml()}
-        </div>
+        ${GSTATE.vistaCompradores === 'MAPA' ? renderizarMapaCompradoresGestorHtml(filtrados) : `
+          <div id="compradores-lista-container">
+            ${renderizarListaCompradoresHtml()}
+          </div>
+        `}
       `;
+    }
+
+    let _compMapaGestor = null;
+    function cambiarVistaCompradoresGestor(vista) {
+      GSTATE.vistaCompradores = vista === 'MAPA' ? 'MAPA' : 'LISTA';
+      if (GSTATE.vistaCompradores !== 'MAPA' && _compMapaGestor) {
+        try { _compMapaGestor.remove(); } catch (_) {}
+        _compMapaGestor = null;
+      }
+      renderVistaGestor();
+      if (GSTATE.vistaCompradores === 'MAPA') {
+        inicializarMapaCompradoresGestor();
+      }
+    }
+
+    function renderizarMapaCompradoresGestorHtml(filtrados) {
+      const sinUbi = (filtrados || []).filter(c => !(c.latitud != null && c.longitud != null && (Math.abs(Number(c.latitud)) > 0.0001 || Math.abs(Number(c.longitud)) > 0.0001)));
+      const conUbi = (filtrados || []).length - sinUbi.length;
+      return `
+        <div class="card" data-testid="card-mapa-clientes-gestor" style="padding:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px; font-size:0.8rem;">
+            <strong>📍 ${conUbi} en el mapa · ⚠️ ${sinUbi.length} sin ubicación aún</strong>
+            <span style="color:var(--muted);">Tocá cualquier pin para corregir su domicilio exacto.</span>
+          </div>
+          <div id="gestor-clientes-leaflet-map" style="width:100%; height:360px; border-radius:12px; border:1px solid var(--border); background:#f3efe9;"></div>
+        </div>
+        ${sinUbi.length > 0 ? `
+          <div class="card" style="padding:12px;">
+            <div style="font-size:0.82rem; font-weight:900; color:#92400e; margin-bottom:8px;">📍 Clientes sin ubicación en mapa (${sinUbi.length})</div>
+            <div style="display:flex; flex-direction:column; gap:7px;">
+              ${sinUbi.map(c => `
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 10px; border-radius:10px; background:#fffbeb; border:1px solid #fde68a;">
+                  <div style="min-width:0; flex:1; font-size:0.8rem;">
+                    <strong>${esc(c.nombre_completo || 'Comprador')}</strong>
+                    <div style="font-size:0.74rem; color:var(--muted);">📱 ${esc(c.telefono_whatsapp || 'Sin teléfono')}${c.direccion_calle ? ` · ${esc(c.direccion_calle)}` : ''}</div>
+                  </div>
+                  <button type="button" class="btn-primary" style="padding:6px 10px; font-size:0.76rem; white-space:nowrap;"
+                    onclick="abrirModalPinCompradorGestor(${Number(c.vecino_id)})">
+                    📍 Ubicar en mapa
+                  </button>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+      `;
+    }
+
+    function inicializarMapaCompradoresGestor() {
+      setTimeout(() => {
+        const canvas = document.getElementById('gestor-clientes-leaflet-map');
+        if (!canvas || !window.L) return;
+        if (_compMapaGestor) {
+          try { _compMapaGestor.remove(); } catch (_) {}
+          _compMapaGestor = null;
+        }
+        const lat0 = Number(GSTATE.nodo?.latitud) || -34.92145;
+        const lng0 = Number(GSTATE.nodo?.longitud) || -57.95453;
+        const map = window.L.map(canvas, { zoomAnimation: false, fadeAnimation: false }).setView([lat0, lng0], 13);
+        window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap', maxZoom: 19 }).addTo(map);
+        const lg = window.L.layerGroup().addTo(map);
+        const bPts = _dibujarCoberturaYSedeGestorEnMapa(map, lg);
+        const filtrados = obtenerCompradoresFiltradosGestor();
+        const col = GSTATE.nodo?.color_primario || '#16a34a';
+        for (const c of filtrados) {
+          const la = Number(c.latitud);
+          const ln = Number(c.longitud);
+          if (!Number.isFinite(la) || !Number.isFinite(ln) || (Math.abs(la) <= 0.0001 && Math.abs(ln) <= 0.0001)) continue;
+          const mk = window.L.circleMarker([la, ln], {
+            radius: 8,
+            color: c.gps_verificado_gestor ? '#15803d' : '#0f172a',
+            weight: 2.2,
+            fillColor: col,
+            fillOpacity: 0.9
+          }).addTo(lg);
+          mk.bindPopup(`
+            <div style="min-width:190px; font-size:12.5px;">
+              <strong>${esc(c.nombre_completo || 'Comprador')}</strong><br>
+              ${c.direccion_calle ? `📍 ${esc(c.direccion_calle)}<br>` : ''}
+              ${c.gps_verificado_gestor ? '<span style="color:#15803d;font-weight:700;">✔ Verificado</span><br>' : ''}
+              <button type="button" onclick="abrirModalPinCompradorGestor(${Number(c.vecino_id)})"
+                style="margin-top:6px; width:100%; padding:6px 9px; border:none; border-radius:7px; background:#0284c7; color:#fff; font-weight:800; cursor:pointer;">
+                📍 Mover / Corregir pin
+              </button>
+            </div>
+          `);
+          bPts.push([la, ln]);
+        }
+        if (bPts.length > 0) {
+          try { map.fitBounds(window.L.latLngBounds(bPts), { padding: [26, 26], maxZoom: 15, animate: false }); } catch (_) {}
+        }
+        _compMapaGestor = map;
+        setTimeout(() => { try { map.invalidateSize(); } catch (_) {} }, 120);
+      }, 60);
     }
 
     // =========================================================================
@@ -17695,6 +17991,10 @@
               🔎 Buscar
             </button>
           </div>
+          <input type="text" id="pin-casa-direccion-input"
+            value="${esc(String(p.direccion_entrega || '').trim().toLowerCase() === 'domicilio a confirmar' ? '' : (p.direccion_entrega || ''))}"
+            placeholder="Dirección escrita (Calle y altura o S/N)..."
+            style="width:100%; box-sizing:border-box; min-height:38px; padding:7px 10px; margin-bottom:8px; border-radius:10px; border:1px solid var(--border); font-size:0.86rem; font-family:inherit;" />
           <div id="pin-casa-leaflet-map" style="width:100%; height:220px; border-radius:12px; border:1px solid var(--border); background:#f3efe9;"></div>
           <div id="pin-casa-coords-label" style="font-size:0.8rem; font-weight:800; color:#0369a1; margin:6px 0 10px;">
             ${coords
@@ -17719,6 +18019,8 @@
           attribution: '© OpenStreetMap',
           maxZoom: 19
         }).addTo(map);
+        const lg = window.L.layerGroup().addTo(map);
+        const bPts = _dibujarCoberturaYSedeGestorEnMapa(map, lg);
         const marker = window.L.marker([latIni, lngIni], { draggable: true }).addTo(map);
         const actualizarDraft = (lat, lng) => {
           _pinCasaCoordsDraft = { lat: Number(lat.toFixed(7)), lng: Number(lng.toFixed(7)) };
@@ -17733,10 +18035,122 @@
         map.on('click', (ev) => {
           if (ev?.latlng) actualizarDraft(ev.latlng.lat, ev.latlng.lng);
         });
+        if (!coords && bPts.length > 0) {
+          try { map.fitBounds(window.L.latLngBounds(bPts), { padding: [20, 20], maxZoom: 15, animate: false }); } catch (_) {}
+        }
         _pinCasaLeafletMap = map;
         _pinCasaLeafletMarker = marker;
         setTimeout(() => { try { map.invalidateSize(); } catch (_) {} }, 150);
       }, 60);
+    }
+
+    function abrirModalPinCompradorGestor(vecinoId) {
+      const c = (GSTATE.compradores || []).find(x => Number(x.vecino_id) === Number(vecinoId));
+      if (!c || !GSTATE.nodo) return;
+      const tieneCoords = c.latitud != null && c.longitud != null && Number.isFinite(Number(c.latitud)) && (Math.abs(Number(c.latitud)) > 0.0001 || Math.abs(Number(c.longitud)) > 0.0001);
+      const latIni = tieneCoords ? Number(c.latitud) : (Number(GSTATE.nodo.latitud) || -34.92145);
+      const lngIni = tieneCoords ? Number(c.longitud) : (Number(GSTATE.nodo.longitud) || -57.95453);
+      _pinCasaCoordsDraft = tieneCoords ? { lat: latIni, lng: lngIni } : null;
+
+      const modal = document.getElementById('modal-pin-reparto-gestor');
+      const body = document.getElementById('modal-pin-reparto-gestor-body');
+      if (!modal || !body) return;
+      const dirClean = String(c.direccion_calle || '').trim().toLowerCase() === 'domicilio a confirmar' ? '' : String(c.direccion_calle || '').trim();
+      const queryIni = [dirClean, c.localidad_habitual || GSTATE.nodo.barrio_zona || ''].filter(Boolean).join(', ');
+
+      body.innerHTML = `
+        <div style="background:var(--brand); color:#ffffff; padding:12px 14px; display:flex; justify-content:space-between; align-items:center;">
+          <div>
+            <div style="font-size:0.72rem; font-weight:800; text-transform:uppercase; opacity:0.9;">Ubicación del Cliente</div>
+            <div style="font-size:1rem; font-weight:900;">${esc(c.nombre_completo || 'Comprador')}</div>
+          </div>
+          <button type="button" onclick="cerrarModalPinCasaGestor()" style="background:rgba(0,0,0,0.2); border:none; color:#fff; width:32px; height:32px; border-radius:999px; font-weight:900; font-size:0.95rem; cursor:pointer;">✕</button>
+        </div>
+        <div style="padding:12px 14px; color:var(--text);">
+          <div style="display:flex; gap:6px; margin-bottom:8px;">
+            <input type="text" id="pin-casa-search-input" value="${esc(queryIni)}"
+              placeholder="Buscar calle, altura y localidad..."
+              style="flex:1; min-width:0; min-height:40px; padding:8px 10px; border-radius:10px; border:1px solid var(--border); font-size:0.9rem; font-family:inherit;" />
+            <button type="button" onclick="buscarDireccionPinCasaGestor()"
+              style="min-height:40px; padding:0 12px; border-radius:10px; border:none; background:#0f172a; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.86rem; cursor:pointer;">
+              🔎 Buscar
+            </button>
+          </div>
+          <input type="text" id="pin-casa-direccion-input" value="${esc(dirClean)}"
+            placeholder="Dirección escrita (Calle y altura o S/N)..."
+            style="width:100%; box-sizing:border-box; min-height:38px; padding:7px 10px; margin-bottom:8px; border-radius:10px; border:1px solid var(--border); font-size:0.86rem; font-family:inherit;" />
+          <div id="pin-casa-leaflet-map" style="width:100%; height:235px; border-radius:12px; border:1px solid var(--border); background:#f3efe9;"></div>
+          <div id="pin-casa-coords-label" style="font-size:0.8rem; font-weight:800; color:#0369a1; margin:6px 0 10px;">
+            ${tieneCoords
+              ? `📍 Pin actual: ${latIni.toFixed(6)}, ${lngIni.toFixed(6)}`
+              : '👆 Tocá el mapa, arrastrá el pin o buscá la dirección arriba.'}
+          </div>
+          <button type="button" data-testid="btn-guardar-pin-comprador-gestor" onclick="guardarPinCompradorGestor(${Number(c.vecino_id)})"
+            style="width:100%; min-height:42px; border-radius:10px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.92rem; cursor:pointer;">
+            📌 Guardar ubicación de este cliente
+          </button>
+        </div>
+      `;
+      modal.style.display = 'flex';
+      setTimeout(() => {
+        const canvas = document.getElementById('pin-casa-leaflet-map');
+        if (!canvas || !window.L) return;
+        const map = window.L.map(canvas, { zoomControl: true }).setView([latIni, lngIni], tieneCoords ? 16 : 14);
+        window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap', maxZoom: 19 }).addTo(map);
+        const lg = window.L.layerGroup().addTo(map);
+        const bPts = _dibujarCoberturaYSedeGestorEnMapa(map, lg);
+        const marker = window.L.marker([latIni, lngIni], { draggable: true }).addTo(map);
+        const actualizarDraft = (lat, lng) => {
+          _pinCasaCoordsDraft = { lat: Number(lat.toFixed(7)), lng: Number(lng.toFixed(7)) };
+          marker.setLatLng([_pinCasaCoordsDraft.lat, _pinCasaCoordsDraft.lng]);
+          const lbl = document.getElementById('pin-casa-coords-label');
+          if (lbl) lbl.textContent = `📍 Pin seleccionado: ${_pinCasaCoordsDraft.lat.toFixed(6)}, ${_pinCasaCoordsDraft.lng.toFixed(6)}`;
+        };
+        marker.on('dragend', () => { const pos = marker.getLatLng(); if (pos) actualizarDraft(pos.lat, pos.lng); });
+        map.on('click', (ev) => { if (ev?.latlng) actualizarDraft(ev.latlng.lat, ev.latlng.lng); });
+        if (!tieneCoords && bPts.length > 0) {
+          try { map.fitBounds(window.L.latLngBounds(bPts), { padding: [20, 20], maxZoom: 15, animate: false }); } catch (_) {}
+        }
+        _pinCasaLeafletMap = map;
+        _pinCasaLeafletMarker = marker;
+        setTimeout(() => { try { map.invalidateSize(); } catch (_) {} }, 150);
+      }, 60);
+    }
+
+    async function guardarPinCompradorGestor(vecinoId) {
+      if (!GSTATE.nodo?.id) return;
+      let coords = _pinCasaCoordsDraft;
+      if (!coords && _pinCasaLeafletMarker) {
+        const pos = _pinCasaLeafletMarker.getLatLng();
+        if (pos) coords = { lat: Number(pos.lat.toFixed(7)), lng: Number(pos.lng.toFixed(7)) };
+      }
+      if (!coords) {
+        mostrarAvisoPantallaGestor('Tocá el mapa o arrastrá el pin hasta el domicilio del cliente.', 'error');
+        return;
+      }
+      const dirEdit = String(document.getElementById('pin-casa-direccion-input')?.value || '').trim();
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/vecinos/${vecinoId}/ubicacion`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            latitud: coords.lat,
+            longitud: coords.lng,
+            direccion_entrega: dirEdit
+          })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          mostrarAvisoPantallaGestor('No se pudo guardar el pin: ' + (data.error || `HTTP ${resp.status}`), 'error');
+          return;
+        }
+        cerrarModalPinCasaGestor();
+        mostrarAvisoPantallaGestor(`📌 Ubicación verificada. Se sincronizaron ${Number(data.pedidos_sincronizados || 0)} pedido(s) abierto(s).`, 'ok');
+        await Promise.all([cargarPanelGestor(), refrescarCompradoresGestor()]);
+        if (GSTATE.vistaCompradores === 'MAPA') inicializarMapaCompradoresGestor();
+      } catch (_) {
+        mostrarAvisoPantallaGestor('Error al guardar la ubicación del cliente.', 'error');
+      }
     }
 
     async function ubicarDireccionEscritaModalPinGestor(pedidoId) {
@@ -17783,13 +18197,15 @@
         alert('Tocá el mapa o arrastrá el pin hasta la casa del vecino.');
         return;
       }
+      const dirEdit = String(document.getElementById('pin-casa-direccion-input')?.value || '').trim();
       try {
         const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/reparto/pedidos/${pedidoId}/coordenadas`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             latitud: coords.lat,
-            longitud: coords.lng
+            longitud: coords.lng,
+            ...(dirEdit ? { direccion_entrega: dirEdit } : {})
           })
         });
         const data = await leerRespuestaJsonSegura(resp);

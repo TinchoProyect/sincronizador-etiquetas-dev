@@ -2778,7 +2778,8 @@
                             <div style="font-size:0.71rem; font-weight:600; color:var(--muted);">${Number(c.unidades || 0)} u.</div>
                           </td>
                           <td style="text-align:right; white-space:nowrap;">
-                            <div style="display:inline-flex; gap:5px;">
+                            <div style="display:inline-flex; gap:5px; flex-wrap:wrap; justify-content:flex-end;">
+                              ${!c.es_admin_gestor ? `<button type="button" class="btn" data-testid="btn-centro-armar-pedido-carrito-${idxCart}" style="padding:4px 8px; font-size:0.73rem; border-color:#1d4ed8; background:#eff6ff; color:#1d4ed8; font-weight:800;" onclick="abrirModalArmarPedidoCarritoCentro('${ctxCacheKey}', ${idxCart})">🛒 Armar pedido</button>` : ''}
                               ${telRaw ? `<button type="button" class="btn" style="padding:4px 8px; font-size:0.73rem; border-color:#86efac; background:#f0fdf4; color:#15803d;" onclick="abrirContactoInternoCarrito('${ctxCacheKey}', ${idxCart})">Contactar</button>` : ''}
                               ${c.es_admin_gestor
                                 ? `<button type="button" class="btn" style="padding:4px 8px; font-size:0.72rem;" onclick="clasificarVisitanteDesdeCentro('${esc(c.visitor_id)}', 'CLIENTE', false, '${ctxCacheKey}')">Marcar cliente</button>`
@@ -3226,6 +3227,389 @@
 
     function abrirContactoInternoCarritoRadar(idxCart) {
       return abrirContactoInternoCarrito('global', idxCart);
+    }
+
+    let _centroCartRescueMap = null;
+    let _centroCartRescueMarker = null;
+    let _centroCartRescuePin = null;
+
+    function _dibujarZonasCentroRescueMap(map, layerGroup, nodoCfg) {
+      const pts = [];
+      if (!map || !layerGroup || !nodoCfg) return pts;
+      const cfg = nodoCfg.config_envio_barrial;
+      const col = nodoCfg.color_primario || '#16a34a';
+      const drawZ = (z, opts = {}) => {
+        if (!z) return;
+        const raw = Array.isArray(z.poligono) ? z.poligono : (Array.isArray(z.poligono_json) ? z.poligono_json : []);
+        const ring = raw.map(p => Array.isArray(p) ? [Number(p[0]), Number(p[1])] : [Number(p?.lat), Number(p?.lng)]).filter(([la, ln]) => Number.isFinite(la) && Number.isFinite(ln));
+        const cLat = Number(z.centro?.lat);
+        const cLng = Number(z.centro?.lng);
+        const rad = Number(z.radio_metros);
+        if (z.tipo === 'RADIO' && Number.isFinite(cLat) && Number.isFinite(cLng) && Number.isFinite(rad) && rad > 0) {
+          window.L.circle([cLat, cLng], { ...opts, radius: rad }).addTo(layerGroup);
+          pts.push([cLat, cLng]);
+        } else if (ring.length >= 3) {
+          window.L.polygon(ring, opts).addTo(layerGroup);
+          ring.forEach(pt => pts.push(pt));
+        } else if (Number.isFinite(cLat) && Number.isFinite(cLng) && Number.isFinite(rad) && rad > 0) {
+          window.L.circle([cLat, cLng], { ...opts, radius: rad }).addTo(layerGroup);
+          pts.push([cLat, cLng]);
+        }
+      };
+      if (cfg && (cfg.cobertura_efectiva_activa || cfg.activo)) {
+        if (cfg.zona_base) drawZ(cfg.zona_base, { color: cfg.zona_base.color || col, weight: 2, fillColor: cfg.zona_base.color || col, fillOpacity: 0.12 });
+        if (cfg.zona_extendida && (cfg.zona_extendida.activa || cfg.zona_extendida.habilitada)) drawZ(cfg.zona_extendida, { color: '#d97706', weight: 1.6, dashArray: '5,4', fillColor: '#f59e0b', fillOpacity: 0.08 });
+      }
+      if (Number.isFinite(Number(nodoCfg.latitud)) && Number.isFinite(Number(nodoCfg.longitud)) && (Math.abs(nodoCfg.latitud) > 0.0001 || Math.abs(nodoCfg.longitud) > 0.0001)) {
+        window.L.circleMarker([Number(nodoCfg.latitud), Number(nodoCfg.longitud)], { radius: 7, color: '#0f172a', fillColor: col, fillOpacity: 1, weight: 2 }).addTo(layerGroup).bindTooltip(`Sede: ${nodoCfg.nombre_marca || ''}`);
+        pts.push([Number(nodoCfg.latitud), Number(nodoCfg.longitud)]);
+      }
+      return pts;
+    }
+
+    async function abrirModalArmarPedidoCarritoCentro(ctxKey, idxCart) {
+      const d = CSTATE._ultimosDatosPanel?.[ctxKey] || CSTATE.fichaActividad.datos || CSTATE.radar.datos;
+      const carts = d?.carritos_sin_cerrar || [];
+      const cart = carts[idxCart];
+      if (!cart) return;
+
+      const nodoId = Number(cart.nodo_id || CSTATE.nodoSeleccionadoId || 0);
+      let nodoSlug = String(cart.nodo_slug || '').trim();
+      let nodoMeta = (CSTATE.nodos || []).find(n => Number(n.id) === nodoId) || null;
+      if (!nodoSlug && nodoMeta?.slug) nodoSlug = nodoMeta.slug;
+      if (!nodoId || !nodoSlug) {
+        return Swal.fire({ icon: 'error', title: 'Nodo no identificado', text: 'No se pudo determinar el Nodo del carrito.' });
+      }
+
+      let portalData = null;
+      try {
+        const rp = await fetch(`/api/produccion/nodos/portal/${encodeURIComponent(nodoSlug)}`, { cache: 'no-store' });
+        const jp = await rp.json();
+        if (rp.ok && jp.ok) portalData = jp;
+      } catch (_) {}
+
+      const nodoCfg = portalData?.nodo || nodoMeta || { id: nodoId, slug: nodoSlug, nombre_marca: cart.nodo_nombre || nodoSlug };
+      const catalogo = Array.isArray(portalData?.catalogo) ? portalData.catalogo : [];
+      const permiteRetiro = nodoCfg.permitir_retiro_nodo !== false;
+      const permiteReparto = Boolean(nodoCfg.permitir_reparto_propio ?? nodoCfg.permitir_envio_barrial ?? true);
+      const permiteEfvo = Boolean(nodoCfg.cobro_efectivo_entrega && !nodoCfg.solo_transferencia_bancaria);
+
+      const itemsEdit = (Array.isArray(cart.items) ? cart.items : []).map(it => {
+        const oid = Number(it.oferta_id || 0);
+        const sku = String(it.sku || it.sku_nodo || '').trim();
+        const matchCat = catalogo.find(x => (oid && Number(x.oferta_id || x.id) === oid) || (sku && String(x.sku_nodo || '').toUpperCase() === sku.toUpperCase()));
+        return {
+          oferta_id: matchCat ? Number(matchCat.oferta_id || matchCat.id) : oid,
+          sku: matchCat?.sku_nodo || sku,
+          nombre: matchCat?.nombre_oficial_lamda || it.nombre || matchCat?.nombre_publico || 'Producto',
+          precio: Number(matchCat?.precio_venta_vecino || it.precio || (Number(it.subtotal || 0) / Math.max(1, Number(it.cantidad || 1))) || 0),
+          cantidad: Math.max(1, Math.round(Number(it.cantidad || 1)))
+        };
+      }).filter(it => it.oferta_id > 0);
+
+      if (itemsEdit.length === 0) {
+        return Swal.fire({ icon: 'warning', title: 'Sin artículos válidos', text: 'Este carrito no contiene ofertas publicadas activas para convertir en pedido.' });
+      }
+
+      const modInicial = permiteReparto ? 'ENVIO_BARRIAL' : (permiteRetiro ? 'RETIRO_NODO' : 'ENVIO_BARRIAL');
+      const telIni = String(cart.vecino_telefono || cart.telefono_normalizado || '').replace(/\D+/g, '').replace(/^549/, '');
+      _centroCartRescuePin = null;
+
+      const renderItemsHtml = () => {
+        const tot = itemsEdit.reduce((acc, it) => acc + it.precio * it.cantidad, 0);
+        return `
+          <div style="border:1px solid #cbd5e1; border-radius:8px; overflow:hidden; margin-bottom:8px;">
+            ${itemsEdit.map((it, i) => `
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 10px; border-bottom:1px solid #f1f5f9; font-size:0.81rem;">
+                <div style="min-width:0; flex:1;">
+                  <strong>${it.sku ? `[${esc(it.sku)}] ` : ''}${esc(it.nombre)}</strong>
+                  <div style="font-size:0.73rem; color:#64748b;">${fmtMoneda(it.precio)} c/u</div>
+                </div>
+                <div style="display:inline-flex; align-items:center; gap:5px;">
+                  <button type="button" class="btn" style="padding:2px 8px;" data-rescue-dec="${i}">−</button>
+                  <span style="min-width:20px; text-align:center; font-weight:800;">${it.cantidad}</span>
+                  <button type="button" class="btn" style="padding:2px 8px;" data-rescue-inc="${i}">+</button>
+                  <strong style="min-width:74px; text-align:right;">${fmtMoneda(it.precio * it.cantidad)}</strong>
+                </div>
+              </div>
+            `).join('')}
+            <div style="display:flex; justify-content:space-between; padding:7px 10px; background:#f8fafc; font-weight:900; font-size:0.85rem;">
+              <span>Subtotal productos</span>
+              <span>${fmtMoneda(tot)}</span>
+            </div>
+          </div>
+        `;
+      };
+
+      const resModal = await Swal.fire({
+        title: `🛒 Armar pedido asistido · ${String(nodoCfg.nombre_marca || nodoSlug).split('·')[0].trim()}`,
+        width: 720,
+        html: `
+          <div style="text-align:left; font-size:0.83rem; display:flex; flex-direction:column; gap:9px;">
+            <div style="font-size:0.77rem; color:#475569;">
+              Convierte el carrito abierto en un pedido real (#NB-...) sin exigir pin GPS inmediato. Luego vos o el titular del Nodo pueden ubicar/corregir el pin en <strong>Mapa de Clientes</strong>.
+            </div>
+            <div id="cr-items-box">${renderItemsHtml()}</div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <div>
+                <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Nombre y apellido *</label>
+                <input id="cr-nombre" type="text" value="${esc(cart.vecino_nombre || '')}" placeholder="Ej: Ana García"
+                  style="width:100%; padding:8px 10px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.84rem;">
+              </div>
+              <div>
+                <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">WhatsApp 10 dígitos *</label>
+                <input id="cr-telefono" type="tel" value="${esc(telIni)}" placeholder="Ej: 2215011102"
+                  style="width:100%; padding:8px 10px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.84rem;">
+              </div>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <div>
+                <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Modalidad de entrega</label>
+                <select id="cr-modalidad" style="width:100%; padding:8px 10px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.84rem; background:#fff;">
+                  ${permiteReparto ? `<option value="ENVIO_BARRIAL" ${modInicial === 'ENVIO_BARRIAL' ? 'selected' : ''}>🛵 Envío a domicilio</option>` : ''}
+                  ${permiteRetiro ? `<option value="RETIRO_NODO" ${modInicial === 'RETIRO_NODO' ? 'selected' : ''}>🏪 Retiro en punto</option>` : ''}
+                </select>
+              </div>
+              <div>
+                <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Medio de pago</label>
+                <select id="cr-medio-pago" style="width:100%; padding:8px 10px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.84rem; background:#fff;">
+                  <option value="TRANSFERENCIA" selected>🏦 Transferencia Bancaria</option>
+                  ${permiteEfvo ? '<option value="EFECTIVO">💵 Efectivo al recibir</option>' : ''}
+                </select>
+              </div>
+            </div>
+            <div id="cr-envio-wrap" style="display:${modInicial === 'ENVIO_BARRIAL' ? 'flex' : 'none'}; flex-direction:column; gap:7px; padding:10px; border-radius:8px; background:#f8fafc; border:1px solid #cbd5e1;">
+              <label style="display:flex; align-items:center; gap:7px; font-weight:800; color:#1e40af; cursor:pointer;">
+                <input type="checkbox" id="cr-chk-confirmar-luego" checked>
+                ⏳ Domicilio / pin a confirmar luego (destrabar pedido ahora)
+              </label>
+              <div id="cr-dir-fields" style="display:none; grid-template-columns:2fr 1fr; gap:7px;">
+                <input id="cr-calle" type="text" placeholder="Calle (ej: Calle 45)" style="padding:7px 9px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.82rem;">
+                <input id="cr-altura" type="text" placeholder="Altura o S/N" style="padding:7px 9px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.82rem;">
+              </div>
+              <input id="cr-ref" type="text" placeholder="Referencia o nota para el gestor (opcional)" style="padding:7px 9px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.82rem;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                <button type="button" id="cr-btn-toggle-mapa" class="btn" style="padding:5px 10px; font-size:0.77rem;">🗺️ Marcar pin aproximado en mapa (opc.)</button>
+                <span id="cr-pin-lbl" style="font-size:0.74rem; color:#475569; font-weight:700;">Sin pin por ahora</span>
+              </div>
+              <div id="cr-mapa-panel" style="display:none; flex-direction:column; gap:6px;">
+                <div style="display:flex; gap:6px;">
+                  <input id="cr-map-search" type="text" placeholder="Buscar dirección..." style="flex:1; padding:6px 9px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.8rem;">
+                  <button type="button" id="cr-map-buscar-btn" class="btn" style="padding:5px 10px; font-size:0.77rem;">🔎 Buscar</button>
+                </div>
+                <div id="cr-leaflet-map" style="width:100%; height:220px; border-radius:8px; border:1px solid #cbd5e1; background:#e2e8f0;"></div>
+              </div>
+            </div>
+          </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: '✅ Registrar pedido asistido',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#15803d',
+        didOpen: () => {
+          const bindItemBtns = () => {
+            const box = document.getElementById('cr-items-box');
+            if (!box) return;
+            box.querySelectorAll('[data-rescue-dec]').forEach(btn => {
+              btn.addEventListener('click', () => {
+                const i = Number(btn.getAttribute('data-rescue-dec'));
+                if (itemsEdit[i] && itemsEdit[i].cantidad > 1) {
+                  itemsEdit[i].cantidad -= 1;
+                  box.innerHTML = renderItemsHtml();
+                  bindItemBtns();
+                }
+              });
+            });
+            box.querySelectorAll('[data-rescue-inc]').forEach(btn => {
+              btn.addEventListener('click', () => {
+                const i = Number(btn.getAttribute('data-rescue-inc'));
+                if (itemsEdit[i]) {
+                  itemsEdit[i].cantidad += 1;
+                  box.innerHTML = renderItemsHtml();
+                  bindItemBtns();
+                }
+              });
+            });
+          };
+          bindItemBtns();
+
+          const selMod = document.getElementById('cr-modalidad');
+          const envWrap = document.getElementById('cr-envio-wrap');
+          const chkLuego = document.getElementById('cr-chk-confirmar-luego');
+          const dirFields = document.getElementById('cr-dir-fields');
+          selMod?.addEventListener('change', () => {
+            if (envWrap) envWrap.style.display = selMod.value === 'ENVIO_BARRIAL' ? 'flex' : 'none';
+          });
+          chkLuego?.addEventListener('change', () => {
+            if (dirFields) dirFields.style.display = chkLuego.checked ? 'none' : 'grid';
+          });
+
+          const btnMap = document.getElementById('cr-btn-toggle-mapa');
+          const mapPanel = document.getElementById('cr-mapa-panel');
+          btnMap?.addEventListener('click', () => {
+            if (!mapPanel || !window.L) return;
+            const abriendo = mapPanel.style.display === 'none';
+            mapPanel.style.display = abriendo ? 'flex' : 'none';
+            if (abriendo) {
+              setTimeout(() => {
+                const canvas = document.getElementById('cr-leaflet-map');
+                if (!canvas) return;
+                if (_centroCartRescueMap) {
+                  try { _centroCartRescueMap.invalidateSize(); } catch (_) {}
+                  return;
+                }
+                const lat0 = Number(nodoCfg.latitud) || -34.9205;
+                const lng0 = Number(nodoCfg.longitud) || -57.9536;
+                const map = window.L.map(canvas, { zoomAnimation: false, fadeAnimation: false }).setView([lat0, lng0], 14);
+                window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap', maxZoom: 19 }).addTo(map);
+                const lg = window.L.layerGroup().addTo(map);
+                const bPts = _dibujarZonasCentroRescueMap(map, lg, nodoCfg);
+                const marker = window.L.marker([lat0, lng0], { draggable: true }).addTo(map);
+                const setPin = (la, ln) => {
+                  _centroCartRescuePin = { lat: Number(la.toFixed(7)), lng: Number(ln.toFixed(7)) };
+                  marker.setLatLng([_centroCartRescuePin.lat, _centroCartRescuePin.lng]);
+                  const lbl = document.getElementById('cr-pin-lbl');
+                  if (lbl) lbl.textContent = `📍 ${_centroCartRescuePin.lat.toFixed(5)}, ${_centroCartRescuePin.lng.toFixed(5)}`;
+                };
+                marker.on('dragend', () => { const p = marker.getLatLng(); if (p) setPin(p.lat, p.lng); });
+                map.on('click', (ev) => { if (ev?.latlng) setPin(ev.latlng.lat, ev.latlng.lng); });
+                _centroCartRescueMap = map;
+                _centroCartRescueMarker = marker;
+                if (bPts.length > 0) {
+                  try { map.fitBounds(window.L.latLngBounds(bPts), { padding: [20, 20], maxZoom: 15, animate: false }); } catch (_) {}
+                }
+                setTimeout(() => { try { map.invalidateSize(); } catch (_) {} }, 100);
+              }, 60);
+            }
+          });
+
+          document.getElementById('cr-map-buscar-btn')?.addEventListener('click', async () => {
+            const q = String(document.getElementById('cr-map-search')?.value || '').trim();
+            if (!q || !_centroCartRescueMap || !_centroCartRescueMarker) return;
+            try {
+              const r = await fetch(`/api/produccion/nodos/geocodificar-ar?q=${encodeURIComponent(q)}`);
+              const j = await r.json();
+              const it = Array.isArray(j?.resultados) ? j.resultados[0] : null;
+              if (it) {
+                const la = Number(it.lat);
+                const ln = Number(it.lng);
+                _centroCartRescuePin = { lat: Number(la.toFixed(7)), lng: Number(ln.toFixed(7)) };
+                _centroCartRescueMarker.setLatLng([la, ln]);
+                _centroCartRescueMap.setView([la, ln], 16);
+                const lbl = document.getElementById('cr-pin-lbl');
+                if (lbl) lbl.textContent = `📍 ${la.toFixed(5)}, ${ln.toFixed(5)}`;
+              }
+            } catch (_) {}
+          });
+        },
+        willClose: () => {
+          if (_centroCartRescueMap) {
+            try { _centroCartRescueMap.remove(); } catch (_) {}
+            _centroCartRescueMap = null;
+            _centroCartRescueMarker = null;
+          }
+        },
+        preConfirm: () => {
+          const nombre = String(document.getElementById('cr-nombre')?.value || '').trim();
+          const tel = String(document.getElementById('cr-telefono')?.value || '').trim();
+          if (nombre.split(/\s+/).filter(Boolean).length < 2) {
+            Swal.showValidationMessage('Ingresá nombre y apellido del comprador.');
+            return false;
+          }
+          if (tel.replace(/\D+/g, '').length < 8) {
+            Swal.showValidationMessage('Ingresá un WhatsApp válido de 10 dígitos.');
+            return false;
+          }
+          const mod = document.getElementById('cr-modalidad')?.value || 'ENVIO_BARRIAL';
+          const chkLuego = Boolean(document.getElementById('cr-chk-confirmar-luego')?.checked);
+          const calle = String(document.getElementById('cr-calle')?.value || '').trim();
+          const altura = String(document.getElementById('cr-altura')?.value || '').trim();
+          if (mod === 'ENVIO_BARRIAL' && !chkLuego && !calle) {
+            Swal.showValidationMessage('Ingresá la calle o marcá "Domicilio / pin a confirmar luego".');
+            return false;
+          }
+          return {
+            visitor_id: cart.visitor_id || undefined,
+            vecino_nombre: nombre,
+            vecino_telefono: tel,
+            modalidad_entrega: mod,
+            medio_pago: document.getElementById('cr-medio-pago')?.value || 'TRANSFERENCIA',
+            items: itemsEdit.map(it => ({ oferta_id: it.oferta_id, cantidad: it.cantidad })),
+            ...(mod === 'ENVIO_BARRIAL' ? {
+              domicilio_a_confirmar: chkLuego && !calle,
+              domicilio_calle: chkLuego && !calle ? '' : calle,
+              domicilio_altura: chkLuego && !calle ? '' : (altura || 'S/N'),
+              domicilio_sin_numero: Boolean(!altura),
+              domicilio_referencia: String(document.getElementById('cr-ref')?.value || '').trim(),
+              permitir_fuera_zona: true,
+              ...(_centroCartRescuePin ? { latitud: _centroCartRescuePin.lat, longitud: _centroCartRescuePin.lng } : {})
+            } : {})
+          };
+        }
+      });
+
+      if (!resModal.isConfirmed || !resModal.value) return;
+      try {
+        const resp = await fetch(`/api/produccion/nodos/admin/${nodoId}/pedidos/asistido`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(resModal.value)
+        });
+        const json = await resp.json();
+        if (!resp.ok || !json.ok) {
+          throw new Error(json.error || 'No se pudo registrar el pedido asistido.');
+        }
+
+        if (ctxKey === 'global' && typeof cargarRadarAnaliticaCentro === 'function') {
+          cargarRadarAnaliticaCentro().catch(() => {});
+        } else if (typeof cargarActividadFichaNodo === 'function') {
+          cargarActividadFichaNodo().catch(() => {});
+        }
+
+        const ped = json.pedido || {};
+        const post = await Swal.fire({
+          icon: 'success',
+          title: `🎉 Pedido #${ped.codigo_pedido || ''} creado`,
+          html: `
+            <div style="font-size:0.86rem; color:#334155;">
+              Cliente: <strong>${esc(ped.vecino_nombre || resModal.value.vecino_nombre)}</strong><br>
+              Total: <strong>${fmtMoneda(ped.total_vecino || 0)}</strong><br>
+              El carrito quedó marcado como convertido y ya figura en la Pizarra de LAMDA y en el Nodo.
+            </div>
+          `,
+          showCancelButton: true,
+          showDenyButton: true,
+          confirmButtonText: '📨 Avisar al cliente (Omnicanal)',
+          denyButtonText: '🗺️ Ir a Mapa de Clientes',
+          cancelButtonText: 'Cerrar',
+          confirmButtonColor: '#15803d',
+          denyButtonColor: '#0284c7'
+        });
+        if (post.isConfirmed) {
+          await asegurarModalOmnicanalCargado();
+          const nombreTienda = String(nodoCfg.nombre_marca || 'nuestra tienda').split('·')[0].trim();
+          const itemsTxt = itemsEdit.map(it => `• ${it.cantidad}x [${it.sku}] ${it.nombre}`).join('\n');
+          await window.abrirModalEnvioOmnicanalNodo({
+            nodoId,
+            telefonoManualInicial: resModal.value.vecino_telefono,
+            nombreDestinatarioInicial: resModal.value.vecino_nombre,
+            desmarcarContactosPrecargados: true,
+            adjuntarQrInicial: false,
+            tituloPlantillaPersonalizada: `Confirmación Pedido #${ped.codigo_pedido || ''}`,
+            asuntoPersonalizadoInicial: `Tu pedido #${ped.codigo_pedido || ''} en ${nombreTienda}`,
+            mensajePersonalizadoInicial: [
+              `¡Hola ${resModal.value.vecino_nombre}! Ya cargamos tu pedido *#${ped.codigo_pedido || ''}* en *${nombreTienda}* ✅`,
+              itemsTxt,
+              `Total: ${fmtMoneda(ped.total_vecino || 0)}`,
+              json.seguimiento_url ? `Seguí tu pedido acá:\n${json.seguimiento_url}` : ''
+            ].filter(Boolean).join('\n\n')
+          });
+        } else if (post.isDenied) {
+          window.open(`/clientes-nodos?vista=mapa`, '_blank');
+        }
+      } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error', text: err.message });
+      }
     }
 
     // =========================================================================
