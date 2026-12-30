@@ -122,11 +122,26 @@ async function ensureTablaAprendizaje(db = pool) {
 
     await db.query(`
         UPDATE public.bunker_articulos
-           SET pack_unidades = 2
-         WHERE BTRIM(articulo_id) = 'NMELCHx10'
-           AND COALESCE(pack_unidades, 0) <> 2
-           AND COALESCE(es_pack, false) = false
-           AND pack_hijo_codigo IS NULL
+           SET es_pack = FALSE,
+               pack_hijo_codigo = NULL,
+               pack_unidades = 2
+         WHERE UPPER(BTRIM(articulo_id)) = 'NMELCHX10'
+           AND (
+               COALESCE(es_pack, false) = true
+               OR pack_hijo_codigo IS NOT NULL
+               OR COALESCE(pack_unidades, 0) <> 2
+           )
+    `);
+
+    await db.query(`
+        UPDATE public.stock_real_consolidado
+           SET es_pack = FALSE,
+               pack_hijo_codigo = NULL
+         WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX10'
+           AND (
+               COALESCE(es_pack, false) = true
+               OR pack_hijo_codigo IS NOT NULL
+           )
     `);
 
     if (db === pool) {

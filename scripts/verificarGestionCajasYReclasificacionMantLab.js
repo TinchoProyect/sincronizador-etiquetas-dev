@@ -111,6 +111,22 @@ async function main() {
         // CASO A: obtenerOpcionesLoteMantenimiento + reclasificarLiberacionExistente (#448)
         // ============================================================
         console.log('\n🧪 CASO A: Detección y reclasificación 1-clic de LIBERACION #448...');
+        // Preparar precondición determinista de #448 (por si el snapshot ya la tiene reclasificada)
+        let preA10 = stock10Inicial;
+        if (preA10 < 0.5) {
+            const delta10 = +(0.5 - preA10).toFixed(2);
+            await snapClient.query(
+                `UPDATE public.stock_real_consolidado
+                 SET stock_ajustes = COALESCE(stock_ajustes, 0) + $1,
+                     stock_consolidado = COALESCE(stock_lomasoft, 0) + COALESCE(stock_movimientos, 0) + (COALESCE(stock_ajustes, 0) + $1)
+                 WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX10'`,
+                [delta10]
+            );
+            preA10 = 0.5;
+        }
+        await snapClient.query(
+            `UPDATE public.mantenimiento_movimientos SET observaciones = 'Transformación de semillas concluida [Lote: L4BCZHQ3]' WHERE id = 448`
+        );
         const reqOpc = { params: { movimientoId: '448' }, query: { movimiento_id: '448' } };
         const resOpc = crearMockRes();
         await mantenimientoCtrl.obtenerOpcionesLoteMantenimiento(reqOpc, resOpc);
@@ -140,7 +156,7 @@ async function main() {
         const afterA5 = parseFloat((await snapClient.query(`SELECT stock_consolidado FROM public.stock_real_consolidado WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX5'`)).rows[0].stock_consolidado);
         const mov448After = (await snapClient.query(`SELECT observaciones FROM public.mantenimiento_movimientos WHERE id = 448`)).rows[0].observaciones;
 
-        assert.strictEqual(afterA10, +(stock10Inicial - 0.5).toFixed(2), `NMELCHx10 debe bajar 0.50 (${stock10Inicial} -> ${stock10Inicial - 0.5}, got ${afterA10})`);
+        assert.strictEqual(afterA10, +(preA10 - 0.5).toFixed(2), `NMELCHx10 debe bajar 0.50 (${preA10} -> ${preA10 - 0.5}, got ${afterA10})`);
         assert.strictEqual(afterA5, +(stock5Inicial + 1).toFixed(2), `NMELCHx5 debe subir 1.00 (${stock5Inicial} -> ${stock5Inicial + 1}, got ${afterA5})`);
         assert(/\[REENVASADO:\s*0\.5\s*u\.\s*#NMELCHx10\s*->\s*1\s*u\.\s*#NMELCHx5\]/i.test(mov448After), `Observación #448 debe registrar [REENVASADO:...], got: ${mov448After}`);
         console.log(`   ✅ Caso A OK: NMELCHx10=${afterA10}, NMELCHx5=${afterA5}`);
@@ -149,6 +165,21 @@ async function main() {
         // CASO B: ejecutarArmadoCajaTx (auto-limpieza es_pack) + simetría ejecutarAperturaCajaTx
         // ============================================================
         console.log('\n🧪 CASO B: ejecutarArmadoCajaTx + auto-limpieza de es_pack + simetría...');
+        // Preparar precondición determinista (por si el snapshot ya limpió es_pack o NMELCHx5 quedó en 0)
+        await snapClient.query(`UPDATE public.stock_real_consolidado SET es_pack = TRUE, pack_hijo_codigo = '2569478523' WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX10'`);
+        await snapClient.query(`UPDATE public.bunker_articulos SET es_pack = TRUE, pack_hijo_codigo = '2569478523' WHERE UPPER(BTRIM(articulo_id)) = 'NMELCHX10'`);
+        let preB5 = afterA5;
+        if (preB5 < 2) {
+            const delta5 = +(2 - preB5).toFixed(2);
+            await snapClient.query(
+                `UPDATE public.stock_real_consolidado
+                 SET stock_ajustes = COALESCE(stock_ajustes, 0) + $1,
+                     stock_consolidado = COALESCE(stock_lomasoft, 0) + COALESCE(stock_movimientos, 0) + (COALESCE(stock_ajustes, 0) + $1)
+                 WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX5'`,
+                [delta5]
+            );
+            preB5 = 2;
+        }
         const txB = await pool.connect();
         let resArmado;
         try {
@@ -184,7 +215,7 @@ async function main() {
         const bBunker10 = (await snapClient.query(`SELECT es_pack, pack_hijo_codigo FROM public.bunker_articulos WHERE UPPER(BTRIM(articulo_id)) = 'NMELCHX10'`)).rows[0];
 
         assert.strictEqual(parseFloat(bSrc10.stock_consolidado), +(afterA10 + 1).toFixed(2));
-        assert.strictEqual(parseFloat(bSrc5.stock_consolidado), +(afterA5 - 2).toFixed(2));
+        assert.strictEqual(parseFloat(bSrc5.stock_consolidado), +(preB5 - 2).toFixed(2));
         assert.strictEqual(bSrc10.es_pack, false, 'stock_real_consolidado.es_pack debe quedar false');
         assert.strictEqual(bSrc10.pack_hijo_codigo, null, 'stock_real_consolidado.pack_hijo_codigo debe quedar null');
         assert.strictEqual(bBunker10.es_pack, false, 'bunker_articulos.es_pack debe quedar false');
@@ -221,7 +252,7 @@ async function main() {
         const sim10 = parseFloat((await snapClient.query(`SELECT stock_consolidado FROM public.stock_real_consolidado WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX10'`)).rows[0].stock_consolidado);
         const sim5 = parseFloat((await snapClient.query(`SELECT stock_consolidado FROM public.stock_real_consolidado WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX5'`)).rows[0].stock_consolidado);
         assert.strictEqual(sim10, afterA10, 'Simetría inversa debe devolver NMELCHx10 a valor previo al armado');
-        assert.strictEqual(sim5, afterA5, 'Simetría inversa debe devolver NMELCHx5 a valor previo al armado');
+        assert.strictEqual(sim5, preB5, 'Simetría inversa debe devolver NMELCHx5 a valor previo al armado');
         console.log(`   ✅ Simetría Apertura inversa OK: NMELCHx10=${sim10}, NMELCHx5=${sim5}`);
 
         // ============================================================

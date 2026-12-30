@@ -231,6 +231,8 @@ pool.query('SELECT NOW()', async (err, res) => {
                 UPDATE public.bunker_articulos SET pack_hijo_codigo = NULL WHERE UPPER(BTRIM(articulo_id)) IN ('GDFX1', 'GDFX500G', 'GDFX200G', 'GSX1', 'GSX500G', 'GSX200G') AND COALESCE(es_pack, false) = false AND pack_hijo_codigo IS NOT NULL;
                 UPDATE public.bunker_articulos SET pack_hijo_codigo = 'GDFX1' WHERE UPPER(BTRIM(articulo_id)) = 'GDF5X1' AND COALESCE(UPPER(BTRIM(pack_hijo_codigo)), '') <> 'GDFX1';
                 UPDATE public.bunker_articulos SET pack_hijo_codigo = 'GSX1' WHERE UPPER(BTRIM(articulo_id)) = 'GS5X1' AND COALESCE(UPPER(BTRIM(pack_hijo_codigo)), '') <> 'GSX1';
+                UPDATE public.bunker_articulos SET es_pack = FALSE, pack_hijo_codigo = NULL, pack_unidades = 2 WHERE UPPER(BTRIM(articulo_id)) = 'NMELCHX10' AND (COALESCE(es_pack, false) = true OR pack_hijo_codigo IS NOT NULL OR COALESCE(pack_unidades, 0) <> 2);
+                UPDATE public.stock_real_consolidado SET es_pack = FALSE, pack_hijo_codigo = NULL WHERE UPPER(BTRIM(articulo_numero)) = 'NMELCHX10' AND (COALESCE(es_pack, false) = true OR pack_hijo_codigo IS NOT NULL);
             `);
             console.log('✅ [LOGISTICA] Relaciones de hermanos comerciales (pack_hijo_codigo) verificadas y configuradas');
 
