@@ -76,11 +76,17 @@ async function httpJson(url, opts = {}) {
 
   const suf = Date.now().toString().slice(-6);
   const testVisitorId = `vis_qa_rescate_${suf}`;
+  const testOrphanTel = `2218${suf}`;
+  const testOrphanNombre = 'Medica Sin Telemetria';
+  const testOrphanChallenge = `c2v_orph_${crypto.randomBytes(8).toString('hex')}`;
+  const testNoVisCartId = `vis_qa_novis_${suf}`;
   const testTel10 = `2219${suf}`; // 10 dígitos sintéticos
   const testNombre = 'Doctora Prueba Rescate';
   const testChallengeToken = `c2v_qa_${crypto.randomBytes(8).toString('hex')}`;
   let testPedidoId = null;
   let testVecinoId = null;
+  let testOrphanPedidoId = null;
+  let testOrphanVecinoId = null;
   let nodoParaiso = null;
   let nodoOtro = null;
   let ofertaTest = null;
@@ -178,6 +184,43 @@ async function httpJson(url, opts = {}) {
     assert.strictEqual(cartGestor.cliente_telefono, testTel10, 'Gestor debe ver WhatsApp real de la compradora');
     console.log('✅ TEST 1B: obtenerActividadDiariaGestor recupera nombre y WhatsApp desde nodos_auth_challenges');
 
+    // 1C: Validación WABA huérfana (sin fila en nodos_tienda_carritos_activos ni en nodos_vecinos)
+    await db.query(
+      `INSERT INTO public.nodos_auth_challenges (
+          nodo_id, tipo, estado, token_publico, codigo_corto, secreto_hash,
+          telefono_normalizado, nombre_sugerido, visitor_id, es_simulacion, expira_at, verificado_at
+       ) VALUES (
+          $1::int, 'WABA_CLICK_TO_VERIFY', 'VERIFICADO', $2, $3, 'qa_hash',
+          $4, $5, NULL, false, NOW() + INTERVAL '30 minutes', NOW()
+       )`,
+      [nodoParaiso.id, testOrphanChallenge, `OR${suf.slice(-4)}`, testOrphanTel, testOrphanNombre]
+    );
+    const radarOrph = await nodosAnaliticaService.obtenerRadarAnaliticaNodos({ nodo_id: nodoParaiso.id, audiencia: 'clientes', incluir_simulacion: 'true' });
+    const orphEntry = (radarOrph.carritos_sin_cerrar || []).find(c => c.telefono_normalizado === testOrphanTel);
+    assert(orphEntry && orphEntry.estado_carrito === 'VALIDACION_SIN_PEDIDO', 'Radar debe mostrar validaciones WABA huérfanas sin pedido');
+    assert.strictEqual(orphEntry.vecino_nombre, testOrphanNombre);
+    const actOrph = await nodosAnaliticaService.obtenerActividadDiariaGestorNodo(nodoParaiso.id, { dias: 7 });
+    let orphGestor = null;
+    for (const d of (actOrph.dias || [])) {
+      const hit = (d.carritos_sin_cerrar || []).find(c => c.cliente_telefono === testOrphanTel);
+      if (hit) { orphGestor = hit; break; }
+    }
+    assert(orphGestor && orphGestor.es_intento_validacion_sin_carrito === true, 'Actividad Gestor debe mostrar validación WABA huérfana');
+    console.log('✅ TEST 1C: Validación WABA huérfana sin telemetría aparece en Radar y en Actividad Gestor');
+
+    // 1D: clasificarVisitanteManualDesdeCentro crea visitante faltante si existe en carritos_activos
+    await db.query(
+      `INSERT INTO public.nodos_tienda_carritos_activos (
+          visitor_id, nodo_id, rol_trafico, es_admin_gestor, estado, unidades, subtotal, items_json, es_simulacion, abierto_at, actualizado_at
+       ) VALUES ($1, $2::int, 'CLIENTE', false, 'ABANDONADO', 1, 1000, '[]'::jsonb, false, NOW(), NOW())`,
+      [testNoVisCartId, nodoParaiso.id]
+    );
+    const clasRes = await nodosAnaliticaService.clasificarVisitanteManualDesdeCentro(testNoVisCartId, { rol_trafico: 'LAMDA_SUPERADMIN' });
+    assert.strictEqual(clasRes.ok, true);
+    const visCreated = await db.query('SELECT es_admin_gestor, rol_trafico FROM public.nodos_tienda_visitantes WHERE visitor_id = $1', [testNoVisCartId]);
+    assert(visCreated.rows.length === 1 && visCreated.rows[0].es_admin_gestor === true, 'clasificarVisitanteManualDesdeCentro debe crear fila en nodos_tienda_visitantes si faltaba');
+    console.log('✅ TEST 1D: clasificarVisitanteManualDesdeCentro reclasifica carrito sin visitante previo (sin 404)');
+
     // 2. Verificar bloqueo 403 en host público para /admin/:nodoId/pedidos/asistido y rescate exitoso en host interno
     const pubBlockAdmin = await httpJson(`${baseUrl}/api/produccion/nodos/admin/${nodoParaiso.id}/pedidos/asistido`, {
       method: 'POST',
@@ -217,6 +260,26 @@ async function httpJson(url, opts = {}) {
     const mapaPre = await httpJson(`${baseUrl}/api/produccion/nodos/clientes-finales/mapa?nodo_id=${nodoParaiso.id}`);
     assert(mapaPre.json.sin_ubicacion.some(x => Number(x.vecino_id) === testVecinoId), 'Cliente recién rescatado debe figurar en sin_ubicacion del mapa');
     console.log(`✅ TEST 2: Rescate admin creó pedido #${rescueRes.json.pedido.codigo_pedido}, heredó WA verificado, convirtió carrito y apareció en sin_ubicacion`);
+
+    // 2B: Rescatar validación WABA huérfana y verificar que desaparece de carritos_sin_cerrar
+    const orphRescue = await httpJson(`${baseUrl}/api/produccion/nodos/admin/${nodoParaiso.id}/pedidos/asistido`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vecino_nombre: testOrphanNombre,
+        vecino_telefono: testOrphanTel,
+        modalidad_entrega: 'ENVIO_BARRIAL',
+        domicilio_a_confirmar: true,
+        medio_pago: 'TRANSFERENCIA',
+        items: [{ oferta_id: Number(ofertaTest.oferta_id), cantidad: 1 }]
+      })
+    });
+    assert.strictEqual(orphRescue.status, 200, `Rescate WABA huérfana debe responder 200 (${orphRescue.status})`);
+    testOrphanPedidoId = Number(orphRescue.json.pedido.id);
+    testOrphanVecinoId = Number(orphRescue.json.pedido.vecino_id);
+    const radarOrphPost = await nodosAnaliticaService.obtenerRadarAnaliticaNodos({ nodo_id: nodoParaiso.id, audiencia: 'clientes', incluir_simulacion: 'true' });
+    assert(!(radarOrphPost.carritos_sin_cerrar || []).some(c => c.telefono_normalizado === testOrphanTel), 'Validación WABA huérfana debe desaparecer tras convertirla en pedido');
+    console.log(`✅ TEST 2B: Rescate WABA huérfana creó #${orphRescue.json.pedido.codigo_pedido} y salió de carritos_sin_cerrar`);
 
     // 3. Gestor Titular fija el pin desde host público con x-gestor-token
     const noTok = await httpJson(`${baseUrl}/api/produccion/nodos/gestor/${nodoParaiso.id}/vecinos/${testVecinoId}/ubicacion`, {
@@ -313,13 +376,16 @@ async function httpJson(url, opts = {}) {
     await page.click('.swal2-cancel');
     console.log('✅ TEST 5A: /clientes-nodos?vista=mapa renderiza mapa y modal de edición de pin (0 wa.me/mailto)');
 
-    // 5B. /centro-nodos (chequeo de ausencia de wa.me/mailto y existencia del helper de rescate)
+    // 5B. /centro-nodos (Swal cargado + abrir modal real + buscador de catálogo + 0 wa.me/mailto)
     console.log('ℹ️ Navegando a /centro-nodos ...');
     await page.goto(`${baseUrl}/centro-nodos`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => typeof abrirModalArmarPedidoCarritoCentro === 'function', { timeout: 10000 });
+    await page.waitForFunction(() => typeof abrirModalArmarPedidoCarritoCentro === 'function' && typeof window.Swal === 'function' && Array.isArray(CSTATE?.nodos) && CSTATE.nodos.length > 0, { timeout: 12000 });
+    await page.evaluate(() => { abrirModalArmarPedidoCarritoCentro('ficha', null); });
+    await page.waitForSelector('.swal2-popup #cr-cat-search', { timeout: 10000 });
+    await page.click('.swal2-cancel');
     const waLinksCentro = await page.evaluate(() => document.querySelectorAll('a[href*="wa.me"], a[href*="api.whatsapp.com"], a[href^="mailto:"]').length);
     assert.strictEqual(waLinksCentro, 0, '/centro-nodos no debe tener enlaces wa.me ni mailto');
-    console.log('✅ TEST 5B: /centro-nodos expone abrirModalArmarPedidoCarritoCentro (0 wa.me/mailto)');
+    console.log('✅ TEST 5B: /centro-nodos carga SweetAlert2, abre modal de pedido asistido con buscador #cr-cat-search y 0 wa.me/mailto');
 
     // 5C. /gestor/paraiso (Clientes -> Mapa de clientes, Pedidos -> Corregir pin, Pedido Asistido -> Domicilio a confirmar)
     console.log('ℹ️ Navegando a /gestor/paraiso ...');
@@ -358,23 +424,23 @@ async function httpJson(url, opts = {}) {
     }
     // Limpieza estricta de datos de prueba
     try {
-      if (testPedidoId) {
-        await db.query('DELETE FROM public.nodos_pedidos_avisos_pago WHERE pedido_id = $1', [testPedidoId]).catch(() => {});
-        await db.query('DELETE FROM public.nodos_pedidos_eventos_tracking WHERE pedido_id = $1', [testPedidoId]).catch(() => {});
-        await db.query('DELETE FROM public.nodos_pedidos_items WHERE pedido_id = $1', [testPedidoId]).catch(() => {});
-        await db.query('DELETE FROM public.nodos_vecinos_movimientos_cc WHERE pedido_vecino_id = $1', [testPedidoId]).catch(() => {});
-        await db.query('DELETE FROM public.nodos_movimientos_cta_cte WHERE pedido_vecino_id = $1', [testPedidoId]).catch(() => {});
-        await db.query('DELETE FROM public.nodos_pedidos_vecinos WHERE id = $1', [testPedidoId]).catch(() => {});
+      for (const pid of [testPedidoId, testOrphanPedidoId].filter(Boolean)) {
+        await db.query('DELETE FROM public.nodos_pedidos_avisos_pago WHERE pedido_id = $1', [pid]).catch(() => {});
+        await db.query('DELETE FROM public.nodos_pedidos_eventos_tracking WHERE pedido_id = $1', [pid]).catch(() => {});
+        await db.query('DELETE FROM public.nodos_pedidos_items WHERE pedido_id = $1', [pid]).catch(() => {});
+        await db.query('DELETE FROM public.nodos_vecinos_movimientos_cc WHERE pedido_vecino_id = $1', [pid]).catch(() => {});
+        await db.query('DELETE FROM public.nodos_movimientos_cta_cte WHERE pedido_vecino_id = $1', [pid]).catch(() => {});
+        await db.query('DELETE FROM public.nodos_pedidos_vecinos WHERE id = $1', [pid]).catch(() => {});
       }
-      if (testVecinoId) {
-        await db.query('DELETE FROM public.nodos_vecinos_movimientos_cc WHERE vecino_id = $1', [testVecinoId]).catch(() => {});
-        await db.query('DELETE FROM public.nodos_vecinos_domicilios WHERE vecino_id = $1', [testVecinoId]).catch(() => {});
-        await db.query('DELETE FROM public.nodos_vecinos WHERE id = $1', [testVecinoId]).catch(() => {});
+      for (const vid of [testVecinoId, testOrphanVecinoId].filter(Boolean)) {
+        await db.query('DELETE FROM public.nodos_vecinos_movimientos_cc WHERE vecino_id = $1', [vid]).catch(() => {});
+        await db.query('DELETE FROM public.nodos_vecinos_domicilios WHERE vecino_id = $1', [vid]).catch(() => {});
+        await db.query('DELETE FROM public.nodos_vecinos WHERE id = $1', [vid]).catch(() => {});
       }
-      await db.query('DELETE FROM public.nodos_auth_challenges WHERE token_publico = $1', [testChallengeToken]).catch(() => {});
-      await db.query('DELETE FROM public.nodos_tienda_carritos_activos WHERE visitor_id = $1', [testVisitorId]).catch(() => {});
-      await db.query('DELETE FROM public.nodos_tienda_eventos WHERE visitor_id = $1', [testVisitorId]).catch(() => {});
-      await db.query('DELETE FROM public.nodos_tienda_visitantes WHERE visitor_id = $1', [testVisitorId]).catch(() => {});
+      await db.query('DELETE FROM public.nodos_auth_challenges WHERE token_publico IN ($1, $2)', [testChallengeToken, testOrphanChallenge]).catch(() => {});
+      await db.query('DELETE FROM public.nodos_tienda_carritos_activos WHERE visitor_id IN ($1, $2)', [testVisitorId, testNoVisCartId]).catch(() => {});
+      await db.query('DELETE FROM public.nodos_tienda_eventos WHERE visitor_id IN ($1, $2)', [testVisitorId, testNoVisCartId]).catch(() => {});
+      await db.query('DELETE FROM public.nodos_tienda_visitantes WHERE visitor_id IN ($1, $2)', [testVisitorId, testNoVisCartId]).catch(() => {});
     } catch (_) {}
     await db.end?.().catch(() => {});
   }

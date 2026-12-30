@@ -378,13 +378,8 @@ async function clasificarVisitanteManualDesdeCentro(visitorId, {
          RETURNING visitor_id, vecino_nombre, vecino_telefono, telefono_normalizado`,
         [vid, rolUp, esAdmin, etqLimpia]
     );
-    if (visUpd.rowCount === 0) {
-        const err = new Error('Visitante no encontrado.');
-        err.statusCode = 404;
-        throw err;
-    }
 
-    await q.query(
+    const evUpd = await q.query(
         `UPDATE public.nodos_tienda_eventos
          SET rol_trafico = $2::varchar,
              es_admin_gestor = $3::boolean
@@ -393,15 +388,51 @@ async function clasificarVisitanteManualDesdeCentro(visitorId, {
         [vid, rolUp, esAdmin]
     );
 
-    await q.query(
+    const cartUpd = await q.query(
         `UPDATE public.nodos_tienda_carritos_activos
          SET rol_trafico = $2::varchar,
              es_admin_gestor = $3::boolean
-         WHERE visitor_id = $1::varchar`,
+         WHERE visitor_id = $1::varchar
+         RETURNING nodo_id, vecino_id, vecino_nombre, vecino_telefono, telefono_normalizado`,
         [vid, rolUp, esAdmin]
     );
 
-    const rowVis = visUpd.rows[0];
+    let rowVis = visUpd.rows[0] || null;
+    if (!rowVis && ((cartUpd.rowCount || 0) > 0 || (evUpd.rowCount || 0) > 0)) {
+        const refCart = cartUpd.rows[0] || {};
+        const insVis = await q.query(
+            `INSERT INTO public.nodos_tienda_visitantes (
+                visitor_id, ultimo_nodo_id, vecino_id, vecino_nombre, vecino_telefono, telefono_normalizado,
+                rol_trafico, es_admin_gestor, etiqueta_dispositivo, dispositivo_modo, sistema_operativo, ultimo_origen_trafico
+             ) VALUES (
+                $1::varchar, $2::int, $3::int, $4::varchar, $5::varchar, $6::varchar,
+                $7::varchar, $8::boolean, $9::varchar, 'Celular', 'Otro', 'Directo'
+             )
+             ON CONFLICT (visitor_id) DO UPDATE SET
+                rol_trafico = EXCLUDED.rol_trafico,
+                es_admin_gestor = EXCLUDED.es_admin_gestor,
+                etiqueta_dispositivo = CASE WHEN EXCLUDED.es_admin_gestor THEN COALESCE(EXCLUDED.etiqueta_dispositivo, public.nodos_tienda_visitantes.etiqueta_dispositivo, 'Interno') ELSE NULL END
+             RETURNING visitor_id, vecino_nombre, vecino_telefono, telefono_normalizado`,
+            [
+                vid,
+                refCart.nodo_id ? Number(refCart.nodo_id) : null,
+                refCart.vecino_id ? Number(refCart.vecino_id) : null,
+                refCart.vecino_nombre || null,
+                refCart.vecino_telefono || null,
+                refCart.telefono_normalizado || null,
+                rolUp,
+                esAdmin,
+                esAdmin ? etqLimpia : null
+            ]
+        );
+        rowVis = insVis.rows[0] || null;
+    }
+
+    if (!rowVis && (cartUpd.rowCount || 0) === 0 && (evUpd.rowCount || 0) === 0) {
+        const err = new Error('Visitante no encontrado.');
+        err.statusCode = 404;
+        throw err;
+    }
     let telAgregado = false;
     if (agregar_telefono_interno && esAdmin && rowVis?.telefono_normalizado) {
         const actuales = await obtenerTelefonosInternosPrueba(q, { forzar: true });
@@ -2562,7 +2593,7 @@ async function obtenerRadarAnaliticaNodos({
     }
     const wherePulsoSql = `WHERE ${pulsoConds.join(' AND ')}`;
 
-    const [carritosAbiertosRes, carritosResumenRes, pulsoResumenRes, pulsoEntornosRes, pulsoErroresRes] = await Promise.all([
+    const [carritosAbiertosRes, carritosResumenRes, pulsoResumenRes, pulsoEntornosRes, pulsoErroresRes, authSinPedidoRes, telsInternosRadar] = await Promise.all([
         db.query(
             `SELECT
                 c.visitor_id,
@@ -2653,7 +2684,59 @@ async function obtenerRadarAnaliticaNodos({
              ORDER BY e.id DESC
              LIMIT 15`,
             pulsoParams
-        )
+        ),
+        aud === 'admin_gestor'
+            ? Promise.resolve({ rows: [] })
+            : db.query(
+                `SELECT DISTINCT ON (ch.nodo_id, COALESCE(NULLIF(TRIM(ch.telefono_normalizado), ''), NULLIF(TRIM(ch.visitor_id), ''), ch.id::text))
+                    ch.id AS challenge_id,
+                    ch.visitor_id,
+                    ch.nodo_id,
+                    nm.slug AS nodo_slug,
+                    nm.nombre_marca AS nodo_nombre,
+                    nm.color_primario AS nodo_color,
+                    COALESCE(nv.id, ch.vecino_id) AS vecino_id,
+                    COALESCE(nv.nombre_completo, NULLIF(TRIM(ch.nombre_sugerido), '')) AS vecino_nombre,
+                    COALESCE(nv.telefono_whatsapp, NULLIF(TRIM(ch.telefono_normalizado), '')) AS vecino_telefono,
+                    COALESCE(nv.telefono_normalizado, NULLIF(TRIM(ch.telefono_normalizado), '')) AS telefono_normalizado,
+                    COALESCE(ch.es_simulacion, false) AS es_simulacion,
+                    ch.items_carrito_json,
+                    ch.estado,
+                    ch.verificado_at,
+                    ch.created_at,
+                    COALESCE(v.es_admin_gestor, false) AS vis_es_admin,
+                    TO_CHAR(COALESCE(ch.verificado_at, ch.created_at) AT TIME ZONE 'America/Argentina/Buenos_Aires', 'DD/MM/YYYY HH24:MI') AS actualizado_art,
+                    EXTRACT(EPOCH FROM (NOW() - COALESCE(ch.verificado_at, ch.created_at)))::int AS segundos_inactivo
+                 FROM public.nodos_auth_challenges ch
+                 JOIN public.nodos_maestro nm ON nm.id = ch.nodo_id
+                 LEFT JOIN public.nodos_tienda_visitantes v ON v.visitor_id = ch.visitor_id
+                 LEFT JOIN public.nodos_vecinos nv
+                   ON nv.nodo_id = ch.nodo_id
+                  AND (nv.id = ch.vecino_id OR (ch.telefono_normalizado IS NOT NULL AND nv.telefono_normalizado = ch.telefono_normalizado))
+                 WHERE ch.created_at >= NOW() - INTERVAL '14 days'
+                   AND ch.tipo IN ('WABA_CLICK_TO_VERIFY', 'WABA_OUTBOUND_OTP', 'EMAIL_OTP')
+                   AND (NULLIF(TRIM(ch.telefono_normalizado), '') IS NOT NULL OR NULLIF(TRIM(ch.nombre_sugerido), '') IS NOT NULL)
+                   AND ($1::int IS NULL OR ch.nodo_id = $1::int)
+                   AND ($2::boolean = true OR COALESCE(ch.es_simulacion, false) = false)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM public.nodos_pedidos_vecinos npv
+                       WHERE npv.nodo_id = ch.nodo_id
+                         AND COALESCE(npv.estado_operativo, '') NOT ILIKE '%ANULAD%'
+                         AND (
+                             (ch.vecino_id IS NOT NULL AND npv.vecino_id = ch.vecino_id)
+                             OR (NULLIF(TRIM(ch.telefono_normalizado), '') IS NOT NULL
+                                 AND RIGHT(REGEXP_REPLACE(COALESCE(npv.vecino_telefono, ''), '[^0-9]', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(ch.telefono_normalizado, '[^0-9]', '', 'g'), 10))
+                         )
+                         AND npv.created_at >= ch.created_at - INTERVAL '2 hours'
+                   )
+                 ORDER BY ch.nodo_id,
+                          COALESCE(NULLIF(TRIM(ch.telefono_normalizado), ''), NULLIF(TRIM(ch.visitor_id), ''), ch.id::text),
+                          (ch.verificado_at IS NOT NULL) DESC,
+                          ch.id DESC
+                 LIMIT 30`,
+                [filtroNodoId || null, Boolean(incluirSimulacionRadar)]
+            ),
+        obtenerTelefonosInternosPrueba()
     ]);
 
     const catalogoSkuOficialRes = await db.query(
@@ -2714,6 +2797,60 @@ async function obtenerRadarAnaliticaNodos({
             estado_carrito: minInactivo >= 10 ? 'ABANDONADO' : 'EN_TIENDA_AHORA'
         };
     });
+
+    // Incorporar validaciones WABA/OTP recientes sin pedido ni carrito capturado (ej. bloqueadores de /telemetria)
+    const vistosVisSet = new Set(carritosSinCerrar.map(c => String(c.visitor_id || '').trim()).filter(Boolean));
+    const vistosTelSet = new Set(carritosSinCerrar.map(c => normalizarTelefonoSimple(c.telefono_normalizado || c.vecino_telefono)).filter(Boolean));
+    const listaTelsInternos = Array.isArray(telsInternosRadar) ? telsInternosRadar : [];
+    for (const ch of (authSinPedidoRes?.rows || [])) {
+        if (ch.vis_es_admin) continue;
+        const telCh = normalizarTelefonoSimple(ch.telefono_normalizado || ch.vecino_telefono || '');
+        const visCh = String(ch.visitor_id || '').trim();
+        if (visCh && vistosVisSet.has(visCh)) continue;
+        if (telCh && vistosTelSet.has(telCh)) continue;
+        if (telCh && listaTelsInternos.some(t => telefonosCoinciden(t.telefono_normalizado, telCh))) continue;
+
+        const rawItemsCh = Array.isArray(ch.items_carrito_json) ? ch.items_carrito_json : [];
+        const itemsCh = normalizarItemsCarritoLamda(rawItemsCh);
+        const unidadesCh = itemsCh.reduce((acc, it) => acc + Number(it.cantidad || 1), 0);
+        const subtotalCh = itemsCh.reduce((acc, it) => acc + Number(it.subtotal || 0), 0);
+        const minInactCh = Math.max(0, Math.round(Number(ch.segundos_inactivo || 0) / 60));
+        const vidOut = visCh || `ch_orphan_${ch.challenge_id}`;
+        if (visCh) vistosVisSet.add(visCh);
+        if (telCh) vistosTelSet.add(telCh);
+
+        carritosSinCerrar.push({
+            visitor_id: vidOut,
+            alias_corto: '#' + String(vidOut).slice(-4).toUpperCase(),
+            nodo_id: ch.nodo_id ? Number(ch.nodo_id) : null,
+            nodo_slug: ch.nodo_slug || '',
+            nodo_nombre: ch.nodo_nombre || 'Nodo',
+            nodo_color: ch.nodo_color || '#16a34a',
+            identificado: Boolean(ch.vecino_id || ch.vecino_nombre || ch.vecino_telefono || ch.telefono_normalizado),
+            vecino_id: ch.vecino_id ? Number(ch.vecino_id) : null,
+            vecino_nombre: ch.vecino_nombre || null,
+            vecino_telefono: ch.vecino_telefono || ch.telefono_normalizado || null,
+            telefono_normalizado: ch.telefono_normalizado || null,
+            rol_trafico: 'CLIENTE',
+            es_admin_gestor: false,
+            es_simulacion: Boolean(ch.es_simulacion),
+            etiqueta_dispositivo: null,
+            dispositivo_modo: 'Celular',
+            sistema_operativo: 'Otro',
+            origen_trafico: 'WhatsApp Auth',
+            unidades: unidadesCh,
+            subtotal: Number(subtotalCh.toFixed(2)),
+            items: itemsCh,
+            ultimo_paso_checkout: ch.verificado_at ? '✅ Validó WhatsApp sin cerrar pedido' : 'Intentó validar WhatsApp',
+            actualizado_at: ch.verificado_at || ch.created_at,
+            actualizado_art: ch.actualizado_art || formatearFechaHoraArt(ch.verificado_at || ch.created_at),
+            antiguedad_label: formatearAntiguedadLegible(ch.segundos_inactivo || 0),
+            minutos_inactivo: minInactCh,
+            estado_carrito: 'VALIDACION_SIN_PEDIDO',
+            es_intento_validacion_sin_carrito: true
+        });
+    }
+    carritosSinCerrar.sort((a, b) => new Date(b.actualizado_at || 0).getTime() - new Date(a.actualizado_at || 0).getTime());
 
     // Agrupar eventos unificando sesiones del mismo telefono_normalizado + nodo_id + fecha + rol (+ sim/real)
     const gruposMap = new Map();
@@ -3336,9 +3473,50 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
         }
     }
 
+    const [catRes, authSinPedGestorRes, telsInternosGestor] = await Promise.all([
+        Promise.resolve(catalogoNodoRes),
+        db.query(
+            `SELECT DISTINCT ON (COALESCE(NULLIF(TRIM(ch.telefono_normalizado), ''), NULLIF(TRIM(ch.visitor_id), ''), ch.id::text))
+                ch.id AS challenge_id,
+                ch.visitor_id,
+                ch.vecino_id,
+                ch.nombre_sugerido,
+                ch.telefono_normalizado,
+                ch.items_carrito_json,
+                ch.verificado_at,
+                TO_CHAR(COALESCE(ch.verificado_at, ch.created_at) AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS fecha_iso,
+                TO_CHAR(COALESCE(ch.verificado_at, ch.created_at) AT TIME ZONE 'America/Argentina/Buenos_Aires', 'HH24:MI') AS hora_art
+             FROM public.nodos_auth_challenges ch
+             LEFT JOIN public.nodos_tienda_visitantes v ON v.visitor_id = ch.visitor_id
+             WHERE ch.nodo_id = $1::int
+               AND ch.tipo IN ('WABA_CLICK_TO_VERIFY', 'WABA_OUTBOUND_OTP', 'EMAIL_OTP')
+               AND ($3::boolean = true OR COALESCE(ch.es_simulacion, false) = false)
+               AND COALESCE(v.es_admin_gestor, false) = false
+               AND (NULLIF(TRIM(ch.telefono_normalizado), '') IS NOT NULL OR NULLIF(TRIM(ch.nombre_sugerido), '') IS NOT NULL)
+               AND (COALESCE(ch.verificado_at, ch.created_at) AT TIME ZONE 'America/Argentina/Buenos_Aires')::date >= $2::date
+               AND NOT EXISTS (
+                   SELECT 1 FROM public.nodos_pedidos_vecinos npv
+                   WHERE npv.nodo_id = ch.nodo_id
+                     AND COALESCE(npv.estado_operativo, '') NOT ILIKE '%ANULAD%'
+                     AND (
+                         (ch.vecino_id IS NOT NULL AND npv.vecino_id = ch.vecino_id)
+                         OR (NULLIF(TRIM(ch.telefono_normalizado), '') IS NOT NULL
+                             AND RIGHT(REGEXP_REPLACE(COALESCE(npv.vecino_telefono, ''), '[^0-9]', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(ch.telefono_normalizado, '[^0-9]', '', 'g'), 10))
+                     )
+                     AND npv.created_at >= ch.created_at - INTERVAL '2 hours'
+               )
+             ORDER BY COALESCE(NULLIF(TRIM(ch.telefono_normalizado), ''), NULLIF(TRIM(ch.visitor_id), ''), ch.id::text),
+                      (ch.verificado_at IS NOT NULL) DESC,
+                      ch.id DESC
+             LIMIT 30`,
+            [nodoId, desdeIso, incluirSimulacion]
+        ),
+        obtenerTelefonosInternosPrueba()
+    ]);
+
     const catByOferta = new Map();
     const catBySku = new Map();
-    for (const row of catalogoNodoRes.rows) {
+    for (const row of catRes.rows) {
         if (row.oferta_id) catByOferta.set(Number(row.oferta_id), row);
         if (row.sku_upper) catBySku.set(row.sku_upper, row);
     }
@@ -3647,6 +3825,59 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
             ultimo_paso_checkout: cart.ultimo_paso_checkout || null,
             hora_art: cart.hora_art,
             items: itemsResueltos
+        });
+    }
+
+    for (const ch of (authSinPedGestorRes?.rows || [])) {
+        const dia = diasMap.get(ch.fecha_iso);
+        if (!dia) continue;
+        const telCh = normalizarTelefonoSimple(ch.telefono_normalizado || '');
+        if (telCh && (telsInternosGestor || []).some(t => telefonosCoinciden(t.telefono_normalizado, telCh))) continue;
+        const yaEnDia = dia.carritos_sin_cerrar.some(c =>
+            (ch.visitor_id && c.visitor_id && c.visitor_id === ch.visitor_id) ||
+            (telCh && normalizarTelefonoSimple(c.cliente_telefono || '') === telCh)
+        );
+        if (yaEnDia) continue;
+        const persona = resolverPersonaNodo({
+            vecinoId: ch.vecino_id,
+            telefono: ch.telefono_normalizado,
+            visitorId: ch.visitor_id,
+            fallbackId: `ch_${ch.challenge_id}`
+        });
+        const rawItemsCh = Array.isArray(ch.items_carrito_json) ? ch.items_carrito_json : [];
+        const itemsResueltos = rawItemsCh.slice(0, 10).map((it) => {
+            const refOf = it?.oferta_id ? catByOferta.get(Number(it.oferta_id)) : null;
+            const rawSku = String(it?.sku || it?.sku_nodo || '').trim();
+            const refSku = rawSku ? catBySku.get(rawSku.toUpperCase()) : null;
+            const ref = refOf || refSku;
+            const sku = ref?.sku_oficial || rawSku || '';
+            const nombreOficial = ref?.nombre_oficial_lamda || String(it?.nombre || 'Producto').trim();
+            const nomVidRaw = ref?.nombre_vidriera_personalizado || '';
+            const nombreVidriera = (nomVidRaw && nomVidRaw.toLowerCase() !== nombreOficial.toLowerCase()) ? nomVidRaw : null;
+            return {
+                oferta_id: ref?.oferta_id ? Number(ref.oferta_id) : (it?.oferta_id ? Number(it.oferta_id) : null),
+                sku,
+                nombre_oficial_lamda: nombreOficial,
+                nombre_vidriera: nombreVidriera,
+                cantidad: Number(it?.cantidad || 1),
+                subtotal: Number(it?.subtotal || 0)
+            };
+        });
+        const nombreFinalCh = (persona.es_identificado && persona.nombre) ? persona.nombre : (String(ch.nombre_sugerido || '').trim() || null);
+        const telFinalCh = (persona.es_identificado && persona.telefono) ? String(persona.telefono) : (telCh || null);
+        dia.carritos_sin_cerrar.push({
+            estado: 'VALIDACION_SIN_PEDIDO',
+            visitor_id: ch.visitor_id || `ch_orphan_${ch.challenge_id}`,
+            es_identificado: Boolean(nombreFinalCh || telFinalCh),
+            cliente_vecino_id: persona.vecino_id ? Number(persona.vecino_id) : null,
+            cliente_nombre: nombreFinalCh,
+            cliente_telefono: telFinalCh,
+            unidades: itemsResueltos.reduce((acc, it) => acc + Number(it.cantidad || 1), 0),
+            subtotal: itemsResueltos.reduce((acc, it) => acc + Number(it.subtotal || 0), 0),
+            ultimo_paso_checkout: ch.verificado_at ? 'Validó WhatsApp sin cerrar pedido' : 'Intentó validar WhatsApp',
+            hora_art: ch.hora_art,
+            items: itemsResueltos,
+            es_intento_validacion_sin_carrito: true
         });
     }
 

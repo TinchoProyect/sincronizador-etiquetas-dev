@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Centro de Nodos — Sistema LAMDA</title>
   <script src="/lamda-cloud-runtime.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
   <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v2"></script>
   <script src="/shared/geo-poligono-helper.js?v=cobertura_v4"></script>
   <script src="/shared/cobertura-barrial-helper.js?v=cobertura_v4"></script>
@@ -2720,7 +2721,14 @@
         <div class="panel-card" style="margin-bottom:14px;">
           <div class="panel-title">
             <span>Carritos abiertos / abandonados (${carts.length})</span>
-            <span style="font-size:0.75rem; font-weight:600; color:var(--muted);">Desglose por nodo con fecha ART y artículos reales</span>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <span style="font-size:0.75rem; font-weight:600; color:var(--muted);">Desglose por nodo con fecha ART y artículos reales</span>
+              <button type="button" class="btn solid-blue" data-testid="btn-centro-nuevo-pedido-asistido"
+                style="padding:5px 10px; font-size:0.74rem; font-weight:800;"
+                onclick="abrirModalArmarPedidoCarritoCentro('${ctxCacheKey}', null)">
+                ➕ Cargar pedido asistido
+              </button>
+            </div>
           </div>
           ${carts.length === 0
             ? `<div style="padding:14px 4px; font-size:0.83rem; color:var(--muted);">No hay carritos pendientes sin confirmar para este filtro.</div>`
@@ -2761,29 +2769,35 @@
                             <div style="font-size:0.72rem; color:var(--muted);">${esc(c.antiguedad_label || '')}</div>
                           </td>
                           <td style="min-width:240px;">
-                            ${(c.items || []).map(it => `
-                              <div style="font-size:0.78rem; padding:1px 0;">
-                                <strong>${Number(it.cantidad)}x</strong> ${esc(it.nombre)}${it.presentacion ? ` <span style="color:var(--muted);">(${esc(it.presentacion)})</span>` : ''}
-                              </div>
-                            `).join('')}
+                            ${(c.items || []).length > 0
+                              ? (c.items || []).map(it => `
+                                  <div style="font-size:0.78rem; padding:1px 0;">
+                                    <strong>${Number(it.cantidad)}x</strong> ${esc(it.nombre)}${it.presentacion ? ` <span style="color:var(--muted);">(${esc(it.presentacion)})</span>` : ''}
+                                  </div>
+                                `).join('')
+                              : `<div style="font-size:0.76rem; color:var(--muted); font-style:italic;">Sin carrito capturado · Elegí los artículos al armar</div>`}
                           </td>
                           <td>
-                            <span class="badge-pill" style="background:${c.estado_carrito === 'ABANDONADO' ? '#fef3c7' : '#dcfce7'}; color:${c.estado_carrito === 'ABANDONADO' ? '#92400e' : '#166534'};">
-                              ${c.estado_carrito === 'ABANDONADO' ? 'Abandonado' : 'Activo en tienda'}
-                            </span>
+                            ${c.estado_carrito === 'VALIDACION_SIN_PEDIDO'
+                              ? `<span class="badge-pill" style="background:#dbeafe; color:#1e40af; border:1px solid #93c5fd;">📱 Validó WA sin pedido</span>`
+                              : `<span class="badge-pill" style="background:${c.estado_carrito === 'ABANDONADO' ? '#fef3c7' : '#dcfce7'}; color:${c.estado_carrito === 'ABANDONADO' ? '#92400e' : '#166534'};">
+                                  ${c.estado_carrito === 'ABANDONADO' ? 'Abandonado' : 'Activo en tienda'}
+                                </span>`}
                             ${c.ultimo_paso_checkout ? `<div style="font-size:0.71rem; color:var(--muted); margin-top:3px;">${esc(c.ultimo_paso_checkout)}</div>` : ''}
                           </td>
                           <td style="text-align:right; font-weight:900; white-space:nowrap;">
-                            ${fmtMoneda(c.subtotal)}
+                            ${Number(c.unidades || 0) > 0 ? fmtMoneda(c.subtotal) : '—'}
                             <div style="font-size:0.71rem; font-weight:600; color:var(--muted);">${Number(c.unidades || 0)} u.</div>
                           </td>
                           <td style="text-align:right; white-space:nowrap;">
                             <div style="display:inline-flex; gap:5px; flex-wrap:wrap; justify-content:flex-end;">
                               ${!c.es_admin_gestor ? `<button type="button" class="btn" data-testid="btn-centro-armar-pedido-carrito-${idxCart}" style="padding:4px 8px; font-size:0.73rem; border-color:#1d4ed8; background:#eff6ff; color:#1d4ed8; font-weight:800;" onclick="abrirModalArmarPedidoCarritoCentro('${ctxCacheKey}', ${idxCart})">🛒 Armar pedido</button>` : ''}
                               ${telRaw ? `<button type="button" class="btn" style="padding:4px 8px; font-size:0.73rem; border-color:#86efac; background:#f0fdf4; color:#15803d;" onclick="abrirContactoInternoCarrito('${ctxCacheKey}', ${idxCart})">Contactar</button>` : ''}
-                              ${c.es_admin_gestor
-                                ? `<button type="button" class="btn" style="padding:4px 8px; font-size:0.72rem;" onclick="clasificarVisitanteDesdeCentro('${esc(c.visitor_id)}', 'CLIENTE', false, '${ctxCacheKey}')">Marcar cliente</button>`
-                                : `<button type="button" class="btn" style="padding:4px 8px; font-size:0.72rem;" onclick="clasificarVisitanteDesdeCentro('${esc(c.visitor_id)}', 'LAMDA_SUPERADMIN', ${telRaw ? 'true' : 'false'}, '${ctxCacheKey}')">Marcar interno</button>`}
+                              ${(c.visitor_id && !String(c.visitor_id).startsWith('ch_orphan_'))
+                                ? (c.es_admin_gestor
+                                    ? `<button type="button" class="btn" style="padding:4px 8px; font-size:0.72rem;" onclick="clasificarVisitanteDesdeCentro('${esc(c.visitor_id)}', 'CLIENTE', false, '${ctxCacheKey}', this)">Marcar cliente</button>`
+                                    : `<button type="button" class="btn" style="padding:4px 8px; font-size:0.72rem;" onclick="clasificarVisitanteDesdeCentro('${esc(c.visitor_id)}', 'LAMDA_SUPERADMIN', ${telRaw ? 'true' : 'false'}, '${ctxCacheKey}', this)">Marcar interno</button>`)
+                                : ''}
                             </div>
                           </td>
                         </tr>`;
@@ -3007,7 +3021,24 @@
       host.innerHTML = bannerHtml + kpisHtml + comparativaHtml + cartsHtml + consultasStockHtml + resumenInteresHtml + feedHtml;
     }
 
-    async function clasificarVisitanteDesdeCentro(visitorId, rol, conTel, contexto = 'ficha') {
+    async function _asegurarSwalCentro() {
+      if (typeof window.Swal === 'function' || (window.Swal && typeof window.Swal.fire === 'function')) return true;
+      return new Promise((resolve) => {
+        const s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/sweetalert2@11';
+        s.async = true;
+        s.onload = () => resolve(Boolean(window.Swal));
+        s.onerror = () => resolve(false);
+        document.head.appendChild(s);
+      });
+    }
+
+    async function clasificarVisitanteDesdeCentro(visitorId, rol, conTel, contexto = 'ficha', btnEl = null) {
+      const origTxt = btnEl ? btnEl.textContent : '';
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = '⏳...';
+      }
       try {
         const resp = await fetch(`/api/produccion/nodos/centro-analitica/visitante/${encodeURIComponent(visitorId)}/clasificar`, {
           method: 'POST',
@@ -3019,16 +3050,32 @@
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || !data.ok) {
-          alert(data.error || 'No se pudo reclasificar el visitante.');
+          if (btnEl) { btnEl.disabled = false; btnEl.textContent = origTxt; }
+          if (window.Swal?.fire) {
+            await window.Swal.fire({ icon: 'error', title: 'No se pudo reclasificar', text: data.error || 'Error desconocido.' });
+          } else {
+            alert(data.error || 'No se pudo reclasificar el visitante.');
+          }
           return;
         }
         await cargarResumenNodos(false);
         if (CSTATE.tabActiva === 'radar') {
           await cargarRadarAnalitica(false);
-        } else if (CSTATE.subtabFicha === 'actividad') {
+        } else if (CSTATE.nodoSeleccionadoId) {
           await cargarActividadNodoFicha(false);
         }
+        if (window.Swal?.fire) {
+          window.Swal.fire({
+            toast: true,
+            position: 'top-end',
+            icon: 'success',
+            title: rol === 'CLIENTE' ? 'Marcado como cliente real' : 'Marcado como interno/prueba',
+            timer: 1700,
+            showConfirmButton: false
+          });
+        }
       } catch (err) {
+        if (btnEl) { btnEl.disabled = false; btnEl.textContent = origTxt; }
         alert('Error reclasificando visitante: ' + err.message);
       }
     }
@@ -3267,18 +3314,21 @@
       return pts;
     }
 
-    async function abrirModalArmarPedidoCarritoCentro(ctxKey, idxCart) {
+    async function abrirModalArmarPedidoCarritoCentro(ctxKey, idxCart = null) {
+      await _asegurarSwalCentro();
       const d = CSTATE._ultimosDatosPanel?.[ctxKey] || CSTATE.fichaActividad.datos || CSTATE.radar.datos;
       const carts = d?.carritos_sin_cerrar || [];
-      const cart = carts[idxCart];
-      if (!cart) return;
+      const cart = (idxCart !== null && idxCart !== undefined) ? (carts[idxCart] || null) : null;
 
-      const nodoId = Number(cart.nodo_id || CSTATE.nodoSeleccionadoId || 0);
-      let nodoSlug = String(cart.nodo_slug || '').trim();
+      let nodoId = Number(cart?.nodo_id || CSTATE.nodoSeleccionadoId || 0);
+      if (!nodoId && Array.isArray(CSTATE.nodos) && CSTATE.nodos.length > 0) {
+        nodoId = Number(CSTATE.nodos.find(n => n.activo !== false)?.id || CSTATE.nodos[0].id || 0);
+      }
+      let nodoSlug = String(cart?.nodo_slug || '').trim();
       let nodoMeta = (CSTATE.nodos || []).find(n => Number(n.id) === nodoId) || null;
       if (!nodoSlug && nodoMeta?.slug) nodoSlug = nodoMeta.slug;
       if (!nodoId || !nodoSlug) {
-        return Swal.fire({ icon: 'error', title: 'Nodo no identificado', text: 'No se pudo determinar el Nodo del carrito.' });
+        return Swal.fire({ icon: 'error', title: 'Nodo no identificado', text: 'No se pudo determinar el Nodo para cargar el pedido.' });
       }
 
       let portalData = null;
@@ -3288,37 +3338,40 @@
         if (rp.ok && jp.ok) portalData = jp;
       } catch (_) {}
 
-      const nodoCfg = portalData?.nodo || nodoMeta || { id: nodoId, slug: nodoSlug, nombre_marca: cart.nodo_nombre || nodoSlug };
-      const catalogo = Array.isArray(portalData?.catalogo) ? portalData.catalogo : [];
+      const nodoCfg = portalData?.nodo || nodoMeta || { id: nodoId, slug: nodoSlug, nombre_marca: cart?.nodo_nombre || nodoSlug };
+      const catalogo = Array.isArray(portalData?.ofertas_publicadas) && portalData.ofertas_publicadas.length > 0
+        ? portalData.ofertas_publicadas
+        : (Array.isArray(portalData?.catalogo) && portalData.catalogo.length > 0
+            ? portalData.catalogo
+            : (Array.isArray(portalData?.todas_ofertas_gestor) ? portalData.todas_ofertas_gestor : []));
       const permiteRetiro = nodoCfg.permitir_retiro_nodo !== false;
       const permiteReparto = Boolean(nodoCfg.permitir_reparto_propio ?? nodoCfg.permitir_envio_barrial ?? true);
       const permiteEfvo = Boolean(nodoCfg.cobro_efectivo_entrega && !nodoCfg.solo_transferencia_bancaria);
 
-      const itemsEdit = (Array.isArray(cart.items) ? cart.items : []).map(it => {
+      const itemsEdit = (Array.isArray(cart?.items) ? cart.items : []).map(it => {
         const oid = Number(it.oferta_id || 0);
         const sku = String(it.sku || it.sku_nodo || '').trim();
         const matchCat = catalogo.find(x => (oid && Number(x.oferta_id || x.id) === oid) || (sku && String(x.sku_nodo || '').toUpperCase() === sku.toUpperCase()));
         return {
           oferta_id: matchCat ? Number(matchCat.oferta_id || matchCat.id) : oid,
           sku: matchCat?.sku_nodo || sku,
-          nombre: matchCat?.nombre_oficial_lamda || it.nombre || matchCat?.nombre_publico || 'Producto',
+          nombre: matchCat?.nombre_oficial_lamda || matchCat?.nombre_base_oficial || it.nombre || matchCat?.nombre_publico || 'Producto',
           precio: Number(matchCat?.precio_venta_vecino || it.precio || (Number(it.subtotal || 0) / Math.max(1, Number(it.cantidad || 1))) || 0),
           cantidad: Math.max(1, Math.round(Number(it.cantidad || 1)))
         };
       }).filter(it => it.oferta_id > 0);
 
-      if (itemsEdit.length === 0) {
-        return Swal.fire({ icon: 'warning', title: 'Sin artículos válidos', text: 'Este carrito no contiene ofertas publicadas activas para convertir en pedido.' });
-      }
-
       const modInicial = permiteReparto ? 'ENVIO_BARRIAL' : (permiteRetiro ? 'RETIRO_NODO' : 'ENVIO_BARRIAL');
-      const telIni = String(cart.vecino_telefono || cart.telefono_normalizado || '').replace(/\D+/g, '').replace(/^549/, '');
+      const telIni = String(cart?.vecino_telefono || cart?.telefono_normalizado || '').replace(/\D+/g, '').replace(/^549/, '');
       _centroCartRescuePin = null;
 
       const renderItemsHtml = () => {
         const tot = itemsEdit.reduce((acc, it) => acc + it.precio * it.cantidad, 0);
+        if (itemsEdit.length === 0) {
+          return `<div style="border:1px dashed #cbd5e1; border-radius:8px; padding:10px; text-align:center; font-size:0.79rem; color:#64748b; background:#f8fafc;">Todavía no agregaste productos. Usá el buscador de abajo para sumar artículos (ej: <strong>MFSx1</strong>).</div>`;
+        }
         return `
-          <div style="border:1px solid #cbd5e1; border-radius:8px; overflow:hidden; margin-bottom:8px;">
+          <div style="border:1px solid #cbd5e1; border-radius:8px; overflow:hidden;">
             ${itemsEdit.map((it, i) => `
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 10px; border-bottom:1px solid #f1f5f9; font-size:0.81rem;">
                 <div style="min-width:0; flex:1;">
@@ -3341,6 +3394,33 @@
         `;
       };
 
+      const renderCatalogoBusquedaHtml = (qRaw = '') => {
+        const terms = String(qRaw || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const matches = catalogo.filter(o => {
+          if (terms.length === 0) return true;
+          const bag = [o.sku_nodo, o.nombre_oficial_lamda, o.nombre_base_oficial, o.presentacion_etiqueta, o.nombre_publico, o.nombre_vidriera_personalizado].filter(Boolean).join(' ').toLowerCase();
+          return terms.every(t => bag.includes(t));
+        }).slice(0, 12);
+        if (matches.length === 0) {
+          return `<div style="padding:8px; text-align:center; font-size:0.76rem; color:#64748b;">No se encontraron productos para ese filtro.</div>`;
+        }
+        return matches.map(o => {
+          const oid = Number(o.oferta_id || o.id || 0);
+          const sku = String(o.sku_nodo || '').trim();
+          const nom = String(o.nombre_oficial_lamda || o.nombre_base_oficial || o.nombre_publico || 'Producto').trim();
+          const precio = Number(o.precio_venta_vecino || 0);
+          return `
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:5px 8px; border-bottom:1px solid #f1f5f9; font-size:0.77rem;">
+              <div style="min-width:0; flex:1;">
+                <strong>${sku ? `[${esc(sku)}] ` : ''}${esc(nom)}</strong>
+                <span style="color:#64748b; margin-left:4px;">${fmtMoneda(precio)}</span>
+              </div>
+              <button type="button" class="btn" data-rescue-add-oid="${oid}" style="padding:2px 8px; font-size:0.73rem; border-color:#15803d; color:#15803d; font-weight:800;">+ Sumar</button>
+            </div>
+          `;
+        }).join('');
+      };
+
       const resModal = await Swal.fire({
         title: `🛒 Armar pedido asistido · ${String(nodoCfg.nombre_marca || nodoSlug).split('·')[0].trim()}`,
         width: 720,
@@ -3350,10 +3430,19 @@
               Convierte el carrito abierto en un pedido real (#NB-...) sin exigir pin GPS inmediato. Luego vos o el titular del Nodo pueden ubicar/corregir el pin en <strong>Mapa de Clientes</strong>.
             </div>
             <div id="cr-items-box">${renderItemsHtml()}</div>
+            ${catalogo.length > 0 ? `
+              <div style="display:flex; flex-direction:column; gap:5px;">
+                <input id="cr-cat-search" type="search" placeholder="🔎 Sumar artículo del catálogo (ej: MFSx1, pasas, mix)..."
+                  style="width:100%; padding:7px 10px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.81rem;">
+                <div id="cr-cat-lista" style="max-height:115px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:7px; background:#fff;">
+                  ${renderCatalogoBusquedaHtml('')}
+                </div>
+              </div>
+            ` : ''}
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
               <div>
                 <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Nombre y apellido *</label>
-                <input id="cr-nombre" type="text" value="${esc(cart.vecino_nombre || '')}" placeholder="Ej: Ana García"
+                <input id="cr-nombre" type="text" value="${esc(cart?.vecino_nombre || '')}" placeholder="Ej: Ana García"
                   style="width:100%; padding:8px 10px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.84rem;">
               </div>
               <div>
@@ -3413,11 +3502,11 @@
             box.querySelectorAll('[data-rescue-dec]').forEach(btn => {
               btn.addEventListener('click', () => {
                 const i = Number(btn.getAttribute('data-rescue-dec'));
-                if (itemsEdit[i] && itemsEdit[i].cantidad > 1) {
-                  itemsEdit[i].cantidad -= 1;
-                  box.innerHTML = renderItemsHtml();
-                  bindItemBtns();
-                }
+                if (!itemsEdit[i]) return;
+                if (itemsEdit[i].cantidad > 1) itemsEdit[i].cantidad -= 1;
+                else itemsEdit.splice(i, 1);
+                box.innerHTML = renderItemsHtml();
+                bindItemBtns();
               });
             });
             box.querySelectorAll('[data-rescue-inc]').forEach(btn => {
@@ -3431,7 +3520,40 @@
               });
             });
           };
+          const bindCatBtns = () => {
+            const catBox = document.getElementById('cr-cat-lista');
+            if (!catBox) return;
+            catBox.querySelectorAll('[data-rescue-add-oid]').forEach(btn => {
+              btn.addEventListener('click', () => {
+                const oid = Number(btn.getAttribute('data-rescue-add-oid'));
+                const existing = itemsEdit.find(x => Number(x.oferta_id) === oid);
+                if (existing) {
+                  existing.cantidad += 1;
+                } else {
+                  const found = catalogo.find(x => Number(x.oferta_id || x.id) === oid);
+                  if (!found) return;
+                  itemsEdit.push({
+                    oferta_id: oid,
+                    sku: String(found.sku_nodo || '').trim(),
+                    nombre: String(found.nombre_oficial_lamda || found.nombre_base_oficial || found.nombre_publico || 'Producto').trim(),
+                    precio: Number(found.precio_venta_vecino || 0),
+                    cantidad: 1
+                  });
+                }
+                const box = document.getElementById('cr-items-box');
+                if (box) { box.innerHTML = renderItemsHtml(); bindItemBtns(); }
+              });
+            });
+          };
+          document.getElementById('cr-cat-search')?.addEventListener('input', (ev) => {
+            const catBox = document.getElementById('cr-cat-lista');
+            if (catBox) {
+              catBox.innerHTML = renderCatalogoBusquedaHtml(ev.target.value);
+              bindCatBtns();
+            }
+          });
           bindItemBtns();
+          bindCatBtns();
 
           const selMod = document.getElementById('cr-modalidad');
           const envWrap = document.getElementById('cr-envio-wrap');
@@ -3510,6 +3632,10 @@
           }
         },
         preConfirm: () => {
+          if (itemsEdit.length === 0) {
+            Swal.showValidationMessage('Sumá al menos un producto usando el buscador.');
+            return false;
+          }
           const nombre = String(document.getElementById('cr-nombre')?.value || '').trim();
           const tel = String(document.getElementById('cr-telefono')?.value || '').trim();
           if (nombre.split(/\s+/).filter(Boolean).length < 2) {
@@ -3529,7 +3655,7 @@
             return false;
           }
           return {
-            visitor_id: cart.visitor_id || undefined,
+            visitor_id: (cart?.visitor_id && !String(cart.visitor_id).startsWith('ch_orphan_')) ? cart.visitor_id : undefined,
             vecino_nombre: nombre,
             vecino_telefono: tel,
             modalidad_entrega: mod,
@@ -3560,10 +3686,14 @@
           throw new Error(json.error || 'No se pudo registrar el pedido asistido.');
         }
 
-        if (ctxKey === 'global' && typeof cargarRadarAnaliticaCentro === 'function') {
-          cargarRadarAnaliticaCentro().catch(() => {});
-        } else if (typeof cargarActividadFichaNodo === 'function') {
-          cargarActividadFichaNodo().catch(() => {});
+        if (ctxKey === 'global' && typeof cargarRadarAnalitica === 'function') {
+          await Promise.all([cargarResumenNodos(false), cargarRadarAnalitica(false)]).catch(() => {});
+        } else {
+          await Promise.all([
+            cargarResumenNodos(false),
+            typeof cargarActividadNodoFicha === 'function' ? cargarActividadNodoFicha(false) : Promise.resolve(),
+            typeof seleccionarNodoFicha === 'function' && Number(CSTATE.nodoSeleccionadoId) === nodoId ? seleccionarNodoFicha(nodoId, false) : Promise.resolve()
+          ]).catch(() => {});
         }
 
         const ped = json.pedido || {};
