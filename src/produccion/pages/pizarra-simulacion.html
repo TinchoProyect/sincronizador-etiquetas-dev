@@ -331,6 +331,19 @@
       border-color: #38bdf8 !important;
     }
 
+    /* Solapa Al Día: Participa en el trazado y no tiene cambios pendientes */
+    .ldn-tab.ldn-tab-al-dia:not(.active) {
+      border-color: rgba(16, 185, 129, 0.45) !important;
+      background: rgba(16, 185, 129, 0.10) !important;
+      color: #d1fae5 !important;
+      box-shadow: 0 0 8px rgba(16, 185, 129, 0.14) !important;
+    }
+
+    .ldn-tab.ldn-tab-al-dia.active {
+      box-shadow: 0 0 12px rgba(16, 185, 129, 0.4) !important;
+      border-color: #10b981 !important;
+    }
+
     /* Solapa Apagada: Sin incidencia en la lnea de negocio */
     .ldn-tab.ldn-tab-apagada:not(.active) {
       opacity: 0.35 !important;
@@ -364,10 +377,62 @@
     }
 
     .ldn-incidence-badge.activa {
-      background: rgba(16, 185, 129, 0.22);
+      background: rgba(245, 158, 11, 0.22);
+      color: #fbbf24;
+      border: 1px solid rgba(245, 158, 11, 0.55);
+      box-shadow: 0 0 6px rgba(245, 158, 11, 0.25);
+    }
+
+    .ldn-incidence-badge.al-dia {
+      background: rgba(16, 185, 129, 0.20);
       color: #34d399;
-      border: 1px solid rgba(16, 185, 129, 0.5);
-      box-shadow: 0 0 6px rgba(16, 185, 129, 0.3);
+      border: 1px solid rgba(16, 185, 129, 0.48);
+    }
+
+    .ldn-tab.active .ldn-incidence-badge.al-dia {
+      background: rgba(255, 255, 255, 0.22);
+      color: #ecfdf5;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+    }
+
+    /* Revelación progresiva en tarjetas de Pizarra (Vista Compacta por defecto) */
+    .pizarra-card-details {
+      margin-top: 6px;
+      border-top: 1px dashed rgba(255, 255, 255, 0.08);
+      padding-top: 4px;
+    }
+
+    .pizarra-card-details > summary {
+      cursor: pointer;
+      font-size: 0.68rem;
+      font-weight: 600;
+      color: #94a3b8;
+      list-style: none;
+      user-select: none;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 0;
+    }
+
+    .pizarra-card-details > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .pizarra-card-details > summary:hover {
+      color: #e2e8f0;
+    }
+
+    .pizarra-card-details[open] > summary {
+      color: #cbd5e1;
+      margin-bottom: 4px;
+    }
+
+    .pizarra-card-details-body {
+      background: rgba(0, 0, 0, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      border-radius: 5px;
+      padding: 6px 7px;
     }
 
     .ldn-tab.active .ldn-incidence-badge.activa {
@@ -1817,7 +1882,7 @@
     }
   </style>
   <script src="/shared/busqueda-articulo-helper.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
-  <script src="/js/components/accordion-ldn1.js?v=20261221_etapa1_buscador_rapido"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20270101_coherencia_y_vista_compacta"></script>
   <script src="/js/components/modalGestionCostos.js?v=20261221_criterios_v1"></script>
 </head>
 
@@ -1847,6 +1912,12 @@
       <button class="btn btn-secondary" id="btn-toggle-layout-mode" onclick="toggleLayoutMode()" style="padding: 5px 12px; font-size: 0.80rem; height: 34px; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; flex-shrink: 0;" title="Alternar entre Vista 2 Columnas y Vista Apilada / Ancho Completo">
         <span id="layout-mode-icon">↔️</span>
         <span id="layout-mode-text">Ancho Completo</span>
+      </button>
+
+      <!-- Botón de Alternancia Vista Compacta / Detallada de Tarjetas -->
+      <button class="btn btn-secondary" id="btn-toggle-detalle-cards" onclick="window.toggleVistaDetalleCardsPizarra()" style="padding: 5px 10px; font-size: 0.76rem; height: 34px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; white-space: nowrap; flex-shrink: 0;" title="Alternar entre tarjetas compactas (despejadas) y tarjetas con todo el desglose desplegado">
+        <span id="detalle-cards-icon">🗂️</span>
+        <span id="detalle-cards-text">Compacta</span>
       </button>
     </div>
 
@@ -2560,8 +2631,39 @@
       localStorage.setItem('pizarra_layout_state', JSON.stringify(state));
     }
 
+    window.pizarraCardsDetalleAbierto = (() => {
+      try { return localStorage.getItem('pizarra_cards_detalle') === '1'; } catch (_) { return false; }
+    })();
+
+    window.aplicarEstadoBotonDetalleCards = function() {
+      const icon = document.getElementById('detalle-cards-icon');
+      const text = document.getElementById('detalle-cards-text');
+      const btn = document.getElementById('btn-toggle-detalle-cards');
+      if (window.pizarraCardsDetalleAbierto) {
+        if (icon) icon.textContent = '📋';
+        if (text) text.textContent = 'Detallada';
+        if (btn) btn.style.borderColor = 'rgba(56, 189, 248, 0.55)';
+      } else {
+        if (icon) icon.textContent = '🗂️';
+        if (text) text.textContent = 'Compacta';
+        if (btn) btn.style.borderColor = '';
+      }
+    };
+
+    window.toggleVistaDetalleCardsPizarra = function() {
+      window.pizarraCardsDetalleAbierto = !window.pizarraCardsDetalleAbierto;
+      try { localStorage.setItem('pizarra_cards_detalle', window.pizarraCardsDetalleAbierto ? '1' : '0'); } catch (_) {}
+      document.querySelectorAll('details.pizarra-card-details').forEach(el => {
+        el.open = window.pizarraCardsDetalleAbierto;
+      });
+      window.aplicarEstadoBotonDetalleCards();
+    };
+
     function cargarPreferenciaLayoutPaneles() {
       try {
+        if (typeof window.aplicarEstadoBotonDetalleCards === 'function') {
+          window.aplicarEstadoBotonDetalleCards();
+        }
         const savedLayoutMode = localStorage.getItem('pizarra_layout_mode');
         if (savedLayoutMode === 'stacked') {
           document.getElementById('dashboard-container')?.classList.add('layout-stacked');
@@ -3190,8 +3292,10 @@
             ? parseInt(art.pack_unidades)
             : Math.round(packKilos / hijoKilos);
           
-          const laHijoRef = data.articulosListas.find(c => (c.articulo_numero || '').trim().toLowerCase() === (hijoSku || '').trim().toLowerCase() && c.es_patron)
-            || data.articulosListas.find(c => (c.articulo_numero || '').trim().toLowerCase() === (hijoSku || '').trim().toLowerCase());
+          const laHijosCand = data.articulosListas.filter(c => (c.articulo_numero || '').trim().toLowerCase() === (hijoSku || '').trim().toLowerCase());
+          const laHijosActivosCand = laHijosCand.filter(c => c.disponible !== false);
+          const poolHijoRef = laHijosActivosCand.length > 0 ? laHijosActivosCand : laHijosCand;
+          const laHijoRef = poolHijoRef.find(c => c.es_patron) || poolHijoRef[0];
           const moHijoRef = (laHijoRef && laHijoRef.mano_obra_activa !== false) ? (parseFloat(laHijoRef.costo_tiempo) || 0) : 0;
 
           const costoHijoBulto = (costoHijoKilo * hijoKilos) + moHijoRef;
@@ -3274,7 +3378,11 @@
             ? articulosSim[hijo.articulo_id]
             : (articulosSim[art.pack_hijo_codigo] || 0);
 
-          const laHijo = data.articulosListas.find(c => c.lista_id === la.lista_id && (c.articulo_numero || '').trim().toLowerCase() === (art.pack_hijo_codigo || '').trim().toLowerCase());
+          const laHijoEnLista = data.articulosListas.find(c => c.lista_id === la.lista_id && (c.articulo_numero || '').trim().toLowerCase() === (art.pack_hijo_codigo || '').trim().toLowerCase());
+          const laHijoFallbackAct = (laHijoEnLista && laHijoEnLista.disponible !== false)
+            ? laHijoEnLista
+            : (data.articulosListas.find(c => c.disponible !== false && (c.articulo_numero || '').trim().toLowerCase() === (art.pack_hijo_codigo || '').trim().toLowerCase()) || laHijoEnLista);
+          const laHijo = laHijoFallbackAct;
           const insumosHijo = laHijo ? (insumosListasMap.get(laHijo.id) || []) : [];
           const hijoTieneEmpaqueEnReceta = articuloTieneEmpaqueEnRecetaPizarra(data, art.pack_hijo_codigo);
           const costoInsumosHijo = hijoTieneEmpaqueEnReceta
@@ -7212,32 +7320,54 @@
         });
         return esSeleccionado || estaVinculadoAIng;
       });
+      let pendientesLDN1 = 0;
+      if (typeof window.obtenerFinanzasBunkerArticulo === 'function') {
+        directos.forEach(art => {
+          try {
+            const fin = window.obtenerFinanzasBunkerArticulo(art);
+            if (fin && fin.listasDesfasadasCount > 0) pendientesLDN1++;
+          } catch (_) {}
+        });
+      }
       incidencias[1] = {
         count: directos.length,
+        pendientesCount: pendientesLDN1,
         titulo: 'Comercialización Directa',
         detalle: directos.length > 0
           ? `Participa en ${directos.length} oferta(s) directa(s) sin receta: ${directos.map(a => a.articulo_id).slice(0, 3).join(', ')}${directos.length > 3 ? '...' : ''}`
           : 'Sin ofertas directas en esta categoría'
       };
 
-      // --- LDN 2: Transición / Transformados (Con Receta) ---
+      // --- LDN 2: Transición / Transformados Mono-Ingrediente (Con Receta, sin mezclar Mixes de LDN 3) ---
       const transformadosLDN2 = articulosBunker.filter(art => {
         const esPackPadre = (art.es_pack === true || Boolean(art.pack_hijo_codigo)) && !art.tiene_receta;
         if (art.tiene_receta !== true && !esPackPadre) return false;
+        if (Number(art.familia_id || 0) === 42) return false;
 
         const skuEvaluado = esPackPadre ? (art.pack_hijo_codigo || '').trim() : art.articulo_id;
         const recsDelArt = recetas.filter(r => (r.articulo_numero || '').trim().toLowerCase() === skuEvaluado.toLowerCase());
         const recIdsArt = recsDelArt.map(r => r.id);
         const ingsRec = recetaIngredientes.filter(ri => recIdsArt.includes(ri.receta_id));
 
-        return ingsRec.some(ri => targetIngIds.has(Number(ri.ingrediente_id))) ||
-               composicionMix.some(cm => targetIngIds.has(Number(cm.ingrediente_id)) && ingsRec.some(ri => Number(ri.ingrediente_id) === Number(cm.mix_id)));
+        return ingsRec.some(ri => targetIngIds.has(Number(ri.ingrediente_id)));
+      });
+      let pendientesLDN2 = 0;
+      transformadosLDN2.forEach(art => {
+        try {
+          if (typeof window.auditarEstadoListasArticuloPizarra === 'function' && typeof calcularCostoDirecto === 'function') {
+            const cSim = parseFloat(calcularCostoDirecto(art.articulo_id)) || 0;
+            const cBD = parseFloat(art.costo_base) || 0;
+            const aud = window.auditarEstadoListasArticuloPizarra(art, cSim, 0, cBD, null);
+            if (aud && !aud.alDiaEnTodasListas) pendientesLDN2++;
+          }
+        } catch (_) {}
       });
       incidencias[2] = {
         count: transformadosLDN2.length,
+        pendientesCount: pendientesLDN2,
         titulo: 'Transición / Transformados',
         detalle: transformadosLDN2.length > 0
-          ? `Incide en ${transformadosLDN2.length} producto(s) transformado(s) con receta: ${transformadosLDN2.map(a => a.articulo_id).slice(0, 3).join(', ')}${transformadosLDN2.length > 3 ? '...' : ''}`
+          ? `Incide en ${transformadosLDN2.length} fracción(es) directa(s): ${transformadosLDN2.map(a => a.articulo_id).slice(0, 3).join(', ')}${transformadosLDN2.length > 3 ? '...' : ''}`
           : 'Sin productos transformados registrados para este insumo'
       };
 
@@ -7259,8 +7389,18 @@
         return ingObj ? ingObj.nombre : `Mix #${mixId}`;
       });
 
+      let pendientesLDN3 = 0;
+      if (typeof auditarEstadoSincronizacionMixLDN3 === 'function') {
+        mixesConsumidores.forEach(mixId => {
+          try {
+            const audM = auditarEstadoSincronizacionMixLDN3(mixId);
+            if (audM && !audM.enPausa && !audM.estaAlDia) pendientesLDN3++;
+          } catch (_) {}
+        });
+      }
       incidencias[3] = {
         count: mixesConsumidores.size,
+        pendientesCount: pendientesLDN3,
         titulo: 'Mixes',
         detalle: mixesConsumidores.size > 0
           ? `Participa en ${mixesConsumidores.size} fórmula(s) de mezcla interna: ${mixesNombres.slice(0, 3).join(', ')}${mixesNombres.length > 3 ? '...' : ''}`
@@ -7282,8 +7422,18 @@
         return crudoMatch || ingMatch || upMatch || apMatch || recMatch;
       });
 
+      let pendientesLDN4 = 0;
+      if (typeof auditarEstadoSincronizacionTostaderoLDN4 === 'function') {
+        tostaderosCoincidentes.forEach(t => {
+          try {
+            const audT = auditarEstadoSincronizacionTostaderoLDN4(t.up_codigo);
+            if (audT && !audT.estaAlDia) pendientesLDN4++;
+          } catch (_) {}
+        });
+      }
       incidencias[4] = {
         count: tostaderosCoincidentes.length,
+        pendientesCount: pendientesLDN4,
         titulo: 'Tostaderos',
         detalle: tostaderosCoincidentes.length > 0
           ? `Participa en ${tostaderosCoincidentes.length} circuito(s) de tostadero: ${tostaderosCoincidentes.map(t => t.titulo || t.up_codigo).join(', ')}`
@@ -7322,19 +7472,31 @@
         btn.setAttribute('data-incidencia-count', inc.count);
 
         if (inc.count > 0) {
-          btn.classList.add('ldn-tab-despierta');
-          btn.classList.remove('ldn-tab-apagada');
-          btn.title = `[LDN ${fase}] ${inc.titulo} — ${inc.detalle}`;
-
-          if (badge) {
-            badge.style.display = 'inline-flex';
-            badge.className = 'ldn-incidence-badge activa';
-            badge.innerText = `● ${inc.count}`;
-            badge.title = inc.detalle;
+          const pendCount = Number(inc.pendientesCount || 0);
+          if (pendCount > 0) {
+            btn.classList.add('ldn-tab-despierta');
+            btn.classList.remove('ldn-tab-apagada', 'ldn-tab-al-dia');
+            btn.title = `[LDN ${fase}] ${inc.titulo} — ${pendCount} pendiente(s) de ${inc.count} · ${inc.detalle}`;
+            if (badge) {
+              badge.style.display = 'inline-flex';
+              badge.className = 'ldn-incidence-badge activa';
+              badge.innerText = `🟠 ${pendCount} pend.`;
+              badge.title = `${pendCount} pendiente(s) de ${inc.count} · ${inc.detalle}`;
+            }
+          } else {
+            btn.classList.add('ldn-tab-al-dia');
+            btn.classList.remove('ldn-tab-apagada', 'ldn-tab-despierta');
+            btn.title = `[LDN ${fase}] ${inc.titulo} — Todo al día (${inc.count}) · ${inc.detalle}`;
+            if (badge) {
+              badge.style.display = 'inline-flex';
+              badge.className = 'ldn-incidence-badge al-dia';
+              badge.innerText = `✓ ${inc.count} al día`;
+              badge.title = inc.detalle;
+            }
           }
         } else {
           btn.classList.add('ldn-tab-apagada');
-          btn.classList.remove('ldn-tab-despierta');
+          btn.classList.remove('ldn-tab-despierta', 'ldn-tab-al-dia');
           btn.title = `[LDN ${fase}] ${inc.titulo} — Sin incidencia (${inc.detalle})`;
 
           if (badge) {
@@ -11017,6 +11179,8 @@
         }
 
         let semaforoHTML = '';
+        let costoCardLineaHtml = '';
+        let btnCostosDetalleHtml = '';
         if ([3, 4, 5, 6].includes(contextoLDN)) {
           const audit4 = auditarArticuloHijoLDN4(art);
           const semCard = obtenerEstiloSemaforoPizarra({
@@ -11024,69 +11188,81 @@
             soloNodosPendiente: audit4.soloNodosPendiente,
             diffRef: audit4.diffRef
           });
-          const deltaMostrar = audit4.soloNodosPendiente
-            ? audit4.maxDiffNodos
-            : (Math.abs(audit4.diffCosto) > TOLERANCIA_REDONDEO_LDN4 ? audit4.diffCosto : audit4.maxDiffMayorista);
           const varCostoCard = calcVarPctLDN3(audit4.costoBultoSim, audit4.costoBultoBD);
-          const etiquetaDelta = Math.abs(deltaMostrar) > TOLERANCIA_REDONDEO_LDN4
-            ? ` (${deltaMostrar >= 0 ? '+' : ''}$${deltaMostrar.toFixed(2)})`
+          const varTxt = (varCostoCard !== null && isFinite(varCostoCard) && Math.abs(varCostoCard) >= 0.1)
+            ? ` ${varCostoCard > 0 ? '+' : ''}${varCostoCard.toFixed(1).replace('.', ',')}%`
             : '';
-          const detalleListasCard = audit4.soloNodosPendiente
-            ? '· L8 Nodos'
-            : (audit4.listasMayoristasDesactualizadas > 0
-                ? `· ${audit4.listasMayoristasDesactualizadas}L B2B${audit4.listasNodosDesactualizadas > 0 ? '+Nodos' : ''}`
-                : '');
-
+          const nListCard = audit4.listasMayoristasDesactualizadas > 0
+            ? `${audit4.listasMayoristasDesactualizadas}L B2B${audit4.listasNodosDesactualizadas > 0 ? '+Nodos' : ''}`
+            : 'Costo';
+          const estadoTxtCard = audit4.estaAlDia
+            ? `🟢 Al día`
+            : (audit4.soloNodosPendiente
+                ? `🟣 B2B al día · Falta Nodos`
+                : (semCard.estado === 'BAJA'
+                    ? `🔵 Bajó costo${varTxt} (${nListCard})`
+                    : `🟠 Falta subir${varTxt} (${nListCard})`));
+          const costoKiloCard = kilosUnidad > 0 ? (audit4.costoBultoSim / kilosUnidad) : audit4.costoBultoSim;
+          costoCardLineaHtml = `
+            <div style="margin-top:6px; display:flex; justify-content:space-between; align-items:center; font-size:0.73rem; background:rgba(0,0,0,0.25); padding:4px 7px; border-radius:5px; border:1px solid rgba(255,255,255,0.08);" title="En BD: $${audit4.costoBultoBD.toFixed(2)} | Calculado: $${audit4.costoBultoSim.toFixed(2)}">
+              <span style="color:#e2e8f0; font-weight:700;">$${audit4.costoBultoSim.toLocaleString('es-AR', {minimumFractionDigits: 2})}</span>
+              <span style="color:#94a3b8; font-size:0.69rem;">$${costoKiloCard.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg</span>
+            </div>
+          `;
+          btnCostosDetalleHtml = `
+            <button type="button" onclick="event.stopPropagation(); if(typeof window.abrirRadiografiaCostosArticulo === 'function') window.abrirRadiografiaCostosArticulo('${art.articulo_id}')" style="background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.4); color: #38bdf8; padding: 2px 7px; border-radius: 4px; font-size: 0.67rem; font-weight: 700; cursor: pointer;" title="Ver radiografía financiera paso a paso de cómo se llega a este costo">
+              📊 Costos
+            </button>
+          `;
           semaforoHTML = `
-            <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px; margin-top: 6px; padding: 4px 6px; border-radius: 4px; background: rgba(0,0,0,0.25); border: 1px solid ${semCard.border}; font-size: 0.70rem;">
-              <div>
-                ${audit4.estaAlDia
-                  ? `<span style="color: #34d399; font-weight: 700;" title="Costo y listas comerciales sincronizados con BD: $${audit4.costoBultoBD.toFixed(2)}">🟢 Al día en BD: $${audit4.costoBultoBD.toLocaleString('es-AR', {minimumFractionDigits: 2})}</span>`
-                  : (audit4.soloNodosPendiente
-                      ? `<span style="color: ${semCard.color}; font-weight: 700;" title="B2B Mayorista 100% al día ($${audit4.costoBultoBD.toFixed(2)}). Solo difiere Lista Base Nodos (L8): ${deltaMostrar >= 0 ? '+' : ''}$${deltaMostrar.toFixed(2)}">🏠 B2B al día · Nodos ${semCard.flecha} <span style="font-size: 0.64rem; color: #c4b5fd;">${etiquetaDelta}</span></span>`
-                      : `<span style="color: ${semCard.color}; font-weight: 700;" title="En BD: $${audit4.costoBultoBD.toFixed(2)} vs Simulado: $${audit4.costoBultoSim.toFixed(2)} (${audit4.listasMayoristasDesactualizadas} lista(s) B2B)">${semCard.icono} ${semCard.flecha} $${audit4.costoBultoBD.toLocaleString('es-AR', {minimumFractionDigits: 2})} ➔ $${audit4.costoBultoSim.toLocaleString('es-AR', {minimumFractionDigits: 2})} ${renderBadgeVarPctLDN3(varCostoCard, audit4.diffCosto)} <span style="font-size: 0.64rem; color: #94a3b8;">${detalleListasCard}</span></span>`)
-                }
-              </div>
-              <div style="display: inline-flex; align-items: center; gap: 4px;">
-                <button type="button" onclick="event.stopPropagation(); if(typeof window.abrirRadiografiaCostosArticulo === 'function') window.abrirRadiografiaCostosArticulo('${art.articulo_id}')" style="background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.4); color: #38bdf8; padding: 2px 6px; border-radius: 4px; font-size: 0.66rem; font-weight: 700; cursor: pointer;" title="Ver radiografía financiera paso a paso de cómo se llega a este costo">
-                  📊 Costos
-                </button>
-                ${audit4.estaAlDia
-                  ? `<button class="btn" style="padding: 2px 8px; font-size: 0.68rem; font-weight: 700; background: rgba(16, 185, 129, 0.12); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 4px; cursor: default;" disabled title="Precios y costos 100% al día con la base de datos">✓ Al día</button>`
-                  : (audit4.soloNodosPendiente
-                      ? `<button class="btn" style="padding: 2px 8px; font-size: 0.68rem; font-weight: 800; background: ${semCard.btnBg}; color: ${semCard.btnColor}; border: 1px solid ${semCard.btnBorder}; border-radius: 4px; cursor: pointer;"
-                          onclick="event.stopPropagation(); guardarPresentacionCompletaSimulada('${art.articulo_id}', { soloNodos: true })"
-                          title="Listas Mayoristas B2B al día. Hacé clic para revisar y actualizar Lista Base Nodos (L8) preservando márgenes de tiendas.">
-                          🏠 Revisar Nodos${etiquetaDelta}
-                        </button>`
-                      : `<button class="btn" style="padding: 2px 8px; font-size: 0.68rem; font-weight: 800; background: ${semCard.btnBg}; color: ${semCard.btnColor}; border: 1px solid ${semCard.btnBorder}; border-radius: 4px; cursor: pointer;"
-                          onclick="event.stopPropagation(); guardarPresentacionCompletaSimulada('${art.articulo_id}')"
-                          title="Diferencias B2B pendientes respecto a BD. Hacé clic para impactar en las listas comerciales.">
-                          ⚡ Impactar${etiquetaDelta}
-                        </button>`)
-                }
-              </div>
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 5px; padding: 4px 7px; border-radius: 5px; background: ${audit4.estaAlDia ? 'rgba(16,185,129,0.12)' : semCard.bg}; border: 1px solid ${audit4.estaAlDia ? 'rgba(16,185,129,0.32)' : semCard.border}; font-size: 0.69rem;">
+              <span style="color: ${audit4.estaAlDia ? '#34d399' : semCard.color}; font-weight: 700;">${estadoTxtCard}</span>
+              ${audit4.estaAlDia
+                ? `<span style="font-size:0.67rem; color:#34d399; font-weight:700; white-space:nowrap;">✓ Al día</span>`
+                : (audit4.soloNodosPendiente
+                    ? `<button class="btn" style="padding: 2px 8px; font-size: 0.68rem; font-weight: 800; background: ${semCard.btnBg}; color: ${semCard.btnColor}; border: 1px solid ${semCard.btnBorder}; border-radius: 4px; cursor: pointer; white-space: nowrap;"
+                        onclick="event.stopPropagation(); guardarPresentacionCompletaSimulada('${art.articulo_id}', { soloNodos: true })"
+                        title="Listas Mayoristas B2B al día. Hacé clic para revisar y actualizar Lista Base Nodos (L8) preservando márgenes de tiendas.">
+                        🏠 Actualizar Nodos
+                      </button>`
+                    : `<button class="btn" style="padding: 2px 8px; font-size: 0.68rem; font-weight: 800; background: ${semCard.btnBg}; color: ${semCard.btnColor}; border: 1px solid ${semCard.btnBorder}; border-radius: 4px; cursor: pointer; white-space: nowrap;"
+                        onclick="event.stopPropagation(); guardarPresentacionCompletaSimulada('${art.articulo_id}')"
+                        title="BD $${audit4.costoBultoBD.toFixed(2)} → Nuevo $${audit4.costoBultoSim.toFixed(2)}. Hacé clic para actualizar en las listas comerciales.">
+                        ⚡ Actualizar
+                      </button>`)
+              }
             </div>
           `;
         }
 
+        const detailsOpenTradAttr = window.pizarraCardsDetalleAbierto ? 'open' : '';
         card.innerHTML = `
           <div>
-            <div class="art-code" style="color: ${esPackPadre ? '#c084fc' : (packsPadreQueMeContienen.length > 0 ? '#f472b6' : 'inherit')};">${art.articulo_id}</div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <div class="art-code" style="color: ${esPackPadre ? '#c084fc' : (packsPadreQueMeContienen.length > 0 ? '#f472b6' : 'inherit')};">${art.articulo_id}</div>
+              ${esPackPadre ? `<span style="font-size:0.62rem; padding:1px 5px; border-radius:4px; background:rgba(168,85,247,0.2); color:#e9d5ff; border:1px solid rgba(168,85,247,0.4); font-weight:700;">📦 Pack ${parseInt(art.pack_unidades) || 1}x</span>` : ''}
+            </div>
             <div class="art-name-compact" title="${art.descripcion_generada || art.descripcion}">${art.descripcion_generada || art.descripcion}</div>
           </div>
-          <div class="art-stock-info" style="margin-top: 4px; padding-top: 4px; border-top: 1px dashed rgba(255, 255, 255, 0.08); display: flex; justify-content: space-between; align-items: center; font-size: 0.72rem;">
-            <span style="color: var(--text-secondary);">
-              Disp: <strong style="color: ${stockDisp > 0 ? '#10b981' : '#ef4444'}; font-weight: 700;">${stockDisp.toLocaleString('es-AR')} bultos</strong>
-              ${stockRes > 0 ? `<span style="color: #f59e0b; font-size: 0.68rem;" title="Físico: ${stockFis} bultos | Reservado en pedidos: ${stockRes} bultos">(${stockRes} res.)</span>` : ''}
-            </span>
-            <span style="color: #06b6d4; font-weight: 600;" title="Kilos disponibles netos en depósito">📦 ${totalKilosDisp.toFixed(1).replace('.', ',')} kg disp.</span>
-          </div>
+          ${costoCardLineaHtml}
           ${semaforoHTML}
-          <div class="art-footer" style="margin-top: 6px;">
-            <span>${kilosUnidad.toFixed(2)} kg/bulto</span>
-            ${badgeTipo}
-          </div>
+          <details class="pizarra-card-details" ${detailsOpenTradAttr} onclick="event.stopPropagation()">
+            <summary>▸ Ver stock y herramientas</summary>
+            <div class="pizarra-card-details-body">
+              <div class="art-stock-info" style="display: flex; justify-content: space-between; align-items: center; font-size: 0.71rem; padding-bottom: 4px; border-bottom: 1px dashed rgba(255, 255, 255, 0.08);">
+                <span style="color: var(--text-secondary);">
+                  Disp: <strong style="color: ${stockDisp > 0 ? '#10b981' : '#ef4444'}; font-weight: 700;">${stockDisp.toLocaleString('es-AR')} bultos</strong>
+                  ${stockRes > 0 ? `<span style="color: #f59e0b; font-size: 0.68rem;" title="Físico: ${stockFis} bultos | Reservado en pedidos: ${stockRes} bultos">(${stockRes} res.)</span>` : ''}
+                </span>
+                <span style="color: #06b6d4; font-weight: 600;" title="Kilos disponibles netos en depósito">📦 ${totalKilosDisp.toFixed(1).replace('.', ',')} kg disp.</span>
+              </div>
+              <div style="margin-top: 6px; display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+                ${btnCostosDetalleHtml}
+                <span style="font-size:0.69rem; color:#94a3b8;">${kilosUnidad.toFixed(2)} kg/bulto</span>
+                ${badgeTipo}
+              </div>
+            </div>
+          </details>
         `;
         containerTradicional.appendChild(card);
       });

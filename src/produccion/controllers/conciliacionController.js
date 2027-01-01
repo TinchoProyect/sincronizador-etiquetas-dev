@@ -1812,8 +1812,9 @@ class ConciliacionController {
                         );
                         costoInsumosLista = parseFloat(resInsumosLista.rows[0]?.total_insumos) || 0;
                     }
-                    const costoTotalBultoConTodosInsumos = costoBaseSinInsEnEstaLista + costoInsumosLista;
-                    const costoKiloSobrescritoFinal = Number((costoBaseSinInsEnEstaLista / kilosUnidad).toFixed(4));
+                    const costoBaseRedondeadoLista = Number(costoBaseSinInsEnEstaLista.toFixed(2));
+                    const costoTotalBultoConTodosInsumos = costoBaseRedondeadoLista + costoInsumosLista;
+                    const costoKiloSobrescritoFinal = Number((costoBaseRedondeadoLista / kilosUnidad).toFixed(4));
 
                     const costoTiempo = la.mano_obra_activa !== false ? (parseFloat(la.costo_tiempo) || 0) : 0;
                     const margen = parseFloat(la.margen_ganancia) || 0;

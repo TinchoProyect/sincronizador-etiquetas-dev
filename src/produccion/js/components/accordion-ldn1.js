@@ -633,9 +633,11 @@ function renderizarArticulosBunkerLDN1() {
             ? (listasByArtMap.get(art.articulo_id) || [])
             : curListas.filter(la => la.articulo_numero === art.articulo_id);
 
-        const listaPatron = articulosDelArt.find(la => la.es_patron === true) ||
-                            articulosDelArt.find(la => la.lista_id === 1) ||
-                            articulosDelArt[0];
+        const listasActivasArt = articulosDelArt.filter(la => la.disponible !== false);
+        const poolRefArt = listasActivasArt.length > 0 ? listasActivasArt : articulosDelArt;
+        const listaPatron = poolRefArt.find(la => la.es_patron === true) ||
+                            poolRefArt.find(la => la.lista_id === 1) ||
+                            poolRefArt[0];
 
         let costoKilo = 0;
         let porcentajeIva = parseFloat(art.porcentaje_iva || 21);
@@ -644,13 +646,15 @@ function renderizarArticulosBunkerLDN1() {
             if (listaPatron.iva !== null && listaPatron.iva !== undefined && !isNaN(parseFloat(listaPatron.iva))) {
                 porcentajeIva = parseFloat(listaPatron.iva);
             }
-            if (listaPatron.costo_base_sobrescrito !== null && listaPatron.costo_base_sobrescrito !== undefined && parseFloat(listaPatron.costo_base_sobrescrito) > 0) {
+            if (listaPatron.disponible !== false && listaPatron.costo_base_sobrescrito !== null && listaPatron.costo_base_sobrescrito !== undefined && parseFloat(listaPatron.costo_base_sobrescrito) > 0) {
                 costoKilo = parseFloat(listaPatron.costo_base_sobrescrito);
             }
         }
 
         if (costoKilo === 0 && parseFloat(art.costo_base || 0) > 0 && kilosUnidad > 0) {
             costoKilo = parseFloat(art.costo_base) / kilosUnidad;
+        } else if (costoKilo === 0 && listaPatron && listaPatron.costo_base_sobrescrito !== null && listaPatron.costo_base_sobrescrito !== undefined && parseFloat(listaPatron.costo_base_sobrescrito) > 0) {
+            costoKilo = parseFloat(listaPatron.costo_base_sobrescrito);
         }
 
         const costoBulto = costoKilo * kilosUnidad;
@@ -789,42 +793,50 @@ function renderizarArticulosBunkerLDN1() {
                </div>`
             : '';
 
+        const varPctDirecta = (costoIngKilo > 0) ? ((costoKilo - costoIngKilo) / costoIngKilo) * 100 : 0;
+        const detailsOpenAttr = window.pizarraCardsDetalleAbierto ? 'open' : '';
+
         card.innerHTML = `
             <div>
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
-                    <div style="display: flex; align-items: center; gap: 6px;">
-                        <div class="art-code">${art.articulo_id}</div>
-                        <button onclick="event.stopPropagation(); abrirModuloConciliacionIA('${art.articulo_id}')" 
-                            style="background: linear-gradient(135deg, #6366f1, #8b5cf6); color: white; border: none; padding: 2px 6px; border-radius: 4px; font-size: 0.65rem; font-weight: 700; cursor: pointer; box-shadow: 0 0 6px rgba(139, 92, 246, 0.4);" 
-                            title="Abrir Mesa Integrada de Fuentes de Reposición (Tabla B4.1 & Lotes Supabase)">
-                            🤖 Conciliar IA
-                        </button>
-                    </div>
-                    ${badgeIva}
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 2px;">
+                    <div class="art-code">${art.articulo_id}</div>
+                    <button onclick="event.stopPropagation(); abrirModuloConciliacionIA('${art.articulo_id}')" 
+                        style="background: linear-gradient(135deg, #6366f1, #8b5cf6); color: white; border: none; padding: 2px 7px; border-radius: 4px; font-size: 0.66rem; font-weight: 700; cursor: pointer; box-shadow: 0 0 6px rgba(139, 92, 246, 0.35); white-space: nowrap;" 
+                        title="Abrir Mesa Integrada de Fuentes de Reposición (Tabla B4.1 & Lotes Supabase)">
+                        🤖 Conciliar IA
+                    </button>
                 </div>
                 <div class="art-name-compact" title="${art.descripcion_generada || art.descripcion}">${art.descripcion_generada || art.descripcion}</div>
             </div>
-            <div class="art-stock-info" style="margin-top: 4px; padding-top: 4px; border-top: 1px dashed rgba(255, 255, 255, 0.08); display: flex; justify-content: space-between; align-items: center; font-size: 0.72rem;">
-                <span style="color: var(--text-secondary);">Stock: <strong style="color: ${stockBultos > 0 ? '#10b981' : '#ef4444'}; font-weight: 700;">${stockBultos.toLocaleString('es-AR')} bultos</strong></span>
-                <span style="color: #06b6d4; font-weight: 600;" title="Totalidad de kilos disponibles en depósito">📦 ${totalKilos.toFixed(1).replace('.', ',')} kg tot.</span>
-            </div>
-            <div style="margin-top: 4px; display: flex; justify-content: space-between; align-items: center; font-size: 0.72rem; background: rgba(0, 0, 0, 0.25); padding: 4px 6px; border-radius: 4px; border: 1px solid rgba(245, 158, 11, 0.15);">
-                <span style="color: #f59e0b; font-weight: 700;" title="Costo total del bulto cerrado provisto por Búnker">💰 $${costoBaseBulto.toLocaleString('es-AR', {minimumFractionDigits: 2})}/bulto</span>
+            <div style="margin-top: 6px; display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 0.74rem; background: rgba(0, 0, 0, 0.25); padding: 4px 7px; border-radius: 5px; border: 1px solid rgba(245, 158, 11, 0.16);">
+                <span style="color: #f59e0b; font-weight: 700;" title="Costo total del bulto cerrado provisto por Búnker">💰 $${costoBaseBulto.toLocaleString('es-AR', {minimumFractionDigits: 2})}</span>
                 <button onclick="event.stopPropagation(); abrirEdicionManualCostoIva('${art.articulo_id}')" 
-                    style="background: rgba(96, 165, 250, 0.15); color: #60a5fa; border: 1px solid rgba(96, 165, 250, 0.3); border-radius: 4px; padding: 1px 5px; font-size: 0.7rem; font-weight: 600; cursor: pointer; transition: all 0.2s;" 
+                    style="background: rgba(96, 165, 250, 0.15); color: #60a5fa; border: 1px solid rgba(96, 165, 250, 0.3); border-radius: 4px; padding: 1px 6px; font-size: 0.69rem; font-weight: 600; cursor: pointer; transition: all 0.2s;" 
                     title="Editar manualmente el Costo $/kg e IVA de este artículo">
-                    ✏️ ($${costoKilo.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg)
+                    ✏️ $${costoKilo.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg
                 </button>
             </div>
-            ${badgeDesarmeHtml}
-            ${badgeCoberturaFiscalHtml}
             ${badgeCompraDirectaHtml}
             ${badgeDescalceFacturaHtml}
-            ${finanzas.listasDesfasadasCount > 0 ? `<div style="margin-top: 4px; padding: 3px 6px; border-radius: 4px; background: rgba(239, 68, 68, 0.18); border: 1px solid rgba(239, 68, 68, 0.45); display: flex; justify-content: space-between; align-items: center; font-size: 0.68rem; color: #fca5a5;" title="Hay ${finanzas.listasDesfasadasCount} lista(s) de venta cuyo precio final grabado en BD no refleja este costo de ${costoBaseBulto.toLocaleString('es-AR', {minimumFractionDigits: 2})}/bulto"><span>⚠️ ${finanzas.listasDesfasadasCount} lista(s) s/recalcular</span><button onclick="event.stopPropagation(); abrirEdicionManualCostoIva('${art.articulo_id}')" style="background: #ef4444; color: white; border: none; border-radius: 3px; padding: 1px 6px; font-size: 0.66rem; font-weight: 700; cursor: pointer;">⚡ Impactar</button></div>` : ''}
-            <div class="art-footer" style="margin-top: 6px;">
-                <span>${kilosUnidad.toFixed(2)} kg/bulto</span>
+            ${finanzas.listasDesfasadasCount > 0 ? `<div style="margin-top: 5px; padding: 4px 7px; border-radius: 5px; background: rgba(245, 158, 11, 0.18); border: 1px solid rgba(245, 158, 11, 0.45); display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 0.69rem; color: #fde68a;" title="Hay ${finanzas.listasDesfasadasCount} lista(s) de venta cuyo precio final grabado en BD no refleja este costo de ${costoBaseBulto.toLocaleString('es-AR', {minimumFractionDigits: 2})}/bulto"><span>🟠 ${finanzas.listasDesfasadasCount} lista(s) sin recalcular</span><button onclick="event.stopPropagation(); abrirEdicionManualCostoIva('${art.articulo_id}')" style="background: linear-gradient(135deg, #f59e0b, #ea580c); color: white; border: none; border-radius: 4px; padding: 2px 7px; font-size: 0.66rem; font-weight: 800; cursor: pointer; white-space: nowrap;">⚡ Actualizar</button></div>` : ''}
+            <div style="margin-top: 5px; display: flex; align-items: center; justify-content: space-between; gap: 6px;">
                 ${badgeSemaforo}
             </div>
+            <details class="pizarra-card-details" ${detailsOpenAttr} onclick="event.stopPropagation()">
+                <summary>▸ Ver stock, IVA y detalles</summary>
+                <div class="pizarra-card-details-body">
+                    <div class="art-stock-info" style="display: flex; justify-content: space-between; align-items: center; font-size: 0.71rem; padding-bottom: 4px; border-bottom: 1px dashed rgba(255, 255, 255, 0.08);">
+                        <span style="color: var(--text-secondary);">Stock: <strong style="color: ${stockBultos > 0 ? '#10b981' : '#ef4444'}; font-weight: 700;">${stockBultos.toLocaleString('es-AR')} bultos</strong></span>
+                        <span style="color: #06b6d4; font-weight: 600;" title="Totalidad de kilos disponibles en depósito">📦 ${totalKilos.toFixed(1).replace('.', ',')} kg tot.</span>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.70rem; color: #94a3b8; margin-top: 4px;">
+                        <span>${kilosUnidad.toFixed(2)} kg/bulto</span>
+                        ${badgeIva}
+                    </div>
+                    ${badgeDesarmeHtml}
+                    ${badgeCoberturaFiscalHtml}
+                </div>
+            </details>
         `;
         return card;
     }
@@ -1786,7 +1798,9 @@ function renderizarArticulosBunkerLDN1() {
 
             // Desglose determinista de costos para Mix / AP (Unificado con calcularCostoBaseKiloArticulo y circuito UP si aplica)
             const laArts = listasBySkuLowerMap.get(skuLowerArt) || [];
-            const laArt = laArts.find(l => l.es_patron) || laArts.find(l => l.lista_id === 1) || laArts[0];
+            const laArtsActivas = laArts.filter(l => l.disponible !== false);
+            const poolLaMix = laArtsActivas.length > 0 ? laArtsActivas : laArts;
+            const laArt = poolLaMix.find(l => l.es_patron) || poolLaMix.find(l => l.lista_id === 1) || poolLaMix[0];
             let costoTiempoVal = (laArt && laArt.mano_obra_activa !== false) ? parseFloat(laArt?.costo_tiempo || 0) : 0;
 
             let costoIngredientesTotal = 0;
@@ -1842,7 +1856,7 @@ function renderizarArticulosBunkerLDN1() {
 
             // Semáforo de certeza visual BD vs Simulación (Verifica AP + Fórmula Mix + Ingrediente Simple vinculado)
             let costoOficialBDMix = parseFloat(art.costo_base) || 0;
-            if (laArt && laArt.costo_base_sobrescrito !== null && laArt.costo_base_sobrescrito !== undefined && parseFloat(laArt.costo_base_sobrescrito) > 0) {
+            if (costoOficialBDMix <= 0 && laArt && laArt.disponible !== false && laArt.costo_base_sobrescrito !== null && laArt.costo_base_sobrescrito !== undefined && parseFloat(laArt.costo_base_sobrescrito) > 0) {
                 const cKiloBD = parseFloat(laArt.costo_base_sobrescrito);
                 costoOficialBDMix = cKiloBD * (kilosUnidad || 1);
             }
@@ -2009,22 +2023,46 @@ function renderizarArticulosBunkerLDN1() {
                 </div>
             `;
 
+            const detailsOpenMixAttr = window.pizarraCardsDetalleAbierto ? 'open' : '';
+            const accionPrincipalMixHtml = estaSincronizadoMix
+                ? `<span style="font-size:0.68rem; color:#34d399; font-weight:700;">🟢 Al día</span>`
+                : (ctxApUp && ctxApUp.esApExternoUP
+                    ? `<button type="button" class="btn-impactar-quirurgico" onclick="event.stopPropagation(); window.navegarACircuitoApExternoUP('${art.articulo_id}')" style="background: rgba(244, 114, 182, 0.18); border: 1px solid ${destinoLdnColor}; color: ${destinoLdnColor}; padding: 2px 8px; border-radius: 4px; font-size: 0.68rem; font-weight: 800; cursor: pointer; white-space: nowrap;">🏭 Ir a LDN ${destinoLdnNum}</button>`
+                    : (sinOfertaActivaMix
+                        ? `<button type="button" class="btn-impactar-quirurgico" onclick="event.stopPropagation(); window.impactarArticuloCompuestoQuirurgico('${art.articulo_id}', ${costoKiloBaseSobrescritoMix})" style="background: rgba(100, 116, 139, 0.18); border: 1px solid rgba(148, 163, 184, 0.42); color: #cbd5e1; padding: 2px 8px; border-radius: 4px; font-size: 0.67rem; font-weight: 600; cursor: pointer; white-space: nowrap;">🔄 Alinear interno</button>`
+                        : `<button type="button" class="btn-impactar-quirurgico" onclick="event.stopPropagation(); window.impactarArticuloCompuestoQuirurgico('${art.articulo_id}', ${costoKiloBaseSobrescritoMix})" style="background: rgba(245, 158, 11, 0.25); border: 1px solid #f59e0b; color: #fbbf24; padding: 2px 8px; border-radius: 4px; font-size: 0.68rem; font-weight: 800; cursor: pointer; white-space: nowrap;">⚡ Actualizar</button>`));
+
             card.innerHTML = `
                 <div>
-                    <div class="art-code" style="color: ${packPadreContenedor ? '#f472b6' : '#f59e0b'};">${art.articulo_id}</div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                        <div class="art-code" style="color: ${packPadreContenedor ? '#f472b6' : '#f59e0b'};">${art.articulo_id}</div>
+                        <span style="font-size:0.63rem; color:${destinoLdnColor}; font-weight:700;">${destinoLdnLabel}</span>
+                    </div>
                     <div class="art-name-compact" title="${art.descripcion_generada || art.descripcion}">${art.descripcion_generada || art.descripcion}</div>
                 </div>
-                <div class="art-stock-info" style="margin-top: 4px; padding-top: 4px; border-top: 1px dashed rgba(255, 255, 255, 0.08); display: flex; justify-content: space-between; align-items: center; font-size: 0.72rem;">
-                    <span style="color: var(--text-secondary);">Stock: <strong style="color: ${stockBultos > 0 ? '#10b981' : '#ef4444'}; font-weight: 700;">${stockBultos.toLocaleString('es-AR')} bultos</strong></span>
-                    <span style="color: #06b6d4; font-weight: 600;" title="Totalidad de kilos disponibles en depósito">📦 ${totalKilos.toFixed(1).replace('.', ',')} kg tot.</span>
+                <div style="margin-top:6px; display:flex; justify-content:space-between; align-items:center; font-size:0.73rem; background:rgba(0,0,0,0.25); padding:4px 7px; border-radius:5px; border:1px solid rgba(255,255,255,0.08);">
+                    <span style="color:#e2e8f0; font-weight:700;">$${costoBaseTotalBultoMix.toLocaleString('es-AR', {minimumFractionDigits: 2})}</span>
+                    <span style="color:#94a3b8; font-size:0.69rem;">$${costoKiloBaseSobrescritoMix.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg</span>
                 </div>
-                ${infoCostoBaseMixHtml}
-                ${semaforoMixHtml}
-                ${btnQuirurgicoMixHtml}
-                <div class="art-footer" style="margin-top: 6px;">
-                    <span>${kilosUnidad.toFixed(2)} kg/bulto</span>
-                    ${badgeTipo}
+                <div style="margin-top:5px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                    <div style="flex:1; min-width:0;">${semaforoMixHtml}</div>
+                    ${accionPrincipalMixHtml}
                 </div>
+                <details class="pizarra-card-details" ${detailsOpenMixAttr} onclick="event.stopPropagation()">
+                    <summary>▸ Ver desglose, stock y herramientas</summary>
+                    <div class="pizarra-card-details-body">
+                        <div class="art-stock-info" style="display: flex; justify-content: space-between; align-items: center; font-size: 0.71rem; padding-bottom: 4px; border-bottom: 1px dashed rgba(255, 255, 255, 0.08);">
+                            <span style="color: var(--text-secondary);">Stock: <strong style="color: ${stockBultos > 0 ? '#10b981' : '#ef4444'}; font-weight: 700;">${stockBultos.toLocaleString('es-AR')} bultos</strong></span>
+                            <span style="color: #06b6d4; font-weight: 600;">📦 ${totalKilos.toFixed(1).replace('.', ',')} kg tot.</span>
+                        </div>
+                        ${infoCostoBaseMixHtml}
+                        <div style="margin-top:6px;">${btnRadiografiaMixHtml}</div>
+                        <div class="art-footer" style="margin-top: 6px;">
+                            <span>${kilosUnidad.toFixed(2)} kg/bulto</span>
+                            ${badgeTipo}
+                        </div>
+                    </div>
+                </details>
             `;
             if (gridConRecetaCompuestas) gridConRecetaCompuestas.appendChild(card);
             countConCompuestas++;
@@ -2107,7 +2145,9 @@ function renderizarArticulosBunkerLDN1() {
 
             const master = window.pizarraSimulacionMaster || {};
             const laArts = (master.articulosListas || []).filter(l => (l.articulo_numero || '').trim().toLowerCase() === art.articulo_id.trim().toLowerCase());
-            const laArt = laArts.find(l => l.es_patron) || laArts.find(l => l.lista_id === 1) || laArts[0];
+            const laArtsActivas = laArts.filter(l => l.disponible !== false);
+            const poolLaMono = laArtsActivas.length > 0 ? laArtsActivas : laArts;
+            const laArt = poolLaMono.find(l => l.es_patron) || poolLaMono.find(l => l.lista_id === 1) || poolLaMono[0];
             const costoTiempoVal = (laArt && laArt.mano_obra_activa !== false) ? parseFloat(laArt?.costo_tiempo || 0) : 0;
 
             const ingAlim = rIngsAlimentos[0];
@@ -2140,7 +2180,9 @@ function renderizarArticulosBunkerLDN1() {
 
                 // 2. Mano de obra e insumos de lista del hijo (sin duplicar si el hijo ya tiene bolsa en receta)
                 const laHijos = (master.articulosListas || []).filter(l => (l.articulo_numero || '').trim().toLowerCase() === (art.pack_hijo_codigo || '').trim().toLowerCase());
-                const laHijo = (laArt ? laHijos.find(l => l.lista_id === laArt.lista_id) : null) || laHijos.find(l => l.es_patron) || laHijos[0];
+                const laHijosActivos = laHijos.filter(l => l.disponible !== false);
+                const poolLaHijo = laHijosActivos.length > 0 ? laHijosActivos : laHijos;
+                const laHijo = (laArt ? laHijosActivos.find(l => l.lista_id === laArt.lista_id) : null) || poolLaHijo.find(l => l.es_patron) || poolLaHijo[0];
                 const moHijo = (laHijo && laHijo.mano_obra_activa !== false) ? (parseFloat(laHijo.costo_tiempo) || 0) : 0;
                 let insListaHijo = 0;
                 if (!tieneEmpaqueEnReceta && laHijo) {
@@ -2237,12 +2279,9 @@ function renderizarArticulosBunkerLDN1() {
             // los cuales se suman por separado en insListaAplicado sin duplicarse.
             const costoSinInsSim = costoBaseTotalBulto - insListaAplicado;
             let costoSinInsBD = parseFloat(art.costo_base) || 0;
-            if (laArt && laArt.costo_base_sobrescrito !== null && laArt.costo_base_sobrescrito !== undefined && parseFloat(laArt.costo_base_sobrescrito) > 0) {
+            if (costoSinInsBD <= 0 && laArt && laArt.disponible !== false && laArt.costo_base_sobrescrito !== null && laArt.costo_base_sobrescrito !== undefined && parseFloat(laArt.costo_base_sobrescrito) > 0) {
                 const costoKiloBD = parseFloat(laArt.costo_base_sobrescrito);
-                const costoBultoBD = costoKiloBD * (kilosUnidad || 1);
-                if (Math.abs(costoSinInsSim - costoBultoBD) < 0.05 || Math.abs(costoSinInsSim - costoSinInsBD) >= 0.05) {
-                    costoSinInsBD = costoBultoBD;
-                }
+                costoSinInsBD = costoKiloBD * (kilosUnidad || 1);
             }
             const costoOficialBD = costoSinInsBD + insListaAplicado;
             const ingAlimCtx = ingAlimObj ? window.obtenerContextoCostoIngrediente(ingAlimObj.id) : null;
@@ -2356,25 +2395,64 @@ function renderizarArticulosBunkerLDN1() {
                     ? `<span class="art-badge-tipo pack-hijo" style="background: rgba(236, 72, 153, 0.2); color: #f472b6; border: 1px solid rgba(236, 72, 153, 0.4);" title="Forma parte del pack padre ${packPadreContenedor.articulo_id}">👶 Hijo de Pack (${packPadreContenedor.articulo_id})</span>`
                     : badgeCanonicalHtml);
 
+            const varPctL2 = costoOficialBD > 0 ? (((costoBaseTotalBulto - costoOficialBD) / costoOficialBD) * 100) : 0;
+            const varPctL2Txt = Math.abs(varPctL2) >= 0.1 ? ` ${varPctL2 > 0 ? '+' : ''}${varPctL2.toFixed(1).replace('.', ',')}%` : '';
+            const nListL2 = auditListas.listasMayoristasPendientesCount > 0 ? `${auditListas.listasMayoristasPendientesCount} list.` : 'Costo';
+            const estadoDirectoL2 = estaSincronizado
+                ? `🟢 Al día`
+                : (auditListas.soloNodosPendiente
+                    ? `🟣 B2B al día · Falta Nodos`
+                    : (semCardL2.estado === 'BAJA'
+                        ? `🔵 Bajó costo${varPctL2Txt} (${nListL2})`
+                        : `🟠 Falta subir${varPctL2Txt} (${nListL2})`));
+            const tooltipDirectoL2 = estaSincronizado
+                ? `Costo base y listas comerciales sincronizados con PostgreSQL: $${costoOficialBD.toLocaleString('es-AR', {minimumFractionDigits: 2})}`
+                : (auditListas.soloNodosPendiente
+                    ? `Listas mayoristas B2B al día. Solo falta actualizar Lista Base Nodos (L8): ${auditListas.maxDiffNodos >= 0 ? '+' : ''}$${(auditListas.maxDiffNodos || 0).toFixed(2)}`
+                    : (semCardL2.estado === 'BAJA'
+                        ? `Costo bajó: tus listas quedaron arriba del nuevo costo. BD $${costoOficialBD.toFixed(2)} → Nuevo $${costoBaseTotalBulto.toFixed(2)}`
+                        : `Costo subió: tus listas quedaron abajo del nuevo costo. BD $${costoOficialBD.toFixed(2)} → Nuevo $${costoBaseTotalBulto.toFixed(2)}`));
+            const btnPrincipalMonoHtml = estaSincronizado
+                ? `<span style="font-size:0.68rem; color:#34d399; font-weight:700; white-space:nowrap;">✓ Al día</span>`
+                : (auditListas.soloNodosPendiente
+                    ? `<button type="button" class="btn-impactar-quirurgico" onclick="event.stopPropagation(); if (typeof window.guardarPresentacionCompletaSimulada === 'function') window.guardarPresentacionCompletaSimulada('${art.articulo_id}', { soloNodos: true }); else window.propagarIngredienteAFraccionesMono(${targetIngIdQuirurgico}, { premarcarNodos: true });" style="background: ${semCardL2.btnBg}; border: 1px solid ${semCardL2.btnBorder}; color: ${semCardL2.btnColor}; padding: 2px 8px; border-radius: 4px; font-size: 0.68rem; font-weight: 800; cursor: pointer; white-space: nowrap;">🏠 Actualizar Nodos</button>`
+                    : `<button type="button" class="btn-impactar-quirurgico" onclick="event.stopPropagation(); window.impactarFraccionQuirurgica('${art.articulo_id}', ${targetIngIdQuirurgico})" style="background: ${semCardL2.btnBg}; border: 1px solid ${semCardL2.btnBorder}; color: ${semCardL2.btnColor}; padding: 2px 8px; border-radius: 4px; font-size: 0.68rem; font-weight: 800; cursor: pointer; white-space: nowrap;">⚡ Actualizar</button>`);
+            const detailsOpenMonoAttr = window.pizarraCardsDetalleAbierto ? 'open' : '';
+
             card.innerHTML = `
                 <div>
-                    <div class="art-code" style="color: ${esPack ? '#c084fc' : (packPadreContenedor ? '#f472b6' : '#10b981')};">${art.articulo_id}</div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                        <div class="art-code" style="color: ${esPack ? '#c084fc' : (packPadreContenedor ? '#f472b6' : '#10b981')};">${art.articulo_id}</div>
+                        ${esPack ? `<span style="font-size:0.62rem; padding:1px 5px; border-radius:4px; background:rgba(168,85,247,0.2); color:#e9d5ff; border:1px solid rgba(168,85,247,0.4); font-weight:700;">📦 Pack ${art.pack_unidades || 10}x</span>` : ''}
+                    </div>
                     <div class="art-name-compact" title="${art.descripcion_generada || art.descripcion}">${art.descripcion_generada || art.descripcion}</div>
                 </div>
-                <div class="art-stock-info" style="margin-top: 4px; padding-top: 4px; border-top: 1px dashed rgba(255, 255, 255, 0.08); display: flex; justify-content: space-between; align-items: center; font-size: 0.72rem;">
-                    <span style="color: var(--text-secondary);">Stock: <strong style="color: ${stockBultos > 0 ? '#10b981' : '#ef4444'}; font-weight: 700;">${stockBultos.toLocaleString('es-AR')} bultos</strong></span>
-                    <span style="color: #06b6d4; font-weight: 600;" title="${stockBultos} bultos de ${kilosUnidad.toFixed(2)} kg = ${totalKilos.toFixed(1)} kg totales">📦 ${stockBultos > 0 ? `(${kilosUnidad.toFixed(2)}kg ➔ ` : ''}${totalKilos.toFixed(1).replace('.', ',')} kg tot.${stockBultos > 0 ? ')' : ''}</span>
+                <div style="margin-top:6px; display:flex; justify-content:space-between; align-items:center; font-size:0.73rem; background:rgba(0,0,0,0.25); padding:4px 7px; border-radius:5px; border:1px solid rgba(255,255,255,0.08);" title="${costoTiempoVal > 0 ? `Base s/MO: $${costoBaseTotalBulto.toFixed(2)} | Total c/MO: $${costoTotalConMoBulto.toFixed(2)}` : 'Costo base del bulto'}">
+                    <span style="color:#e2e8f0; font-weight:700;">$${costoBaseTotalBulto.toLocaleString('es-AR', {minimumFractionDigits: 2})}</span>
+                    <span style="color:#94a3b8; font-size:0.69rem;">$${costoKiloBaseSobrescrito.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg</span>
                 </div>
-                ${empaqueDesgloseHtml}
-                ${infoCostoBaseHtml}
                 ${badgesDiagnosticoHtml}
-                ${badgeOfrecidoHtml}
-                ${semaforoHtml}
-                ${btnQuirurgicoHtml}
-                <div class="art-footer" style="margin-top: 6px;">
-                    <span>${kilosUnidad.toFixed(2)} kg/bulto</span>
-                    ${badgeTipo}
+                <div style="margin-top:5px; padding:4px 7px; border-radius:5px; background:${estaSincronizado ? 'rgba(16,185,129,0.12)' : semCardL2.bg}; border:1px solid ${estaSincronizado ? 'rgba(16,185,129,0.32)' : semCardL2.border}; display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:0.69rem; color:${estaSincronizado ? '#34d399' : semCardL2.color};" title="${tooltipDirectoL2}">
+                    <span style="font-weight:700;">${estadoDirectoL2}</span>
+                    ${btnPrincipalMonoHtml}
                 </div>
+                <details class="pizarra-card-details" ${detailsOpenMonoAttr} onclick="event.stopPropagation()">
+                    <summary>▸ Ver desglose, stock y herramientas</summary>
+                    <div class="pizarra-card-details-body">
+                        <div class="art-stock-info" style="display: flex; justify-content: space-between; align-items: center; font-size: 0.71rem; padding-bottom: 4px; border-bottom: 1px dashed rgba(255, 255, 255, 0.08);">
+                            <span style="color: var(--text-secondary);">Stock: <strong style="color: ${stockBultos > 0 ? '#10b981' : '#ef4444'}; font-weight: 700;">${stockBultos.toLocaleString('es-AR')} bultos</strong></span>
+                            <span style="color: #06b6d4; font-weight: 600;">📦 ${totalKilos.toFixed(1).replace('.', ',')} kg tot.</span>
+                        </div>
+                        ${empaqueDesgloseHtml}
+                        ${infoCostoBaseHtml}
+                        ${badgeOfrecidoHtml}
+                        <div style="margin-top:6px;">${btnRadiografiaHtml}</div>
+                        <div class="art-footer" style="margin-top: 6px;">
+                            <span>${kilosUnidad.toFixed(2)} kg/bulto</span>
+                            ${badgeTipo}
+                        </div>
+                    </div>
+                </details>
             `;
             if (gridConRecetaMono) gridConRecetaMono.appendChild(card);
             countConMono++;

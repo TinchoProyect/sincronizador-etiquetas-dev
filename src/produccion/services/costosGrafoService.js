@@ -1223,6 +1223,9 @@ function resolverSubgrafoImpactado(snapshot, disparador = {}) {
         const ingId = Number(disparador.ingrediente_id || 0);
         if (ingId > 0 && snapshot.ingById.has(ingId)) {
             ingImpactados.add(ingId);
+            if (snapshot.mixesById.has(ingId)) {
+                mixImpactados.add(ingId);
+            }
         }
     } else if (tipo === 'ARTICULO_BUNKER') {
         const skuK = normSku(disparador.articulo_id);
@@ -1552,6 +1555,7 @@ function propagarCostosEnMemoria(snapshot, subgrafo, {
     artUnrounded,
     bloqueadosCostoCero = new Set(),
     upOverrides = new Map(),
+    mixDirectoOverrideId = null,
     registrarCostoCero = () => {}
 } = {}) {
     // 1. LDN 4 (Tostaderos / UP Simple)
@@ -1589,26 +1593,34 @@ function propagarCostosEnMemoria(snapshot, subgrafo, {
     // 2. LDN 3 (Mixes y Pre-Mezclas en ingrediente_composicion)
     for (const [mixId, items] of snapshot.mixesById.entries()) {
         if (!subgrafo.mixImpactados.has(mixId) && !subgrafo.full) continue;
-        let sumTotal = 0;
-        let sumCant = 0;
-        let zeroErr = false;
-        for (const it of items) {
-            if (it.cantidad <= 0) continue;
-            const c = ingCost.get(it.ingrediente_id) ?? 0;
-            if (c <= 0) {
-                const ingMeta = snapshot.ingById.get(it.ingrediente_id);
-                registrarCostoCero(`MIX-${mixId}`, it.ingrediente_id, ingMeta?.nombre, 'LDN_3_MIX');
-                zeroErr = true;
-                break;
+        let mixRounded = 0;
+        const tieneOverrideDirecto = mixDirectoOverrideId !== null
+            && Number(mixId) === Number(mixDirectoOverrideId)
+            && Number(ingCost.get(mixId) || 0) > 0;
+        if (tieneOverrideDirecto) {
+            mixRounded = round2(ingCost.get(mixId));
+        } else {
+            let sumTotal = 0;
+            let sumCant = 0;
+            let zeroErr = false;
+            for (const it of items) {
+                if (it.cantidad <= 0) continue;
+                const c = ingCost.get(it.ingrediente_id) ?? 0;
+                if (c <= 0) {
+                    const ingMeta = snapshot.ingById.get(it.ingrediente_id);
+                    registrarCostoCero(`MIX-${mixId}`, it.ingrediente_id, ingMeta?.nombre, 'LDN_3_MIX');
+                    zeroErr = true;
+                    break;
+                }
+                sumTotal += it.cantidad * c;
+                sumCant += it.cantidad;
             }
-            sumTotal += it.cantidad * c;
-            sumCant += it.cantidad;
+            if (zeroErr || sumCant <= 0) continue;
+            const mixRaw = sumTotal / sumCant;
+            mixRounded = round2(mixRaw);
+            ingUnrounded.set(mixId, mixRaw);
+            ingCost.set(mixId, mixRounded);
         }
-        if (zeroErr || sumCant <= 0) continue;
-        const mixRaw = sumTotal / sumCant;
-        const mixRounded = round2(mixRaw);
-        ingUnrounded.set(mixId, mixRaw);
-        ingCost.set(mixId, mixRounded);
 
         // Si el Mix tiene Puente Comercial no-UP (p.ej. #30 -> MFSXK -> #149)
         const puenteMeta = snapshot.mixToPuente.get(mixId);
@@ -2156,6 +2168,12 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
     }
 
     // 1..5 Propagación compartida en memoria (LDN 4 -> LDN 3 -> LDN 5/6 -> LDN 2/Packs -> LDN 8)
+    const mixDirectoOverrideId = (tipoDisp === 'INGREDIENTE'
+        && Number(disparador.ingrediente_id || 0) > 0
+        && snapshot.mixesById.has(Number(disparador.ingrediente_id))
+        && round2(disparador.nuevo_costo_patron) > 0)
+        ? Number(disparador.ingrediente_id)
+        : null;
     const { puentesOUpKeys } = propagarCostosEnMemoria(snapshot, subgrafo, {
         ingCost,
         ingUnrounded,
@@ -2163,6 +2181,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         artUnrounded,
         bloqueadosCostoCero,
         upOverrides,
+        mixDirectoOverrideId,
         registrarCostoCero
     });
 
@@ -2445,6 +2464,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
 
     // 6. Listas B2B (public.bunker_lista_articulos) — protección explícita de filas MANUAL y costo $0
     const cambiosListas = [];
+    const sincronizacionTecnicaListasApagadas = [];
     const listasManualesOmitidas = [];
     const alertasGananciaBaja = [];
     const alertasEnSuspenso = [];
@@ -2813,7 +2833,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         const cambioBaseArt = Math.abs(nuevoCostoBulto - viejoCostoBulto) > 0.009;
         const kilos = Math.max(0.001, art.kilos_unidad || 1);
         const baseKiloCalc = nuevoCostoUnrounded / kilos;
-        const baseKiloSobNew = round2(nuevoCostoBulto / kilos);
+        const baseKiloSobNew = round4(nuevoCostoBulto / kilos);
         const laRows = snapshot.listaArticulosBySku.get(skuKey) || [];
         const origenIng = obtenerOrigenIngSku(skuKey);
 
@@ -3053,7 +3073,24 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             }
 
             if (estaBloqueadoUniversal) continue;
-            if (soloListasActivas && !esListaCanalNodos && la.disponible !== true) continue;
+            if (soloListasActivas && !esListaCanalNodos && la.disponible !== true) {
+                if (!esManual) {
+                    const diffSobTecnico = (nuevoSob !== null && nuevoSob !== undefined)
+                        ? Math.abs(Number(nuevoSob) - Number(la.costo_base_sobrescrito ?? 0))
+                        : 0;
+                    const diffPrecioTecnico = Math.abs(resFormula.precio_final - precioBdCmp);
+                    if (diffSobTecnico > 0.009 || diffPrecioTecnico > 0.05) {
+                        sincronizacionTecnicaListasApagadas.push({
+                            lista_articulo_id: la.id,
+                            lista_id: la.lista_id,
+                            articulo_numero: la.articulo_numero,
+                            costo_base_sobrescrito_nuevo: nuevoSob,
+                            precio_nuevo: resFormula.precio_final
+                        });
+                    }
+                }
+                continue;
+            }
 
             const diffPrecio = Math.abs(resFormula.precio_final - precioBdCmp);
 
@@ -3101,7 +3138,11 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                 )
             );
 
-            if (subgrafo.full || diffPrecio > 0.009 || (nuevoSob !== la.costo_base_sobrescrito) || cambioMoListaNodos) {
+            const esRuidoSubCincoCentavos = subgrafo.full
+                && !cambioMoListaNodos
+                && Math.abs(resFormula.precio_final - precioBdCmp) <= 0.05
+                && Math.abs(nuevoCostoBulto - viejoCostoBulto) <= 0.05;
+            if (!esRuidoSubCincoCentavos && (subgrafo.full || diffPrecio > 0.009 || (nuevoSob !== la.costo_base_sobrescrito) || cambioMoListaNodos)) {
                 const cBaseKgGuardadoLista = (la.costo_base_sobrescrito !== null && la.costo_base_sobrescrito !== undefined && Number(la.costo_base_sobrescrito) > 0)
                     ? Number(la.costo_base_sobrescrito)
                     : cBaseKgActual;
@@ -3412,7 +3453,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         por_nodo: porNodoArr
     };
 
-    const umbralDiffListas = minDiffPrecio > 0 ? minDiffPrecio : 0.009;
+    const umbralDiffListas = minDiffPrecio > 0 ? minDiffPrecio : 0.05;
     const listasB2BFinal = subgrafo.full
         ? cambiosListas.filter(l => Math.abs(l.diff_precio) > umbralDiffListas)
         : cambiosListas;
@@ -3829,6 +3870,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         },
         piso_ganancia_real: pisoGananciaReal,
         solo_lectura: true,
+        _sincronizacionTecnicaListasApagadas: sincronizacionTecnicaListasApagadas,
         recetas_huerfanas_omitidas: snapshot.recetasHuerfanas.length,
         alertas_costo_cero: alertasCostoCeroFinal,
         alertas_costo_cero_wip_internos: alertasCostoCeroWipInternos,
@@ -4019,6 +4061,32 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
                         });
                     }
                 }
+            }
+        }
+
+        // Alineación técnica silenciosa de filas AUTOMATIC apagadas (disponible = false) para evitar costos viejos en Packs/LDN2.
+        // Jamás inserta en bunker_historial_cambios_precios ni en bunker_notificaciones_cambios_clientes.
+        if (!soloCanalNodos && persistirCostosTecnicos) {
+            const techApagadas = (Array.isArray(sim._sincronizacionTecnicaListasApagadas) ? sim._sincronizacionTecnicaListasApagadas : []).filter(
+                x => pasaWhitelistTx(x.articulo_numero)
+                    && Number(x.precio_nuevo || 0) > 0
+            );
+            if (techApagadas.length > 0) {
+                await client.query(
+                    `UPDATE public.bunker_lista_articulos AS bla
+                     SET costo_base_sobrescrito = u.costo_sob,
+                         precio_final = u.precio_nuevo,
+                         updated_at = NOW()
+                     FROM unnest($1::int[], $2::numeric[], $3::numeric[]) AS u(id, costo_sob, precio_nuevo)
+                     WHERE bla.id = u.id
+                       AND COALESCE(bla.disponible, true) = false
+                       AND UPPER(COALESCE(bla.modo_calculo, 'AUTOMATIC')) <> 'MANUAL'`,
+                    [
+                        techApagadas.map(x => Number(x.lista_articulo_id)),
+                        techApagadas.map(x => x.costo_base_sobrescrito_nuevo !== null && x.costo_base_sobrescrito_nuevo !== undefined ? Number(x.costo_base_sobrescrito_nuevo) : null),
+                        techApagadas.map(x => Number(x.precio_nuevo))
+                    ]
+                );
             }
         }
 
