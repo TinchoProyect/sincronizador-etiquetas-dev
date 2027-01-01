@@ -2925,7 +2925,6 @@
       const listasB2B = Array.isArray(rd?.divergencias?.listas_b2b)
         ? rd.divergencias.listas_b2b
         : (Array.isArray(rd?.cambios?.listas_b2b) ? rd.cambios.listas_b2b : []);
-      const artDivs = Array.isArray(rd?.divergencias?.articulos) ? rd.divergencias.articulos : [];
       const alertasCero = Array.isArray(rd?.alertas_costo_cero) ? rd.alertas_costo_cero : [];
 
       const ensure = (skuRaw) => {
@@ -2944,24 +2943,17 @@
         return idx.get(skuK);
       };
 
-      artDivs.forEach(a => {
-        const entry = ensure(a.articulo_id || a.sku);
-        if (entry && a.impacta_lista_activa !== false) {
-          entry.costoDesactualizado = true;
-        }
-      });
-
       listasB2B.forEach(r => {
         if (r.disponible === false) return;
-        const entry = ensure(r.articulo_numero || r.sku);
-        if (!entry) return;
         const esNodos = String(r.canal_comercial || '').toUpperCase() === 'NODOS' || Number(r.lista_id) === 8;
         const diffP = (r.diff_precio !== undefined && r.diff_precio !== null)
           ? Number(r.diff_precio)
           : (Number(r.precio_nuevo || 0) - Number(r.precio_actual || 0));
-        if (!esNodos && Math.abs(diffP) <= 1.0) return;
+        if (esNodos ? Math.abs(diffP) < 1.0 : Math.abs(diffP) <= 1.0) return;
+        const entry = ensure(r.articulo_numero || r.sku);
+        if (!entry) return;
         const diffC = Number(r.costo_nuevo || 0) - Number(r.costo_anterior || 0);
-        if (Math.abs(diffC) >= 0.05) entry.costoDesactualizado = true;
+        if (!esNodos && Math.abs(diffC) >= 0.05) entry.costoDesactualizado = true;
         if (esNodos) {
           entry.nodosCount++;
           if (Math.abs(diffP) > Math.abs(entry.maxDiffNodos)) entry.maxDiffNodos = diffP;

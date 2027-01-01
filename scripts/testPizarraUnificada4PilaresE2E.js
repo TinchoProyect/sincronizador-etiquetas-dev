@@ -185,15 +185,24 @@ async function correrEnSavepoint(client, nombre, fn) {
       const rowL1 = (sim.cambios?.listas_b2b || []).find(r => r.lista_articulo_id === laId);
       assert(!rowL1 || Math.abs(Number(rowL1.precio_nuevo) - precioAntes) < 1.0, `Pilar 1: doble bolsa no debe inflar MFSPx5 (antes=${precioAntes}, sim=${rowL1?.precio_nuevo})`);
 
+      // Simular micro-desfase de $0,04 en bunker_articulos.costo_base (no debe encender tarjeta ni contradecir Radar)
+      await client.query(
+        `UPDATE public.bunker_articulos SET costo_base = COALESCE(costo_base, 0) - 0.04 WHERE UPPER(BTRIM(articulo_id)) = 'MFSPX5'`
+      );
+
       // Paridad Radar === Pizarra con radarOficial hidratado
       const radar = await grafo.obtenerRadarCostos(client, { incluirCatalogoSelectores: false });
       await hidratarSandbox(client, sandbox, radar);
       const audMix = vm.runInContext(`auditarEstadoSincronizacionMixLDN3(31)`, sandbox);
+      const audMfsp = vm.runInContext(`auditarArticuloHijoLDN4(window.pizarraSimulacionMaster.articulosBunker.find(a => String(a.articulo_id).toUpperCase() === 'MFSPX5'))`, sandbox);
       const vMfsp = vm.runInContext(`window.consultarVeredictoOficialRadarSku('MFSPx5')`, sandbox);
       assert.strictEqual(vMfsp.vigente, true, 'Pilar 1: veredicto oficial debe estar vigente sin borrador en memoria');
       assert.strictEqual(vMfsp.mayoristasCount, 0, 'Pilar 1: MFSPx5 debe quedar con 0 pendientes mayoristas en Radar');
+      assert.strictEqual(vMfsp.costoDesactualizado, false, 'Pilar 1: micro-desfase $0,04 sin impacto > $1 no debe marcar costoDesactualizado');
+      assert.strictEqual(audMfsp.estaAlDia, true, 'Pilar 1: tarjeta MFSPx5 debe coincidir con Radar (al día)');
+      assert.strictEqual(audMix.estaAlDia, true, 'Pilar 1: Pizarra LDN 3 debe coincidir con Radar (0 pendientes)');
       assert.strictEqual(audMix.estaAlDiaMayorista, true, 'Pilar 1: Pizarra LDN 3 debe coincidir con Radar (0 pendientes mayoristas)');
-      console.log('✅ PILAR 1 OK: Doble bolsa neutralizada en MFSPx5 y paridad exacta Radar === Pizarra.');
+      console.log('✅ PILAR 1 OK: Doble bolsa neutralizada, micro-desfase $0,04 ignorado y paridad exacta Radar === Pizarra.');
     });
 
     // PILAR 2: Sin alarmas en dominó + sin etiquetas "Revisar e Impactar" / "Revisar Nodos" / "Falta subir"
