@@ -1882,8 +1882,8 @@
     }
   </style>
   <script src="/shared/busqueda-articulo-helper.js?v=20270101_buscador_nomenclador_v2"></script>
-  <script src="/js/components/accordion-ldn1.js?v=20270101_pizarra_4pilares_v5"></script>
-  <script src="/js/components/modalGestionCostos.js?v=20270101_promo_selector_v2"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20270101_foco_ing_y_sync_v6"></script>
+  <script src="/js/components/modalGestionCostos.js?v=20270101_foco_ing_y_sync_v6"></script>
 </head>
 
 <body>
@@ -3057,15 +3057,15 @@
         const data = await res.json();
         
         window.pizarraSimulacionMaster = data;
+        if (data.radarOficial) {
+          window.pizarraRadarOficial = data.radarOficial;
+        }
         if (typeof window._consolaCascadaRefrescarSiAbierta === 'function') {
           window._consolaCascadaRefrescarSiAbierta();
         }
         restaurarDatosEnMemoria();
-        if (data.radarOficial) {
-          window.pizarraRadarOficial = data.radarOficial;
-          if (typeof window.construirIndiceVeredictoRadarPizarra === 'function') {
-            window.construirIndiceVeredictoRadarPizarra(data.radarOficial);
-          }
+        if (data.radarOficial && typeof window.construirIndiceVeredictoRadarPizarra === 'function') {
+          window.construirIndiceVeredictoRadarPizarra(data.radarOficial);
         }
         cargarPreferenciaLayoutPaneles();
 
@@ -3661,6 +3661,11 @@
         laSim.margen_inicial_simulado = laSim.margen_simulado;
         laSim.descuento_inicial = laSim.descuento_simulado || 0;
         laSim.disponible_inicial = laSim.disponible;
+      }
+
+      // Construir índice oficial del Radar ANTES del primer renderizado de solapa/búsqueda
+      if (window.pizarraRadarOficial && typeof window.construirIndiceVeredictoRadarPizarra === 'function') {
+        window.construirIndiceVeredictoRadarPizarra(window.pizarraRadarOficial);
       }
 
       // Enlace profundo desde Búnker / Finanzas (?ldn=4&ap=CCTGXK o ?ing=18) aplicado solo en carga inicial
@@ -11699,11 +11704,15 @@
       window._ldn4VerTodosManual = false;
       articuloSeleccionadoId = articuloId;
       window.articuloSeleccionadoId = articuloId;
-      window.articulosSeleccionadosIds = [articuloId];
-      if (Number(contextoLDN || 1) === 1) {
+      const ctxSel = Number(contextoLDN || 1);
+      if (ctxSel === 1) {
+        window.articulosSeleccionadosIds = [articuloId];
+        window.articuloRaizTrazadoId = articuloId;
         window.ingredienteSeleccionadoId = null;
         window.ingredienteRaizTrazadoId = null;
         window.ultimoIngredienteSeleccionadoId = null;
+      } else if (!(ctxSel === 2 && window.articuloRaizTrazadoId)) {
+        window.articulosSeleccionadosIds = [articuloId];
       }
       
       document.querySelectorAll('.articulo-card').forEach(card => card.classList.remove('active'));
@@ -16746,7 +16755,7 @@
   <script src="/js/components/combosCotizadorPizarra.js?v=20261212_combos_vivos_antidup1"></script>
   <script src="/js/components/nodosCotizadorPizarra.js?v=20261221_etapa1_gobernanza"></script>
   <script src="/js/components/criterioCostoIngredienteModal.js?v=20261221_criterios_v2"></script>
-  <script src="/js/components/consolaImpactoCascada.js?v=20270101_pizarra_4pilares_v5"></script>
+  <script src="/js/components/consolaImpactoCascada.js?v=20270101_foco_ing_y_sync_v6"></script>
   <script src="/js/components/modalSustitucionIngrediente.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
 </body>
 

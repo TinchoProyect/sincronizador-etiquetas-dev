@@ -2402,9 +2402,23 @@ async function confirmarCostoReposicionDesdeIA(
             });
         }
 
-        if (typeof window.refrescarRadarCostos === 'function') {
-            window.refrescarRadarCostos();
+        // Refrescar en vivo la Pizarra Inteligente de Costos ANTES del aviso final para que quede actualizada al instante
+        if (typeof window.inicializarPizarra === 'function') {
+            await window.inicializarPizarra(true);
+        } else if (typeof window.cargarArticulosBunker === 'function') {
+            await window.cargarArticulosBunker();
         }
+        if (typeof window.renderizarArticulosBunkerLDN1 === 'function') {
+            window.renderizarArticulosBunkerLDN1();
+        }
+        if (esIngrediente && cleanIngId) {
+            if (typeof window.auditarIncidenciaLineasNegocio === 'function') {
+                window.auditarIncidenciaLineasNegocio(null, cleanIngId);
+            }
+        } else if (typeof seleccionarArticulo === 'function') {
+            seleccionarArticulo(articuloId);
+        }
+
         const avisoRadar = resData.cascada_pendiente_radar
             ? ' Ningún precio de Nodos se modificó solo; podés revisar el impacto completo en el Radar.'
             : '';
@@ -2423,24 +2437,6 @@ async function confirmarCostoReposicionDesdeIA(
         cerrarModuloConciliacionIA();
         if (resSwalOk.isConfirmed && resData.cascada_pendiente_radar && typeof window.abrirConsolaImpactoCascada === 'function') {
             window.abrirConsolaImpactoCascada();
-        }
-
-        // Refrescar en vivo la Pizarra Inteligente de Costos
-        if (typeof window.inicializarPizarra === 'function') {
-            await window.inicializarPizarra(true);
-        } else if (typeof window.cargarArticulosBunker === 'function') {
-            await window.cargarArticulosBunker();
-        }
-        if (typeof window.renderizarArticulosBunkerLDN1 === 'function') {
-            window.renderizarArticulosBunkerLDN1();
-        }
-
-        if (esIngrediente && cleanIngId) {
-            if (typeof window.auditarIncidenciaLineasNegocio === 'function') {
-                window.auditarIncidenciaLineasNegocio(null, cleanIngId);
-            }
-        } else if (typeof seleccionarArticulo === 'function') {
-            seleccionarArticulo(articuloId);
         }
 
     } catch (err) {

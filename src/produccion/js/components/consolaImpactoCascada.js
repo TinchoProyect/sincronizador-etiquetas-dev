@@ -442,6 +442,9 @@
             if (typeof window.construirIndiceVeredictoRadarPizarra === 'function') {
                 window.construirIndiceVeredictoRadarPizarra(data);
             }
+            if (window.pizarraSimulacionMaster && typeof window.auditarIncidenciaLineasNegocio === 'function') {
+                window.auditarIncidenciaLineasNegocio(window.articuloSeleccionadoId, window.ingredienteSeleccionadoId);
+            }
             if (!STATE.listasInicializadas && Array.isArray(data?.selectores?.listas)) {
                 STATE.listasSeleccionadas.clear();
                 obtenerListasMayoristas().forEach(l => STATE.listasSeleccionadas.add(Number(l.id)));
@@ -1786,6 +1789,9 @@
             }
             STATE.cargando = false;
             STATE.adoptarCalibreSecundario = false;
+            if (typeof window.inicializarPizarra === 'function') {
+                await window.inicializarPizarra(true);
+            }
             await cargarRadarEnSegundoPlano();
             if (typeof window.recargarModuloNodosBarriales === 'function') {
                 window.recargarModuloNodosBarriales().catch(() => {});
