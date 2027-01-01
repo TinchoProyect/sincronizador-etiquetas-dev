@@ -72,6 +72,43 @@
             .replace(/[\u0300-\u036f]/g, '');
     }
 
+    function expandirAbreviaturasYVariantesNomenclador(baseNorm) {
+        if (!baseNorm) return '';
+        const extras = [];
+        const add = (val) => { if (val) extras.push(val); };
+
+        if (baseNorm.includes('f/scos')) add('frutos secos');
+        if (baseNorm.includes('c/cas')) add('con cascara');
+        if (baseNorm.includes('s/cas')) add('sin cascara');
+        if (baseNorm.includes('c/piel')) add('con piel');
+        if (baseNorm.includes('s/piel')) add('sin piel');
+        if (baseNorm.includes('c/sal')) add('con sal');
+        if (baseNorm.includes('s/sal')) add('sin sal');
+        if (baseNorm.includes('tost/sal')) add('tostado salado');
+        if (baseNorm.includes('pel/ent')) add('pelada entera');
+        if (/\bmpsa\b/.test(baseNorm)) add('mariposa');
+        if (/\bchler\b/.test(baseNorm)) add('chandler');
+        if (/\b(pada|pela)\b/.test(baseNorm)) add('pelada peladas');
+        if (/\bexlight\b/.test(baseNorm)) add('extra light');
+        if (/\bamlght\b/.test(baseNorm)) add('ambar light');
+        if (/\blht\b/.test(baseNorm) || /\bligth\b/.test(baseNorm)) add('light');
+        if (/\blight\b/.test(baseNorm)) add('ligth');
+        if (/\bpremiun\b/.test(baseNorm)) add('premium');
+        if (/\bpremium\b/.test(baseNorm)) add('premiun');
+        if (/\bvgna\b/.test(baseNorm)) add('virginia');
+        if (/\bvirginia\b/.test(baseNorm)) add('vgna');
+        if (/\breldo\b/.test(baseNorm)) add('repelado');
+        if (/\brepelado\b/.test(baseNorm)) add('reldo');
+        if (/\bsem\b/.test(baseNorm)) add('semilla semillas');
+        if (/\bgra\b/.test(baseNorm)) add('guara');
+        if (/\bptda\b/.test(baseNorm)) add('partida');
+        if (/\bcrmel\b/.test(baseNorm)) add('carmel');
+        if (/\bnp\b/.test(baseNorm)) add('non pareil');
+        if (/\ballda\b/.test(baseNorm)) add('arrollada arollada');
+
+        return extras.length > 0 ? `${baseNorm} ${extras.join(' ')}` : baseNorm;
+    }
+
     /**
      * Normalización fonética hispana liviana (para tolerar variantes frecuentes como Damasco/Damazco).
      */
@@ -301,7 +338,7 @@
             if (extras[i]) tokens.push(extras[i]);
         }
 
-        const base = normalizarTextoLamda(tokens.filter(Boolean).join(' '));
+        const base = expandirAbreviaturasYVariantesNomenclador(normalizarTextoLamda(tokens.filter(Boolean).join(' ')));
         const longCodes = normalizarTextoLamda(longTokens.filter(Boolean).join(' '));
         const full = longCodes ? `${base} ${longCodes}`.trim() : base;
         if (extras.length === 0) {
@@ -470,7 +507,7 @@
             if (extras[i]) tokens.push(extras[i]);
         }
 
-        const base = normalizarTextoLamda(tokens.filter(Boolean).join(' '));
+        const base = expandirAbreviaturasYVariantesNomenclador(normalizarTextoLamda(tokens.filter(Boolean).join(' ')));
         const longCodes = normalizarTextoLamda(longTokens.filter(Boolean).join(' '));
         const full = longCodes ? `${base} ${longCodes}`.trim() : base;
         if (extras.length === 0) {

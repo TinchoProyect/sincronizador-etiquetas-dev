@@ -1881,8 +1881,8 @@
       z-index: 25000 !important;
     }
   </style>
-  <script src="/shared/busqueda-articulo-helper.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
-  <script src="/js/components/accordion-ldn1.js?v=20270101_coherencia_y_vista_compacta"></script>
+  <script src="/shared/busqueda-articulo-helper.js?v=20270101_buscador_nomenclador_v2"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20270101_buscador_nomenclador_v2"></script>
   <script src="/js/components/modalGestionCostos.js?v=20261221_criterios_v1"></script>
 </head>
 
@@ -1897,10 +1897,10 @@
       </div>
 
       <!-- Buscador Unificado Reubicado en Header -->
-      <div class="search-box" style="margin-bottom: 0; width: 230px; min-width: 140px; flex-shrink: 1; position: relative;">
+      <div class="search-box" style="margin-bottom: 0; width: 275px; min-width: 160px; flex-shrink: 1; position: relative;">
         <span class="search-icon" style="font-size: 0.85rem; left: 10px;">🔍</span>
-        <input type="text" class="search-input" id="search-articulos" placeholder="Buscar artículo..." oninput="filtrarArticulosDebounced()" onkeydown="if(event.key==='Enter'){filtrarArticulos();}" style="height: 34px; padding: 6px 28px 6px 32px; font-size: 0.84rem;">
-        <button id="btn-clear-search" onclick="limpiarBuscadorArticulos()" title="Limpiar búsqueda" style="display: none; position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; font-size: 14px; cursor: pointer; color: var(--text-muted, #94a3b8); padding: 0 4px; line-height: 1;">✕</button>
+        <input type="text" class="search-input" id="search-articulos" placeholder="Buscar artículo o ingrediente..." oninput="filtrarArticulosDebounced()" onkeydown="if(event.key==='Escape'){event.preventDefault();limpiarBuscadorArticulos();}else if(event.key==='Enter'){filtrarArticulos();}" style="height: 34px; padding: 6px 28px 6px 32px; font-size: 0.84rem;">
+        <button id="btn-clear-search" onclick="limpiarBuscadorArticulos()" title="Limpiar búsqueda (Esc)" style="display: none; position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; font-size: 14px; cursor: pointer; color: var(--text-muted, #94a3b8); padding: 0 4px; line-height: 1;">✕</button>
       </div>
 
       <!-- Único Botón Compacto para Colapsar/Expandir Encabezado -->
@@ -3549,8 +3549,9 @@
       }
       cambiarContextoLDN(ctxDestino);
 
-      // Restaurar término de búsqueda persistente si existe (no pisa foco activo si está vacío)
-      const savedFiltro = localStorage.getItem('pizarra_filtro_articulos');
+      // Restaurar término de búsqueda persistente de la sesión actual (limpiando residuos de localStorage)
+      try { localStorage.removeItem('pizarra_filtro_articulos'); } catch (_) {}
+      const savedFiltro = sessionStorage.getItem('pizarra_filtro_articulos');
       const inputSearch = document.getElementById('search-articulos');
       if (savedFiltro !== null && savedFiltro.trim().length > 0 && inputSearch) {
         inputSearch.value = savedFiltro;
@@ -11048,7 +11049,7 @@
       // En las líneas estructurales derivadas (LDN 3: Mixes, LDN 4: Tostaderos, LDN 5: Barritas, LDN 6: Granolas),
       // el catálogo derecho se filtra estructuralmente por recetas, insumos vinculados o variedad activa (ej: Grana Sol vs Flor),
       // evitando que el texto residual de LDN 1 oculte falsamente las presentaciones comerciales.
-      const aplicarFiltroTexto = (contextoLDN === 1);
+      const aplicarFiltroTexto = (contextoLDN === 1 || window._pizarraSearchContextoOrigen === contextoLDN);
       const searchTerms = (aplicarFiltroTexto && query)
         ? ((window.LamdaBusqueda && typeof window.LamdaBusqueda.parsearTerminosLamda === 'function')
             ? window.LamdaBusqueda.parsearTerminosLamda(query)
@@ -11284,7 +11285,7 @@
               <div style="font-size: 1.6rem; margin-bottom: 6px;">🔍</div>
               <strong style="color: #f1f5f9; font-size: 0.88rem;">No se encontraron artículos con el filtro "${query.trim()}" en esta sección</strong>
               <div style="margin-top: 10px;">
-                <button type="button" class="btn btn-secondary" style="font-size: 0.74rem; padding: 4px 12px; cursor: pointer;" onclick="document.getElementById('search-articulos').value = ''; filtrarArticulos();">
+                <button type="button" class="btn btn-secondary" style="font-size: 0.74rem; padding: 4px 12px; cursor: pointer;" onclick="limpiarBuscadorArticulos()">
                   ✕ Limpiar Filtro de Búsqueda
                 </button>
               </div>
@@ -16236,7 +16237,7 @@
       _timerFiltroArticulosPizarra = setTimeout(() => {
         _timerFiltroArticulosPizarra = null;
         filtrarArticulos(false);
-      }, 180);
+      }, 80);
     }
 
     function filtrarArticulos(esRestauracionSilenciosa = false) {
@@ -16248,9 +16249,14 @@
       const btnClear = document.getElementById('btn-clear-search');
       if (!esRestauracionSilenciosa) {
         resetearSeleccionesParaBusquedaSoberana();
+        window._pizarraSearchContextoOrigen = (input && input.value.trim().length > 0) ? contextoLDN : null;
       }
       if (input) {
-        localStorage.setItem('pizarra_filtro_articulos', input.value);
+        try {
+          if (input.value.trim().length > 0) sessionStorage.setItem('pizarra_filtro_articulos', input.value);
+          else sessionStorage.removeItem('pizarra_filtro_articulos');
+          localStorage.removeItem('pizarra_filtro_articulos');
+        } catch (_) {}
         if (btnClear) {
           btnClear.style.display = input.value.trim().length > 0 ? 'inline-block' : 'none';
         }
@@ -16267,11 +16273,22 @@
       const btnClear = document.getElementById('btn-clear-search');
       if (input) {
         input.value = '';
-        localStorage.removeItem('pizarra_filtro_articulos');
       }
+      try {
+        sessionStorage.removeItem('pizarra_filtro_articulos');
+        localStorage.removeItem('pizarra_filtro_articulos');
+      } catch (_) {}
       if (btnClear) {
         btnClear.style.display = 'none';
       }
+      if (window._pizarraSearchFamColapsadas && typeof window._pizarraSearchFamColapsadas.clear === 'function') {
+        window._pizarraSearchFamColapsadas.clear();
+      }
+      if (window._pizarraSearchSubColapsadas && typeof window._pizarraSearchSubColapsadas.clear === 'function') {
+        window._pizarraSearchSubColapsadas.clear();
+      }
+      window._pizarraSearchQueryActiva = '';
+      window._pizarraSearchContextoOrigen = null;
       resetearSeleccionesParaBusquedaSoberana();
       ['accordion-ingredientes-relacionados', 'accordion-ingredientes-puente-ap', 'accordion-ingredientes-huerfanos'].forEach(accId => {
         const accEl = document.getElementById(accId);
@@ -16281,21 +16298,31 @@
           if (ic) ic.innerText = '▶️';
         }
       });
+      if (contextoLDN === 1) {
+        const accSin = document.getElementById('accordion-sin-receta');
+        const tieneManualAbierto = Boolean(window.pizarraFamiliasDesplegadas && window.pizarraFamiliasDesplegadas.size > 0);
+        if (accSin && !tieneManualAbierto) {
+          accSin.classList.remove('open');
+          const icSin = accSin.querySelector('.accordion-icon');
+          if (icSin) icSin.innerText = '▶️';
+        }
+      }
       renderizarArticulosBunker();
     }
     window.filtrarArticulos = filtrarArticulos;
     window.filtrarArticulosDebounced = filtrarArticulosDebounced;
     window.limpiarBuscadorArticulos = limpiarBuscadorArticulos;
 
-    // Restaurar filtro al cargar
+    // Restaurar filtro de la sesión actual al cargar (limpiando residuos de localStorage)
     document.addEventListener('DOMContentLoaded', () => {
+      try { localStorage.removeItem('pizarra_filtro_articulos'); } catch (_) {}
       const input = document.getElementById('search-articulos');
       const btnClear = document.getElementById('btn-clear-search');
-      const savedFiltro = localStorage.getItem('pizarra_filtro_articulos');
-      if (input && savedFiltro !== null) {
+      const savedFiltro = sessionStorage.getItem('pizarra_filtro_articulos');
+      if (input && savedFiltro !== null && savedFiltro.trim().length > 0) {
         input.value = savedFiltro;
         if (btnClear) {
-          btnClear.style.display = savedFiltro.trim().length > 0 ? 'inline-block' : 'none';
+          btnClear.style.display = 'inline-block';
         }
       }
     });

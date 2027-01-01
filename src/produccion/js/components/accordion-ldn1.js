@@ -16,6 +16,9 @@
 // Estados colapsables globales para jerarquía de Pizarra (Replegados por defecto)
 window.pizarraFamiliasDesplegadas = window.pizarraFamiliasDesplegadas || new Set();
 window.pizarraSubfamiliasDesplegadas = window.pizarraSubfamiliasDesplegadas || new Set();
+window._pizarraSearchQueryActiva = window._pizarraSearchQueryActiva || '';
+window._pizarraSearchFamColapsadas = window._pizarraSearchFamColapsadas || new Set();
+window._pizarraSearchSubColapsadas = window._pizarraSearchSubColapsadas || new Set();
 
 // Helpers deterministas de Vínculo Puente AP y Costo Vivo vs Costo Patrón BD
 window.construirSetSkusPuenteProduccion = function(masterData) {
@@ -146,13 +149,26 @@ window.obtenerContextoCostoIngrediente = function(ingredienteId) {
 
 window.togglePizarraColapsarFamilia = function(famKey, e) {
     if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
-    if (!window.pizarraFamiliasDesplegadas || !(window.pizarraFamiliasDesplegadas instanceof Set)) {
-        window.pizarraFamiliasDesplegadas = new Set();
-    }
-    if (window.pizarraFamiliasDesplegadas.has(famKey)) {
-        window.pizarraFamiliasDesplegadas.delete(famKey);
+    const searchInput = document.getElementById('search-articulos');
+    const enBusqueda = Boolean(searchInput && searchInput.value.trim().length > 0);
+    if (enBusqueda) {
+        if (!window._pizarraSearchFamColapsadas || !(window._pizarraSearchFamColapsadas instanceof Set)) {
+            window._pizarraSearchFamColapsadas = new Set();
+        }
+        if (window._pizarraSearchFamColapsadas.has(famKey)) {
+            window._pizarraSearchFamColapsadas.delete(famKey);
+        } else {
+            window._pizarraSearchFamColapsadas.add(famKey);
+        }
     } else {
-        window.pizarraFamiliasDesplegadas.add(famKey);
+        if (!window.pizarraFamiliasDesplegadas || !(window.pizarraFamiliasDesplegadas instanceof Set)) {
+            window.pizarraFamiliasDesplegadas = new Set();
+        }
+        if (window.pizarraFamiliasDesplegadas.has(famKey)) {
+            window.pizarraFamiliasDesplegadas.delete(famKey);
+        } else {
+            window.pizarraFamiliasDesplegadas.add(famKey);
+        }
     }
     if (typeof window.renderizarArticulosBunkerLDN1 === 'function') {
         window.renderizarArticulosBunkerLDN1();
@@ -161,13 +177,26 @@ window.togglePizarraColapsarFamilia = function(famKey, e) {
 
 window.togglePizarraColapsarSubfamilia = function(subfamKey, e) {
     if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
-    if (!window.pizarraSubfamiliasDesplegadas || !(window.pizarraSubfamiliasDesplegadas instanceof Set)) {
-        window.pizarraSubfamiliasDesplegadas = new Set();
-    }
-    if (window.pizarraSubfamiliasDesplegadas.has(subfamKey)) {
-        window.pizarraSubfamiliasDesplegadas.delete(subfamKey);
+    const searchInput = document.getElementById('search-articulos');
+    const enBusqueda = Boolean(searchInput && searchInput.value.trim().length > 0);
+    if (enBusqueda) {
+        if (!window._pizarraSearchSubColapsadas || !(window._pizarraSearchSubColapsadas instanceof Set)) {
+            window._pizarraSearchSubColapsadas = new Set();
+        }
+        if (window._pizarraSearchSubColapsadas.has(subfamKey)) {
+            window._pizarraSearchSubColapsadas.delete(subfamKey);
+        } else {
+            window._pizarraSearchSubColapsadas.add(subfamKey);
+        }
     } else {
-        window.pizarraSubfamiliasDesplegadas.add(subfamKey);
+        if (!window.pizarraSubfamiliasDesplegadas || !(window.pizarraSubfamiliasDesplegadas instanceof Set)) {
+            window.pizarraSubfamiliasDesplegadas = new Set();
+        }
+        if (window.pizarraSubfamiliasDesplegadas.has(subfamKey)) {
+            window.pizarraSubfamiliasDesplegadas.delete(subfamKey);
+        } else {
+            window.pizarraSubfamiliasDesplegadas.add(subfamKey);
+        }
     }
     if (typeof window.renderizarArticulosBunkerLDN1 === 'function') {
         window.renderizarArticulosBunkerLDN1();
@@ -247,50 +276,39 @@ window.obtenerTextoBusquedaArticulo = function(art) {
             master._idxBusquedaPizarra = idx;
         }
 
-        const indexarIng = (ingId, nombreDefault) => {
-            if (nombreDefault) extraTokens.push(nombreDefault);
-            const ing = idx.ingById.get(ingId);
-            if (ing) {
-                if (ing.nombre) extraTokens.push(ing.nombre);
-                if (ing.articulo_vinculado_numero) extraTokens.push(ing.articulo_vinculado_numero);
-                (ing.bunker_articulos || []).forEach(b => {
-                    if (b.codigo) extraTokens.push(b.codigo);
-                    if (b.descripcion) extraTokens.push(b.descripcion);
-                    const bArt = idx.artBySkuUpper.get(String(b.codigo || '').trim().toUpperCase());
-                    if (bArt) {
-                        if (bArt.descripcion_generada) extraTokens.push(bArt.descripcion_generada);
-                        if (bArt.kilos_unidad) extraTokens.push(`${bArt.kilos_unidad}kg`, `${bArt.kilos_unidad} kg`, String(bArt.kilos_unidad));
-                    }
-                });
-                if (ing.articulo_vinculado_numero) {
-                    const bArtVinc = idx.artBySkuUpper.get(String(ing.articulo_vinculado_numero || '').trim().toUpperCase());
-                    if (bArtVinc) {
-                        if (bArtVinc.descripcion_generada) extraTokens.push(bArtVinc.descripcion_generada);
-                        if (bArtVinc.kilos_unidad) extraTokens.push(`${bArtVinc.kilos_unidad}kg`, `${bArtVinc.kilos_unidad} kg`, String(bArtVinc.kilos_unidad));
-                    }
+        const skuHijoPack = String(art.pack_hijo_codigo || '').trim().toUpperCase();
+        if (skuHijoPack) {
+            const hijoArt = idx.artBySkuUpper.get(skuHijoPack);
+            if (hijoArt) {
+                if (hijoArt.descripcion_generada) extraTokens.push(hijoArt.descripcion_generada);
+                if (hijoArt.familia_nombre) extraTokens.push(hijoArt.familia_nombre);
+                if (window.LamdaBusqueda && typeof window.LamdaBusqueda.extraerTokensPropiedadesDinamicas === 'function') {
+                    const hToks = window.LamdaBusqueda.extraerTokensPropiedadesDinamicas(hijoArt.propiedades_dinamicas);
+                    for (let h = 0; h < hToks.length; h++) extraTokens.push(hToks[h]);
                 }
             }
-        };
+        }
 
-        const recs = idx.recsBySkuUpper.get(skuUpper) || [];
+        const skuParaReceta = skuHijoPack || skuUpper;
+        const recs = idx.recsBySkuUpper.get(skuParaReceta) || [];
+        const ingsAlimUnicos = new Map();
         recs.forEach(r => {
             const ingsRec = idx.riByRecetaId.get(r.id) || [];
-            ingsRec.forEach(ri => indexarIng(ri.ingrediente_id, ri.nombre_ingrediente));
+            ingsRec.forEach(ri => {
+                const ing = idx.ingById.get(ri.ingrediente_id);
+                if (!ing || ing.es_insumo || ing.unidad_medida === 'Unidades') return;
+                if (!ingsAlimUnicos.has(ing.id)) ingsAlimUnicos.set(ing.id, ing);
+            });
         });
 
-        if (skuUpper === 'BF24X50' && master.composicionMix) {
-            extraTokens.push('barrita', 'barritas', 'barra flor', 'bfxp', 'bfx50g');
-            (idx.compByMixId.get(109) || []).forEach(c => indexarIng(c.ingrediente_id));
-        }
-        if (skuUpper.startsWith('GDF') && master.composicionMix) {
-            extraTokens.push('grana flor', 'granola flor');
-            (idx.compByMixId.get(134) || []).forEach(c => indexarIng(c.ingrediente_id));
-        }
-        const esGranolaSol = skuUpper.startsWith('GS') && !skuUpper.startsWith('GSC') &&
-            (skuUpper.startsWith('GSGN') || skuUpper.startsWith('GSX') || /^GS\d/.test(skuUpper) || (art.descripcion_generada || art.descripcion || '').toLowerCase().includes('grana sol'));
-        if (esGranolaSol && master.composicionMix) {
-            extraTokens.push('grana sol', 'granola sol');
-            (idx.compByMixId.get(132) || []).forEach(c => indexarIng(c.ingrediente_id));
+        // Solo respaldar por nombre/código del ingrediente en mono-ingrediente puro (evita contaminación de bolsas/envases y mixes)
+        if (ingsAlimUnicos.size === 1) {
+            const unicoIng = Array.from(ingsAlimUnicos.values())[0];
+            const esMix = unicoIng.es_mix || (idx.compByMixId.get(unicoIng.id) || []).length > 0;
+            if (!esMix) {
+                if (unicoIng.nombre) extraTokens.push(unicoIng.nombre);
+                if (unicoIng.codigo) extraTokens.push(unicoIng.codigo);
+            }
         }
     }
 
@@ -304,13 +322,6 @@ window.obtenerTextoBusquedaArticulo = function(art) {
         ];
         text = fallback.filter(Boolean).join(' ').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     }
-
-    // Expansión inteligente de abreviaturas/sinónimos búnker
-    if (text.includes('vgna')) text += ' virginia';
-    if (text.includes('virginia')) text += ' vgna';
-    if (text.includes('reldo')) text += ' repelado';
-    if (text.includes('repelado')) text += ' reldo';
-    if (text.includes('sem ')) text += ' semilla ';
 
     art._searchTextPizarra = text;
     art._searchTextPizarraSig = cacheSig;
@@ -424,6 +435,10 @@ window.particionarIngredientesPizarra = function(masterData) {
             if (artObj) {
                 if (artObj.descripcion_generada) pushExtra(artObj.descripcion_generada);
                 if (artObj.descripcion) pushExtra(artObj.descripcion);
+                if (artObj.familia_nombre) pushExtra(artObj.familia_nombre);
+                if (window.LamdaBusqueda && typeof window.LamdaBusqueda.extraerTokensPropiedadesDinamicas === 'function') {
+                    window.LamdaBusqueda.extraerTokensPropiedadesDinamicas(artObj.propiedades_dinamicas).forEach(pushExtra);
+                }
             }
         });
 
@@ -490,9 +505,16 @@ function setEstadoAcordeon(accEl, abrir) {
 function renderizarArticulosBunkerLDN1() {
     const searchInput = document.getElementById('search-articulos');
     const queryRaw = searchInput ? searchInput.value : '';
+    const queryTrim = queryRaw.trim();
     const searchTerms = (window.LamdaBusqueda && typeof window.LamdaBusqueda.parsearTerminosLamda === 'function')
         ? window.LamdaBusqueda.parsearTerminosLamda(queryRaw)
         : queryRaw.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().split(/\s+/).filter(Boolean);
+    const hayBusquedaActiva = searchTerms.length > 0 && queryTrim.length > 0;
+    if (queryTrim !== window._pizarraSearchQueryActiva) {
+        window._pizarraSearchQueryActiva = queryTrim;
+        window._pizarraSearchFamColapsadas = new Set();
+        window._pizarraSearchSubColapsadas = new Set();
+    }
     
     const gridSinReceta = document.getElementById('grid-sin-receta');
     const gridConRecetaMono = document.getElementById('grid-con-receta-mono');
@@ -793,7 +815,6 @@ function renderizarArticulosBunkerLDN1() {
                </div>`
             : '';
 
-        const varPctDirecta = (costoIngKilo > 0) ? ((costoKilo - costoIngKilo) / costoIngKilo) * 100 : 0;
         const detailsOpenAttr = window.pizarraCardsDetalleAbierto ? 'open' : '';
 
         card.innerHTML = `
@@ -918,9 +939,11 @@ function renderizarArticulosBunkerLDN1() {
         }
 
         familiasArray.forEach(famObj => {
-            const isFamExpanded = (window.pizarraFamiliasDesplegadas && typeof window.pizarraFamiliasDesplegadas.has === 'function')
-                ? window.pizarraFamiliasDesplegadas.has(famObj.famKey)
-                : false;
+            const isFamExpanded = hayBusquedaActiva
+                ? !(window._pizarraSearchFamColapsadas && window._pizarraSearchFamColapsadas.has(famObj.famKey))
+                : ((window.pizarraFamiliasDesplegadas && typeof window.pizarraFamiliasDesplegadas.has === 'function')
+                    ? window.pizarraFamiliasDesplegadas.has(famObj.famKey)
+                    : false);
             const isFamCollapsed = !isFamExpanded;
 
             const subfamiliasArray = Array.from(famObj.subfamiliasMap.values()).sort((a, b) => a.subfamName.localeCompare(b.subfamName));
@@ -953,9 +976,11 @@ function renderizarArticulosBunkerLDN1() {
                 subBody.style.cssText = 'padding: 4px 6px; width: 100%;';
 
                 subfamiliasArray.forEach(subObj => {
-                    const isSubExpanded = (window.pizarraSubfamiliasDesplegadas && typeof window.pizarraSubfamiliasDesplegadas.has === 'function')
-                        ? window.pizarraSubfamiliasDesplegadas.has(subObj.subfamKey)
-                        : false;
+                    const isSubExpanded = hayBusquedaActiva
+                        ? !(window._pizarraSearchSubColapsadas && window._pizarraSearchSubColapsadas.has(subObj.subfamKey))
+                        : ((window.pizarraSubfamiliasDesplegadas && typeof window.pizarraSubfamiliasDesplegadas.has === 'function')
+                            ? window.pizarraSubfamiliasDesplegadas.has(subObj.subfamKey)
+                            : false);
                     const isSubCollapsed = !isSubExpanded;
                     subObj.cards.sort((a, b) => a.kilosUnidad - b.kilosUnidad);
 
@@ -1023,7 +1048,6 @@ function renderizarArticulosBunkerLDN1() {
     // PASO 3: Partición Única y Exhaustiva del 100% de Ingredientes + Búsqueda Soberana
     // -------------------------------------------------------------------------
     const particion = window.particionarIngredientesPizarra(master);
-    const hayBusquedaActiva = searchTerms.length > 0 && queryRaw.trim().length > 0;
 
     const ingMap = new Map();
     if (hayBusquedaActiva) {
@@ -1684,6 +1708,9 @@ function renderizarArticulosBunkerLDN1() {
         }
     });
 
+    const haySeleccionExplicita = (!hayBusquedaActiva && seleccionadosVisibles.length > 0) || Boolean(window.ingredienteSeleccionadoId);
+    const esQueryCodigoOId = /^#?\d+$/.test(queryTrim);
+
     todos.forEach(art => {
         // NOTA: Solo los artículos fraccionados con receta o Packs Padres reales (con pack_hijo_codigo) DEBEN mostrarse en Acordeón 2
         const esPackPadre = Boolean(art.pack_hijo_codigo && String(art.pack_hijo_codigo).trim() !== '') && !art.tiene_receta;
@@ -1705,22 +1732,22 @@ function renderizarArticulosBunkerLDN1() {
             ri => idsAsocSet.has(ri.ingrediente_id) || mixIdsWithAsocIngSet.has(ri.ingrediente_id)
         );
 
-        if (!consumeIngredienteSeleccionado) return;
-
-        let matchQuery = true;
-        // AISLAMIENTO DE BÚSQUEDA: Si hay un artículo o ingrediente seleccionado (idsIngredientesAsociados.length > 0),
-        // el filtro estructural del insumo es la condición primaria. No debe filtrarse Acordeón 2 por el texto
-        // de búsqueda de LDN 1 ('sem par') para no ocultar las presentaciones transformadas (ej: MPGDSX7).
-        if (idsIngredientesAsociados.length === 0 && searchTerms.length > 0) {
+        // 3 modos deterministas en [LDN 2]:
+        // - Modo A (haySeleccionExplicita): trazabilidad estructural por bulto o ingrediente seleccionado.
+        // - Modo B (hayBusquedaActiva sin selección): match directo por nomenclador completo del artículo
+        //   (con fallback por código/ID de ingrediente solo cuando la búsqueda es numérica pura o #id).
+        // - Modo C (neutral): mostrar todos los transformados y packs.
+        if (haySeleccionExplicita) {
+            if (!consumeIngredienteSeleccionado) return;
+        } else if (hayBusquedaActiva) {
             const searchableText = window.obtenerTextoBusquedaArticulo(art);
             const codeNorm = (art.articulo_id || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
             const fullIndex = `${searchableText} ${codeNorm}`;
-            matchQuery = (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleTerminosLamda === 'function')
+            const matchArt = (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleTerminosLamda === 'function')
                 ? window.LamdaBusqueda.cumpleTerminosLamda(fullIndex, searchTerms)
                 : searchTerms.every(term => (typeof term === 'object' && term.type === 'isolated_num' ? term.regex.test(fullIndex) : fullIndex.includes(term)));
+            if (!matchArt && !(esQueryCodigoOId && consumeIngredienteSeleccionado)) return;
         }
-
-        if (!matchQuery) return;
 
         const stockBultos = parseFloat(art.stock_consolidado || 0);
         const kilosUnidad = parseFloat(art.kilos_unidad || 0);
@@ -2497,6 +2524,16 @@ function renderizarArticulosBunkerLDN1() {
         gridIngredientes.innerHTML = '<div class="empty-state" style="grid-column: 1/-1;">No se encontraron insumos o ingredientes vinculados.</div>';
     }
 
+    const filtrarSeccionesVacias = (hayBusquedaActiva || haySeleccionExplicita) && totalConReceta > 0;
+    const setVisibilidadSubseccion = (gridEl, countSub) => {
+        const wrapper = gridEl && gridEl.parentElement;
+        if (!wrapper || !wrapper.style) return;
+        wrapper.style.display = (filtrarSeccionesVacias && countSub === 0) ? 'none' : 'block';
+    };
+    setVisibilidadSubseccion(gridConRecetaMono, countConMono);
+    setVisibilidadSubseccion(gridConRecetaCompuestas, countConCompuestas);
+    setVisibilidadSubseccion(gridConRecetaUP, countConUP);
+
     // -------------------------------------------------------------------------
     // CONTROL DE VISIBILIDAD Y CABECERA DINÁMICA DE TRANSPARENCIA (LDN 1 vs LDN 2)
     // -------------------------------------------------------------------------
@@ -2541,6 +2578,9 @@ function renderizarArticulosBunkerLDN1() {
                 const ingSel = ingredientesList.find(i => i.id === window.ingredienteSeleccionadoId);
                 const ingName = ingSel ? ingSel.nombre : `Insumo #${window.ingredienteSeleccionadoId}`;
                 articulosTitle.innerHTML = `⚙️ Transformados con Receta <span style="font-size: 0.78rem; font-weight: 600; color: #fbbf24; background: rgba(245, 158, 11, 0.15); padding: 3px 8px; border-radius: 4px; border: 1px solid rgba(245, 158, 11, 0.3); margin-left: 8px;">🎯 Insumo de Fábrica Activo: [ING #${window.ingredienteSeleccionadoId}] ${ingName}</span> ${btnMasterMonoHtml}`;
+            } else if (hayBusquedaActiva) {
+                const escQ = queryTrim.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+                articulosTitle.innerHTML = `⚙️ Transformados con Receta <span style="font-size: 0.78rem; font-weight: 600; color: #34d399; background: rgba(16, 185, 129, 0.14); padding: 3px 8px; border-radius: 4px; border: 1px solid rgba(16, 185, 129, 0.35); margin-left: 8px;">🔍 Búsqueda Activa: "${escQ}" (${totalConReceta} coincidencia${totalConReceta === 1 ? '' : 's'})</span> ${btnMasterMonoHtml}`;
             } else {
                 articulosTitle.innerHTML = `⚙️ Transformados con Receta <span style="font-size: 0.78rem; font-weight: 500; color: #94a3b8; background: rgba(148, 163, 184, 0.15); padding: 3px 8px; border-radius: 4px; border: 1px solid rgba(148, 163, 184, 0.3); margin-left: 8px;">🔍 Mostrando Todos los Transformados (Sin Selección Previa)</span>`;
             }
@@ -2554,11 +2594,14 @@ function renderizarArticulosBunkerLDN1() {
         // En LDN 2 (Transición / Transformados): Mostrar y expandir el acordeón de transformados
         accConReceta.style.display = (contextoActual === 1) ? 'none' : 'block';
         if (contextoActual === 2) {
-            accConReceta.classList.add('open');
+            setEstadoAcordeon(accConReceta, true);
         }
     }
     if (accSinReceta) {
         accSinReceta.style.display = (contextoActual === 2) ? 'none' : 'block';
+        if (contextoActual === 1 && hayBusquedaActiva) {
+            setEstadoAcordeon(accSinReceta, countSin > 0);
+        }
     }
 
     // -------------------------------------------------------------------------
