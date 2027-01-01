@@ -3682,6 +3682,8 @@ window.auditarEstadoListasArticuloPizarra = function(art, costoBaseTotalSim, ins
         }
 
         if (!laActual) return;
+        const esModoManualLista = String(laActual.modo_calculo || 'AUTOMATIC').toUpperCase() === 'MANUAL';
+        if (esModoManualLista && !editManualSesion) return;
         const costoSinInsSimLista = (casc && isFinite(casc.costoBaseSinInsumosLista))
             ? Number(casc.costoBaseSinInsumosLista.toFixed(2))
             : costoSinInsSim;

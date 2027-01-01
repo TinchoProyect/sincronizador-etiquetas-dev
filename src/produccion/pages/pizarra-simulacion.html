@@ -1882,7 +1882,7 @@
     }
   </style>
   <script src="/shared/busqueda-articulo-helper.js?v=20270101_buscador_nomenclador_v2"></script>
-  <script src="/js/components/accordion-ldn1.js?v=20270101_nodos_exclusivos_y_cascada_v3"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20270101_ldn3_circuito_completo_v4"></script>
   <script src="/js/components/modalGestionCostos.js?v=20270101_promo_selector_v2"></script>
 </head>
 
@@ -3293,9 +3293,9 @@
             : Math.round(packKilos / hijoKilos);
           
           const laHijosCand = data.articulosListas.filter(c => (c.articulo_numero || '').trim().toLowerCase() === (hijoSku || '').trim().toLowerCase());
-          const laHijosActivosCand = laHijosCand.filter(c => c.disponible !== false);
-          const poolHijoRef = laHijosActivosCand.length > 0 ? laHijosActivosCand : laHijosCand;
-          const laHijoRef = poolHijoRef.find(c => c.es_patron) || poolHijoRef[0];
+          const laHijoRef = laHijosCand.find(c => Number(c.lista_id) === 1)
+            || laHijosCand.find(c => c.es_patron)
+            || laHijosCand[0];
           const moHijoRef = (laHijoRef && laHijoRef.mano_obra_activa !== false) ? (parseFloat(laHijoRef.costo_tiempo) || 0) : 0;
 
           const costoHijoBulto = (costoHijoKilo * hijoKilos) + moHijoRef;
@@ -3378,11 +3378,10 @@
             ? articulosSim[hijo.articulo_id]
             : (articulosSim[art.pack_hijo_codigo] || 0);
 
-          const laHijoEnLista = data.articulosListas.find(c => c.lista_id === la.lista_id && (c.articulo_numero || '').trim().toLowerCase() === (art.pack_hijo_codigo || '').trim().toLowerCase());
-          const laHijoFallbackAct = (laHijoEnLista && laHijoEnLista.disponible !== false)
-            ? laHijoEnLista
-            : (data.articulosListas.find(c => c.disponible !== false && (c.articulo_numero || '').trim().toLowerCase() === (art.pack_hijo_codigo || '').trim().toLowerCase()) || laHijoEnLista);
-          const laHijo = laHijoFallbackAct;
+          const laHijosPackCand = data.articulosListas.filter(c => (c.articulo_numero || '').trim().toLowerCase() === (art.pack_hijo_codigo || '').trim().toLowerCase());
+          const laHijo = laHijosPackCand.find(c => Number(c.lista_id) === 1)
+            || laHijosPackCand.find(c => c.es_patron)
+            || laHijosPackCand[0];
           const insumosHijo = laHijo ? (insumosListasMap.get(laHijo.id) || []) : [];
           const hijoTieneEmpaqueEnReceta = articuloTieneEmpaqueEnRecetaPizarra(data, art.pack_hijo_codigo);
           const costoInsumosHijo = hijoTieneEmpaqueEnReceta
@@ -4056,6 +4055,8 @@
         const tolCosto = esNodos ? 0.05 : TOLERANCIA_REDONDEO_LDN4;
 
         if (!laActual) return;
+        const esModoManualLista = String(laActual.modo_calculo || 'AUTOMATIC').toUpperCase() === 'MANUAL';
+        if (esModoManualLista && !editManualSesion) return;
 
         const precioBD = Number((parseFloat(laActual.precio_final) || 0).toFixed(2));
         const diffP = Number((precioObjetivoEff - precioBD).toFixed(2));
@@ -7348,22 +7349,30 @@
         return ingsRec.some(ri => targetIngIds.has(Number(ri.ingrediente_id)));
       });
       let pendientesLDN2 = 0;
+      let soloNodosLDN2 = 0;
       transformadosLDN2.forEach(art => {
         try {
           if (typeof auditarArticuloHijoLDN4 === 'function') {
             const aud = auditarArticuloHijoLDN4(art);
-            if (aud && !aud.estaAlDia) pendientesLDN2++;
+            if (aud && !aud.estaAlDia) {
+              pendientesLDN2++;
+              if (aud.soloNodosPendiente) soloNodosLDN2++;
+            }
           } else if (typeof window.auditarEstadoListasArticuloPizarra === 'function' && typeof calcularCostoDirecto === 'function') {
             const cSim = parseFloat(calcularCostoDirecto(art.articulo_id)) || 0;
             const cBD = parseFloat(art.costo_base) || 0;
             const aud = window.auditarEstadoListasArticuloPizarra(art, cSim, 0, cBD, null);
-            if (aud && !aud.alDiaEnTodasListas) pendientesLDN2++;
+            if (aud && !aud.alDiaEnTodasListas) {
+              pendientesLDN2++;
+              if (aud.soloNodosPendiente) soloNodosLDN2++;
+            }
           }
         } catch (_) {}
       });
       incidencias[2] = {
         count: transformadosLDN2.length,
         pendientesCount: pendientesLDN2,
+        soloNodosCount: soloNodosLDN2,
         titulo: 'Transición / Transformados',
         detalle: transformadosLDN2.length > 0
           ? `Incide en ${transformadosLDN2.length} fracción(es) directa(s): ${transformadosLDN2.map(a => a.articulo_id).slice(0, 3).join(', ')}${transformadosLDN2.length > 3 ? '...' : ''}`
@@ -7389,17 +7398,22 @@
       });
 
       let pendientesLDN3 = 0;
+      let soloNodosLDN3 = 0;
       if (typeof auditarEstadoSincronizacionMixLDN3 === 'function') {
         mixesConsumidores.forEach(mixId => {
           try {
             const audM = auditarEstadoSincronizacionMixLDN3(mixId);
-            if (audM && !audM.enPausa && !audM.estaAlDia) pendientesLDN3++;
+            if (audM && !audM.enPausa && !audM.estaAlDia) {
+              pendientesLDN3++;
+              if (audM.soloNodosPendiente) soloNodosLDN3++;
+            }
           } catch (_) {}
         });
       }
       incidencias[3] = {
         count: mixesConsumidores.size,
         pendientesCount: pendientesLDN3,
+        soloNodosCount: soloNodosLDN3,
         titulo: 'Mixes',
         detalle: mixesConsumidores.size > 0
           ? `Participa en ${mixesConsumidores.size} fórmula(s) de mezcla interna: ${mixesNombres.slice(0, 3).join(', ')}${mixesNombres.length > 3 ? '...' : ''}`
@@ -7472,15 +7486,20 @@
 
         if (inc.count > 0) {
           const pendCount = Number(inc.pendientesCount || 0);
+          const soloNodosBadge = pendCount > 0 && Number(inc.soloNodosCount || 0) === pendCount;
           if (pendCount > 0) {
             btn.classList.add('ldn-tab-despierta');
             btn.classList.remove('ldn-tab-apagada', 'ldn-tab-al-dia');
-            btn.title = `[LDN ${fase}] ${inc.titulo} — ${pendCount} pendiente(s) de ${inc.count} · ${inc.detalle}`;
+            btn.title = soloNodosBadge
+              ? `[LDN ${fase}] ${inc.titulo} — B2B al día · ${pendCount} pendiente(s) solo Canal Nodos · ${inc.detalle}`
+              : `[LDN ${fase}] ${inc.titulo} — ${pendCount} pendiente(s) de ${inc.count} · ${inc.detalle}`;
             if (badge) {
               badge.style.display = 'inline-flex';
               badge.className = 'ldn-incidence-badge activa';
-              badge.innerText = `🟠 ${pendCount} pend.`;
-              badge.title = `${pendCount} pendiente(s) de ${inc.count} · ${inc.detalle}`;
+              badge.innerText = soloNodosBadge ? `🏠 ${pendCount} Nodos` : `🟠 ${pendCount} pend.`;
+              badge.title = soloNodosBadge
+                ? `B2B al día · ${pendCount} pendiente(s) solo Canal Nodos · ${inc.detalle}`
+                : `${pendCount} pendiente(s) de ${inc.count} · ${inc.detalle}`;
             }
           } else {
             btn.classList.add('ldn-tab-al-dia');
@@ -8766,6 +8785,17 @@
       return false;
     }
 
+    function esFraccionDormidaOPackDormidoPizarra(art, data) {
+      if (!art) return true;
+      if (art.receta_dormida === true) return true;
+      const hijoSku = String(art.pack_hijo_codigo || '').trim().toLowerCase();
+      if (hijoSku && data && Array.isArray(data.articulosBunker)) {
+        const hijoArt = data.articulosBunker.find(h => String(h.articulo_id || '').trim().toLowerCase() === hijoSku);
+        if (hijoArt && hijoArt.receta_dormida === true) return true;
+      }
+      return false;
+    }
+
     function auditarEstadoSincronizacionMixLDN3(mixId) {
       const data = window.pizarraSimulacionMaster;
       const mId = Number(mixId);
@@ -8775,6 +8805,7 @@
           mixId: mId, mixNombre: '', totalKilosBatch: 0,
           estaAlDia: true, estaAlDiaMayorista: true, soloNodosPendiente: false, enPausa: false, sinOfertaActiva: false, costoInternoDesactualizado: false, esPreMezcla: false, lineaPreMezcla: null,
           totalCambios: 0, totalCambiosMayorista: 0, fraccionesSoloNodosPendientes: 0, skusSoloNodos: [],
+          skusMayoristasPendientes: [], cadenaInternaAlDia: true, etiquetaPendienteCorta: '',
           diffRef: 0, estadoSemaforo: 'AL_DIA', motivos: [], resumenDetalle: '', detallesAntesDespues: [],
           aguasAbajoPendiente: false, aguasAbajoPendienteMayorista: false, aguasAbajoSoloNodos: false, aguasAbajoLabel: '', aguasAbajoSemaforo: 'AL_DIA',
           costoMixSim: 0, costoMixBd: 0, diffMix: 0, varMixPct: null, mixPendiente: false,
@@ -8889,6 +8920,7 @@
       });
       const fraccs = (data.articulosBunker || []).filter(a => {
         if (esArticuloInternoNoComercialPizarra(a, apCodigosLower)) return false;
+        if (esFraccionDormidaOPackDormidoPizarra(a, data)) return false;
         const sku = String(a.articulo_id || '').trim().toLowerCase();
         if (recArtIds.has(sku)) return true;
         if (a.pack_hijo_codigo && recArtIds.has(String(a.pack_hijo_codigo).trim().toLowerCase())) return true;
@@ -8929,6 +8961,9 @@
           totalCambiosMayorista: 0,
           fraccionesSoloNodosPendientes: 0,
           skusSoloNodos: [],
+          skusMayoristasPendientes: [],
+          cadenaInternaAlDia: !costoInternoDesactualizado,
+          etiquetaPendienteCorta: '',
           diffRef: 0,
           estadoSemaforo: 'AL_DIA',
           motivos: [],
@@ -8957,6 +8992,7 @@
       let packsMayoristasPendientes = 0;
       let fraccionesSoloNodosPendientes = 0;
       const skusSoloNodos = [];
+      const skusMayoristasPendientes = [];
       let maxDiffFraccMay = 0;
       let maxDiffFraccNodos = 0;
       const detallesAntesDespues = [];
@@ -9044,6 +9080,7 @@
           if (!auditHijo.estaAlDiaMayorista) {
             if (esPack) packsMayoristasPendientes++;
             else fraccionesMayoristasPendientes++;
+            skusMayoristasPendientes.push(f.articulo_id);
             if (Math.abs(auditHijo.diffRef) > Math.abs(maxDiffFraccMay)) maxDiffFraccMay = auditHijo.diffRef;
             detallesAntesDespues.push(`[${f.articulo_id}]: $${auditHijo.costoBultoBD.toFixed(2)} ➔ $${auditHijo.costoBultoSim.toFixed(2)}${auditHijo.listasMayoristasDesactualizadas > 0 ? ` (${auditHijo.listasMayoristasDesactualizadas}L B2B)` : ''}`);
           } else if (auditHijo.soloNodosPendiente) {
@@ -9069,10 +9106,17 @@
       const soloNodosPendiente = estaAlDiaMayorista && fraccionesSoloNodosPendientes > 0;
       const estaAlDia = estaAlDiaMayorista && fraccionesSoloNodosPendientes === 0;
       const totalCambios = totalCambiosMayorista + fraccionesSoloNodosPendientes;
+      const cadenaInternaAlDia = Boolean(!mixPendiente && apsPendCount === 0 && simPendCount === 0);
 
       if (soloNodosPendiente) {
         motivos.push(`Solo Nodos (${fraccionesSoloNodosPendientes} SKU${fraccionesSoloNodosPendientes !== 1 ? 's' : ''})`);
       }
+
+      const etiquetaPendienteCorta = soloNodosPendiente
+        ? `Solo Nodos (${skusSoloNodos.length <= 2 ? skusSoloNodos.join(', ') : `${skusSoloNodos.length} SKUs`})`
+        : (cadenaInternaAlDia && skusMayoristasPendientes.length > 0
+            ? (skusMayoristasPendientes.length <= 2 ? skusMayoristasPendientes.join(', ') : `${skusMayoristasPendientes.length} presentaciones`)
+            : motivos.join(' · '));
 
       const diffApFirst = (aps.find(a => a.apPendiente) ? (aps.find(a => a.apPendiente).costoApBultoSim - aps.find(a => a.apPendiente).costoApBultoBd) : 0);
       const diffSimFirst = (simples.find(s => s.simplePendiente) ? (simples.find(s => s.simplePendiente).costoSimpleSim - simples.find(s => s.simplePendiente).costoSimpleBd) : 0);
@@ -9143,6 +9187,9 @@
         totalCambiosMayorista,
         fraccionesSoloNodosPendientes,
         skusSoloNodos,
+        skusMayoristasPendientes,
+        cadenaInternaAlDia,
+        etiquetaPendienteCorta,
         diffRef,
         estadoSemaforo,
         motivos,
@@ -9168,7 +9215,7 @@
     }
     window.auditarEstadoSincronizacionMixLDN3 = auditarEstadoSincronizacionMixLDN3;
 
-    async function consultarResumenCanalNodosPizarra(skusRaw = []) {
+    async function consultarResumenCanalNodosPizarra(skusRaw = [], disparadorOpcional = null) {
       const skusUnicos = Array.from(new Set((skusRaw || []).map(s => String(s || '').trim()).filter(Boolean)));
       const data = window.pizarraSimulacionMaster || {};
       if (skusUnicos.length === 0) {
@@ -9191,11 +9238,14 @@
       let ofertas = [];
       let listasL8Pend = [];
       try {
+        const disparadorConsulta = (disparadorOpcional && typeof disparadorOpcional === 'object')
+          ? disparadorOpcional
+          : { tipo: 'FULL_GRAPH' };
         const resp = await fetch('/api/produccion/costos-grafo/simular', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            disparador: { tipo: 'FULL_GRAPH' },
+            disparador: disparadorConsulta,
             filtros: {
               articulos_incluidos: skusUnicos,
               incluir_canal_nodos: true,
@@ -10559,9 +10609,11 @@
 
         const statusPillSimple = enPausaAp
           ? '<span style="font-size:0.65rem; background:rgba(100,116,139,0.22); color:#cbd5e1; border:1px solid rgba(148,163,184,0.4); padding:1px 6px; border-radius:3px; font-weight:700;">⏸ Sin oferta activa (Estructura en pausa)</span>'
-          : (isCircuitoAlDia
-              ? '<span style="font-size:0.65rem; background:rgba(16,185,129,0.2); color:#34d399; border:1px solid rgba(16,185,129,0.4); padding:1px 6px; border-radius:3px; font-weight:700;">🟢 Al día en BD</span>'
-              : `<span style="font-size:0.65rem; background:rgba(245,158,11,0.25); color:#fbbf24; border:1px solid rgba(245,158,11,0.5); padding:1px 6px; border-radius:3px; font-weight:700;">🟡 Desactualizado (${auditCircuitoAp.totalCambios} cambio${auditCircuitoAp.totalCambios !== 1 ? 's' : ''})</span>`);
+          : (auditCircuitoAp && auditCircuitoAp.soloNodosPendiente
+              ? `<span style="font-size:0.65rem; background:rgba(139,92,246,0.22); color:#c4b5fd; border:1px solid rgba(167,139,250,0.48); padding:1px 6px; border-radius:3px; font-weight:700;" title="${(auditCircuitoAp.detallesAntesDespues || []).join(' | ').replace(/"/g, '&quot;')}">🏠 B2B al día · Pendiente Nodos (${(auditCircuitoAp.skusSoloNodos || []).length <= 2 ? (auditCircuitoAp.skusSoloNodos || []).join(', ') : `${(auditCircuitoAp.skusSoloNodos || []).length} SKUs`})</span>`
+              : (isCircuitoAlDia
+                  ? '<span style="font-size:0.65rem; background:rgba(16,185,129,0.2); color:#34d399; border:1px solid rgba(16,185,129,0.4); padding:1px 6px; border-radius:3px; font-weight:700;">🟢 Al día en BD</span>'
+                  : `<span style="font-size:0.65rem; background:rgba(245,158,11,0.25); color:#fbbf24; border:1px solid rgba(245,158,11,0.5); padding:1px 6px; border-radius:3px; font-weight:700;" title="${(auditCircuitoAp.detallesAntesDespues || []).join(' | ').replace(/"/g, '&quot;')}">🟡 Pendiente: ${auditCircuitoAp.etiquetaPendienteCorta || `${auditCircuitoAp.totalCambios} cambio${auditCircuitoAp.totalCambios !== 1 ? 's' : ''}`}</span>`));
 
         card.innerHTML = `
           <div class="mix-card-header" style="${ap.isDestacado ? 'background: rgba(168, 85, 247, 0.12);' : ''}">
@@ -10605,13 +10657,23 @@
                          🔄 Actualizar costo interno
                        </button>`
                     : '')
-                : (!isCircuitoAlDia
-                    ? `<button class="btn" style="padding: 4px 10px; font-size: 0.72rem; font-weight: 800; background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); color: #fff; border: none; border-radius: 4px; cursor: pointer;" onclick="event.stopPropagation(); sincronizarCascadaCompletaMixLDN3(${ap.mix_id})" title="Actualizar circuito completo de ${ap.mix_nombre}">
-                         ⚡ ${auditCircuitoAp.esPreMezcla ? 'Actualizar Pre-Mezcla' : 'Actualizar Circuito Completo'}
+                : (auditCircuitoAp && auditCircuitoAp.soloNodosPendiente
+                    ? `<button class="btn" style="padding: 4px 10px; font-size: 0.72rem; font-weight: 800; background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%); color: #fff; border: 1px solid rgba(167,139,250,0.55); border-radius: 4px; cursor: pointer;" onclick="event.stopPropagation(); sincronizarCascadaCompletaMixLDN3(${ap.mix_id}, { premarcarNodos: true })" title="B2B al día. Actualizar Lista Base Nodos (L8) de ${ap.mix_nombre}">
+                         🏠 Actualizar Nodos
                        </button>`
-                    : `<button class="btn" disabled style="padding: 4px 10px; font-size: 0.72rem; font-weight: 700; background: rgba(16,185,129,0.14); color: #34d399; border: 1px solid rgba(16,185,129,0.38); border-radius: 4px; cursor: default;">
-                         ✓ Todo actualizado
-                       </button>`)
+                    : (!isCircuitoAlDia
+                        ? `<button class="btn" style="padding: 4px 10px; font-size: 0.72rem; font-weight: 800; background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); color: #fff; border: none; border-radius: 4px; cursor: pointer;" onclick="event.stopPropagation(); sincronizarCascadaCompletaMixLDN3(${ap.mix_id})" title="${(auditCircuitoAp.detallesAntesDespues || []).join(' | ').replace(/"/g, '&quot;') || `Actualizar circuito completo de ${ap.mix_nombre}`}">
+                             ⚡ ${auditCircuitoAp.esPreMezcla
+                               ? 'Actualizar Pre-Mezcla'
+                               : (auditCircuitoAp.cadenaInternaAlDia && Array.isArray(auditCircuitoAp.skusMayoristasPendientes) && auditCircuitoAp.skusMayoristasPendientes.length > 0
+                                   ? (auditCircuitoAp.skusMayoristasPendientes.length === 1
+                                       ? `Actualizar ${auditCircuitoAp.skusMayoristasPendientes[0]}`
+                                       : `Actualizar Presentaciones (${auditCircuitoAp.skusMayoristasPendientes.length})`)
+                                   : 'Actualizar Circuito Completo')}
+                           </button>`
+                        : `<button class="btn" disabled style="padding: 4px 10px; font-size: 0.72rem; font-weight: 700; background: rgba(16,185,129,0.14); color: #34d399; border: 1px solid rgba(16,185,129,0.38); border-radius: 4px; cursor: default;">
+                             ✓ Todo actualizado
+                           </button>`))
               }
             </div>
           </div>
@@ -10745,6 +10807,7 @@
 
           articulosAMostrar = articulosBunker.filter(a => {
             if (esArticuloInternoNoComercialPizarra(a, targetAPCodes)) return false;
+            if (esFraccionDormidaOPackDormidoPizarra(a, data)) return false;
             const skuLower = String(a.articulo_id || '').trim().toLowerCase();
             if (targetRecArtIds.has(skuLower)) return true;
             if (a.pack_hijo_codigo && targetRecArtIds.has(String(a.pack_hijo_codigo).trim().toLowerCase())) return true;
@@ -10756,8 +10819,9 @@
           const btnHeaderHtml = (estadoBtnHeader && !estadoBtnHeader.enPausa)
             ? (estadoBtnHeader.estaAlDia
                 ? `<button type="button" class="btn" disabled style="background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); padding: 3px 8px; border-radius: 4px; font-size: 0.68rem; cursor: default; font-weight: 700;">✓ Todo actualizado</button>`
-                : `<button type="button" class="btn" style="background: linear-gradient(135deg, #f59e0b, #d97706); color: white; border: none; padding: 3px 8px; border-radius: 4px; font-size: 0.68rem; cursor: pointer; font-weight: 800; box-shadow: 0 0 8px rgba(245, 158, 11, 0.4);" onclick="sincronizarCascadaCompletaMixLDN3(${mixSeleccionadoId})" title="Impactar atómicamente Mix -> AP -> Simple -> Fracciones y Packs">⚡ Actualizar Circuito Completo (${estadoBtnHeader.totalCambios})</button>`
-              )
+                : (estadoBtnHeader.soloNodosPendiente
+                    ? `<button type="button" class="btn" style="background: linear-gradient(135deg, #7c3aed, #6d28d9); color: white; border: 1px solid rgba(167,139,250,0.55); padding: 3px 8px; border-radius: 4px; font-size: 0.68rem; cursor: pointer; font-weight: 800; box-shadow: 0 0 8px rgba(124, 58, 237, 0.35);" onclick="sincronizarCascadaCompletaMixLDN3(${mixSeleccionadoId}, { premarcarNodos: true })" title="B2B al día · Actualizar Lista Base Nodos (L8)">🏠 Actualizar Nodos (${estadoBtnHeader.fraccionesSoloNodosPendientes})</button>`
+                    : `<button type="button" class="btn" style="background: linear-gradient(135deg, #f59e0b, #d97706); color: white; border: none; padding: 3px 8px; border-radius: 4px; font-size: 0.68rem; cursor: pointer; font-weight: 800; box-shadow: 0 0 8px rgba(245, 158, 11, 0.4);" onclick="sincronizarCascadaCompletaMixLDN3(${mixSeleccionadoId})" title="Impactar atómicamente Mix -> AP -> Simple -> Fracciones y Packs">⚡ Actualizar Circuito Completo (${estadoBtnHeader.totalCambios})</button>`))
             : '';
           const articulosTitle = document.getElementById('articulos-title');
           if (articulosTitle) {
@@ -11941,14 +12005,18 @@
         const packKilos = parseFloat(art.kilos_unidad) > 0 ? parseFloat(art.kilos_unidad) : 1;
         const pack_unidades = (art.pack_unidades && parseInt(art.pack_unidades) > 0) ? parseInt(art.pack_unidades) : Math.round(packKilos / hijoKilos);
 
-        const cascadaHijo = calcularCascadaArticuloLista(hijoSku, listaId, new Set(visitados));
+        const lista1RefId = (data.listasPrecios?.find(l => Number(l.id) === 1) || data.listasPrecios?.[0])?.id || 1;
+        const cascadaHijo = calcularCascadaArticuloLista(hijoSku, lista1RefId, new Set(visitados));
         if (cascadaHijo) {
           // El costo unitario del hijo que ingresa al pack incluye su materia prima, su empaque y su mano de obra de fraccionamiento
           const costoTotalUnitarioHijo = cascadaHijo.costoNetoBulto + cascadaHijo.moFracc;
           costoInsumoBase = costoTotalUnitarioHijo * pack_unidades;
           costoSimpleKilo = costoInsumoBase / kilos;
         } else {
-          const laHijo = data.articulosListas.find(c => c.lista_id === listaId && (c.articulo_numero || '').trim().toLowerCase() === (hijoSku || '').trim().toLowerCase());
+          const laHijosCasc = data.articulosListas.filter(c => (c.articulo_numero || '').trim().toLowerCase() === (hijoSku || '').trim().toLowerCase());
+          const laHijo = laHijosCasc.find(c => Number(c.lista_id) === Number(lista1RefId))
+            || laHijosCasc.find(c => c.es_patron)
+            || laHijosCasc[0];
           const insumosHijo = laHijo ? (insumosListasMap.get(laHijo.id) || []) : [];
           const hijoTieneEmpaqueEnReceta = articuloTieneEmpaqueEnRecetaPizarra(data, hijoSku);
           const costoInsumosHijo = hijoTieneEmpaqueEnReceta
@@ -14373,6 +14441,7 @@
 
       const fraccs = esPreMezcla ? [] : (data.articulosBunker || []).filter(a => {
         if (esArticuloInternoNoComercialPizarra(a, apCodigosLower)) return false;
+        if (esFraccionDormidaOPackDormidoPizarra(a, data)) return false;
         const sku = String(a.articulo_id || '').trim().toLowerCase();
         if (recArtIds.has(sku)) return true;
         if (a.pack_hijo_codigo && recArtIds.has(String(a.pack_hijo_codigo).trim().toLowerCase())) return true;
@@ -14391,7 +14460,10 @@
           diffRef: auditActual.diffRef
         });
         nodosInfoMix = !esPreMezcla
-          ? await consultarResumenCanalNodosPizarra(fraccs.map(f => f.articulo_id))
+          ? await consultarResumenCanalNodosPizarra(
+              fraccs.map(f => f.articulo_id),
+              { tipo: 'INGREDIENTE', ingrediente_id: Number(mixId), nuevo_costo_patron: costoMixCalculado }
+            )
           : nodosInfoMix;
         const modalHtml = `
           <div style="text-align: left; font-size: 0.80rem; color: #e2e8f0;">
@@ -14417,7 +14489,7 @@
                 </div>
                 ${renderTablaAuditoriaFraccionesLDN3(auditActual.fraccsDetalle, { compacto: false })}
               </div>
-              ${renderBloqueOptInNodosPizarra(nodosInfoMix, 'chk-nodos-mix-individual', { checkedByDefault: Boolean(premarcarNodos) })}
+              ${renderBloqueOptInNodosPizarra(nodosInfoMix, 'chk-nodos-mix-individual', { checkedByDefault: Boolean(premarcarNodos || auditActual.soloNodosPendiente) })}
             ` : ''}
           </div>
         `;
@@ -14577,7 +14649,7 @@
                     ? `✅ Verificado contra PostgreSQL: 0 diferencias pendientes (${postAudit.fraccsCount} presentaciones al día).`
                     : (cierreSoloB2B
                       ? `✅ Verificado contra PostgreSQL: B2B al día (Canal Nodos pendiente por decisión explícita).`
-                      : `⚠️ Verificación post-BD detectó ${postAudit.totalCambios} pendiente(s): ${postAudit.resumenDetalle}.`)
+                      : `⚠️ Verificación post-BD detectó ${postAudit.totalCambios} pendiente(s): ${postAudit.resumenDetalle}${(postAudit.detallesAntesDespues && postAudit.detallesAntesDespues.length > 0) ? ` — ${postAudit.detallesAntesDespues.slice(0, 4).join(' · ')}` : ''}.`)
                   }
                 </div>
                 ${renderAvisoPostNodosPizarra(sincronizarNodos, { ...nodosInfoPost, hayCambiosPendientesNodos: nodosQuedoPendienteReal }, `Circuito Mix #${mixId} — ${mixObj.nombre}`)}
@@ -14628,6 +14700,7 @@
           }
         });
         return articulosBunker.filter(a => {
+          if (esFraccionDormidaOPackDormidoPizarra(a, data)) return false;
           const skuLower = String(a.articulo_id || '').trim().toLowerCase();
           if (recArtIds.has(skuLower)) return true;
           if (a.pack_hijo_codigo && recArtIds.has(String(a.pack_hijo_codigo).trim().toLowerCase())) return true;
@@ -14665,6 +14738,7 @@
 
         return articulosBunker.filter(a => {
           if (esArticuloInternoNoComercialPizarra(a, targetAPCodes)) return false;
+          if (esFraccionDormidaOPackDormidoPizarra(a, data)) return false;
           const skuLower = String(a.articulo_id || '').trim().toLowerCase();
           if (targetRecArtIds.has(skuLower)) return true;
           if (a.pack_hijo_codigo && targetRecArtIds.has(String(a.pack_hijo_codigo).trim().toLowerCase())) return true;

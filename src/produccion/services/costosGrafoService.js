@@ -3073,19 +3073,25 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             }
 
             if (estaBloqueadoUniversal) continue;
+            const ivaObjetivoFila = round2(resFormula.ivaPct ?? la.iva ?? 21);
+            const cambioIvaLista = !subgrafo.full && !esManual && (
+                Math.abs(ivaObjetivoFila - round2(la.iva ?? ivaObjetivoFila)) > 0.01
+                || String(la.modo_iva || 'COMPLETO').toUpperCase() !== 'COMPLETO'
+            );
             if (soloListasActivas && !esListaCanalNodos && la.disponible !== true) {
                 if (!esManual) {
                     const diffSobTecnico = (nuevoSob !== null && nuevoSob !== undefined)
                         ? Math.abs(Number(nuevoSob) - Number(la.costo_base_sobrescrito ?? 0))
                         : 0;
                     const diffPrecioTecnico = Math.abs(resFormula.precio_final - precioBdCmp);
-                    if (diffSobTecnico > 0.009 || diffPrecioTecnico > 0.05) {
+                    if (diffSobTecnico > 0.009 || diffPrecioTecnico > 0.05 || cambioIvaLista) {
                         sincronizacionTecnicaListasApagadas.push({
                             lista_articulo_id: la.id,
                             lista_id: la.lista_id,
                             articulo_numero: la.articulo_numero,
                             costo_base_sobrescrito_nuevo: nuevoSob,
-                            precio_nuevo: resFormula.precio_final
+                            precio_nuevo: resFormula.precio_final,
+                            iva_nuevo: ivaObjetivoFila
                         });
                     }
                 }
@@ -3134,7 +3140,9 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                 canonNodo && (
                     Math.abs(costoTiempoEfectivoFila - round2(la.costo_tiempo)) > 0.009
                     || manoObraActivaEfectivaFila !== Boolean(la.mano_obra_activa)
-                    || (canonNodo.esCombo && Math.abs(round2(canonNodo.calc.margen_lamda_pct) - round2(la.margen_ganancia)) > 0.01)
+                    || Math.abs(round2(canonNodo.calc.margen_lamda_pct) - round2(la.margen_ganancia)) > 0.01
+                    || Math.abs(round2(canonNodo.calc.iva_pct) - round2(la.iva ?? 21)) > 0.01
+                    || String(la.modo_iva || 'COMPLETO').toUpperCase() !== 'COMPLETO'
                 )
             );
 
@@ -3142,7 +3150,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                 && !cambioMoListaNodos
                 && Math.abs(resFormula.precio_final - precioBdCmp) <= 0.05
                 && Math.abs(nuevoCostoBulto - viejoCostoBulto) <= 0.05;
-            if (!esRuidoSubCincoCentavos && (subgrafo.full || diffPrecio > 0.009 || (nuevoSob !== la.costo_base_sobrescrito) || cambioMoListaNodos)) {
+            if (!esRuidoSubCincoCentavos && (subgrafo.full || diffPrecio > 0.009 || (nuevoSob !== la.costo_base_sobrescrito) || cambioMoListaNodos || cambioIvaLista)) {
                 const cBaseKgGuardadoLista = (la.costo_base_sobrescrito !== null && la.costo_base_sobrescrito !== undefined && Number(la.costo_base_sobrescrito) > 0)
                     ? Number(la.costo_base_sobrescrito)
                     : cBaseKgActual;
@@ -3155,6 +3163,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                     disponible: Boolean(la.disponible),
                     ldn: ldnSku,
                     es_combo: Boolean(canonNodo?.esCombo || art.es_combo),
+                    tiene_canon_nodo: Boolean(canonNodo),
                     articulo_numero: la.articulo_numero,
                     descripcion_generada: descOficialArt,
                     kilos_unidad: art.kilos_unidad,
@@ -3163,8 +3172,9 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                     mano_obra_activa: manoObraActivaEfectivaFila,
                     tarifa_colaborador_id: canonNodo ? canonNodo.tarifaResuelta.tarifa_colaborador_id : la.tarifa_colaborador_id,
                     minutos_mano_obra: canonNodo ? Number((canonNodo.calc.segundos_fraccionamiento / 60).toFixed(4)) : la.minutos_mano_obra,
-                    iva_aplicado: round2(resFormula.ivaPct ?? la.iva),
+                    iva_aplicado: ivaObjetivoFila,
                     modo_iva: String(la.modo_iva || 'COMPLETO').toUpperCase(),
+                    modo_iva_nuevo: 'COMPLETO',
                     costo_anterior: viejoCostoBulto,
                     costo_nuevo: nuevoCostoBulto,
                     costo_base_sobrescrito_actual: la.costo_base_sobrescrito,
@@ -4017,14 +4027,16 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
                 `UPDATE public.bunker_lista_articulos AS bla
                  SET costo_base_sobrescrito = u.costo_sob,
                      precio_final = u.precio_nuevo,
-                     margen_ganancia = CASE WHEN u.es_nodos AND u.es_combo AND u.margen_gan IS NOT NULL THEN u.margen_gan ELSE bla.margen_ganancia END,
+                     margen_ganancia = CASE WHEN u.es_nodos AND u.tiene_canon_nodo AND u.margen_gan IS NOT NULL THEN u.margen_gan ELSE bla.margen_ganancia END,
                      costo_tiempo = CASE WHEN u.es_nodos THEN u.costo_tiempo ELSE bla.costo_tiempo END,
                      mano_obra_activa = CASE WHEN u.es_nodos THEN u.mo_activa ELSE bla.mano_obra_activa END,
                      tarifa_colaborador_id = CASE WHEN u.es_nodos AND u.tarifa_id IS NOT NULL THEN u.tarifa_id ELSE bla.tarifa_colaborador_id END,
                      minutos_mano_obra = CASE WHEN u.es_nodos AND u.min_mo IS NOT NULL THEN u.min_mo ELSE bla.minutos_mano_obra END,
+                     iva = COALESCE(u.iva_aplicado, bla.iva),
+                     modo_iva = 'COMPLETO',
                      updated_at = NOW()
-                 FROM unnest($1::int[], $2::numeric[], $3::numeric[], $4::boolean[], $5::boolean[], $6::numeric[], $7::boolean[], $8::int[], $9::numeric[], $10::boolean[], $11::numeric[])
-                      AS u(id, costo_sob, precio_nuevo, puede_manual, es_nodos, costo_tiempo, mo_activa, tarifa_id, min_mo, es_combo, margen_gan)
+                 FROM unnest($1::int[], $2::numeric[], $3::numeric[], $4::boolean[], $5::boolean[], $6::numeric[], $7::boolean[], $8::int[], $9::numeric[], $10::boolean[], $11::numeric[], $12::numeric[])
+                      AS u(id, costo_sob, precio_nuevo, puede_manual, es_nodos, costo_tiempo, mo_activa, tarifa_id, min_mo, tiene_canon_nodo, margen_gan, iva_aplicado)
                  WHERE bla.id = u.id
                    AND (u.puede_manual = true OR UPPER(COALESCE(bla.modo_calculo, 'AUTOMATIC')) <> 'MANUAL')
                  RETURNING bla.id`,
@@ -4038,8 +4050,9 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
                     laCambios.map(x => Boolean(x.mano_obra_activa)),
                     laCambios.map(x => x.tarifa_colaborador_id ? Number(x.tarifa_colaborador_id) : null),
                     laCambios.map(x => x.minutos_mano_obra !== undefined && x.minutos_mano_obra !== null ? Number(x.minutos_mano_obra) : null),
-                    laCambios.map(x => Boolean(x.es_combo || x.ldn === 'LDN_8')),
-                    laCambios.map(x => x.margen_ganancia !== undefined && x.margen_ganancia !== null ? Number(x.margen_ganancia) : null)
+                    laCambios.map(x => Boolean(x.tiene_canon_nodo || x.es_combo || x.ldn === 'LDN_8')),
+                    laCambios.map(x => x.margen_ganancia !== undefined && x.margen_ganancia !== null ? Number(x.margen_ganancia) : null),
+                    laCambios.map(x => (x.iva_aplicado !== undefined && x.iva_aplicado !== null && Number.isFinite(Number(x.iva_aplicado))) ? Number(x.iva_aplicado) : null)
                 ]
             );
             const updatedLaIds = new Set(updLaRes.rows.map(r => Number(r.id)));
@@ -4076,15 +4089,18 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
                     `UPDATE public.bunker_lista_articulos AS bla
                      SET costo_base_sobrescrito = u.costo_sob,
                          precio_final = u.precio_nuevo,
+                         iva = COALESCE(u.iva_aplicado, bla.iva),
+                         modo_iva = 'COMPLETO',
                          updated_at = NOW()
-                     FROM unnest($1::int[], $2::numeric[], $3::numeric[]) AS u(id, costo_sob, precio_nuevo)
+                     FROM unnest($1::int[], $2::numeric[], $3::numeric[], $4::numeric[]) AS u(id, costo_sob, precio_nuevo, iva_aplicado)
                      WHERE bla.id = u.id
                        AND COALESCE(bla.disponible, true) = false
                        AND UPPER(COALESCE(bla.modo_calculo, 'AUTOMATIC')) <> 'MANUAL'`,
                     [
                         techApagadas.map(x => Number(x.lista_articulo_id)),
                         techApagadas.map(x => x.costo_base_sobrescrito_nuevo !== null && x.costo_base_sobrescrito_nuevo !== undefined ? Number(x.costo_base_sobrescrito_nuevo) : null),
-                        techApagadas.map(x => Number(x.precio_nuevo))
+                        techApagadas.map(x => Number(x.precio_nuevo)),
+                        techApagadas.map(x => (x.iva_nuevo !== undefined && x.iva_nuevo !== null && Number.isFinite(Number(x.iva_nuevo))) ? Number(x.iva_nuevo) : null)
                     ]
                 );
             }
