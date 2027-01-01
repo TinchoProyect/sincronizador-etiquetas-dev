@@ -7187,6 +7187,9 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
                 SELECT 1 FROM public.nodos_configuracion_canal WHERE id = 1
             );
 
+            ALTER TABLE public.nodos_configuracion_canal
+                ADD COLUMN IF NOT EXISTS migraciones_puntuales_aplicadas JSONB NOT NULL DEFAULT '{}'::jsonb;
+
             ALTER TABLE public.nodos_liquidaciones_lote
                 ADD COLUMN IF NOT EXISTS movimiento_cc_madre_id BIGINT,
                 ADD COLUMN IF NOT EXISTS saldo_cta_cte_madre_post_cierre NUMERIC(14,2);

@@ -21,6 +21,7 @@ require('dotenv').config({ path: path.resolve(__dirname, '../../../.env') });
 
 const db = require('../config/database');
 const nodosService = require('../services/nodosBarrialesService');
+const { calibrarEscaleraBarritasNodos } = require('./calibrarEscaleraBarritasNodos');
 
 const MANSO_SEED_PATH = path.join(__dirname, '..', 'assets', 'mansoSeedData.json');
 
@@ -397,11 +398,21 @@ async function migrarPerfilesOperativosNodos(opciones = {}) {
         }
     }
 
+    let calibracionBarritas = null;
+    try {
+        calibracionBarritas = await calibrarEscaleraBarritasNodos({ log: logActivo });
+    } catch (errCalib) {
+        if (logActivo) {
+            console.warn('⚠️ [MIGRACION-PERFILES-NODOS] Aviso en calibración barritas:', errCalib.message);
+        }
+    }
+
     const resultado = {
         ok: true,
         total_nodos: rows.length,
         actualizados,
-        standby_sync: standbySync
+        standby_sync: standbySync,
+        calibracion_barritas: calibracionBarritas
     };
 
     if (logActivo) {
