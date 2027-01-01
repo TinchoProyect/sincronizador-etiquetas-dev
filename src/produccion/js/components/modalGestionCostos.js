@@ -842,32 +842,85 @@ async function ejecutarAuditoriaComiteGeminiIA(btn) {
     }
 }
 
+function obtenerArregloOfertasConciliacion(data, tipoArray) {
+    if (!data) return [];
+    if (tipoArray === 'HABITUAL') return Array.isArray(data.capa_habitual) ? data.capa_habitual : [];
+    if (tipoArray === 'CHOFER_IA') return Array.isArray(data.capa_chofer_ia) ? data.capa_chofer_ia : [];
+    if (tipoArray === 'SUGERENCIA') {
+        if (data.capa_operador && Array.isArray(data.capa_operador.sugerencias)) return data.capa_operador.sugerencias;
+        return Array.isArray(data.nivel_2_sugerencias) ? data.nivel_2_sugerencias : [];
+    }
+    if (data.capa_operador && Array.isArray(data.capa_operador.exactos)) return data.capa_operador.exactos;
+    return Array.isArray(data.nivel_1_exacto) ? data.nivel_1_exacto : [];
+}
+
+function mutarCampoOfertaConciliacion(data, tipoArray, index, campo, valor) {
+    if (!data) return false;
+    const arr = obtenerArregloOfertasConciliacion(data, tipoArray);
+    if (!arr || !arr[index]) return false;
+    arr[index][campo] = valor;
+
+    // Si existiera una copia legacy desincronizada en memoria, mantener ambas alineadas
+    if (tipoArray === 'EXACTO' && Array.isArray(data.nivel_1_exacto) && data.nivel_1_exacto[index] && data.nivel_1_exacto[index] !== arr[index]) {
+        data.nivel_1_exacto[index][campo] = valor;
+    } else if (tipoArray === 'SUGERENCIA' && Array.isArray(data.nivel_2_sugerencias) && data.nivel_2_sugerencias[index] && data.nivel_2_sugerencias[index] !== arr[index]) {
+        data.nivel_2_sugerencias[index][campo] = valor;
+    }
+    return true;
+}
+
+function calcularPreciosEfectivosTarjeta(item, kilosUnidadArt) {
+    const modoActual = item.modo_precio || 'KILO';
+    const tipoPrecioActual = item.tipo_precio || 'ESTANDAR';
+    const tienePromo = Boolean(item.tiene_promo && item.precio_promo_kilo > 0);
+    const kilosLamda = parseFloat(kilosUnidadArt) || 1;
+    const kilosEmp = parseFloat(item.kilos_empaque) || 0;
+
+    const precioKiloBase = (tipoPrecioActual === 'PROMO' && tienePromo)
+        ? parseFloat(item.precio_promo_kilo)
+        : parseFloat(item.costo_kilo_calculado || 0);
+
+    const precioBultoBase = (tipoPrecioActual === 'PROMO' && tienePromo)
+        ? parseFloat(item.precio_promo_bulto || (item.precio_promo_kilo * (kilosEmp || 1)))
+        : parseFloat(item.precio_costo_bulto || 0);
+
+    let costoKiloFinal = 0;
+    let costoBultoFinal = 0;
+    if (modoActual === 'KILO') {
+        costoKiloFinal = precioKiloBase;
+        costoBultoFinal = costoKiloFinal * kilosLamda;
+    } else {
+        costoBultoFinal = precioBultoBase;
+        costoKiloFinal = kilosEmp > 0 ? (costoBultoFinal / kilosEmp) : costoBultoFinal;
+    }
+
+    return {
+        modoActual,
+        tipoPrecioActual,
+        tienePromo,
+        precioKiloBase,
+        precioBultoBase,
+        costoKiloFinal,
+        costoBultoFinal
+    };
+}
+
 function toggleModoPrecioTarjeta(tipoArray, index, nuevoModo) {
     if (!datosEstadoActualConciliacion) return;
-    
-    let arr = datosEstadoActualConciliacion.nivel_1_exacto;
-    if (tipoArray === 'SUGERENCIA') arr = datosEstadoActualConciliacion.nivel_2_sugerencias;
-    else if (tipoArray === 'HABITUAL') arr = datosEstadoActualConciliacion.capa_habitual;
-    else if (tipoArray === 'CHOFER_IA') arr = datosEstadoActualConciliacion.capa_chofer_ia;
-    
-    if (arr && arr[index]) {
-        arr[index].modo_precio = nuevoModo;
-        renderizarContenidoConciliacion(datosEstadoActualConciliacion);
-    }
+    if (!mutarCampoOfertaConciliacion(datosEstadoActualConciliacion, tipoArray, index, 'modo_precio', nuevoModo)) return;
+    const contentArea = document.getElementById('conciliacion-content-area');
+    const prevScroll = contentArea ? contentArea.scrollTop : 0;
+    renderizarContenidoConciliacion(datosEstadoActualConciliacion);
+    if (contentArea) contentArea.scrollTop = prevScroll;
 }
 
 function toggleTipoPrecioTarjeta(tipoArray, index, nuevoTipoPrecio) {
     if (!datosEstadoActualConciliacion) return;
-    
-    let arr = datosEstadoActualConciliacion.nivel_1_exacto;
-    if (tipoArray === 'SUGERENCIA') arr = datosEstadoActualConciliacion.nivel_2_sugerencias;
-    else if (tipoArray === 'HABITUAL') arr = datosEstadoActualConciliacion.capa_habitual;
-    else if (tipoArray === 'CHOFER_IA') arr = datosEstadoActualConciliacion.capa_chofer_ia;
-    
-    if (arr && arr[index]) {
-        arr[index].tipo_precio = nuevoTipoPrecio;
-        renderizarContenidoConciliacion(datosEstadoActualConciliacion);
-    }
+    if (!mutarCampoOfertaConciliacion(datosEstadoActualConciliacion, tipoArray, index, 'tipo_precio', nuevoTipoPrecio)) return;
+    const contentArea = document.getElementById('conciliacion-content-area');
+    const prevScroll = contentArea ? contentArea.scrollTop : 0;
+    renderizarContenidoConciliacion(datosEstadoActualConciliacion);
+    if (contentArea) contentArea.scrollTop = prevScroll;
 }
 
 window.forzarSincronizacionSupabase = async function(btn) {
@@ -943,9 +996,9 @@ function renderizarContenidoConciliacion(data) {
     // 2. Capa Proveedor Habitual
     const capaHabitual = data.capa_habitual || [];
 
-    // 3. Capa Operador Manual
-    const capaOperadorExactos = (data.capa_operador && data.capa_operador.exactos) || data.nivel_1_exacto || [];
-    const capaOperadorSugerencias = (data.capa_operador && data.capa_operador.sugerencias) || data.nivel_2_sugerencias || [];
+    // 3. Capa Operador Manual (fuente única compartida con toggle/impacto)
+    const capaOperadorExactos = obtenerArregloOfertasConciliacion(data, 'EXACTO');
+    const capaOperadorSugerencias = obtenerArregloOfertasConciliacion(data, 'SUGERENCIA');
 
     // 4. Capa Chofer IA
     const capaChoferIA = data.capa_chofer_ia || [];
@@ -1311,8 +1364,10 @@ function renderizarContenidoConciliacion(data) {
         let bannerRecomendadaHtml = '';
         if (topEntry && topEntry.item) {
             const topIt = topEntry.item;
-            const topKgFmt = topIt.costo_kilo_calculado.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-            const topBultoLamdaFmt = (topIt.costo_kilo_calculado * (parseFloat(art.kilos_unidad) || 1)).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            const preciosTop = calcularPreciosEfectivosTarjeta(topIt, art.kilos_unidad);
+            const esPromoTop = preciosTop.tipoPrecioActual === 'PROMO' && preciosTop.tienePromo;
+            const topKgFmt = preciosTop.costoKiloFinal.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            const topBultoLamdaFmt = preciosTop.costoBultoFinal.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
             const badgeHabTop = topIt.es_proveedor_habitual
                 ? `<span style="background: rgba(245, 158, 11, 0.22); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45); padding: 2px 8px; border-radius: 6px; font-size: 0.74rem; font-weight: 800;">⭐ Proveedor Habitual</span>`
                 : '';
@@ -1329,13 +1384,13 @@ function renderizarContenidoConciliacion(data) {
                         <div style="font-size: 0.85rem; color: #e2e8f0;">
                             <strong>${topIt.descripcion_proveedor}</strong>${topIt.especificacion ? ` • <span style="color:#c084fc;">${topIt.especificacion}</span>` : ''} 
                             • Empaque: <strong style="color:#38bdf8;">${topIt.presentacion_maestra}</strong> 
-                            • Costo Reposición: <strong style="color:#34d399; font-size: 0.96rem;">$${topKgFmt}/kg</strong>
+                            • Costo ${esPromoTop ? 'Promo' : 'Reposición'}: <strong style="color:${esPromoTop ? '#f472b6' : '#34d399'}; font-size: 0.96rem;">$${topKgFmt}/kg</strong>
                         </div>
                     </div>
-                    <button class="btn-confirm-costo" style="background: linear-gradient(135deg, #10b981, #059669); padding: 10px 16px; font-size: 0.84rem;" onclick="seleccionarEImpactarCostoTarjeta('CHOFER_IA', ${topEntry.idx})">
+                    <button class="btn-confirm-costo" style="background: ${esPromoTop ? 'linear-gradient(135deg, #7c3aed, #a855f7)' : 'linear-gradient(135deg, #10b981, #059669)'}; padding: 10px 16px; font-size: 0.84rem;" onclick="seleccionarEImpactarCostoTarjeta('CHOFER_IA', ${topEntry.idx})">
                         ${opcionesConciliacionActual?.ldn4_ap_codigo
-                            ? `⚖️ Evaluar en LDN 4 ($${topKgFmt}/kg)`
-                            : `✅ Impactar Recomendada ($${topKgFmt}/kg • $${topBultoLamdaFmt}/bulto)`}
+                            ? `${esPromoTop ? '🔥 Evaluar Promo en LDN 4' : '⚖️ Evaluar en LDN 4'} ($${topKgFmt}/kg)`
+                            : `${esPromoTop ? '🔥 Impactar Promo Recomendada' : '✅ Impactar Recomendada'} ($${topKgFmt}/kg • $${topBultoLamdaFmt}/bulto)`}
                     </button>
                 </div>
             `;
@@ -1567,29 +1622,14 @@ function renderizarContenidoConciliacion(data) {
 }
 
 function crearTarjetaProveedor(item, articuloId, kilosUnidadArt, tipoArray, index) {
-    const modoActual = item.modo_precio || 'KILO';
-    const tipoPrecioActual = item.tipo_precio || 'ESTANDAR'; // 'ESTANDAR' o 'PROMO'
-    const tienePromo = Boolean(item.tiene_promo && item.precio_promo_kilo > 0);
-
-    // Precio base según el tipo de precio seleccionado (ESTANDAR vs PROMO)
-    const precioKiloBase = (tipoPrecioActual === 'PROMO' && tienePromo)
-        ? item.precio_promo_kilo
-        : item.costo_kilo_calculado;
-
-    const precioBultoBase = (tipoPrecioActual === 'PROMO' && tienePromo)
-        ? (item.precio_promo_bulto || (item.precio_promo_kilo * (item.kilos_empaque || 1)))
-        : item.precio_costo_bulto;
-
-    let costoKiloFinal = 0;
-    let costoBultoFinal = 0;
-
-    if (modoActual === 'KILO') {
-        costoKiloFinal = precioKiloBase;
-        costoBultoFinal = costoKiloFinal * (kilosUnidadArt || 1);
-    } else {
-        costoBultoFinal = precioBultoBase;
-        costoKiloFinal = item.kilos_empaque > 0 ? (costoBultoFinal / item.kilos_empaque) : costoBultoFinal;
-    }
+    const {
+        modoActual,
+        tipoPrecioActual,
+        tienePromo,
+        precioBultoBase,
+        costoKiloFinal,
+        costoBultoFinal
+    } = calcularPreciosEfectivosTarjeta(item, kilosUnidadArt);
 
     const badgeClass = item.es_antigua ? 'badge-antiguedad old' : 'badge-antiguedad ok';
     
@@ -1738,8 +1778,10 @@ function crearTarjetaProveedor(item, articuloId, kilosUnidadArt, tipoArray, inde
                 ${item.sugerencia_fiscal_compra ? (() => {
                     const sf = item.sugerencia_fiscal_compra;
                     const esInf = sf.tiene_credito_fiscal === false;
-                    const equivKg = Number(item.costo_fiscalmente_equivalente_kg || 0);
                     const recPct = Number(item.recargo_fiscal_equivalente_pct || 0);
+                    const equivKg = (esInf && recPct > 0)
+                        ? Number((costoKiloFinal * (1 + recPct / 100)).toFixed(2))
+                        : Number(item.costo_fiscalmente_equivalente_kg || 0);
                     const bgBadge = esInf ? 'rgba(245,158,11,0.16)' : (sf.perfil_proveedor === 'FORMAL_100' ? 'rgba(16,185,129,0.14)' : 'rgba(148,163,184,0.14)');
                     const bdBadge = esInf ? 'rgba(245,158,11,0.45)' : (sf.perfil_proveedor === 'FORMAL_100' ? 'rgba(16,185,129,0.45)' : 'rgba(148,163,184,0.4)');
                     const colBadge = esInf ? '#fde68a' : (sf.perfil_proveedor === 'FORMAL_100' ? '#6ee7b7' : '#cbd5e1');
@@ -1799,12 +1841,7 @@ function crearTarjetaProveedor(item, articuloId, kilosUnidadArt, tipoArray, inde
 async function seleccionarEImpactarCostoTarjeta(tipoArray, index) {
     if (!datosEstadoActualConciliacion) return;
 
-    let arr = datosEstadoActualConciliacion.nivel_1_exacto;
-    if (tipoArray === 'SUGERENCIA') arr = datosEstadoActualConciliacion.nivel_2_sugerencias;
-    else if (tipoArray === 'HABITUAL') arr = datosEstadoActualConciliacion.capa_habitual;
-    else if (tipoArray === 'CHOFER_IA') arr = datosEstadoActualConciliacion.capa_chofer_ia;
-    else if (tipoArray === 'EXACTO') arr = datosEstadoActualConciliacion.nivel_1_exacto;
-
+    const arr = obtenerArregloOfertasConciliacion(datosEstadoActualConciliacion, tipoArray);
     const item = arr ? arr[index] : null;
     if (!item) {
         console.error('❌ Oferta no encontrada para tipoArray:', tipoArray, 'index:', index);
@@ -1813,28 +1850,13 @@ async function seleccionarEImpactarCostoTarjeta(tipoArray, index) {
 
     const art = datosEstadoActualConciliacion.articulo_lamda;
     const kilosUnidadArt = parseFloat(art.kilos_unidad || 1);
-    const modoActual = item.modo_precio || 'KILO';
-    const tipoPrecioActual = item.tipo_precio || 'ESTANDAR';
-    const tienePromo = Boolean(item.tiene_promo && item.precio_promo_kilo > 0);
-
-    const precioKiloBase = (tipoPrecioActual === 'PROMO' && tienePromo)
-        ? item.precio_promo_kilo
-        : item.costo_kilo_calculado;
-
-    const precioBultoBase = (tipoPrecioActual === 'PROMO' && tienePromo)
-        ? (item.precio_promo_bulto || (item.precio_promo_kilo * (item.kilos_empaque || 1)))
-        : item.precio_costo_bulto;
-
-    let costoKiloFinal = 0;
-    let costoBultoFinal = 0;
-
-    if (modoActual === 'KILO') {
-        costoKiloFinal = precioKiloBase;
-        costoBultoFinal = costoKiloFinal * kilosUnidadArt;
-    } else {
-        costoBultoFinal = precioBultoBase;
-        costoKiloFinal = item.kilos_empaque > 0 ? (costoBultoFinal / item.kilos_empaque) : costoBultoFinal;
-    }
+    const {
+        tipoPrecioActual,
+        tienePromo,
+        precioBultoBase,
+        costoKiloFinal,
+        costoBultoFinal
+    } = calcularPreciosEfectivosTarjeta(item, kilosUnidadArt);
 
     const justifExtra = (tipoPrecioActual === 'PROMO' && tienePromo) ? ' [PRECIO PROMOCIONAL SELECCIONADO]' : '';
     const justifFinal = (item.justificacion || `Conciliación desde capa ${tipoArray}`) + justifExtra;
@@ -2212,9 +2234,13 @@ async function confirmarCostoReposicionDesdeIA(
             })())
         : '';
 
-    const itemRefSug = Array.isArray(datosEstadoActualConciliacion?.nivel_1_exacto)
-        ? [...(datosEstadoActualConciliacion.nivel_1_exacto || []), ...(datosEstadoActualConciliacion.capa_habitual || []), ...(datosEstadoActualConciliacion.nivel_2_sugerencias || []), ...(datosEstadoActualConciliacion.capa_chofer_ia || [])]
-            .find(x => String(x?.proveedor_nombre || '') === String(proveedorNombre || '') && String(x?.codigo_proveedor || '') === String(codigoProveedor || ''))
+    const itemRefSug = datosEstadoActualConciliacion
+        ? [
+            ...obtenerArregloOfertasConciliacion(datosEstadoActualConciliacion, 'EXACTO'),
+            ...obtenerArregloOfertasConciliacion(datosEstadoActualConciliacion, 'HABITUAL'),
+            ...obtenerArregloOfertasConciliacion(datosEstadoActualConciliacion, 'SUGERENCIA'),
+            ...obtenerArregloOfertasConciliacion(datosEstadoActualConciliacion, 'CHOFER_IA')
+        ].find(x => String(x?.proveedor_nombre || '') === String(proveedorNombre || '') && String(x?.codigo_proveedor || '') === String(codigoProveedor || ''))
         : null;
     const sugFiscalCompra = itemRefSug?.sugerencia_fiscal_compra || {
         tiene_credito_fiscal: true,

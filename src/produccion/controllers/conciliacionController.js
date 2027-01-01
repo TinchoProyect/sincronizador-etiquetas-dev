@@ -300,6 +300,27 @@ class ConciliacionController {
                         resultado[keyArr] = resultado[keyArr].map(enriquecerOferta);
                     }
                 }
+                // Re-sincronizar capa_operador y recomendacion_principal_ia con los arreglos ya enriquecidos
+                // para evitar referencias clonadas desfasadas al alternar Precio Estándar vs Promo o $/kg vs $/bulto
+                if (resultado.capa_operador && typeof resultado.capa_operador === 'object') {
+                    if (Array.isArray(resultado.nivel_1_exacto)) {
+                        resultado.capa_operador.exactos = resultado.nivel_1_exacto;
+                    } else if (Array.isArray(resultado.capa_operador.exactos)) {
+                        resultado.capa_operador.exactos = resultado.capa_operador.exactos.map(enriquecerOferta);
+                    }
+                    if (Array.isArray(resultado.nivel_2_sugerencias)) {
+                        resultado.capa_operador.sugerencias = resultado.nivel_2_sugerencias;
+                    } else if (Array.isArray(resultado.capa_operador.sugerencias)) {
+                        resultado.capa_operador.sugerencias = resultado.capa_operador.sugerencias.map(enriquecerOferta);
+                    }
+                }
+                if (resultado.recomendacion_principal_ia && Array.isArray(resultado.capa_chofer_ia)) {
+                    const matchTop = resultado.capa_chofer_ia.find(o =>
+                        o && o.id === resultado.recomendacion_principal_ia.id &&
+                        o.codigo_proveedor === resultado.recomendacion_principal_ia.codigo_proveedor
+                    );
+                    if (matchTop) resultado.recomendacion_principal_ia = matchTop;
+                }
             } catch (fisErr) {
                 console.warn('⚠️ [CONCILIACION-FISCAL] Aviso enriqueciendo perfiles fiscales:', fisErr.message);
             }
