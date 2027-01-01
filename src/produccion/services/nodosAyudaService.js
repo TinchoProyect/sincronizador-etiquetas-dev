@@ -157,17 +157,20 @@ async function obtenerAyudaHydratadaNodo(nodoId) {
             [nodo.id]
         ).catch(() => ({ rows: [{}] })),
         db.query(
-            `SELECT COALESCE(costo_patron, 300)::numeric(14,2) AS costo_patron
-             FROM public.ingredientes
-             WHERE id = $1::int
+            `SELECT COALESCE(ing.costo_patron, 300)::numeric(14,2) AS costo_patron,
+                    COALESCE(ncc.alicuota_iva_empaque_default_pct, 21)::numeric(5,2) AS alicuota_iva_pct
+             FROM public.nodos_configuracion_canal ncc
+             LEFT JOIN public.ingredientes ing
+               ON ing.id = COALESCE(ncc.insumo_empaque_default_id, $1::int)
+             ORDER BY ncc.id ASC
              LIMIT 1`,
             [INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID]
-        ).catch(() => ({ rows: [{ costo_patron: 300 }] }))
+        ).catch(() => ({ rows: [{ costo_patron: 300, alicuota_iva_pct: 21 }] }))
     ]);
 
     const ofStats = ofertasRes.rows[0] || {};
     const bolsaNeto = Number(bolsaRes.rows[0]?.costo_patron ?? 300);
-    const bolsaIvaPct = 21;
+    const bolsaIvaPct = Number(bolsaRes.rows[0]?.alicuota_iva_pct ?? 21);
     const bolsaFinal = Math.round(bolsaNeto * (1 + bolsaIvaPct / 100));
 
     const cfgEmp = (nodo.config_empaque && typeof nodo.config_empaque === 'object') ? nodo.config_empaque : {};

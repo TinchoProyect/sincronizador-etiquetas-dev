@@ -17114,6 +17114,36 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": "'[]'::jsonb"
+      },
+      "insumo_empaque_default_id": {
+        "ordinal_position": 15,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "alicuota_iva_empaque_default_pct": {
+        "ordinal_position": 16,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 5,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "21.00"
+      },
+      "catalogo_empaques_servicio": {
+        "ordinal_position": 17,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'[]'::jsonb"
       }
     },
     "nodos_grupos_vidriera": {

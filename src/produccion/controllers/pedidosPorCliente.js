@@ -9,7 +9,9 @@ const {
     obtenerMetadataPedidosVecinosPorCodigos,
     normalizarConfigEmpaqueNodo,
     calcularImporteEmpaquePedido,
-    resolverModulosActivosNodo
+    resolverModulosActivosNodo,
+    resolverConfigEmpaqueVivaNodo,
+    calcularUtilidadNetaOrdenNodo
 } = require('../services/nodosBarrialesService');
 const { registrarMovimientoIngrediente } = require('./ingredientesMovimientos');
 
@@ -1710,6 +1712,9 @@ async function registrarEmpaquesYStockPedidoListo(presupuestosRows = [], opcione
     const bolsasCantRaw = opciones.empaque_bolsas_cantidad;
     const tieneBolsasParam = bolsasCantRaw !== undefined && bolsasCantRaw !== null && bolsasCantRaw !== '';
     const bolsasCant = tieneBolsasParam ? Math.max(0, Math.round(Number(bolsasCantRaw) || 0)) : null;
+    const empaqueModOverride = String(opciones.empaque_modalidad_override || '').trim().toUpperCase();
+    const empaqueInsumoOverride = opciones.empaque_insumo_id_override ? Number(opciones.empaque_insumo_id_override) : null;
+    const forzarConsumoReal = Boolean(opciones.forzar_consumo_real);
     const extrasInput = Array.isArray(opciones.empaque_insumos) ? opciones.empaque_insumos : [];
     const origen = String(opciones.origen_cierre || 'VERIFICACION_CONTINUA').trim().slice(0, 40) || 'VERIFICACION_CONTINUA';
 
@@ -1736,10 +1741,14 @@ async function registrarEmpaquesYStockPedidoListo(presupuestosRows = [], opcione
             }
 
             const npvRes = await client.query(
-                `SELECT npv.id, npv.codigo_pedido, npv.nodo_id, npv.debito_cta_cte_registrado,
-                        nm.slug AS nodo_slug, nm.config_empaque
+                `SELECT npv.*,
+                        nm.slug AS nodo_slug, nm.config_empaque,
+                        ep.costo_flete_lamda AS postal_costo_flete_lamda,
+                        ep.costo_envio_cliente AS postal_costo_envio_cliente,
+                        COALESCE(ep.cobertura_fiscal_flete, 0) AS postal_cobertura_fiscal_flete
                  FROM public.nodos_pedidos_vecinos npv
                  JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+                 LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
                  WHERE npv.presupuesto_id_local = $1
                     OR ($2 <> '' AND npv.codigo_pedido = $2)
                  LIMIT 1
@@ -1751,17 +1760,10 @@ async function registrarEmpaquesYStockPedidoListo(presupuestosRows = [], opcione
             let calcEmpNodo = null;
 
             if (npv) {
-                const cfgEmp = normalizarConfigEmpaqueNodo(npv.config_empaque, npv.nodo_slug);
-                if (cfgEmp.modalidad === 'LAMDA_ESTANDAR' && cfgEmp.usar_precio_insumo_vivo !== false && cfgEmp.insumo_id) {
-                    const ingLiveEmp = await client.query(
-                        `SELECT COALESCE(costo_patron, 0)::numeric(14,2) AS costo_patron
-                         FROM public.ingredientes WHERE id = $1 LIMIT 1`,
-                        [cfgEmp.insumo_id]
-                    );
-                    if (ingLiveEmp.rows[0]?.costo_patron != null) {
-                        cfgEmp.costo_unitario_neto = Number(Number(ingLiveEmp.rows[0].costo_patron).toFixed(2));
-                    }
-                }
+                const cfgEmp = await resolverConfigEmpaqueVivaNodo(client, {
+                    slug: npv.nodo_slug,
+                    config_empaque: npv.config_empaque
+                });
                 let cantUsada = 0;
                 if (tieneBolsasParam) {
                     cantUsada = bolsasCant;
@@ -1769,7 +1771,11 @@ async function registrarEmpaquesYStockPedidoListo(presupuestosRows = [], opcione
                     const matchEx = extrasInput.find(x => Number(x?.ingrediente_id || 0) === Number(cfgEmp.insumo_id));
                     cantUsada = matchEx ? Math.max(0, Math.round(Number(matchEx.cantidad || 0))) : 0;
                 }
-                calcEmpNodo = calcularImporteEmpaquePedido(cfgEmp, cantUsada, npv.nodo_slug);
+                calcEmpNodo = calcularImporteEmpaquePedido(cfgEmp, cantUsada, npv.nodo_slug, {
+                    modalidad_override: empaqueModOverride,
+                    insumo_id_override: empaqueInsumoOverride,
+                    forzar_consumo_real: forzarConsumoReal
+                });
 
                 if (calcEmpNodo.cantidad_usada > 0 && calcEmpNodo.insumo_id) {
                     egresosPorIngrediente.set(Number(calcEmpNodo.insumo_id), {
@@ -1782,6 +1788,10 @@ async function registrarEmpaquesYStockPedidoListo(presupuestosRows = [], opcione
                     });
                 }
 
+                const nuevaGananciaEmp = calcularUtilidadNetaOrdenNodo(npv, {
+                    empaque_modalidad: calcEmpNodo.modalidad,
+                    costo_empaque_lamda: calcEmpNodo.costo_empaque_lamda
+                });
                 await client.query(
                     `UPDATE public.nodos_pedidos_vecinos
                      SET empaque_modalidad = $2,
@@ -1791,6 +1801,7 @@ async function registrarEmpaquesYStockPedidoListo(presupuestosRows = [], opcione
                          costo_empaque_neto = $6,
                          iva_empaque = $7,
                          costo_empaque_lamda = $8,
+                         ganancia_total_gestor = $9,
                          updated_at = NOW()
                      WHERE id = $1::int`,
                     [
@@ -1801,7 +1812,8 @@ async function registrarEmpaquesYStockPedidoListo(presupuestosRows = [], opcione
                         calcEmpNodo.cantidad_facturada,
                         calcEmpNodo.costo_empaque_neto,
                         calcEmpNodo.iva_empaque,
-                        calcEmpNodo.costo_empaque_lamda
+                        calcEmpNodo.costo_empaque_lamda,
+                        nuevaGananciaEmp
                     ]
                 );
             }
@@ -1972,6 +1984,10 @@ async function revertirEmpaquesAlReabrirPedido(presupuestosRows = []) {
                  costo_empaque_neto = 0.00,
                  iva_empaque = 0.00,
                  costo_empaque_lamda = 0.00,
+                 ganancia_total_gestor = CASE
+                     WHEN COALESCE(es_cortesia, false) = true OR UPPER(COALESCE(estado_pago, '')) = 'CORTESIA_BONIFICADA' THEN 0
+                     ELSE ROUND((COALESCE(total_vecino, 0) - COALESCE(total_base_lamda, 0) - COALESCE(retencion_fiscal_margen, 0) - COALESCE(costo_flete_lamda, 0))::numeric, 2)
+                 END,
                  updated_at = NOW()
              WHERE presupuesto_id_local = ANY($1::int[])
                AND COALESCE(debito_cta_cte_registrado, false) = false`,
@@ -2003,6 +2019,9 @@ const actualizarSecuenciaPresupuestos = async (req, res) => {
             presupuestos_ids,
             nueva_secuencia,
             empaque_bolsas_cantidad,
+            empaque_modalidad_override,
+            empaque_insumo_id_override,
+            forzar_consumo_real,
             empaque_insumos,
             origen_cierre
         } = req.body;
@@ -2186,6 +2205,9 @@ const actualizarSecuenciaPresupuestos = async (req, res) => {
             if (nueva_secuencia === 'Pedido_Listo' || (nueva_secuencia === 'Retira_Deposito' && tieneEmpaquePayload)) {
                 empaquesRegistrados = await registrarEmpaquesYStockPedidoListo(result.rows, {
                     empaque_bolsas_cantidad,
+                    empaque_modalidad_override,
+                    empaque_insumo_id_override,
+                    forzar_consumo_real,
                     empaque_insumos,
                     origen_cierre
                 });

@@ -972,20 +972,57 @@ const UMBRAL_RESERVA_EMPAQUE = 30;
 const INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID = 199;
 
 /**
+ * Fórmula canónica única de Utilidad Neta del Nodo / Gestor para una orden.
+ * Nota crítica: `total_vecino` YA incluye `cargo_envio_barrial` / `postal_costo_envio_cliente`.
+ * En órdenes de canasto o ya despachadas se descuentan `total_base_lamda`, `retencion_fiscal_margen`,
+ * `costo_empaque_lamda` y flete real (`costo_flete_lamda` + `cobertura_fiscal_flete`).
+ */
+function calcularUtilidadNetaOrdenNodo(pedLike = {}, overrides = {}) {
+    const estadoPagoUp = String(overrides.estado_pago ?? pedLike.estado_pago ?? '').trim().toUpperCase();
+    const esCortesia = Boolean(overrides.es_cortesia ?? pedLike.es_cortesia) || estadoPagoUp === 'CORTESIA_BONIFICADA';
+    if (esCortesia) return 0;
+
+    const r2 = (v) => Number((Number(v || 0)).toFixed(2));
+    const venta = r2(overrides.total_vecino ?? pedLike.total_vecino ?? 0);
+    const base = r2(overrides.total_base_lamda ?? pedLike.total_base_lamda ?? 0);
+    const retFiscal = r2(overrides.retencion_fiscal_margen ?? pedLike.retencion_fiscal_margen ?? 0);
+    const modEmpUp = String(overrides.empaque_modalidad ?? pedLike.empaque_modalidad ?? '').trim().toUpperCase();
+    const empaqueLamda = (modEmpUp === 'PROPIO_GESTOR' || modEmpUp === 'SIN_EMPAQUE')
+        ? 0
+        : r2(overrides.costo_empaque_lamda ?? pedLike.costo_empaque_lamda ?? 0);
+
+    const esCanasto = Number(pedLike.lote_canasto_id || 0) > 0;
+    const fleteLamdaReal = r2(overrides.costo_flete_lamda ?? pedLike.postal_costo_flete_lamda ?? pedLike.costo_flete_lamda ?? 0);
+    const cobFlete = esCanasto ? 0 : r2(overrides.cobertura_fiscal_flete ?? pedLike.postal_cobertura_fiscal_flete ?? pedLike.cobertura_fiscal_flete ?? 0);
+    const esPostalSinDespacho = !esCanasto &&
+        !Boolean(pedLike.debito_cta_cte_registrado) &&
+        fleteLamdaReal <= 0 &&
+        ['PAQUETERIA_DOMICILIO', 'PAQUETERIA_SUCURSAL', 'ENCOMIENDA', 'ENVIO_POSTAL'].includes(String(pedLike.modalidad_entrega || '').toUpperCase());
+    const fleteEfectivo = esPostalSinDespacho
+        ? r2(pedLike.postal_costo_envio_cliente ?? pedLike.cargo_envio_barrial ?? 0)
+        : r2(fleteLamdaReal + cobFlete);
+
+    return r2(venta - base - retFiscal - empaqueLamda - fleteEfectivo);
+}
+
+/**
  * Normaliza la política de empaque (bolsas de armado) de un Nodo.
- * - LAMDA_ESTANDAR: bolsa provista por depósito (default id = 199, lee `costo_patron` vivo si `usar_precio_insumo_vivo !== false`).
+ * - LAMDA_ESTANDAR: bolsa provista por depósito (lee `costo_patron` vivo si `usar_precio_insumo_vivo !== false`).
  * - PROPIO_GESTOR: bolsas propias entregadas por el Gestor al depósito ($0, descuenta su inventario físico `insumo_propio_id`).
  * - SIN_EMPAQUE: sin bolsa asignada por defecto.
  */
-function normalizarConfigEmpaqueNodo(raw = {}, slugHint = '') {
+function normalizarConfigEmpaqueNodo(raw = {}, slugHint = '', defaultInsumoIdHint = null) {
     const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
     const slugLower = String(slugHint || '').trim().toLowerCase();
+    const defInsumoId = (Number.isInteger(Number(defaultInsumoIdHint)) && Number(defaultInsumoIdHint) > 0)
+        ? Number(defaultInsumoIdHint)
+        : INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID;
     const defMod = slugLower === 'pulpha' ? 'LAMDA_ESTANDAR' : 'SIN_EMPAQUE';
     const modRaw = String(src.modalidad || defMod).trim().toUpperCase();
     const modUpper = modRaw === 'DEPOSITO_ESTANDAR' ? 'LAMDA_ESTANDAR' : modRaw;
     const modalidad = MODALIDADES_EMPAQUE_NODO.has(modUpper) ? modUpper : defMod;
 
-    const defCrit = (modalidad === 'LAMDA_ESTANDAR') ? 'FIJO_PRUDENCIAL' : 'CONSUMO_REAL';
+    const defCrit = (modalidad === 'LAMDA_ESTANDAR') ? 'CONSUMO_REAL' : 'CONSUMO_REAL';
     const critUpper = String(src.criterio_cobro || defCrit).trim().toUpperCase();
     const criterio_cobro = CRITERIOS_COBRO_EMPAQUE_NODO.has(critUpper) ? critUpper : 'CONSUMO_REAL';
 
@@ -996,7 +1033,7 @@ function normalizarConfigEmpaqueNodo(raw = {}, slugHint = '') {
     let insumo_id = Number.isInteger(insumoRaw) && insumoRaw > 0 ? insumoRaw : null;
 
     if (modalidad === 'PROPIO_GESTOR') {
-        if (!insumo_propio_id && insumo_id && insumo_id !== INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID) {
+        if (!insumo_propio_id && insumo_id && insumo_id !== defInsumoId) {
             insumo_propio_id = insumo_id;
         }
         if (!insumo_id && insumo_propio_id) {
@@ -1004,7 +1041,7 @@ function normalizarConfigEmpaqueNodo(raw = {}, slugHint = '') {
         }
     } else if (modalidad === 'LAMDA_ESTANDAR') {
         if (!insumo_id || (insumo_propio_id && insumo_id === insumo_propio_id)) {
-            insumo_id = INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID;
+            insumo_id = defInsumoId;
         }
     } else if (src.insumo_id === undefined) {
         insumo_id = null;
@@ -1013,6 +1050,11 @@ function normalizarConfigEmpaqueNodo(raw = {}, slugHint = '') {
     const usar_precio_insumo_vivo = src.usar_precio_insumo_vivo !== undefined
         ? Boolean(src.usar_precio_insumo_vivo)
         : true;
+
+    const umbralRaw = Number(src.umbral_reserva);
+    const umbral_reserva = (Number.isFinite(umbralRaw) && umbralRaw >= 1)
+        ? Math.min(500, Math.round(umbralRaw))
+        : UMBRAL_RESERVA_EMPAQUE;
 
     let costo_unitario_neto = 0;
     let alicuota_iva_pct = normalizarAlicuotaFiscalNodo(src.alicuota_iva_pct, 21);
@@ -1033,8 +1075,296 @@ function normalizarConfigEmpaqueNodo(raw = {}, slugHint = '') {
         usar_precio_insumo_vivo,
         criterio_cobro,
         costo_unitario_neto,
-        alicuota_iva_pct
+        alicuota_iva_pct,
+        umbral_reserva
     };
+}
+
+/**
+ * Fuente única y dinámica de los empaques de servicio ofrecidos por LAMDA.
+ * Permite actualizar precios en `public.ingredientes.costo_patron`, cambiar el empaque default
+ * o agregar/quitar insumos de servicio en un solo clic.
+ */
+async function obtenerCatalogoEmpaquesServicioLamda(runner = db) {
+    const q = runner || db;
+    const cfgRes = await q.query(
+        `SELECT insumo_empaque_default_id,
+                COALESCE(alicuota_iva_empaque_default_pct, 21.00)::numeric(5,2) AS alicuota_iva_default,
+                COALESCE(catalogo_empaques_servicio, '[]'::jsonb) AS catalogo_empaques_servicio
+         FROM public.nodos_configuracion_canal
+         ORDER BY id ASC
+         LIMIT 1`
+    ).catch(() => ({ rows: [] }));
+
+    const cfgRow = cfgRes.rows[0] || {};
+    const defaultId = (Number.isInteger(Number(cfgRow.insumo_empaque_default_id)) && Number(cfgRow.insumo_empaque_default_id) > 0)
+        ? Number(cfgRow.insumo_empaque_default_id)
+        : INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID;
+    const ivaDefaultPct = normalizarAlicuotaFiscalNodo(cfgRow.alicuota_iva_default, 21);
+
+    let catRaw = Array.isArray(cfgRow.catalogo_empaques_servicio) ? cfgRow.catalogo_empaques_servicio : [];
+    if (catRaw.length === 0) {
+        catRaw = [{ insumo_id: defaultId, activo: true, es_default: true, alicuota_iva_pct: ivaDefaultPct }];
+    }
+
+    const ingRes = await q.query(
+        `SELECT id, codigo, nombre, unidad_medida,
+                COALESCE(stock_actual, 0)::numeric(14,3) AS stock_actual,
+                COALESCE(costo_patron, 0)::numeric(14,2) AS costo_patron,
+                COALESCE(es_insumo, false) AS es_insumo,
+                COALESCE(es_envase_fraccionamiento, false) AS es_envase_fraccionamiento
+         FROM public.ingredientes
+         WHERE COALESCE(activo, true) = true
+           AND COALESCE(es_insumo, false) = true
+           AND COALESCE(es_envase_fraccionamiento, false) = false
+         ORDER BY (CASE WHEN id = $1::int THEN 0 ELSE 1 END), nombre ASC`,
+        [defaultId]
+    ).catch(() => ({ rows: [] }));
+
+    const mapaIng = new Map(ingRes.rows.map(r => [Number(r.id), r]));
+    const empaquesServicio = [];
+    const vistos = new Set();
+
+    for (const entry of catRaw) {
+        const iid = Number(entry?.insumo_id || 0);
+        if (!iid || vistos.has(iid) || entry?.activo === false) continue;
+        const ing = mapaIng.get(iid);
+        if (!ing) continue;
+        vistos.add(iid);
+        const neto = Number(Number(ing.costo_patron || 0).toFixed(2));
+        const ivaPct = normalizarAlicuotaFiscalNodo(entry?.alicuota_iva_pct ?? ivaDefaultPct, ivaDefaultPct);
+        const final = Number((neto * (1 + ivaPct / 100)).toFixed(2));
+        const stock = Number(Number(ing.stock_actual || 0).toFixed(2));
+        empaquesServicio.push({
+            insumo_id: iid,
+            codigo: ing.codigo != null ? String(ing.codigo) : '',
+            nombre: String(ing.nombre || ''),
+            unidad_medida: ing.unidad_medida || 'unidad',
+            costo_unitario_neto: neto,
+            alicuota_iva_pct: ivaPct,
+            costo_unitario_final: final,
+            stock_actual: stock,
+            umbral_reserva: UMBRAL_RESERVA_EMPAQUE,
+            alerta_reserva: stock <= UMBRAL_RESERVA_EMPAQUE,
+            activo: true,
+            es_default: iid === defaultId || Boolean(entry?.es_default)
+        });
+    }
+
+    if (!empaquesServicio.some(e => e.insumo_id === defaultId) && mapaIng.has(defaultId)) {
+        const ing = mapaIng.get(defaultId);
+        const neto = Number(Number(ing.costo_patron || 0).toFixed(2));
+        const final = Number((neto * (1 + ivaDefaultPct / 100)).toFixed(2));
+        const stock = Number(Number(ing.stock_actual || 0).toFixed(2));
+        empaquesServicio.unshift({
+            insumo_id: defaultId,
+            codigo: ing.codigo != null ? String(ing.codigo) : '',
+            nombre: String(ing.nombre || ''),
+            unidad_medida: ing.unidad_medida || 'unidad',
+            costo_unitario_neto: neto,
+            alicuota_iva_pct: ivaDefaultPct,
+            costo_unitario_final: final,
+            stock_actual: stock,
+            umbral_reserva: UMBRAL_RESERVA_EMPAQUE,
+            alerta_reserva: stock <= UMBRAL_RESERVA_EMPAQUE,
+            activo: true,
+            es_default: true
+        });
+    }
+
+    // Garantizar un único es_default
+    let defaultObj = empaquesServicio.find(e => e.insumo_id === defaultId) || empaquesServicio[0] || null;
+    if (defaultObj) {
+        empaquesServicio.forEach(e => { e.es_default = (e.insumo_id === defaultObj.insumo_id); });
+    }
+
+    const insumosElegibles = ingRes.rows.map(ing => ({
+        insumo_id: Number(ing.id),
+        codigo: ing.codigo != null ? String(ing.codigo) : '',
+        nombre: String(ing.nombre || ''),
+        costo_unitario_neto: Number(Number(ing.costo_patron || 0).toFixed(2)),
+        stock_actual: Number(Number(ing.stock_actual || 0).toFixed(2))
+    }));
+
+    return {
+        insumo_empaque_default_id: defaultObj ? defaultObj.insumo_id : defaultId,
+        alicuota_iva_empaque_default_pct: ivaDefaultPct,
+        insumo_default: defaultObj,
+        empaques_servicio: empaquesServicio,
+        insumos_elegibles: insumosElegibles
+    };
+}
+
+/**
+ * Actualiza en UNA SOLA transacción los insumos y precios de empaque de servicio LAMDA
+ * y propaga automáticamente a todos los Nodos en `LAMDA_ESTANDAR` con `usar_precio_insumo_vivo !== false`
+ * sin alterar snapshots históricos de pedidos ya armados o liquidados.
+ */
+async function actualizarCatalogoEmpaquesServicioLamda(payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const listaIn = Array.isArray(payload.empaques_servicio) ? payload.empaques_servicio : [];
+    const ivaGlobalRaw = payload.alicuota_iva_empaque_default_pct;
+    const ivaGlobal = ivaGlobalRaw !== undefined && ivaGlobalRaw !== null && ivaGlobalRaw !== ''
+        ? normalizarAlicuotaFiscalNodo(ivaGlobalRaw, 21)
+        : 21;
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+
+        const cfgPrevRes = await client.query(
+            `SELECT id, insumo_empaque_default_id, COALESCE(alicuota_iva_empaque_default_pct, 21.00) AS iva_prev,
+                    COALESCE(catalogo_empaques_servicio, '[]'::jsonb) AS cat_prev
+             FROM public.nodos_configuracion_canal
+             ORDER BY id ASC
+             LIMIT 1
+             FOR UPDATE`
+        );
+        const cfgPrev = cfgPrevRes.rows[0] || { id: 1, insumo_empaque_default_id: INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID, iva_prev: 21, cat_prev: [] };
+        const defaultPrevId = Number(cfgPrev.insumo_empaque_default_id || INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID);
+
+        let defaultNuevoId = Number(payload.insumo_empaque_default_id || defaultPrevId || INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID);
+        if (!Number.isInteger(defaultNuevoId) || defaultNuevoId <= 0) {
+            throw new Error('Debés indicar un insumo de empaque por defecto válido.');
+        }
+
+        const catNormalizado = [];
+        const preciosPorInsumo = new Map();
+        const ivaPorInsumo = new Map();
+
+        const fuenteLista = listaIn.length > 0
+            ? listaIn
+            : (Array.isArray(cfgPrev.cat_prev) && cfgPrev.cat_prev.length > 0
+                ? cfgPrev.cat_prev
+                : [{ insumo_id: defaultNuevoId, activo: true, es_default: true, alicuota_iva_pct: ivaGlobal }]);
+
+        for (const item of fuenteLista) {
+            const iid = Number(item?.insumo_id || 0);
+            if (!Number.isInteger(iid) || iid <= 0) continue;
+            const ingChk = await client.query(
+                `SELECT id, codigo, nombre, COALESCE(costo_patron, 0)::numeric(14,2) AS costo_patron,
+                        COALESCE(es_insumo, false) AS es_insumo
+                 FROM public.ingredientes
+                 WHERE id = $1::int
+                 LIMIT 1
+                 FOR UPDATE`,
+                [iid]
+            );
+            if (ingChk.rows.length === 0 || !ingChk.rows[0].es_insumo) {
+                throw new Error(`El insumo #${iid} no existe o no está marcado como insumo.`);
+            }
+            const ivaItem = (item.alicuota_iva_pct !== undefined && item.alicuota_iva_pct !== null && item.alicuota_iva_pct !== '')
+                ? normalizarAlicuotaFiscalNodo(item.alicuota_iva_pct, ivaGlobal)
+                : ivaGlobal;
+            let netoItem = Number(ingChk.rows[0].costo_patron || 0);
+            if (item.costo_unitario_neto !== undefined && item.costo_unitario_neto !== null && item.costo_unitario_neto !== '') {
+                const nNum = Number(item.costo_unitario_neto);
+                if (!Number.isFinite(nNum) || nNum < 0) {
+                    throw new Error(`Precio neto inválido para "${ingChk.rows[0].nombre}".`);
+                }
+                netoItem = Number(nNum.toFixed(2));
+                await client.query(
+                    `UPDATE public.ingredientes
+                     SET costo_patron = $2::numeric(14,2)
+                     WHERE id = $1::int`,
+                    [iid, netoItem]
+                );
+            }
+            preciosPorInsumo.set(iid, netoItem);
+            ivaPorInsumo.set(iid, ivaItem);
+            if (!catNormalizado.some(x => x.insumo_id === iid)) {
+                catNormalizado.push({
+                    insumo_id: iid,
+                    activo: item.activo !== false,
+                    es_default: iid === defaultNuevoId,
+                    alicuota_iva_pct: ivaItem
+                });
+            }
+        }
+
+        // Asegurar que el default esté presente y activo
+        if (!catNormalizado.some(x => x.insumo_id === defaultNuevoId && x.activo !== false)) {
+            const ingDefChk = await client.query(
+                `SELECT id, nombre, COALESCE(costo_patron, 0)::numeric(14,2) AS costo_patron,
+                        COALESCE(es_insumo, false) AS es_insumo
+                 FROM public.ingredientes WHERE id = $1::int LIMIT 1 FOR UPDATE`,
+                [defaultNuevoId]
+            );
+            if (ingDefChk.rows.length === 0 || !ingDefChk.rows[0].es_insumo) {
+                throw new Error(`El insumo default #${defaultNuevoId} no existe o no es insumo.`);
+            }
+            preciosPorInsumo.set(defaultNuevoId, Number(ingDefChk.rows[0].costo_patron || 0));
+            ivaPorInsumo.set(defaultNuevoId, ivaGlobal);
+            catNormalizado.push({
+                insumo_id: defaultNuevoId,
+                activo: true,
+                es_default: true,
+                alicuota_iva_pct: ivaGlobal
+            });
+        }
+        catNormalizado.forEach(x => { x.es_default = (x.insumo_id === defaultNuevoId); });
+
+        await client.query(
+            `UPDATE public.nodos_configuracion_canal
+             SET insumo_empaque_default_id = $2::int,
+                 alicuota_iva_empaque_default_pct = $3::numeric(5,2),
+                 catalogo_empaques_servicio = $4::jsonb,
+                 updated_at = NOW()
+             WHERE id = $1::int`,
+            [cfgPrev.id, defaultNuevoId, ivaGlobal, JSON.stringify(catNormalizado)]
+        );
+
+        // Propagar en 1 clic a todos los nodos LAMDA_ESTANDAR con precio vivo
+        const nodosRes = await client.query(
+            `SELECT id, slug, config_empaque
+             FROM public.nodos_maestro
+             FOR UPDATE`
+        );
+        let nodosActualizados = 0;
+        for (const nr of nodosRes.rows) {
+            const cfgN = normalizarConfigEmpaqueNodo(nr.config_empaque, nr.slug, defaultPrevId);
+            if (cfgN.modalidad !== 'LAMDA_ESTANDAR' || cfgN.usar_precio_insumo_vivo === false) continue;
+
+            const nuevoInsId = (cfgN.insumo_id === defaultPrevId || !preciosPorInsumo.has(cfgN.insumo_id))
+                ? defaultNuevoId
+                : cfgN.insumo_id;
+            const nuevoNeto = preciosPorInsumo.has(nuevoInsId)
+                ? preciosPorInsumo.get(nuevoInsId)
+                : (preciosPorInsumo.get(defaultNuevoId) ?? cfgN.costo_unitario_neto);
+            const nuevoIva = ivaPorInsumo.has(nuevoInsId)
+                ? ivaPorInsumo.get(nuevoInsId)
+                : ivaGlobal;
+
+            const cfgUpd = {
+                ...cfgN,
+                insumo_id: nuevoInsId,
+                costo_unitario_neto: Number(Number(nuevoNeto).toFixed(2)),
+                alicuota_iva_pct: nuevoIva
+            };
+            await client.query(
+                `UPDATE public.nodos_maestro
+                 SET config_empaque = $2::jsonb,
+                     updated_at = NOW()
+                 WHERE id = $1::int`,
+                [nr.id, JSON.stringify(cfgUpd)]
+            );
+            nodosActualizados++;
+        }
+
+        const catalogoFinal = await obtenerCatalogoEmpaquesServicioLamda(client);
+        await client.query('COMMIT');
+        return {
+            ok: true,
+            nodos_actualizados: nodosActualizados,
+            ...catalogoFinal
+        };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
 }
 
 /**
@@ -1065,12 +1395,19 @@ async function obtenerInsumosEmpaqueVivosMapa(runner = db, idsExtra = []) {
  * e inventario actualizado, preservando intactos los snapshots históricos en pedidos ya armados.
  */
 async function resolverConfigEmpaqueVivaNodo(runner = db, nodoLike = {}) {
-    const cfg = normalizarConfigEmpaqueNodo(nodoLike?.config_empaque, nodoLike?.slug || nodoLike?.nodo_slug || '');
-    const idsLookup = [INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID, cfg.insumo_id, cfg.insumo_propio_id].filter(Boolean);
+    const catServ = await obtenerCatalogoEmpaquesServicioLamda(runner);
+    const defaultIdVivo = catServ.insumo_empaque_default_id || INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID;
+    const cfg = normalizarConfigEmpaqueNodo(nodoLike?.config_empaque, nodoLike?.slug || nodoLike?.nodo_slug || '', defaultIdVivo);
+    const idsLookup = [
+        defaultIdVivo,
+        cfg.insumo_id,
+        cfg.insumo_propio_id,
+        ...(catServ.empaques_servicio || []).map(e => e.insumo_id)
+    ].filter(Boolean);
     const mapa = await obtenerInsumosEmpaqueVivosMapa(runner, idsLookup);
 
-    const ingEstandar = mapa.get(Number(cfg.modalidad === 'LAMDA_ESTANDAR' && cfg.insumo_id ? cfg.insumo_id : INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID))
-        || mapa.get(INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID)
+    const ingEstandar = mapa.get(Number(cfg.modalidad === 'LAMDA_ESTANDAR' && cfg.insumo_id ? cfg.insumo_id : defaultIdVivo))
+        || mapa.get(defaultIdVivo)
         || null;
     const ingPropio = cfg.insumo_propio_id ? (mapa.get(Number(cfg.insumo_propio_id)) || null) : null;
     const ingActivo = cfg.insumo_id ? (mapa.get(Number(cfg.insumo_id)) || null) : (cfg.modalidad === 'LAMDA_ESTANDAR' ? ingEstandar : null);
@@ -1085,25 +1422,33 @@ async function resolverConfigEmpaqueVivaNodo(runner = db, nodoLike = {}) {
 
     const costoEstandarVivoNeto = ingEstandar && ingEstandar.costo_patron != null
         ? Number(Number(ingEstandar.costo_patron).toFixed(2))
-        : (cfg.modalidad === 'LAMDA_ESTANDAR' ? costoUnitarioVivo : 300);
-    const ivaEstandarPct = normalizarAlicuotaFiscalNodo(cfg.alicuota_iva_pct, 21);
+        : (cfg.modalidad === 'LAMDA_ESTANDAR' ? costoUnitarioVivo : Number(catServ.insumo_default?.costo_unitario_neto ?? 300));
+    const ivaEstandarPct = normalizarAlicuotaFiscalNodo(
+        cfg.modalidad === 'LAMDA_ESTANDAR' ? cfg.alicuota_iva_pct : catServ.alicuota_iva_empaque_default_pct,
+        21
+    );
     const costoEstandarVivoFinal = Number((costoEstandarVivoNeto * (1 + ivaEstandarPct / 100)).toFixed(2));
 
+    const umbralNodo = Number(cfg.umbral_reserva || UMBRAL_RESERVA_EMPAQUE);
     const stockActivo = ingActivo && ingActivo.stock_actual != null ? Number(Number(ingActivo.stock_actual).toFixed(2)) : null;
     const stockEstandar = ingEstandar && ingEstandar.stock_actual != null ? Number(Number(ingEstandar.stock_actual).toFixed(2)) : null;
     const stockPropio = ingPropio && ingPropio.stock_actual != null ? Number(Number(ingPropio.stock_actual).toFixed(2)) : null;
 
     return {
         ...cfg,
+        umbral_reserva: umbralNodo,
         costo_unitario_neto: cfg.modalidad === 'LAMDA_ESTANDAR' ? costoUnitarioVivo : 0,
+        alicuota_iva_pct: cfg.modalidad === 'LAMDA_ESTANDAR' ? ivaEstandarPct : (cfg.modalidad === 'PROPIO_GESTOR' ? 0 : ivaEstandarPct),
         insumo_activo: ingActivo,
         insumo_estandar: ingEstandar,
         insumo_propio: ingPropio,
         stock_actual: stockActivo,
-        alerta_reserva: stockActivo !== null && stockActivo <= UMBRAL_RESERVA_EMPAQUE,
-        umbral_reserva: UMBRAL_RESERVA_EMPAQUE,
+        alerta_reserva: stockActivo !== null && stockActivo <= umbralNodo,
+        empaques_servicio: catServ.empaques_servicio || [],
+        insumo_empaque_default_id: defaultIdVivo,
         catalogo_estandar_vivo: {
-            insumo_id: ingEstandar ? Number(ingEstandar.id) : INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID,
+            insumo_id: ingEstandar ? Number(ingEstandar.id) : defaultIdVivo,
+            codigo: ingEstandar?.codigo != null ? String(ingEstandar.codigo) : '',
             nombre_bolsa: ingEstandar?.nombre
                 ? String(ingEstandar.nombre).replace(/lamda/ig, 'depósito').trim()
                 : 'Bolsa papel madera 38 x 25,5 cm',
@@ -1115,41 +1460,105 @@ async function resolverConfigEmpaqueVivaNodo(runner = db, nodoLike = {}) {
         },
         propio_vinculado: ingPropio ? {
             insumo_id: Number(ingPropio.id),
+            codigo: ingPropio.codigo != null ? String(ingPropio.codigo) : '',
             nombre_bolsa: String(ingPropio.nombre || '').replace(/lamda/ig, 'depósito').trim(),
             stock_actual: stockPropio,
-            alerta_reserva: stockPropio !== null && stockPropio <= UMBRAL_RESERVA_EMPAQUE
+            umbral_reserva: umbralNodo,
+            alerta_reserva: stockPropio !== null && stockPropio <= umbralNodo
         } : null
     };
 }
 
 /**
  * Calcula las cantidades físicas y facturadas más el desglose Neto + IVA = Total Final
- * de empaque para un pedido según la configuración vigente del Nodo.
+ * de empaque para un pedido según la configuración vigente del Nodo y overrides de mesa.
+ * - Soporta override por pedido (`SIN_EMPAQUE`, `LAMDA_ESTANDAR`, `PROPIO_GESTOR`).
+ * - Si el Nodo tiene default `SIN_EMPAQUE` pero en mesa se indica `usada > 0`, promueve
+ *   automáticamente ese pedido a `LAMDA_ESTANDAR` usando el precio vivo del servicio.
  */
-function calcularImporteEmpaquePedido(configEmpaqueRaw = {}, cantidadUsadaMesa = 0, slugHint = '') {
-    const cfg = normalizarConfigEmpaqueNodo(configEmpaqueRaw, slugHint);
+function calcularImporteEmpaquePedido(configEmpaqueRaw = {}, cantidadUsadaMesa = 0, slugHint = '', overrides = {}) {
+    const ov = (overrides && typeof overrides === 'object') ? overrides : {};
+    const defaultIdVivo = Number(configEmpaqueRaw?.insumo_empaque_default_id || configEmpaqueRaw?.catalogo_estandar_vivo?.insumo_id || INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID);
+    const cfg = normalizarConfigEmpaqueNodo(configEmpaqueRaw, slugHint, defaultIdVivo);
     const usada = Math.max(0, Math.round(Number(cantidadUsadaMesa || 0)));
 
-    let facturada = 0;
-    if (cfg.modalidad === 'LAMDA_ESTANDAR') {
-        facturada = cfg.criterio_cobro === 'FIJO_PRUDENCIAL' ? Math.max(1, usada) : usada;
-    } else if (cfg.modalidad === 'PROPIO_GESTOR') {
-        facturada = 0;
-    } else {
-        facturada = 0;
+    const modOvRaw = String(ov.modalidad_override || ov.modalidad || '').trim().toUpperCase();
+    const modOv = modOvRaw === 'DEPOSITO_ESTANDAR' ? 'LAMDA_ESTANDAR' : modOvRaw;
+    const insumoOvRaw = Number(ov.insumo_id_override || ov.insumo_id || 0);
+    const insumoOv = Number.isInteger(insumoOvRaw) && insumoOvRaw > 0 ? insumoOvRaw : null;
+
+    if (modOv === 'SIN_EMPAQUE') {
+        return {
+            modalidad: 'SIN_EMPAQUE',
+            criterio_cobro: 'CONSUMO_REAL',
+            insumo_id: null,
+            cantidad_usada: 0,
+            cantidad_facturada: 0,
+            costo_unitario_neto: 0,
+            alicuota_iva_pct: 0,
+            costo_empaque_neto: 0,
+            iva_empaque: 0,
+            costo_empaque_lamda: 0
+        };
     }
 
-    const costoUnit = cfg.modalidad === 'LAMDA_ESTANDAR' ? Number(cfg.costo_unitario_neto || 0) : 0;
-    const ivaPct = cfg.modalidad === 'LAMDA_ESTANDAR' ? Number(cfg.alicuota_iva_pct ?? 21) : 0;
+    let modalidadEf = MODALIDADES_EMPAQUE_NODO.has(modOv) ? modOv : cfg.modalidad;
+    let insumoEf = insumoOv || cfg.insumo_id;
+    let criterioEf = ov.forzar_consumo_real ? 'CONSUMO_REAL' : cfg.criterio_cobro;
+
+    // Flexibilidad en mesa: si el Nodo es SIN_EMPAQUE por defecto pero el operador asignó bolsas > 0, aplicar bolsa estándar LAMDA
+    if (modalidadEf === 'SIN_EMPAQUE' && usada > 0) {
+        modalidadEf = 'LAMDA_ESTANDAR';
+        criterioEf = 'CONSUMO_REAL';
+        insumoEf = insumoOv || defaultIdVivo;
+    }
+
+    let facturada = 0;
+    let costoUnit = 0;
+    let ivaPct = 0;
+
+    if (modalidadEf === 'LAMDA_ESTANDAR') {
+        // Si vino override explícito en mesa, se cobra exactamente lo usado (0 = $0)
+        if (modOv === 'LAMDA_ESTANDAR' || ov.forzar_consumo_real || cfg.modalidad === 'SIN_EMPAQUE') {
+            criterioEf = 'CONSUMO_REAL';
+        }
+        facturada = criterioEf === 'FIJO_PRUDENCIAL' ? Math.max(1, usada) : usada;
+        insumoEf = insumoOv || (cfg.modalidad === 'LAMDA_ESTANDAR' ? cfg.insumo_id : defaultIdVivo);
+
+        // Resolver precio e IVA vivos desde catálogo de servicio si fue pasado en configEmpaqueRaw
+        const servList = Array.isArray(configEmpaqueRaw?.empaques_servicio) ? configEmpaqueRaw.empaques_servicio : [];
+        const servMatch = servList.find(s => Number(s.insumo_id) === Number(insumoEf));
+        if (servMatch) {
+            costoUnit = Number(servMatch.costo_unitario_neto ?? 0);
+            ivaPct = normalizarAlicuotaFiscalNodo(servMatch.alicuota_iva_pct, 21);
+        } else if (cfg.modalidad === 'LAMDA_ESTANDAR' && Number(insumoEf) === Number(cfg.insumo_id)) {
+            costoUnit = Number(cfg.costo_unitario_neto ?? configEmpaqueRaw?.catalogo_estandar_vivo?.costo_unitario_neto ?? 0);
+            ivaPct = normalizarAlicuotaFiscalNodo(cfg.alicuota_iva_pct, 21);
+        } else {
+            costoUnit = Number(configEmpaqueRaw?.catalogo_estandar_vivo?.costo_unitario_neto ?? (cfg.costo_unitario_neto || 300));
+            ivaPct = normalizarAlicuotaFiscalNodo(configEmpaqueRaw?.catalogo_estandar_vivo?.alicuota_iva_pct ?? cfg.alicuota_iva_pct, 21);
+        }
+    } else if (modalidadEf === 'PROPIO_GESTOR') {
+        insumoEf = insumoOv || cfg.insumo_propio_id || cfg.insumo_id;
+        facturada = 0;
+        costoUnit = 0;
+        ivaPct = 0;
+    } else {
+        insumoEf = null;
+        facturada = 0;
+        costoUnit = 0;
+        ivaPct = 0;
+    }
+
     const neto = Number((facturada * costoUnit).toFixed(2));
     const iva = Number((neto * (ivaPct / 100)).toFixed(2));
     const total = Number((neto + iva).toFixed(2));
 
     return {
-        modalidad: cfg.modalidad,
-        criterio_cobro: cfg.criterio_cobro,
-        insumo_id: cfg.insumo_id,
-        cantidad_usada: usada,
+        modalidad: modalidadEf,
+        criterio_cobro: criterioEf,
+        insumo_id: insumoEf || null,
+        cantidad_usada: modalidadEf === 'SIN_EMPAQUE' ? 0 : usada,
         cantidad_facturada: facturada,
         costo_unitario_neto: costoUnit,
         alicuota_iva_pct: ivaPct,
@@ -1179,7 +1588,12 @@ function sanitizarInfoEmpaqueParaGestor(configEmpaqueRaw = {}, insumoRow = null,
         ? String(insumoRow.nombre).replace(/lamda/ig, 'depósito').trim()
         : (contextoVivo?.catalogo_estandar_vivo?.nombre_bolsa || null);
 
-    const estandarVivo = contextoVivo?.catalogo_estandar_vivo || {
+    const _sanitizarNombreBolsaGestor = (txt, fallback) => {
+        const s = String(txt || fallback || '').replace(/lamda/ig, 'depósito').trim();
+        return s || fallback;
+    };
+
+    const estandarVivoRaw = contextoVivo?.catalogo_estandar_vivo || {
         insumo_id: INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID,
         nombre_bolsa: 'Bolsa papel madera 38 x 25,5 cm',
         costo_unitario_neto: netoUnit > 0 ? netoUnit : 300,
@@ -1188,16 +1602,27 @@ function sanitizarInfoEmpaqueParaGestor(configEmpaqueRaw = {}, insumoRow = null,
         stock_actual: stockActual,
         alerta_reserva: stockActual !== null && stockActual <= UMBRAL_RESERVA_EMPAQUE
     };
-    const propioVinculado = contextoVivo?.propio_vinculado || (
-        cfg.modalidad === 'PROPIO_GESTOR' && cfg.insumo_propio_id
+    const estandarVivo = {
+        ...estandarVivoRaw,
+        nombre_bolsa: _sanitizarNombreBolsaGestor(estandarVivoRaw.nombre_bolsa, 'Bolsa papel madera 38 x 25,5 cm')
+    };
+    const propioVinculadoRaw = contextoVivo?.propio_vinculado || (
+        cfg.insumo_propio_id
             ? {
                 insumo_id: cfg.insumo_propio_id,
                 nombre_bolsa: nombreInsumoLimpio || 'Bolsas propias en depósito',
                 stock_actual: stockActual,
-                alerta_reserva: stockActual !== null && stockActual <= UMBRAL_RESERVA_EMPAQUE
+                umbral_reserva: Number(cfg.umbral_reserva || UMBRAL_RESERVA_EMPAQUE),
+                alerta_reserva: stockActual !== null && stockActual <= Number(cfg.umbral_reserva || UMBRAL_RESERVA_EMPAQUE)
             }
             : null
     );
+    const propioVinculado = propioVinculadoRaw
+        ? {
+            ...propioVinculadoRaw,
+            nombre_bolsa: _sanitizarNombreBolsaGestor(propioVinculadoRaw.nombre_bolsa, 'Bolsas propias en depósito')
+        }
+        : null;
 
     let titulo = 'Sin cargo de empaque en depósito';
     let descripcion = 'Tus pedidos se preparan sin bolsa adicional de presentación ($0).';
@@ -1312,11 +1737,11 @@ async function construirConfigEmpaqueParaCambioGestor(runner, nodoRow, modalidad
     return normalizarConfigEmpaqueNodo({
         ...previa,
         modalidad: 'LAMDA_ESTANDAR',
-        insumo_id: INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID,
+        insumo_id: viva.insumo_empaque_default_id || INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID,
         usar_precio_insumo_vivo: true,
-        criterio_cobro: 'FIJO_PRUDENCIAL',
+        criterio_cobro: 'CONSUMO_REAL',
         costo_unitario_neto: viva.catalogo_estandar_vivo.costo_unitario_neto,
-        alicuota_iva_pct: 21
+        alicuota_iva_pct: viva.catalogo_estandar_vivo.alicuota_iva_pct ?? 21
     }, nodoRow?.slug || '');
 }
 
@@ -1381,13 +1806,14 @@ async function actualizarConfigEmpaqueNodo(nodoId, payload = {}) {
     }
     const nodo = exRes.rows[0];
     const previa = normalizarConfigEmpaqueNodo(nodo.config_empaque, nodo.slug);
+    const catServAdm = await obtenerCatalogoEmpaquesServicioLamda(db);
     const nueva = normalizarConfigEmpaqueNodo({
         ...previa,
         ...(payload && typeof payload === 'object' ? payload : {})
-    }, nodo.slug);
+    }, nodo.slug, catServAdm.insumo_empaque_default_id);
 
     if (nueva.modalidad === 'LAMDA_ESTANDAR' && !nueva.insumo_id) {
-        nueva.insumo_id = INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID;
+        nueva.insumo_id = catServAdm.insumo_empaque_default_id || INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID;
     }
     if (nueva.modalidad === 'PROPIO_GESTOR' && !nueva.insumo_id) {
         throw new Error('En modalidad Bolsas Propias del Gestor debés seleccionar el insumo correspondiente.');
@@ -1432,6 +1858,540 @@ async function actualizarConfigEmpaqueNodo(nodoId, payload = {}) {
         config_empaque: nueva,
         insumo: insumoRow
     };
+}
+
+/**
+ * Permite crear/vincular un insumo propio de bolsas para un Nodo (`PROPIO_GESTOR`)
+ * y registrar ingresos o ajustes de stock con trazabilidad en `ingredientes_movimientos`.
+ */
+async function registrarMovimientoStockEmpaquePropioNodo(nodoId, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const nid = Number(nodoId || 0);
+    if (!nid) throw new Error('ID de Nodo requerido.');
+
+    const cantidad = Number(payload.cantidad || 0);
+    if (!Number.isFinite(cantidad) || cantidad === 0) {
+        throw new Error('Ingresá una cantidad distinta de 0 para el movimiento de stock.');
+    }
+    const observaciones = String(payload.observaciones || '').trim();
+    const crearNuevo = Boolean(payload.crear_insumo_nuevo);
+    const umbralRaw = payload.umbral_reserva !== undefined && payload.umbral_reserva !== '' ? Number(payload.umbral_reserva) : null;
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+
+        const nRes = await client.query(
+            `SELECT id, slug, nombre_marca, config_empaque
+             FROM public.nodos_maestro
+             WHERE id = $1::int
+             LIMIT 1
+             FOR UPDATE`,
+            [nid]
+        );
+        if (nRes.rows.length === 0) {
+            const err = new Error('Nodo no encontrado.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const nodo = nRes.rows[0];
+        const cfgPrev = normalizarConfigEmpaqueNodo(nodo.config_empaque, nodo.slug);
+        let insumoId = Number(payload.insumo_id || payload.insumo_propio_id || cfgPrev.insumo_propio_id || 0);
+
+        if (crearNuevo && !payload.insumo_id && !payload.insumo_propio_id) {
+            const nombreNuevo = String(payload.nombre_insumo_nuevo || payload.nombre_nuevo || `Bolsa propia ${nodo.nombre_marca}`).trim();
+            const codRnd = 98350000 + Math.floor(Math.random() * 49000);
+            const insNew = await client.query(
+                `INSERT INTO public.ingredientes (
+                    codigo, nombre, unidad_medida, costo_patron, stock_actual,
+                    es_insumo, es_envase_fraccionamiento, habilitado_solicitud_nodos,
+                    rol_ingrediente, activo
+                 ) VALUES ($1, $2, 'unidad', 0.00, 0, true, false, false, 'INSUMO_EMPAQUE', true)
+                 RETURNING id`,
+                [codRnd, nombreNuevo]
+            );
+            insumoId = Number(insNew.rows[0].id);
+        }
+
+        if (!insumoId) {
+            throw new Error('Seleccioná un insumo propio existente o marcá crear uno nuevo.');
+        }
+
+        const ingRes = await client.query(
+            `SELECT id, codigo, nombre, COALESCE(stock_actual, 0)::numeric(14,3) AS stock_actual,
+                    COALESCE(es_insumo, false) AS es_insumo
+             FROM public.ingredientes
+             WHERE id = $1::int
+             LIMIT 1
+             FOR UPDATE`,
+            [insumoId]
+        );
+        if (ingRes.rows.length === 0 || !ingRes.rows[0].es_insumo) {
+            throw new Error(`El insumo #${insumoId} no existe o no está marcado como insumo.`);
+        }
+        const ing = ingRes.rows[0];
+        const stockAnt = Number(ing.stock_actual || 0);
+
+        const mov = await registrarMovimientoIngrediente({
+            ingrediente_id: ing.id,
+            kilos: cantidad,
+            tipo: cantidad > 0 ? 'ingreso' : 'egreso',
+            carro_id: null,
+            observaciones: observaciones || `${cantidad > 0 ? 'Recepción' : 'Ajuste'} bolsas propias ${nodo.nombre_marca} (${ing.nombre})`,
+            stock_anterior: stockAnt
+        }, client);
+
+        const activarPropia = Boolean(payload.activar_como_default ?? payload.activar_modalidad_propia);
+        const cfgUpd = {
+            ...cfgPrev,
+            insumo_propio_id: ing.id,
+            ...(activarPropia ? { modalidad: 'PROPIO_GESTOR', insumo_id: ing.id, costo_unitario_neto: 0, alicuota_iva_pct: 0 } : {}),
+            ...(umbralRaw !== null && Number.isFinite(umbralRaw) && umbralRaw >= 1 ? { umbral_reserva: Math.min(500, Math.round(umbralRaw)) } : {})
+        };
+        await client.query(
+            `UPDATE public.nodos_maestro
+             SET config_empaque = $2::jsonb,
+                 updated_at = NOW()
+             WHERE id = $1::int`,
+            [nid, JSON.stringify(cfgUpd)]
+        );
+
+        const postIng = await client.query(
+            `SELECT COALESCE(stock_actual, 0)::numeric(14,3) AS stock_actual FROM public.ingredientes WHERE id = $1::int`,
+            [ing.id]
+        );
+        const stockNuevo = Number(Number(postIng.rows[0]?.stock_actual ?? (stockAnt + cantidad)).toFixed(2));
+        await client.query('COMMIT');
+
+        return {
+            ok: true,
+            insumo_id: ing.id,
+            nombre: ing.nombre,
+            codigo: ing.codigo,
+            movimiento_id: mov.id,
+            stock_anterior: stockAnt,
+            stock_actual: stockNuevo,
+            umbral_reserva: cfgUpd.umbral_reserva,
+            alerta_reserva: stockNuevo <= Number(cfgUpd.umbral_reserva || UMBRAL_RESERVA_EMPAQUE),
+            config_empaque: cfgUpd
+        };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
+/**
+ * Resuelve un pedido de Nodo por `codigo_pedido` (`NB-...` / `#NB-...`), `presupuesto_id_local`,
+ * o `tracking_token` para permitir ajustar su empaque desde Manos Libres (`CMD-EDIT-EMPAQUE`) o UI.
+ */
+async function resolverPedidoNodoParaAjusteEmpaque(codigoRaw = '') {
+    await asegurarEsquemaNodosBarriales();
+    const raw = String(codigoRaw || '').trim().replace(/[¿?¡!'"`´]/g, '');
+    const clean = raw.replace(/^#+/, '').trim();
+    const sinSufijo = clean.replace(/-(?:h)?\d+$/i, '');
+    const numericId = /^\d+$/.test(sinSufijo) ? Number(sinSufijo) : (/^\d+$/.test(clean) ? Number(clean) : 0);
+
+    if (!clean) {
+        const err = new Error('Indicá el código del pedido o presupuesto.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const res = await db.query(
+        `SELECT npv.*,
+                nm.slug AS nodo_slug, nm.nombre_marca, nm.gestor_nombre, nm.config_empaque,
+                nle.codigo_canasto, COALESCE(nle.liquidacion_cerrada, false) AS canasto_liquidacion_cerrada,
+                COALESCE(nle.debito_cta_cte_registrado, false) AS canasto_debito_registrado,
+                ep.costo_flete_lamda AS postal_costo_flete_lamda,
+                ep.costo_envio_cliente AS postal_costo_envio_cliente,
+                COALESCE(ep.cobertura_fiscal_flete, 0) AS postal_cobertura_fiscal_flete
+         FROM public.nodos_pedidos_vecinos npv
+         JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+         LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = npv.lote_canasto_id
+         LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
+         WHERE UPPER(npv.codigo_pedido) = UPPER($1)
+            OR UPPER(npv.codigo_pedido) = UPPER($2)
+            OR UPPER(COALESCE(npv.tracking_token, '')) = UPPER($1)
+            OR ($3::int > 0 AND (npv.presupuesto_id_local = $3::int OR npv.id = $3::int))
+         ORDER BY npv.id DESC
+         LIMIT 1`,
+        [clean, sinSufijo, numericId]
+    );
+    if (res.rows.length === 0) {
+        const err = new Error(`No se encontró un pedido de Nodo para "${codigoRaw}".`);
+        err.statusCode = 404;
+        throw err;
+    }
+    const p = res.rows[0];
+    const viva = await resolverConfigEmpaqueVivaNodo(db, { slug: p.nodo_slug, config_empaque: p.config_empaque });
+    const esLiquidado = Boolean(p.liquidacion_id) || Boolean(p.canasto_liquidacion_cerrada);
+    const esAnulado = ['ANULADO', 'DEVUELTO_SIN_ENTREGAR'].includes(String(p.estado_operativo || '').toUpperCase());
+
+    return {
+        ok: true,
+        pedido: {
+            id: Number(p.id),
+            codigo_pedido: p.codigo_pedido,
+            presupuesto_id_local: p.presupuesto_id_local ? Number(p.presupuesto_id_local) : null,
+            nodo_id: Number(p.nodo_id),
+            nombre_marca: p.nombre_marca,
+            gestor_nombre: p.gestor_nombre,
+            vecino_nombre: p.vecino_nombre,
+            estado_operativo: p.estado_operativo,
+            lote_canasto_id: p.lote_canasto_id ? Number(p.lote_canasto_id) : null,
+            codigo_canasto: p.codigo_canasto || null,
+            es_simulacion: Boolean(p.es_simulacion),
+            total_vecino: Number(p.total_vecino || 0),
+            total_base_lamda: Number(p.total_base_lamda || 0),
+            retencion_fiscal_margen: Number(p.retencion_fiscal_margen || 0),
+            ganancia_total_gestor: calcularUtilidadNetaOrdenNodo(p),
+            empaque_modalidad: p.empaque_modalidad || 'SIN_EMPAQUE',
+            empaque_insumo_id: p.empaque_insumo_id ? Number(p.empaque_insumo_id) : null,
+            empaque_cantidad_usada: Number(p.empaque_cantidad_usada || 0),
+            empaque_cantidad_facturada: Number(p.empaque_cantidad_facturada || 0),
+            costo_empaque_neto: Number(p.costo_empaque_neto || 0),
+            iva_empaque: Number(p.iva_empaque || 0),
+            costo_empaque_lamda: Number(p.costo_empaque_lamda || 0),
+            debito_ya_registrado: Boolean(p.debito_cta_cte_registrado || p.canasto_debito_registrado),
+            editable: !esLiquidado && !esAnulado,
+            motivo_bloqueo: esAnulado ? 'Pedido anulado' : (esLiquidado ? 'Pedido ya liquidado en un Acta' : null)
+        },
+        empaque_config_viva: {
+            modalidad_default: viva.modalidad,
+            insumo_default_id: viva.insumo_empaque_default_id,
+            umbral_reserva: viva.umbral_reserva,
+            catalogo_estandar_vivo: viva.catalogo_estandar_vivo,
+            empaques_servicio: viva.empaques_servicio,
+            propio_vinculado: viva.propio_vinculado
+        }
+    };
+}
+
+/**
+ * Ajusta atómicamente el empaque de un pedido de Nodo en cualquier momento previo a su liquidación:
+ * - Revierte stock físico previo (tanto desde `presupuestos_empaques_insumos` como de armado directo en mesa).
+ * - Aplica nuevo stock físico y snapshot de precio vivo (LAMDA con cargo / Propia $0 / Sin empaque $0).
+ * - Recalcula `ganancia_total_gestor`.
+ * - Si el pedido/canasto ya tenía registrado su débito en `CB-NODO-xxx`, registra asiento espejo
+ *   diferencial (`AJUSTE_EMPAQUE_NODO`) para que la cuenta corriente cierre exacta en $0,00 al liquidar.
+ */
+async function ajustarEmpaquePedidoVecinoNodo(pedidoId, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const pid = Number(pedidoId || 0);
+    if (!pid) {
+        const err = new Error('ID de pedido inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const cantRaw = Number(payload.cantidad ?? payload.empaque_cantidad ?? 0);
+    if (!Number.isFinite(cantRaw) || cantRaw < 0 || cantRaw > 50) {
+        const err = new Error('La cantidad de bolsas debe estar entre 0 y 50.');
+        err.statusCode = 400;
+        throw err;
+    }
+    const cantidad = Math.round(cantRaw);
+    const modRaw = String(payload.modalidad || payload.empaque_modalidad || (cantidad === 0 ? 'SIN_EMPAQUE' : '')).trim().toUpperCase();
+    const modNorm = modRaw === 'DEPOSITO_ESTANDAR' ? 'LAMDA_ESTANDAR' : modRaw;
+    const insumoOv = payload.insumo_id ? Number(payload.insumo_id) : null;
+    const actor = String(payload.actor || 'Operador Depósito').trim().slice(0, 100);
+
+    const client = await db.connect();
+    let esSimRef = false;
+    try {
+        await client.query('BEGIN');
+
+        const pedRes = await client.query(
+            `SELECT npv.*,
+                    nm.slug AS nodo_slug, nm.nombre_marca, nm.codigo_bunker_cliente,
+                    nm.codigo_bunker_cliente_madre, nm.usar_cuenta_madre_unificada,
+                    nm.config_empaque,
+                    ep.costo_flete_lamda AS postal_costo_flete_lamda,
+                    ep.costo_envio_cliente AS postal_costo_envio_cliente,
+                    COALESCE(ep.cobertura_fiscal_flete, 0) AS postal_cobertura_fiscal_flete
+             FROM public.nodos_pedidos_vecinos npv
+             JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+             LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
+             WHERE npv.id = $1::int
+             LIMIT 1
+             FOR UPDATE OF npv`,
+            [pid]
+        );
+        if (pedRes.rows.length === 0) {
+            const err = new Error('Pedido vecinal no encontrado.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const ped = pedRes.rows[0];
+        esSimRef = Boolean(ped.es_simulacion);
+
+        let canasto = null;
+        if (ped.lote_canasto_id) {
+            const cRes = await client.query(
+                `SELECT * FROM public.nodos_lotes_estacion WHERE id = $1::int LIMIT 1 FOR UPDATE`,
+                [Number(ped.lote_canasto_id)]
+            );
+            canasto = cRes.rows[0] || null;
+        }
+
+        const estOp = String(ped.estado_operativo || '').toUpperCase();
+        if (['ANULADO', 'DEVUELTO_SIN_ENTREGAR'].includes(estOp)) {
+            const err = new Error(`El pedido #${ped.codigo_pedido} está anulado y no admite ajuste de empaque.`);
+            err.statusCode = 409;
+            throw err;
+        }
+        if (ped.liquidacion_id || canasto?.liquidacion_cerrada) {
+            const err = new Error(`El pedido #${ped.codigo_pedido} ya fue liquidado en un Acta y no admite modificar el empaque.`);
+            err.statusCode = 409;
+            throw err;
+        }
+
+        const costoEmpaquePrevio = Number(ped.costo_empaque_lamda || 0);
+        const cantUsadaPrevia = Number(ped.empaque_cantidad_usada || 0);
+        const insIdPrevio = ped.empaque_insumo_id ? Number(ped.empaque_insumo_id) : null;
+
+        // 1. Revertir movimientos físicos previos (presupuestos_empaques_insumos o egreso directo de mesa)
+        const peiRes = await client.query(
+            `SELECT id, movimiento_ingrediente_id
+             FROM public.presupuestos_empaques_insumos
+             WHERE pedido_vecino_id = $1::int
+                OR ($2::int IS NOT NULL AND presupuesto_id = $2::int)
+             FOR UPDATE`,
+            [pid, ped.presupuesto_id_local ? Number(ped.presupuesto_id_local) : null]
+        );
+        if (peiRes.rows.length > 0) {
+            const movIds = peiRes.rows.map(r => Number(r.movimiento_ingrediente_id)).filter(n => n > 0);
+            if (!esSimRef && movIds.length > 0) {
+                await client.query(`DELETE FROM public.ingredientes_movimientos WHERE id = ANY($1::int[])`, [movIds]);
+            }
+            await client.query(
+                `DELETE FROM public.presupuestos_empaques_insumos
+                 WHERE pedido_vecino_id = $1::int
+                    OR ($2::int IS NOT NULL AND presupuesto_id = $2::int)`,
+                [pid, ped.presupuesto_id_local ? Number(ped.presupuesto_id_local) : null]
+            );
+        } else if (!esSimRef && cantUsadaPrevia > 0 && insIdPrevio) {
+            const ingPrevRes = await client.query(
+                `SELECT id, nombre, COALESCE(stock_actual, 0)::numeric(14,3) AS stock_actual
+                 FROM public.ingredientes WHERE id = $1::int LIMIT 1 FOR UPDATE`,
+                [insIdPrevio]
+            );
+            if (ingPrevRes.rows.length > 0) {
+                await registrarMovimientoIngrediente({
+                    ingrediente_id: insIdPrevio,
+                    kilos: cantUsadaPrevia,
+                    tipo: 'ingreso',
+                    carro_id: null,
+                    observaciones: `Reintegro empaque previo al ajustar pedido #${ped.codigo_pedido}`,
+                    stock_anterior: Number(ingPrevRes.rows[0].stock_actual || 0)
+                }, client);
+            }
+        }
+
+        // 2. Calcular nueva configuración con precio vivo
+        const cfgViva = await resolverConfigEmpaqueVivaNodo(client, {
+            slug: ped.nodo_slug,
+            config_empaque: ped.config_empaque
+        });
+        const modEfInput = cantidad === 0 ? 'SIN_EMPAQUE' : (modNorm || cfgViva.modalidad);
+        if (modEfInput === 'PROPIO_GESTOR' && !insumoOv && !cfgViva.insumo_propio_id) {
+            const err = new Error(`La tienda ${ped.nombre_marca} no tiene un insumo de bolsas propias vinculado.`);
+            err.statusCode = 400;
+            throw err;
+        }
+        const calc = calcularImporteEmpaquePedido(cfgViva, cantidad, ped.nodo_slug, {
+            modalidad_override: modEfInput,
+            insumo_id_override: insumoOv,
+            forzar_consumo_real: true
+        });
+
+        // 3. Registrar nuevo movimiento físico si cantidad_usada > 0
+        let stockRestante = null;
+        let alertaReserva = false;
+        let insumoNombreFinal = null;
+        if (calc.cantidad_usada > 0 && calc.insumo_id) {
+            const ingRes = await client.query(
+                `SELECT id, codigo, nombre, COALESCE(stock_actual, 0)::numeric(14,3) AS stock_actual,
+                        COALESCE(es_insumo, false) AS es_insumo
+                 FROM public.ingredientes WHERE id = $1::int LIMIT 1 FOR UPDATE`,
+                [calc.insumo_id]
+            );
+            if (ingRes.rows.length === 0 || !ingRes.rows[0].es_insumo) {
+                const err = new Error(`El insumo de empaque #${calc.insumo_id} no existe o no es un insumo.`);
+                err.statusCode = 400;
+                throw err;
+            }
+            const ing = ingRes.rows[0];
+            insumoNombreFinal = ing.nombre;
+            if (!esSimRef) {
+                const mov = await registrarMovimientoIngrediente({
+                    ingrediente_id: ing.id,
+                    kilos: -Number(calc.cantidad_usada),
+                    tipo: 'egreso',
+                    carro_id: null,
+                    observaciones: `Ajuste empaque pedido #${ped.codigo_pedido} (${calc.cantidad_usada}x ${ing.nombre}) — ${actor}`,
+                    stock_anterior: Number(ing.stock_actual || 0)
+                }, client);
+                if (ped.presupuesto_id_local) {
+                    await client.query(
+                        `INSERT INTO public.presupuestos_empaques_insumos (
+                            presupuesto_id, id_presupuesto_ext, pedido_vecino_id, nodo_id,
+                            ingrediente_id, cantidad, modalidad_empaque,
+                            costo_unitario_neto, alicuota_iva_pct, iva_monto, costo_total_final,
+                            movimiento_ingrediente_id, origen
+                         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'AJUSTE_EMPAQUE')`,
+                        [
+                            Number(ped.presupuesto_id_local),
+                            ped.codigo_pedido || null,
+                            pid,
+                            Number(ped.nodo_id),
+                            ing.id,
+                            calc.cantidad_usada,
+                            calc.modalidad,
+                            calc.costo_unitario_neto,
+                            calc.alicuota_iva_pct,
+                            calc.iva_empaque,
+                            calc.costo_empaque_lamda,
+                            mov.id
+                        ]
+                    );
+                }
+                const postIng = await client.query(
+                    `SELECT COALESCE(stock_actual, 0)::numeric(14,3) AS stock_actual FROM public.ingredientes WHERE id = $1::int`,
+                    [ing.id]
+                );
+                stockRestante = Number(Number(postIng.rows[0]?.stock_actual ?? 0).toFixed(2));
+                const umb = calc.modalidad === 'PROPIO_GESTOR' ? Number(cfgViva.umbral_reserva || UMBRAL_RESERVA_EMPAQUE) : UMBRAL_RESERVA_EMPAQUE;
+                alertaReserva = stockRestante <= umb;
+            }
+        }
+
+        // 4. Actualizar nodos_pedidos_vecinos con ganancia_total_gestor recalculada
+        const nuevaGanancia = calcularUtilidadNetaOrdenNodo(ped, {
+            empaque_modalidad: calc.modalidad,
+            costo_empaque_lamda: calc.costo_empaque_lamda
+        });
+        await client.query(
+            `UPDATE public.nodos_pedidos_vecinos
+             SET empaque_modalidad = $2,
+                 empaque_insumo_id = $3,
+                 empaque_cantidad_usada = $4,
+                 empaque_cantidad_facturada = $5,
+                 costo_empaque_neto = $6,
+                 iva_empaque = $7,
+                 costo_empaque_lamda = $8,
+                 ganancia_total_gestor = $9,
+                 updated_at = NOW()
+             WHERE id = $1::int`,
+            [
+                pid,
+                calc.modalidad,
+                calc.insumo_id,
+                calc.cantidad_usada,
+                calc.cantidad_facturada,
+                calc.costo_empaque_neto,
+                calc.iva_empaque,
+                calc.costo_empaque_lamda,
+                nuevaGanancia
+            ]
+        );
+
+        // 5. Blindaje contable: si el débito base del pedido/canasto YA había sido asentado en CB-NODO,
+        // registrar el asiento diferencial (AJUSTE_EMPAQUE_NODO) para que el ledger cierre en $0,00 al liquidar.
+        const esCortesia = Boolean(ped.es_cortesia) || String(ped.estado_pago || '').toUpperCase() === 'CORTESIA_BONIFICADA';
+        const debitoYaRegistrado = Boolean(ped.debito_cta_cte_registrado || canasto?.debito_cta_cte_registrado);
+        const deltaEmpaque = Number((calc.costo_empaque_lamda - costoEmpaquePrevio).toFixed(2));
+        let movAjusteCcId = null;
+
+        if (!esSimRef && !esCortesia && debitoYaRegistrado && Math.abs(deltaEmpaque) >= 0.01) {
+            const destCc = await resolverCuentaContableOperativaNodo(client, ped);
+            if (destCc.ccId) {
+                const tipoMov = deltaEmpaque > 0 ? 'DEBITO' : 'CREDITO';
+                const montoAbs = Number(Math.abs(deltaEmpaque).toFixed(2));
+                const descBase = `Ajuste empaque pedido #${ped.codigo_pedido} (${calc.cantidad_usada}x ${insumoNombreFinal || calc.modalidad}): ${deltaEmpaque > 0 ? '+' : '-'}$${montoAbs.toLocaleString('es-AR')} (antes $${costoEmpaquePrevio.toLocaleString('es-AR')} → ahora $${calc.costo_empaque_lamda.toLocaleString('es-AR')})`;
+                const descMov = destCc.usaCuentaMadreUnificada
+                    ? agregarReferenciaNodoADescripcion(descBase, ped.nombre_marca)
+                    : descBase;
+                const insMov = await client.query(
+                    `INSERT INTO public.factura_cuenta_corriente_movimientos (
+                        cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante,
+                        tipo_comprobante, comprobante_id, descripcion, fecha_movimiento,
+                        creado_en, metadatos
+                     ) VALUES ($1, $2, $3, 0, 'AJUSTE_EMPAQUE_NODO', NULL, $4, NOW(), NOW(), $5::jsonb)
+                     RETURNING id`,
+                    [
+                        destCc.ccId,
+                        tipoMov,
+                        montoAbs,
+                        descMov,
+                        JSON.stringify({
+                            pedido_id: pid,
+                            codigo_pedido: ped.codigo_pedido,
+                            nodo_id: Number(ped.nodo_id),
+                            nodo_marca: ped.nombre_marca || null,
+                            lote_canasto_id: ped.lote_canasto_id ? Number(ped.lote_canasto_id) : null,
+                            empaque_modalidad_nueva: calc.modalidad,
+                            cantidad_usada_nueva: calc.cantidad_usada,
+                            costo_empaque_previo: costoEmpaquePrevio,
+                            costo_empaque_nuevo: calc.costo_empaque_lamda,
+                            delta_empaque: deltaEmpaque,
+                            actor
+                        })
+                    ]
+                );
+                movAjusteCcId = Number(insMov.rows[0].id);
+                const saldoPost = await recalcularSaldosCuentaMadreBunker(client, destCc.ccId);
+                await client.query(
+                    `INSERT INTO public.nodos_movimientos_cta_cte (
+                        nodo_id, lote_canasto_id, pedido_vecino_id, tipo_movimiento, signo,
+                        monto, saldo_resultante, concepto, referencia_externa, es_simulacion
+                     ) VALUES ($1,$2,$3,'AJUSTE_EMPAQUE_PEDIDO',$4,$5,$6,$7,$8,false)`,
+                    [
+                        Number(ped.nodo_id),
+                        ped.lote_canasto_id ? Number(ped.lote_canasto_id) : null,
+                        pid,
+                        deltaEmpaque > 0 ? 1 : -1,
+                        montoAbs,
+                        saldoPost,
+                        descBase,
+                        ped.codigo_pedido
+                    ]
+                );
+            }
+        }
+
+        await client.query('COMMIT');
+        await sincronizarCanastosEstacionNodos();
+
+        return {
+            ok: true,
+            pedido_id: pid,
+            codigo_pedido: ped.codigo_pedido,
+            empaque_modalidad: calc.modalidad,
+            empaque_insumo_id: calc.insumo_id,
+            empaque_insumo_nombre: insumoNombreFinal,
+            empaque_cantidad_usada: calc.cantidad_usada,
+            empaque_cantidad_facturada: calc.cantidad_facturada,
+            costo_empaque_neto: calc.costo_empaque_neto,
+            iva_empaque: calc.iva_empaque,
+            costo_empaque_lamda: calc.costo_empaque_lamda,
+            costo_empaque_previo: costoEmpaquePrevio,
+            delta_empaque: deltaEmpaque,
+            debito_cta_cte_ajustado: Boolean(movAjusteCcId),
+            movimiento_ajuste_cc_id: movAjusteCcId,
+            ganancia_total_gestor: nuevaGanancia,
+            stock_restante: stockRestante,
+            alerta_reserva: alertaReserva
+        };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
 }
 
 // Paleta exacta muestreada píxel a píxel desde assets-paraiso/Paraiso Color Horizontal.png
@@ -20326,6 +21286,13 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
 
         const modCan = resolverModulosActivosNodo(c);
         const cfgLocCan = normalizarConfigRetiroLocal(c.config_retiro_local, c);
+        const totalEmpaqueLamdaCan = Number(
+            pedidosCanasto.reduce((acc, p) => acc + Number(p.costo_empaque_lamda || 0), 0).toFixed(2)
+        );
+        const totalRetFiscalCan = Number(
+            pedidosCanasto.reduce((acc, p) => acc + Number(p.retencion_fiscal_margen || 0), 0).toFixed(2)
+        );
+        const totalDebitoCan = Number((Number(c.total_base_lamda || 0) + totalRetFiscalCan + totalEmpaqueLamdaCan).toFixed(2));
         return {
             ...c,
             es_simulacion: Boolean(c.es_simulacion),
@@ -20338,6 +21305,9 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
             bolsas_armadas: Number(c.bolsas_armadas || 0),
             total_kilos_lote: Number(c.total_kilos_lote || 0),
             total_base_lamda: Number(c.total_base_lamda || 0),
+            total_retencion_fiscal_margen: totalRetFiscalCan,
+            total_costo_empaque_lamda: totalEmpaqueLamdaCan,
+            total_debito_estimado_lamda: totalDebitoCan,
             total_venta_vecinos: Number(c.total_venta_vecinos || 0),
             ganancia_estimada_gestor: Number(c.ganancia_estimada_gestor || 0),
             consolidado_mercaderia: Array.from(mapaConsolidado.values())
@@ -20648,26 +21618,59 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
             };
         });
 
+    const catEmpaquesTablero = await obtenerCatalogoEmpaquesServicioLamda(db);
+    const defaultEmpIdTablero = catEmpaquesTablero.insumo_empaque_default_id || INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID;
     const mapaInsumosEmpaqueTablero = await obtenerInsumosEmpaqueVivosMapa(
         db,
-        nodosRes.rows.flatMap(n => {
-            const c = normalizarConfigEmpaqueNodo(n.config_empaque, n.slug);
-            return [c.insumo_id, c.insumo_propio_id].filter(Boolean);
-        })
+        [
+            defaultEmpIdTablero,
+            ...(catEmpaquesTablero.empaques_servicio || []).map(e => e.insumo_id),
+            ...nodosRes.rows.flatMap(n => {
+                const c = normalizarConfigEmpaqueNodo(n.config_empaque, n.slug, defaultEmpIdTablero);
+                return [c.insumo_id, c.insumo_propio_id].filter(Boolean);
+            })
+        ]
     );
-    const ingEstandarTablero = mapaInsumosEmpaqueTablero.get(INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID) || null;
+    const ingEstandarTablero = mapaInsumosEmpaqueTablero.get(defaultEmpIdTablero) || null;
     const stockEstandarTablero = ingEstandarTablero ? Number(Number(ingEstandarTablero.stock_actual || 0).toFixed(2)) : null;
+
+    const alertasEmpaqueNodosPropios = [];
+    for (const n of nodosRes.rows) {
+        const cfgN = normalizarConfigEmpaqueNodo(n.config_empaque, n.slug, defaultEmpIdTablero);
+        if (!cfgN.insumo_propio_id) continue;
+        const ingP = mapaInsumosEmpaqueTablero.get(Number(cfgN.insumo_propio_id));
+        if (!ingP) continue;
+        const stkP = Number(Number(ingP.stock_actual || 0).toFixed(2));
+        const umbP = Number(cfgN.umbral_reserva || UMBRAL_RESERVA_EMPAQUE);
+        if (stkP <= umbP) {
+            alertasEmpaqueNodosPropios.push({
+                nodo_id: Number(n.id),
+                nombre_marca: n.nombre_marca,
+                gestor_nombre: n.gestor_nombre,
+                insumo_id: Number(ingP.id),
+                insumo_codigo: ingP.codigo != null ? String(ingP.codigo) : '',
+                insumo_nombre: ingP.nombre,
+                stock_actual: stkP,
+                umbral_reserva: umbP,
+                agotado: stkP <= 0
+            });
+        }
+    }
 
     return {
         empaque_reserva_estado: {
-            insumo_id: INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID,
+            insumo_id: defaultEmpIdTablero,
             insumo_codigo: ingEstandarTablero?.codigo || null,
             insumo_nombre: ingEstandarTablero?.nombre || 'Bolsa papel madera 38 x 25,5 cm',
             stock_actual: stockEstandarTablero,
-            costo_patron: ingEstandarTablero ? Number(Number(ingEstandarTablero.costo_patron || 0).toFixed(2)) : 300,
+            costo_patron: ingEstandarTablero ? Number(Number(ingEstandarTablero.costo_patron || 0).toFixed(2)) : Number(catEmpaquesTablero.insumo_default?.costo_unitario_neto ?? 300),
+            alicuota_iva_pct: catEmpaquesTablero.alicuota_iva_empaque_default_pct,
+            costo_unitario_final: catEmpaquesTablero.insumo_default?.costo_unitario_final ?? 363,
             alerta_reserva: stockEstandarTablero !== null && stockEstandarTablero <= UMBRAL_RESERVA_EMPAQUE,
             umbral_reserva: UMBRAL_RESERVA_EMPAQUE
         },
+        empaques_servicio_lamda: catEmpaquesTablero,
+        alertas_empaque_nodos_propios: alertasEmpaqueNodosPropios,
         resumen_deposito: {
             ubicacion_virtual: 'ESTACION_NODOS',
             total_pedidos: totalPedidos,
@@ -20735,6 +21738,10 @@ async function aplicarEmpaqueCanastoPedidoTx(client, pedRow, opts = {}) {
                 }, client);
             }
         }
+        const ganSinEmpaque = calcularUtilidadNetaOrdenNodo(pedRow, {
+            empaque_modalidad: 'SIN_EMPAQUE',
+            costo_empaque_lamda: 0
+        });
         await client.query(
             `UPDATE public.nodos_pedidos_vecinos
              SET empaque_modalidad = NULL,
@@ -20744,9 +21751,10 @@ async function aplicarEmpaqueCanastoPedidoTx(client, pedRow, opts = {}) {
                  costo_empaque_neto = 0.00,
                  iva_empaque = 0.00,
                  costo_empaque_lamda = 0.00,
+                 ganancia_total_gestor = $2,
                  updated_at = NOW()
              WHERE id = $1::int`,
-            [Number(pedRow.id)]
+            [Number(pedRow.id), ganSinEmpaque]
         );
         return { accion: 'REINTEGRADO', stock_restante: null, alerta_reserva: false };
     }
@@ -20770,8 +21778,16 @@ async function aplicarEmpaqueCanastoPedidoTx(client, pedRow, opts = {}) {
         ? Math.max(0, Math.round(Number(opts.empaque_cantidad) || 0))
         : (cfgViva.modalidad === 'SIN_EMPAQUE' ? 0 : 1);
 
-    const calc = calcularImporteEmpaquePedido(cfgViva, cantUsada, pedRow.nodo_slug || '');
+    const calc = calcularImporteEmpaquePedido(cfgViva, cantUsada, pedRow.nodo_slug || '', {
+        modalidad_override: opts.empaque_modalidad_override || opts.empaque_modalidad || opts.modalidad_override || '',
+        insumo_id_override: opts.empaque_insumo_id_override || opts.empaque_insumo_id || opts.insumo_id_override || null,
+        forzar_consumo_real: Boolean(opts.forzar_consumo_real)
+    });
 
+    const nuevaGananciaCan = calcularUtilidadNetaOrdenNodo(pedRow, {
+        empaque_modalidad: calc.modalidad,
+        costo_empaque_lamda: calc.costo_empaque_lamda
+    });
     await client.query(
         `UPDATE public.nodos_pedidos_vecinos
          SET empaque_modalidad = $2,
@@ -20781,6 +21797,7 @@ async function aplicarEmpaqueCanastoPedidoTx(client, pedRow, opts = {}) {
              costo_empaque_neto = $6,
              iva_empaque = $7,
              costo_empaque_lamda = $8,
+             ganancia_total_gestor = $9,
              updated_at = NOW()
          WHERE id = $1::int`,
         [
@@ -20791,7 +21808,8 @@ async function aplicarEmpaqueCanastoPedidoTx(client, pedRow, opts = {}) {
             calc.cantidad_facturada,
             calc.costo_empaque_neto,
             calc.iva_empaque,
-            calc.costo_empaque_lamda
+            calc.costo_empaque_lamda,
+            nuevaGananciaCan
         ]
     );
 
@@ -20880,7 +21898,10 @@ async function armarBolsaPedidoVecino(pedidoId, payload = {}) {
 
         empaqueResultado = await aplicarEmpaqueCanastoPedidoTx(client, ped, {
             desmarcar,
-            empaque_cantidad: payload.empaque_cantidad ?? payload.empaque_bolsas_cantidad
+            empaque_cantidad: payload.empaque_cantidad ?? payload.empaque_bolsas_cantidad,
+            empaque_modalidad: payload.empaque_modalidad_override ?? payload.empaque_modalidad ?? payload.modalidad_override,
+            empaque_insumo_id: payload.empaque_insumo_id_override ?? payload.empaque_insumo_id ?? payload.insumo_id_override,
+            forzar_consumo_real: Boolean(payload.forzar_consumo_real)
         });
 
         if (desmarcar) {
@@ -20998,7 +22019,10 @@ async function armarTodasBolsasDeCanasto(canastoId, payload = {}) {
         for (const pRow of pedsPendArmar.rows) {
             const empRes = await aplicarEmpaqueCanastoPedidoTx(client, pRow, {
                 desmarcar: false,
-                empaque_cantidad: payload.empaque_cantidad ?? payload.empaque_bolsas_cantidad
+                empaque_cantidad: payload.empaque_cantidad ?? payload.empaque_bolsas_cantidad,
+                empaque_modalidad_override: payload.empaque_modalidad_override ?? payload.empaque_modalidad,
+                empaque_insumo_id_override: payload.empaque_insumo_id_override ?? payload.empaque_insumo_id,
+                forzar_consumo_real: payload.forzar_consumo_real
             });
             empaqueResultados.push({ pedido_id: Number(pRow.id), ...empRes });
         }
@@ -22491,7 +23515,7 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
         const retFiscal = esCortesia ? 0 : Number(p.retencion_fiscal_margen || 0);
         const costoEmp = Number(p.costo_empaque_lamda || 0);
         const costoFlete = Number(p.postal_costo_flete_lamda || p.costo_flete_lamda || 0);
-        const utilidadNeta = esCortesia ? 0 : Number((p.ganancia_total_gestor ?? (ventaVec - baseLamda - retFiscal - costoEmp - costoFlete)) || 0);
+        const utilidadNeta = calcularUtilidadNetaOrdenNodo(p);
 
         let motivoBloqueo = null;
         if (!pagoOk) motivoBloqueo = 'Pago pendiente de conciliar';
@@ -22520,6 +23544,12 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
             total_venta_vecino: Number(ventaVec.toFixed(2)),
             total_base_lamda: Number(baseLamda.toFixed(2)),
             retencion_fiscal_margen: Number(retFiscal.toFixed(2)),
+            empaque_modalidad: p.empaque_modalidad || 'SIN_EMPAQUE',
+            empaque_insumo_id: p.empaque_insumo_id ? Number(p.empaque_insumo_id) : null,
+            empaque_cantidad_usada: Number(p.empaque_cantidad_usada || 0),
+            empaque_cantidad_facturada: Number(p.empaque_cantidad_facturada || 0),
+            costo_empaque_neto: Number(Number(p.costo_empaque_neto || 0).toFixed(2)),
+            iva_empaque: Number(Number(p.iva_empaque || 0).toFixed(2)),
             costo_empaque_lamda: Number(costoEmp.toFixed(2)),
             costo_flete_lamda: Number(costoFlete.toFixed(2)),
             utilidad_neta_gestor: Number(utilidadNeta.toFixed(2)),
@@ -22541,11 +23571,43 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
         };
     });
 
+    const empaquesServicioLamdaLiq = await obtenerCatalogoEmpaquesServicioLamda(db).catch(() => null);
+    const defaultEmpLiqId = empaquesServicioLamdaLiq?.insumo_empaque_default_id || INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID;
+    const alertasEmpaqueNodosPropiosLiq = [];
+    const idsPropiosLiq = nodosRes.rows
+        .map(n => normalizarConfigEmpaqueNodo(n.config_empaque, n.slug, defaultEmpLiqId).insumo_propio_id)
+        .filter(Boolean);
+    if (idsPropiosLiq.length > 0) {
+        const mapaPropLiq = await obtenerInsumosEmpaqueVivosMapa(db, idsPropiosLiq);
+        for (const n of nodosRes.rows) {
+            const cfgN = normalizarConfigEmpaqueNodo(n.config_empaque, n.slug, defaultEmpLiqId);
+            if (!cfgN.insumo_propio_id) continue;
+            const ingP = mapaPropLiq.get(Number(cfgN.insumo_propio_id));
+            if (!ingP) continue;
+            const stkP = Number(Number(ingP.stock_actual || 0).toFixed(2));
+            const umbP = Number(cfgN.umbral_reserva || UMBRAL_RESERVA_EMPAQUE);
+            if (stkP <= umbP) {
+                alertasEmpaqueNodosPropiosLiq.push({
+                    nodo_id: Number(n.id),
+                    nombre_marca: n.nombre_marca,
+                    gestor_nombre: n.gestor_nombre,
+                    insumo_id: Number(ingP.id),
+                    insumo_nombre: ingP.nombre,
+                    stock_actual: stkP,
+                    umbral_reserva: umbP,
+                    agotado: stkP <= 0
+                });
+            }
+        }
+    }
+
     return {
         nodos: nodosEnriquecidos,
         lotes,
         operaciones_pendientes_liquidar: operacionesPendientesLiquidar,
         liquidaciones_historicas: liquidacionesHistoricas,
+        empaques_servicio_lamda: empaquesServicioLamdaLiq,
+        alertas_empaque_nodos_propios: alertasEmpaqueNodosPropiosLiq,
         tiendas_fulfillment: tiendasFulfillment,
         cortes_fulfillment: cortesFulfillment,
         conciliador_galicia: conciliadorGalicia,
@@ -22645,7 +23707,8 @@ async function generarLiquidacionFlexibleNodo(nodoId, payload = {}) {
                     nle.codigo_canasto,
                     COALESCE(nle.debito_cta_cte_registrado, false) AS canasto_debito_registrado,
                     npep.costo_flete_lamda AS postal_costo_flete_lamda,
-                    npep.costo_envio_cliente AS postal_costo_envio_cliente
+                    npep.costo_envio_cliente AS postal_costo_envio_cliente,
+                    COALESCE(npep.cobertura_fiscal_flete, 0) AS postal_cobertura_fiscal_flete
              FROM public.nodos_pedidos_vecinos npv
              LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = npv.lote_canasto_id
              LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
@@ -22771,19 +23834,16 @@ async function generarLiquidacionFlexibleNodo(nodoId, payload = {}) {
             const empLamda = r2(o.costo_empaque_lamda || (empNeto + empIva));
             const envioCob = r2(o.postal_costo_envio_cliente || 0);
             const fleteLamda = r2(o.postal_costo_flete_lamda || o.costo_flete_lamda || 0);
-            const utilidad = esCortesia
-                ? 0
-                : r2(o.ganancia_total_gestor !== null && o.ganancia_total_gestor !== undefined
-                    ? o.ganancia_total_gestor
-                    : (venta + envioCob - base - retFiscal - empLamda - fleteLamda));
+            const cobFlete = o.lote_canasto_id ? 0 : r2(o.postal_cobertura_fiscal_flete || 0);
+            const utilidad = esCortesia ? 0 : calcularUtilidadNetaOrdenNodo(o, { costo_empaque_lamda: empLamda, costo_flete_lamda: fleteLamda, cobertura_fiscal_flete: cobFlete });
 
             if (esCortesia) {
                 totalCortesias = r2(totalCortesias + venta);
                 cantCortesias++;
             } else if (esEfectivo) {
-                totalEfvoGestor = r2(totalEfvoGestor + venta + envioCob);
+                totalEfvoGestor = r2(totalEfvoGestor + venta);
             } else {
-                totalTransfLamda = r2(totalTransfLamda + venta + envioCob);
+                totalTransfLamda = r2(totalTransfLamda + venta);
             }
 
             totalVenta = r2(totalVenta + venta);
@@ -22795,7 +23855,7 @@ async function generarLiquidacionFlexibleNodo(nodoId, payload = {}) {
             totalEmpIva = r2(totalEmpIva + empIva);
             totalEmpLamda = r2(totalEmpLamda + empLamda);
             totalEnvioCobrado = r2(totalEnvioCobrado + envioCob);
-            totalFleteLamda = r2(totalFleteLamda + fleteLamda);
+            totalFleteLamda = r2(totalFleteLamda + fleteLamda + cobFlete);
             totalUtilidad = r2(totalUtilidad + utilidad);
 
             return {
@@ -22813,8 +23873,13 @@ async function generarLiquidacionFlexibleNodo(nodoId, payload = {}) {
                 retencion_iva_margen: retIva,
                 retencion_iibb_margen: retIibb,
                 retencion_fiscal_margen: retFiscal,
+                empaque_modalidad: o.empaque_modalidad || 'SIN_EMPAQUE',
+                empaque_cantidad_usada: Number(o.empaque_cantidad_usada || 0),
+                empaque_cantidad_facturada: Number(o.empaque_cantidad_facturada || 0),
+                costo_empaque_neto: empNeto,
+                iva_empaque: empIva,
                 costo_empaque_lamda: empLamda,
-                costo_flete_lamda: fleteLamda,
+                costo_flete_lamda: r2(fleteLamda + cobFlete),
                 utilidad_neta_gestor: utilidad,
                 items: itemsPorPedido.get(Number(o.id)) || []
             };
@@ -27368,12 +28433,13 @@ async function obtenerMetadataPedidosVecinosPorCodigos(codigosPedidos = [], opci
         const totalUnidadesVecino = itemsVecino.reduce((acc, x) => acc + Number(x.cantidad || 0), 0);
         const bolsaLista = ['ARMADO_EN_CANASTO', 'EN_PODER_GESTOR', 'EN_CAMINO_VECINO', 'ENTREGADO_VECINO', 'ENTREGADO'].includes(String(p.estado_operativo || ''));
         const modMetaNodo = resolverModulosActivosNodo(p);
-        const cfgEmpMeta = normalizarConfigEmpaqueNodo(p.config_empaque, p.nodo_slug);
-        if (cfgEmpMeta.modalidad === 'LAMDA_ESTANDAR' && cfgEmpMeta.usar_precio_insumo_vivo !== false && p.empaque_ing_costo_patron != null) {
-            cfgEmpMeta.costo_unitario_neto = Number(Number(p.empaque_ing_costo_patron).toFixed(2));
-        }
-        const stockEmpMeta = p.empaque_ing_stock_actual != null ? Number(p.empaque_ing_stock_actual) : null;
-        const requierePreguntaMesa = ['LAMDA_ESTANDAR', 'PROPIO_GESTOR'].includes(cfgEmpMeta.modalidad);
+        const vivaMetaEmp = await resolverConfigEmpaqueVivaNodo(db, { slug: p.nodo_slug, config_empaque: p.config_empaque });
+        const cfgEmpMeta = vivaMetaEmp;
+        const stockEmpMeta = p.empaque_ing_stock_actual != null
+            ? Number(p.empaque_ing_stock_actual)
+            : (vivaMetaEmp.stock_actual ?? null);
+        // En TODO pedido de Nodo, Manos Libres ofrece decidir empaque dinámicamente (según default o override)
+        const requierePreguntaMesa = true;
 
         const entry = {
             pedido_id: Number(p.id),
@@ -27450,15 +28516,19 @@ async function obtenerMetadataPedidosVecinosPorCodigos(codigosPedidos = [], opci
             costo_empaque_lamda: Number(p.costo_empaque_lamda || 0),
             empaque_config: {
                 modalidad: cfgEmpMeta.modalidad,
+                modalidad_default_nodo: cfgEmpMeta.modalidad,
                 criterio_cobro: cfgEmpMeta.criterio_cobro,
-                insumo_id: p.empaque_ing_id ? Number(p.empaque_ing_id) : cfgEmpMeta.insumo_id,
-                insumo_codigo: p.empaque_ing_codigo != null ? String(p.empaque_ing_codigo) : null,
-                insumo_nombre: p.empaque_ing_nombre || (cfgEmpMeta.modalidad === 'LAMDA_ESTANDAR' ? 'Bolsa papel madera 38 x 25,5 cm' : null),
+                insumo_id: p.empaque_ing_id ? Number(p.empaque_ing_id) : (cfgEmpMeta.insumo_id || cfgEmpMeta.insumo_empaque_default_id),
+                insumo_codigo: p.empaque_ing_codigo != null ? String(p.empaque_ing_codigo) : (cfgEmpMeta.catalogo_estandar_vivo?.codigo || null),
+                insumo_nombre: p.empaque_ing_nombre || cfgEmpMeta.catalogo_estandar_vivo?.nombre_bolsa || 'Bolsa papel madera 38 x 25,5 cm',
                 insumo_stock_actual: stockEmpMeta,
-                insumo_alerta_reserva: stockEmpMeta !== null && stockEmpMeta <= UMBRAL_RESERVA_EMPAQUE,
-                umbral_reserva: UMBRAL_RESERVA_EMPAQUE,
-                costo_unitario_neto: cfgEmpMeta.costo_unitario_neto,
-                alicuota_iva_pct: cfgEmpMeta.alicuota_iva_pct,
+                insumo_alerta_reserva: stockEmpMeta !== null && stockEmpMeta <= Number(cfgEmpMeta.umbral_reserva || UMBRAL_RESERVA_EMPAQUE),
+                umbral_reserva: Number(cfgEmpMeta.umbral_reserva || UMBRAL_RESERVA_EMPAQUE),
+                costo_unitario_neto: cfgEmpMeta.modalidad === 'LAMDA_ESTANDAR' ? cfgEmpMeta.costo_unitario_neto : cfgEmpMeta.catalogo_estandar_vivo?.costo_unitario_neto ?? 300,
+                alicuota_iva_pct: cfgEmpMeta.modalidad === 'LAMDA_ESTANDAR' ? cfgEmpMeta.alicuota_iva_pct : cfgEmpMeta.catalogo_estandar_vivo?.alicuota_iva_pct ?? 21,
+                catalogo_estandar_vivo: cfgEmpMeta.catalogo_estandar_vivo,
+                empaques_servicio: cfgEmpMeta.empaques_servicio,
+                propio_vinculado: cfgEmpMeta.propio_vinculado,
                 requiere_pregunta_mesa: requierePreguntaMesa
             },
             total_articulos_distintos: itemsVecino.length,
@@ -38891,5 +39961,12 @@ module.exports = {
     generarLiquidacionFlexibleNodo,
     obtenerDetalleActaLiquidacionNodo,
     obtenerDirectorioPublicoNodosActivos,
-    abrirPackDesdeMesaDepositoNodos
+    abrirPackDesdeMesaDepositoNodos,
+    calcularUtilidadNetaOrdenNodo,
+    obtenerCatalogoEmpaquesServicioLamda,
+    actualizarCatalogoEmpaquesServicioLamda,
+    resolverConfigEmpaqueVivaNodo,
+    registrarMovimientoStockEmpaquePropioNodo,
+    resolverPedidoNodoParaAjusteEmpaque,
+    ajustarEmpaquePedidoVecinoNodo
 };

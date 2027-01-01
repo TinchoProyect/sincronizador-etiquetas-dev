@@ -2509,7 +2509,8 @@ function abrirModalArmarPedido(clienteId, presupuestoId) {
     // Inicializar estado
     const cliRefInit = (window.clientesPedidos || []).find(c => String(c.cliente_id) === String(clienteId));
     const vnInit = cliRefInit && cliRefInit.vecinos_nodos ? cliRefInit.vecinos_nodos[presupuestoId] : null;
-    const defaultBolsas = (vnInit && vnInit.empaque_config && vnInit.empaque_config.requiere_pregunta_mesa) ? 1 : 0;
+    const modDefInit = String(vnInit?.empaque_config?.modalidad_default_nodo || vnInit?.empaque_config?.modalidad || 'SIN_EMPAQUE').toUpperCase();
+    const defaultBolsas = (vnInit && ['LAMDA_ESTANDAR', 'PROPIO_GESTOR'].includes(modDefInit)) ? 1 : 0;
 
     estadoVerificacion = {
         presupuesto_id: presupuestoId,

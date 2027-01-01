@@ -185,14 +185,18 @@ function generarZplComandosMesaArmado({ incluirOnOff = true } = {}) {
     },
     {
       izq: { titulo: 'CON 2 BOLSAS', subtitulo: 'Pedido grande (x2)', codigo: 'CMD-BOLSA-2', bcX: 48 },
-      der: { titulo: 'FIN + IMPRIMIR', subtitulo: 'Cerrar manos libres', codigo: 'CMD-OFF', bcX: 500 }
+      der: { titulo: 'AJUSTAR EMPAQUE', subtitulo: 'Pedido ya cerrado', codigo: 'CMD-EDIT-EMPAQUE', bcX: 432 }
     }
   ];
 
   if (incluirOnOff !== false) {
     filas.push({
       izq: { titulo: 'MANOS LIBRES', subtitulo: 'Iniciar verificacion', codigo: 'CMD-ON', bcX: 98 },
-      der: { titulo: 'BOLSA MADERA', subtitulo: 'Insumo 38x25,5 cm', codigo: '98300928', bcX: 502 }
+      der: { titulo: 'FIN + IMPRIMIR', subtitulo: 'Cerrar manos libres', codigo: 'CMD-OFF', bcX: 500 }
+    });
+    filas.push({
+      izq: { titulo: 'BOLSA MADERA', subtitulo: 'Insumo estandar', codigo: '98300928', bcX: 92 },
+      der: { titulo: 'SIN EMPAQUE', subtitulo: 'Saltear bolsa ($0)', codigo: 'CMD-SIN-BOLSA', bcX: 444 }
     });
   }
 

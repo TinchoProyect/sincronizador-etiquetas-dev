@@ -840,6 +840,86 @@ router.put(['/:id(\\d+)/config-empaque', '/nodos/:id/config-empaque', '/maestro/
 });
 
 /**
+ * GET /api/produccion/nodos/config-empaques-servicio
+ * Fuente única del catálogo de empaques de servicio LAMDA con precios vivos.
+ */
+router.get('/config-empaques-servicio', bloquearEnDominioPublicoTienda, async (_req, res) => {
+    try {
+        const data = await nodosService.obtenerCatalogoEmpaquesServicioLamda();
+        res.json({ ok: true, ...data });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /config-empaques-servicio:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * PUT /api/produccion/nodos/config-empaques-servicio
+ * Actualiza precios/insumos del servicio de empaque LAMDA y propaga en 1 clic a todos los Nodos LAMDA_ESTANDAR.
+ */
+router.put('/config-empaques-servicio', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const resultado = await nodosService.actualizarCatalogoEmpaquesServicioLamda(req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en PUT /config-empaques-servicio:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/produccion/nodos/:nodoId/empaque-propio/movimiento-stock
+ * Vincula/crea insumo propio de bolsas del Nodo y registra ingreso/ajuste de stock + umbral de alerta.
+ */
+router.post('/:nodoId(\\d+)/empaque-propio/movimiento-stock', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const resultado = await nodosService.registrarMovimientoStockEmpaquePropioNodo(req.params.nodoId, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /:nodoId/empaque-propio/movimiento-stock:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * GET /api/produccion/nodos/pedidos/resolver-empaque?codigo=...
+ * Resuelve un pedido de Nodo para ajuste dinámico de empaque (CMD-EDIT-EMPAQUE / botones UI).
+ */
+router.get('/pedidos/resolver-empaque', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        const codigo = String(req.query.codigo || '').trim();
+        const resultado = await nodosService.resolverPedidoNodoParaAjusteEmpaque(codigo);
+        res.json(resultado);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/produccion/nodos/pedidos/:pedidoId/ajustar-empaque
+ * Ajusta atómicamente el empaque de un pedido de Nodo (incluso cerrado o con canasto retirado),
+ * actualizando stock físico, ganancia_total_gestor y asiento diferencial en CB-NODO si corresponde.
+ */
+router.post('/pedidos/:pedidoId(\\d+)/ajustar-empaque', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const resultado = await nodosService.ajustarEmpaquePedidoVecinoNodo(req.params.pedidoId, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /pedidos/:pedidoId/ajustar-empaque:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * GET /api/produccion/nodos/geocodificar-ar
  * Geocodificador interno para ABM Pizarra (GeoRef AR oficial + Nominatim fallback + caché)
  */

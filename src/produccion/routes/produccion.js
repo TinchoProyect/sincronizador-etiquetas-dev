@@ -8274,6 +8274,29 @@ router.patch('/listas/:listaId/articulos/:sku/exencion-margen', async (req, res)
 router.get('/insumos-empaque', async (req, res) => {
     try {
         const db = req.db || pool;
+        const cfgRes = await db.query(
+            `SELECT insumo_empaque_default_id,
+                    COALESCE(alicuota_iva_empaque_default_pct, 21.00)::numeric(5,2) AS alicuota_iva_default,
+                    COALESCE(catalogo_empaques_servicio, '[]'::jsonb) AS catalogo_empaques_servicio
+             FROM public.nodos_configuracion_canal
+             ORDER BY id ASC
+             LIMIT 1`
+        ).catch(() => ({ rows: [] }));
+        const cfg = cfgRes.rows[0] || {};
+        const defaultId = Number(cfg.insumo_empaque_default_id || 199);
+        const ivaDefault = Number(cfg.alicuota_iva_default ?? 21);
+        const catArr = Array.isArray(cfg.catalogo_empaques_servicio) ? cfg.catalogo_empaques_servicio : [];
+        const catMap = new Map();
+        for (const entry of catArr) {
+            const eid = Number(entry?.insumo_id || 0);
+            if (eid > 0 && entry?.activo !== false) {
+                catMap.set(eid, {
+                    es_default: Boolean(entry?.es_default) || eid === defaultId,
+                    alicuota_iva_pct: Number(entry?.alicuota_iva_pct ?? ivaDefault)
+                });
+            }
+        }
+        const idsServicio = Array.from(new Set([defaultId, ...catMap.keys()].filter(n => n > 0)));
         const r = await db.query(
             `SELECT i.id, i.codigo, i.nombre, i.descripcion, i.unidad_medida,
                     COALESCE(i.stock_actual, 0)::numeric(14,2) AS stock_actual,
@@ -8283,9 +8306,24 @@ router.get('/insumos-empaque', async (req, res) => {
              WHERE COALESCE(i.activo, true) = true
                AND COALESCE(i.es_insumo, false) = true
                AND COALESCE(i.es_envase_fraccionamiento, false) = false
-             ORDER BY (CASE WHEN i.id = 199 THEN 0 ELSE 1 END), i.nombre ASC`
+             ORDER BY (CASE WHEN i.id = $1::int THEN 0 WHEN i.id = ANY($2::int[]) THEN 1 ELSE 2 END), i.nombre ASC`,
+            [defaultId, idsServicio]
         );
-        return res.json({ success: true, data: r.rows, items: r.rows });
+        const rowsEnr = r.rows.map(item => {
+            const iid = Number(item.id);
+            const meta = catMap.get(iid);
+            const esServ = iid === defaultId || Boolean(meta);
+            const ivaPct = meta ? meta.alicuota_iva_pct : ivaDefault;
+            const neto = Number(item.costo_patron || 0);
+            return {
+                ...item,
+                es_empaque_servicio_lamda: esServ,
+                es_empaque_default_lamda: iid === defaultId,
+                alicuota_iva_pct: ivaPct,
+                costo_unitario_final: Number((neto * (1 + ivaPct / 100)).toFixed(2))
+            };
+        });
+        return res.json({ success: true, data: rowsEnr, items: rowsEnr, insumo_empaque_default_id: defaultId, alicuota_iva_default: ivaDefault });
     } catch (err) {
         console.error('❌ Error en GET /insumos-empaque:', err);
         return res.status(500).json({ success: false, error: err.message });

@@ -30,7 +30,6 @@ function construirLiquidacionLamdaNodoDesdeRow(row = {}) {
     const empaqueModalidad = String(row.nodo_empaque_modalidad ?? row.empaque_modalidad ?? 'INCLUIDA_LAMDA').trim().toUpperCase() || 'INCLUIDA_LAMDA';
     const costoFleteLamda = round2Presu(row.nodo_costo_flete_lamda ?? row.costo_flete_lamda);
     const coberturaFiscalFlete = esCortesia ? 0 : round2Presu(row.nodo_cobertura_fiscal_flete ?? row.cobertura_fiscal_flete);
-    const gananciaTotalGestor = esCortesia ? 0 : round2Presu(row.nodo_ganancia_total_gestor ?? row.ganancia_total_gestor);
     const cargoEnvioVecino = round2Presu(row.nodo_cargo_envio_barrial ?? row.cargo_envio_barrial);
     const montoAjusteCredito = round2Presu(row.nodo_monto_ajuste_credito ?? row.monto_ajuste_credito);
     const totalVecino = round2Presu(row.nodo_total_vecino ?? row.total_vecino);
@@ -38,6 +37,9 @@ function construirLiquidacionLamdaNodoDesdeRow(row = {}) {
     const cargoTotalNodo = esCortesia
         ? 0
         : round2Presu(totalBaseLamda + retencionFiscalMargen + costoFleteLamda + coberturaFiscalFlete + costoEmpaqueLamda);
+    const gananciaTotalGestor = esCortesia
+        ? 0
+        : round2Presu(totalVecino - cargoTotalNodo);
 
     return {
         es_cortesia: esCortesia,

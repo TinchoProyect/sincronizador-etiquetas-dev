@@ -118,22 +118,24 @@ async function generarPdfActaLiquidacionNodo(acta = {}) {
     y += boxH + 14;
 
     // 3. Tarjetas de Resumen Económico
-    const cardGap = 8;
+    const cardGap = 7;
+    const totalEmpFlete = Number(acta.total_costo_empaque_lamda || 0) + Number(acta.total_costo_flete_lamda || 0);
     const cards = [
         { label: 'VENTA A COMPRADORES', val: fmtMoneda(acta.total_venta_vecinos), color: '#0f172a', bg: '#f1f5f9', border: '#cbd5e1' },
         { label: '(-) BASE LAMDA', val: `-${fmtMoneda(acta.total_base_lamda)}`, color: '#334155', bg: '#f8fafc', border: '#e2e8f0' },
-        { label: '(-) RET. FISCAL IVA/IIBB', val: `-${fmtMoneda(acta.total_retencion_fiscal_margen)}`, color: '#92400e', bg: '#fffbeb', border: '#fde68a' },
+        { label: '(-) RET. FISCAL', val: `-${fmtMoneda(acta.total_retencion_fiscal_margen)}`, color: '#92400e', bg: '#fffbeb', border: '#fde68a' },
+        { label: '(-) EMPAQUE / FLETE', val: totalEmpFlete > 0.005 ? `-${fmtMoneda(totalEmpFlete)}` : '$ 0,00', color: '#475569', bg: '#f8fafc', border: '#cbd5e1' },
         { label: '(=) UTILIDAD NETA', val: fmtMoneda(acta.ganancia_neta_gestor), color: '#065f46', bg: '#ecfdf5', border: '#6ee7b7' }
     ];
-    const cardW = (contentW - cardGap * 3) / 4;
+    const cardW = (contentW - cardGap * 4) / 5;
     const cardH = 48;
     cards.forEach((c, idx) => {
         const cx = left + idx * (cardW + cardGap);
         doc.roundedRect(cx, y, cardW, cardH, 5).fillAndStroke(c.bg, c.border);
-        doc.font('Helvetica-Bold').fontSize(6.6).fillColor('#64748b')
-            .text(c.label, cx + 8, y + 10, { width: cardW - 16 });
-        doc.font('Helvetica-Bold').fontSize(11).fillColor(c.color)
-            .text(c.val, cx + 8, y + 24, { width: cardW - 16 });
+        doc.font('Helvetica-Bold').fontSize(6.2).fillColor('#64748b')
+            .text(c.label, cx + 6, y + 10, { width: cardW - 12 });
+        doc.font('Helvetica-Bold').fontSize(9.8).fillColor(c.color)
+            .text(c.val, cx + 6, y + 24, { width: cardW - 12 });
     });
     y += cardH + 10;
 
@@ -164,13 +166,14 @@ async function generarPdfActaLiquidacionNodo(acta = {}) {
     y += 14;
 
     const cols = [
-        { label: 'Pedido', w: 62, align: 'left' },
-        { label: 'Comprador', w: 120, align: 'left' },
-        { label: 'Pago', w: 58, align: 'left' },
-        { label: 'Venta', w: 66, align: 'right' },
-        { label: 'Base', w: 66, align: 'right' },
-        { label: 'Ret. Fisc.', w: 58, align: 'right' },
-        { label: 'Utilidad', w: contentW - (62 + 120 + 58 + 66 + 66 + 58), align: 'right' }
+        { label: 'Pedido', w: 56, align: 'left' },
+        { label: 'Comprador', w: 102, align: 'left' },
+        { label: 'Pago', w: 46, align: 'left' },
+        { label: 'Venta', w: 60, align: 'right' },
+        { label: 'Base', w: 60, align: 'right' },
+        { label: 'Ret. Fisc.', w: 52, align: 'right' },
+        { label: 'Emp./Flete', w: 72, align: 'right' },
+        { label: 'Utilidad', w: contentW - (56 + 102 + 46 + 60 + 60 + 52 + 72), align: 'right' }
     ];
 
     const dibujarHeaderTabla = (yy) => {
@@ -201,14 +204,22 @@ async function generarPdfActaLiquidacionNodo(acta = {}) {
         }
         const mpRaw = String(o.medio_pago || 'TRANSFERENCIA').toUpperCase();
         const mpLabel = mpRaw.includes('EFECT') ? 'Efectivo' : (mpRaw.includes('CORTES') ? 'Cortesía' : 'Transf.');
+        const empModUp = String(o.empaque_modalidad || '').toUpperCase();
+        const empValNum = Number(o.costo_empaque_lamda || 0) + Number(o.costo_flete_lamda || 0);
+        const empLabel = empValNum > 0.005
+            ? fmtMoneda(empValNum)
+            : (empModUp === 'PROPIO_GESTOR' && Number(o.empaque_cantidad_usada || 0) > 0
+                ? `${Number(o.empaque_cantidad_usada)}x Prop. $0`
+                : '$ 0,00');
         let x = left + 5;
         const vals = [
             `#${o.codigo_pedido || o.pedido_id || ''}`,
-            String(o.comprador || o.vecino_nombre || 'Consumidor Final').slice(0, 26),
+            String(o.comprador || o.vecino_nombre || 'Consumidor Final').slice(0, 22),
             mpLabel,
             fmtMoneda(o.venta_vecino ?? o.subtotal_productos ?? o.ingreso_bruto),
             fmtMoneda(o.costo_base_lamda),
             fmtMoneda(o.retencion_fiscal_margen),
+            empLabel,
             fmtMoneda(o.utilidad_neta_gestor ?? o.ganancia_neta_gestor)
         ];
         doc.font('Helvetica').fontSize(7.6).fillColor('#1e293b');
@@ -245,6 +256,7 @@ async function generarPdfActaLiquidacionNodo(acta = {}) {
         fmtMoneda(acta.total_venta_vecinos),
         fmtMoneda(acta.total_base_lamda),
         fmtMoneda(acta.total_retencion_fiscal_margen),
+        fmtMoneda(totalEmpFlete),
         fmtMoneda(acta.ganancia_neta_gestor)
     ];
     cols.forEach((c, idx) => {

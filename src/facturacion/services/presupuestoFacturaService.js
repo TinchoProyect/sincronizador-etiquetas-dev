@@ -919,11 +919,14 @@ function calcularTotalesNodoB2C(items, pedidoNodo = {}, alicuotaIibb = 4.00) {
 
     const modEmpaque = String(pedidoNodo.empaque_modalidad || '').toUpperCase();
     let costoEmpaqueReal = 0;
-    if (modEmpaque !== 'PROPIO_GESTOR') {
+    if (modEmpaque !== 'PROPIO_GESTOR' && modEmpaque !== 'SIN_EMPAQUE') {
         if (Number(pedidoNodo.costo_empaque_neto || 0) > 0) {
             costoEmpaqueReal = r2(pedidoNodo.costo_empaque_neto);
-        } else if (Number(pedidoNodo.empaque_cantidad_usada || 0) > 0) {
-            costoEmpaqueReal = r2(Number(pedidoNodo.empaque_cantidad_usada) * 300);
+        } else if (Number(pedidoNodo.costo_empaque_lamda || 0) > 0) {
+            const ivaEmp = Number(pedidoNodo.iva_empaque || 0);
+            costoEmpaqueReal = ivaEmp > 0
+                ? r2(Number(pedidoNodo.costo_empaque_lamda) - ivaEmp)
+                : r2(Number(pedidoNodo.costo_empaque_lamda) / 1.21);
         }
     }
 
@@ -987,11 +990,8 @@ function calcularTotalesNodoB2C(items, pedidoNodo = {}, alicuotaIibb = 4.00) {
     const gananciaSinIibbLamda = r2(netoLamda - costoEstimadoTotal - impIibbLamda);
     const gananciaRealLamda = r2(gananciaSinIibbLamda - impDifIvaLamda);
 
-    const ganGestorPersistida = Number(pedidoNodo.ganancia_total_gestor || 0);
     const retFiscalPersistida = Number(pedidoNodo.retencion_fiscal_margen || 0);
-    const liquidacionNodoMonto = ganGestorPersistida > 0
-        ? r2(ganGestorPersistida)
-        : r2(Math.max(0, baseTotales.imp_total - porcionBrutaLamda - retFiscalPersistida));
+    const liquidacionNodoMonto = r2(Math.max(0, baseTotales.imp_total - porcionBrutaLamda - retFiscalPersistida));
 
     console.log(`🛍️ [PRESUPUESTO-FACTURA] Rentabilidad LAMDA Nodo B2C: BrutoLAMDA=${porcionBrutaLamda.toFixed(2)}, Neto=${netoLamda.toFixed(2)}, Costo=${costoEstimadoTotal.toFixed(2)} (Empaque=${costoEmpaqueReal.toFixed(2)}), IIBB=${impIibbLamda.toFixed(2)}, DifIVA=${impDifIvaLamda.toFixed(2)}, GananciaReal=${gananciaRealLamda.toFixed(2)}, LiqNodo=${liquidacionNodoMonto.toFixed(2)}`);
 

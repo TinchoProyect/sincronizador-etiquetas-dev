@@ -537,6 +537,7 @@
             </select>
             <a href="/centro-nodos" class="btn-top">← Centro de Nodos</a>
             <a href="#" id="btn-top-cta-titular" class="btn-top emerald" style="display:none;">📒 Cta. Cte. Titular</a>
+            <button type="button" id="btn-top-tarifario-empaque" class="btn-top" style="border-color:rgba(245,158,11,0.55); color:#fcd34d;" onclick="abrirModalTarifarioEmpaqueLamdaLiq()">📦 Tarifario Empaque</button>
             <a href="/deposito-nodos" class="btn-top">📦 Mesa de Armado</a>
         </div>
     </header>
@@ -1272,6 +1273,7 @@
                                         <th style="text-align:right;">Venta</th>
                                         <th style="text-align:right;">Base</th>
                                         <th style="text-align:right;">Ret. Fiscal</th>
+                                        <th style="text-align:right;">Empaque</th>
                                         <th style="text-align:right;">Utilidad Neta</th>
                                     </tr>
                                 </thead>
@@ -1303,6 +1305,21 @@
                                                 <td style="text-align:right;">${fmtMoneda(op.total_venta_vecino)}</td>
                                                 <td style="text-align:right; color:#cbd5e1;">${fmtMoneda(op.total_base_lamda)}</td>
                                                 <td style="text-align:right; color:#fcd34d;">${fmtMoneda(op.retencion_fiscal_margen)}</td>
+                                                <td style="text-align:right; white-space:nowrap;">
+                                                    ${(() => {
+                                                        const cEmp = Number(op.costo_empaque_lamda || 0);
+                                                        const uEmp = Number(op.empaque_cantidad_usada || 0);
+                                                        const fEmp = Number(op.empaque_cantidad_facturada || 0);
+                                                        const mEmp = String(op.empaque_modalidad || 'SIN_EMPAQUE').toUpperCase();
+                                                        let lbl = `<span style="color:#64748b; font-size:0.76rem;">Sin bolsa · $0</span>`;
+                                                        if (mEmp === 'PROPIO_GESTOR' && uEmp > 0) {
+                                                            lbl = `<span style="color:#6ee7b7; font-size:0.76rem; font-weight:700;">${uEmp}x Prop. · $0</span>`;
+                                                        } else if (cEmp > 0 || fEmp > 0) {
+                                                            lbl = `<span style="color:#fda4af; font-size:0.78rem; font-weight:800;">-${fmtMoneda(cEmp)}</span><div style="font-size:0.68rem; color:#94a3b8;">${uEmp || fEmp || 1}x LAMDA</div>`;
+                                                        }
+                                                        return `<div style="display:inline-flex; align-items:center; gap:6px; justify-content:flex-end;"><div>${lbl}</div><button type="button" data-testid="btn-editar-empaque-liq-${op.pedido_id}" onclick="abrirModalAjustarEmpaquePedidoLiq(${Number(op.pedido_id)}, '${esc(op.codigo_pedido)}')" title="Ajustar empaque del pedido" style="background:rgba(56,189,248,0.14); border:1px solid rgba(56,189,248,0.45); color:#7dd3fc; border-radius:6px; padding:2px 6px; font-size:0.72rem; cursor:pointer;">✏️</button></div>`;
+                                                    })()}
+                                                </td>
                                                 <td style="text-align:right; font-weight:900; color:#34d399;">${fmtMoneda(op.utilidad_neta_gestor)}</td>
                                             </tr>
                                         `;
@@ -1483,13 +1500,20 @@
                                 <div><strong style="font-size:0.95rem;">${esc(a.nombre_marca)}</strong><div style="color:#94a3b8; font-size:0.76rem;">Destino: ${destTxt}</div></div>
                                 <div style="text-align:right;"><div style="font-size:0.68rem; color:#6ee7b7; font-weight:800;">UTILIDAD NETA</div><div style="font-size:1.35rem; font-weight:900; color:#34d399;">${fmtMoneda(a.ganancia_neta_gestor)}</div></div>
                             </div>
-                            <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-bottom:10px;">
+                            <div style="display:grid; grid-template-columns:repeat(5,1fr); gap:8px; margin-bottom:10px;">
                                 <div style="background:#0f172a; border:1px solid #334155; border-radius:7px; padding:7px 9px;"><div style="font-size:0.66rem; color:#94a3b8;">VENTA</div><strong>${fmtMoneda(a.total_venta_vecinos)}</strong></div>
                                 <div style="background:#0f172a; border:1px solid #334155; border-radius:7px; padding:7px 9px;"><div style="font-size:0.66rem; color:#94a3b8;">BASE</div><strong>${fmtMoneda(a.total_base_lamda)}</strong></div>
                                 <div style="background:#0f172a; border:1px solid #92400e; border-radius:7px; padding:7px 9px;"><div style="font-size:0.66rem; color:#fcd34d;">RET. FISCAL</div><strong style="color:#fcd34d;">${fmtMoneda(a.total_retencion_fiscal_margen || 0)}</strong></div>
+                                <div style="background:#0f172a; border:1px solid #9f1239; border-radius:7px; padding:7px 9px;"><div style="font-size:0.66rem; color:#fda4af;">EMP. / FLETE</div><strong style="color:#fda4af;">${fmtMoneda(Number(a.total_costo_empaque_lamda || 0) + Number(a.total_costo_flete_lamda || 0))}</strong></div>
                                 <div style="background:#0f172a; border:1px solid #10b981; border-radius:7px; padding:7px 9px;"><div style="font-size:0.66rem; color:#6ee7b7;">PEDIDOS</div><strong style="color:#34d399;">${ordenes.length || Number(a.cantidad_ordenes || 0)}</strong></div>
                             </div>
-                            ${ordenes.length ? `<div class="tbl-wrap" style="margin-bottom:10px;"><table class="tbl"><thead><tr><th>Pedido</th><th>Comprador</th><th style="text-align:right;">Venta</th><th style="text-align:right;">Base</th><th style="text-align:right;">Ret.</th><th style="text-align:right;">Utilidad</th></tr></thead><tbody>${ordenes.map(o => `<tr><td><strong style="color:#38bdf8;">#${esc(o.codigo_pedido || o.pedido_id)}</strong></td><td>${esc(o.comprador || o.vecino_nombre || 'Consumidor Final')}</td><td style="text-align:right;">${fmtMoneda(o.venta_vecino ?? o.total_vecino ?? 0)}</td><td style="text-align:right;">${fmtMoneda(o.costo_base_lamda ?? o.total_base_lamda ?? 0)}</td><td style="text-align:right;">${fmtMoneda(o.retencion_fiscal_margen || 0)}</td><td style="text-align:right; color:#34d399; font-weight:800;">${fmtMoneda(o.utilidad_neta_gestor ?? o.ganancia_total_gestor ?? 0)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+                            ${ordenes.length ? `<div class="tbl-wrap" style="margin-bottom:10px;"><table class="tbl"><thead><tr><th>Pedido</th><th>Comprador</th><th style="text-align:right;">Venta</th><th style="text-align:right;">Base</th><th style="text-align:right;">Ret.</th><th style="text-align:right;">Emp./Flete</th><th style="text-align:right;">Utilidad</th></tr></thead><tbody>${ordenes.map(o => {
+                                const ef = Number(o.costo_empaque_lamda || 0) + Number(o.costo_flete_lamda || 0);
+                                const efTxt = (String(o.empaque_modalidad || '').toUpperCase() === 'PROPIO_GESTOR' && Number(o.empaque_cantidad_usada || 0) > 0 && ef <= 0.009)
+                                    ? `${Number(o.empaque_cantidad_usada)}x Prop. $0`
+                                    : fmtMoneda(ef);
+                                return `<tr><td><strong style="color:#38bdf8;">#${esc(o.codigo_pedido || o.pedido_id)}</strong></td><td>${esc(o.comprador || o.vecino_nombre || 'Consumidor Final')}</td><td style="text-align:right;">${fmtMoneda(o.venta_vecino ?? o.total_vecino ?? 0)}</td><td style="text-align:right;">${fmtMoneda(o.costo_base_lamda ?? o.total_base_lamda ?? 0)}</td><td style="text-align:right;">${fmtMoneda(o.retencion_fiscal_margen || 0)}</td><td style="text-align:right; color:#fda4af;">${efTxt}</td><td style="text-align:right; color:#34d399; font-weight:800;">${fmtMoneda(o.utilidad_neta_gestor ?? o.ganancia_total_gestor ?? 0)}</td></tr>`;
+                            }).join('')}</tbody></table></div>` : ''}
                             <div style="display:flex; justify-content:flex-end; gap:8px;">
                                 <a href="/api/produccion/nodos/liquidacion/actas/${Number(a.id)}/pdf?inline=1" target="_blank" rel="noopener" class="btn-top">👁️ Ver PDF</a>
                                 <a href="/api/produccion/nodos/liquidacion/actas/${Number(a.id)}/pdf" target="_blank" rel="noopener" class="btn-action" style="background:#10b981; color:#052e16; font-weight:800; text-decoration:none;">📄 Descargar Acta PDF</a>
@@ -2510,6 +2534,221 @@
                 await cargarTableroLiquidacion(true);
             } catch (err) {
                 Swal.fire({ icon: 'error', title: 'Error simulación', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
+        }
+
+        async function abrirModalTarifarioEmpaqueLamdaLiq() {
+            try {
+                const res = await fetch('/api/produccion/nodos/config-empaques-servicio');
+                const data = await res.json();
+                if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo cargar el tarifario');
+                const items = Array.isArray(data.empaques_servicio) ? data.empaques_servicio.map(x => ({ ...x })) : [];
+                const elegibles = Array.isArray(data.insumos_elegibles) ? data.insumos_elegibles : [];
+                const defaultId = Number(data.insumo_empaque_default_id || 199);
+                const ivaGlobal = Number(data.alicuota_iva_empaque_default_pct ?? 21);
+
+                const renderRows = () => items.map((it, idx) => {
+                    const neto = Number(it.costo_unitario_neto || 0);
+                    const iva = Number(it.alicuota_iva_pct ?? ivaGlobal);
+                    return `
+                        <tr>
+                            <td style="text-align:center;"><input type="radio" name="liq-emp-def" value="${Number(it.insumo_id)}" ${Number(it.insumo_id) === defaultId ? 'checked' : ''} /></td>
+                            <td style="text-align:left;"><strong>#${Number(it.insumo_id)}</strong> ${it.codigo ? `[${esc(it.codigo)}]` : ''} ${esc(it.nombre)}<div style="font-size:0.72rem; color:#94a3b8;">Stock: ${Number(it.stock_actual || 0)} u.</div></td>
+                            <td><input type="number" step="0.01" min="0" data-le-neto="${idx}" value="${neto}" style="width:92px; padding:5px; background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:6px; text-align:right; font-weight:700;" /></td>
+                            <td><input type="number" step="0.5" min="0" max="50" data-le-iva="${idx}" value="${iva}" style="width:66px; padding:5px; background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:6px; text-align:right; font-weight:700;" /></td>
+                            <td data-le-final="${idx}" style="text-align:right; color:#34d399; font-weight:800;">$${(neto * (1 + iva / 100)).toFixed(2)}</td>
+                        </tr>`;
+                }).join('');
+
+                const optsAdd = elegibles
+                    .filter(e => !items.some(it => Number(it.insumo_id) === Number(e.insumo_id)))
+                    .map(e => `<option value="${Number(e.insumo_id)}">#${Number(e.insumo_id)} · ${esc(e.nombre)} ($${Number(e.costo_patron || 0).toFixed(0)})</option>`)
+                    .join('');
+
+                const r = await Swal.fire({
+                    title: '📦 Tarifario Empaque LAMDA (1 Clic)',
+                    width: '760px',
+                    background: '#151e2e',
+                    color: '#f8fafc',
+                    html: `
+                        <div style="text-align:left; font-size:0.83rem;">
+                            <div style="background:rgba(245,158,11,0.14); border:1px solid #f59e0b; border-radius:8px; padding:8px 10px; margin-bottom:10px; font-size:0.78rem; color:#fde68a;">
+                                Los cambios se propagan a todos los Nodos en <strong>LAMDA Estándar</strong> con precio vivo, sin alterar pedidos históricos.
+                            </div>
+                            <div style="display:flex; align-items:center; gap:8px; margin-bottom:10px;">
+                                <label>IVA por defecto (%):</label>
+                                <input type="number" id="liq-emp-iva-global" step="0.5" min="0" max="50" value="${ivaGlobal}" style="width:74px; padding:5px; background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:6px; font-weight:700;" />
+                            </div>
+                            <table class="tbl" style="width:100%;">
+                                <thead><tr><th>Def.</th><th>Insumo</th><th style="text-align:right;">Neto ($)</th><th style="text-align:right;">IVA (%)</th><th style="text-align:right;">Final</th></tr></thead>
+                                <tbody id="liq-emp-tbody">${renderRows()}</tbody>
+                            </table>
+                            ${optsAdd ? `<div style="display:flex; gap:8px; margin-top:10px;"><select id="liq-emp-add-sel" style="flex:1; padding:6px; background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:6px;"><option value="">— Agregar otro insumo —</option>${optsAdd}</select><button type="button" id="liq-emp-add-btn" class="btn-top">➕ Agregar</button></div>` : ''}
+                        </div>`,
+                    showCancelButton: true,
+                    confirmButtonText: '⚡ Guardar y propagar',
+                    cancelButtonText: 'Cancelar',
+                    confirmButtonColor: '#d97706',
+                    didOpen: () => {
+                        document.getElementById('liq-emp-tbody')?.addEventListener('input', () => {
+                            items.forEach((_, idx) => {
+                                const n = Number(document.querySelector(`[data-le-neto="${idx}"]`)?.value || 0);
+                                const iv = Number(document.querySelector(`[data-le-iva="${idx}"]`)?.value || 0);
+                                const td = document.querySelector(`[data-le-final="${idx}"]`);
+                                if (td) td.textContent = `$${(n * (1 + iv / 100)).toFixed(2)}`;
+                            });
+                        });
+                        document.getElementById('liq-emp-add-btn')?.addEventListener('click', () => {
+                            const sel = document.getElementById('liq-emp-add-sel');
+                            const found = elegibles.find(e => Number(e.insumo_id) === Number(sel?.value || 0));
+                            if (!found) return;
+                            items.push({
+                                insumo_id: Number(found.insumo_id), codigo: found.codigo || '', nombre: found.nombre || '',
+                                stock_actual: Number(found.stock_actual || 0), costo_unitario_neto: Number(found.costo_patron || 0),
+                                alicuota_iva_pct: Number(document.getElementById('liq-emp-iva-global')?.value || ivaGlobal), activo: true
+                            });
+                            document.getElementById('liq-emp-tbody').innerHTML = renderRows();
+                            sel.querySelector(`option[value="${found.insumo_id}"]`)?.remove();
+                            sel.value = '';
+                        });
+                    },
+                    preConfirm: () => {
+                        const def = Number(document.querySelector('input[name="liq-emp-def"]:checked')?.value || defaultId);
+                        const ivG = Math.max(0, Number(document.getElementById('liq-emp-iva-global')?.value || 21));
+                        return {
+                            insumo_empaque_default_id: def,
+                            alicuota_iva_empaque_default_pct: ivG,
+                            empaques_servicio: items.map((it, idx) => ({
+                                insumo_id: Number(it.insumo_id),
+                                costo_unitario_neto: Math.max(0, Number(document.querySelector(`[data-le-neto="${idx}"]`)?.value ?? it.costo_unitario_neto ?? 0)),
+                                alicuota_iva_pct: Math.max(0, Number(document.querySelector(`[data-le-iva="${idx}"]`)?.value ?? it.alicuota_iva_pct ?? ivG)),
+                                activo: true,
+                                es_default: Number(it.insumo_id) === def
+                            }))
+                        };
+                    }
+                });
+                if (!r.isConfirmed || !r.value) return;
+                const sRes = await fetch('/api/produccion/nodos/config-empaques-servicio', {
+                    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(r.value)
+                });
+                const sData = await sRes.json();
+                if (!sRes.ok || !sData.ok) throw new Error(sData.error || 'Error guardando tarifario');
+                await Swal.fire({ icon: 'success', title: 'Tarifario actualizado', text: `Propagado a ${Number(sData.nodos_actualizados ?? sData.nodos_propagados ?? 0)} Nodo(s).`, background: '#151e2e', color: '#f8fafc' });
+                await cargarTableroLiquidacion(true);
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
+        }
+
+        async function abrirModalAjustarEmpaquePedidoLiq(pedidoId, codigoPedido) {
+            try {
+                const res = await fetch(`/api/produccion/nodos/pedidos/resolver-empaque?codigo=${encodeURIComponent(codigoPedido || pedidoId)}`);
+                const data = await res.json();
+                if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo cargar el pedido');
+                const act = data.empaque_actual || {};
+                const viva = data.empaque_config_viva || {};
+                const srvList = Array.isArray(viva.empaques_servicio) ? viva.empaques_servicio : [];
+                const propio = viva.propio_vinculado || null;
+                if (!act.editable) {
+                    return Swal.fire({ icon: 'warning', title: 'No editable', text: act.motivo_bloqueo || 'Pedido bloqueado', background: '#151e2e', color: '#f8fafc' });
+                }
+                const modIni = String(act.modalidad || 'SIN_EMPAQUE').toUpperCase();
+                const cantIni = Number(act.cantidad_usada || (modIni === 'SIN_EMPAQUE' ? 0 : 1));
+                const insIni = Number(act.insumo_id || viva.insumo_default_id || 199);
+
+                const r = await Swal.fire({
+                    title: `🛍️ Empaque — #${esc(data.codigo_pedido || codigoPedido)}`,
+                    width: '560px',
+                    background: '#151e2e',
+                    color: '#f8fafc',
+                    html: `
+                        <div style="text-align:left; font-size:0.84rem; display:flex; flex-direction:column; gap:10px;">
+                            ${act.debito_ya_registrado ? `<div style="padding:8px 10px; border-radius:8px; background:rgba(245,158,11,0.16); border:1px solid #f59e0b; color:#fde68a; font-size:0.78rem;">⚠️ Este canasto ya tiene débito registrado. Cualquier diferencia generará automáticamente el asiento <strong>AJUSTE_EMPAQUE_NODO</strong> en Cta. Cte.</div>` : ''}
+                            <div>
+                                <label style="display:block; font-size:0.75rem; color:#94a3b8; margin-bottom:4px;">Origen de la bolsa</label>
+                                <select id="liq-aj-mod" style="width:100%; padding:8px; border-radius:7px; background:#0f172a; color:#f8fafc; border:1px solid #334155; font-weight:700;">
+                                    <option value="SIN_EMPAQUE" ${modIni === 'SIN_EMPAQUE' ? 'selected' : ''}>Sin empaque ($0)</option>
+                                    <option value="LAMDA_ESTANDAR" ${modIni === 'LAMDA_ESTANDAR' || modIni === 'DEPOSITO_ESTANDAR' ? 'selected' : ''}>Bolsa LAMDA Estándar (descuenta liquidación)</option>
+                                    ${propio ? `<option value="PROPIO_GESTOR" ${modIni === 'PROPIO_GESTOR' ? 'selected' : ''}>Bolsa Propia del Gestor ($0 · Stock: ${Number(propio.stock_actual || 0)} u.)</option>` : ''}
+                                </select>
+                            </div>
+                            <div id="liq-aj-ins-wrap">
+                                <label style="display:block; font-size:0.75rem; color:#94a3b8; margin-bottom:4px;">Insumo LAMDA</label>
+                                <select id="liq-aj-ins" style="width:100%; padding:8px; border-radius:7px; background:#0f172a; color:#f8fafc; border:1px solid #334155;">
+                                    ${srvList.map(s => `<option value="${Number(s.insumo_id)}" data-final="${Number(s.costo_unitario_final || 0)}" ${Number(s.insumo_id) === insIni ? 'selected' : ''}>#${Number(s.insumo_id)} ${esc(s.nombre)} — $${Number(s.costo_unitario_final || 0).toFixed(2)} c/u (Stock ${Number(s.stock_actual || 0)})</option>`).join('')}
+                                </select>
+                            </div>
+                            <div>
+                                <label style="display:block; font-size:0.75rem; color:#94a3b8; margin-bottom:4px;">Cantidad de bolsas</label>
+                                <div style="display:flex; gap:6px; align-items:center;">
+                                    <input type="number" id="liq-aj-cant" min="0" max="50" value="${cantIni}" style="width:90px; padding:8px; border-radius:7px; background:#0f172a; color:#f8fafc; border:1px solid #38bdf8; font-weight:900; text-align:center;" />
+                                    ${[0,1,2,3].map(n => `<button type="button" data-liq-chip="${n}" class="btn-top" style="padding:6px 11px;">${n}</button>`).join('')}
+                                </div>
+                            </div>
+                            <div id="liq-aj-preview" style="padding:10px; border-radius:8px; background:#0f172a; border:1px solid #334155; font-size:0.82rem;"></div>
+                        </div>`,
+                    showCancelButton: true,
+                    confirmButtonText: '💾 Aplicar Ajuste',
+                    cancelButtonText: 'Cancelar',
+                    confirmButtonColor: '#10b981',
+                    didOpen: () => {
+                        const modEl = document.getElementById('liq-aj-mod');
+                        const insEl = document.getElementById('liq-aj-ins');
+                        const insWrap = document.getElementById('liq-aj-ins-wrap');
+                        const cantEl = document.getElementById('liq-aj-cant');
+                        const prevEl = document.getElementById('liq-aj-preview');
+                        const refresh = () => {
+                            const m = modEl.value;
+                            insWrap.style.display = m === 'LAMDA_ESTANDAR' ? 'block' : 'none';
+                            if (m === 'SIN_EMPAQUE') cantEl.value = '0';
+                            else if (Number(cantEl.value || 0) === 0) cantEl.value = '1';
+                            const c = Math.max(0, Number(cantEl.value || 0));
+                            const unit = Number(insEl?.selectedOptions?.[0]?.dataset?.final || viva.catalogo_estandar_vivo?.costo_unitario_final || 363);
+                            const costo = m === 'LAMDA_ESTANDAR' ? Number((unit * c).toFixed(2)) : 0;
+                            prevEl.innerHTML = `Cargo empaque: <strong style="color:${costo > 0 ? '#fda4af' : '#6ee7b7'};">${fmtMoneda(costo)}</strong> (previo: ${fmtMoneda(act.costo_empaque_lamda || 0)})`;
+                        };
+                        modEl.addEventListener('change', refresh);
+                        insEl.addEventListener('change', refresh);
+                        cantEl.addEventListener('input', refresh);
+                        document.querySelectorAll('[data-liq-chip]').forEach(btn => {
+                            btn.addEventListener('click', () => {
+                                const n = Number(btn.getAttribute('data-liq-chip'));
+                                cantEl.value = String(n);
+                                if (n === 0) modEl.value = 'SIN_EMPAQUE';
+                                else if (modEl.value === 'SIN_EMPAQUE') modEl.value = 'LAMDA_ESTANDAR';
+                                refresh();
+                            });
+                        });
+                        refresh();
+                    },
+                    preConfirm: () => {
+                        const m = document.getElementById('liq-aj-mod').value;
+                        const c = Math.max(0, Math.round(Number(document.getElementById('liq-aj-cant').value || 0)));
+                        return {
+                            modalidad: c === 0 ? 'SIN_EMPAQUE' : m,
+                            cantidad: c,
+                            insumo_id: m === 'LAMDA_ESTANDAR' ? Number(document.getElementById('liq-aj-ins')?.value || 0) || undefined : undefined,
+                            actor: 'Liquidación Nodos'
+                        };
+                    }
+                });
+                if (!r.isConfirmed || !r.value) return;
+                const sRes = await fetch(`/api/produccion/nodos/pedidos/${Number(pedidoId)}/ajustar-empaque`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(r.value)
+                });
+                const sData = await sRes.json();
+                if (!sRes.ok || !sData.ok) throw new Error(sData.error || 'No se pudo ajustar el empaque');
+                await cargarTableroLiquidacion(true);
+                await Swal.fire({
+                    icon: 'success',
+                    title: 'Empaque actualizado',
+                    background: '#151e2e',
+                    color: '#f8fafc',
+                    text: `Cargo: ${fmtMoneda(sData.costo_empaque_lamda || 0)} · Utilidad recalc. automáticamente.${(sData.debito_cta_cte_ajustado || sData.ajuste_cta_cte_registrado) ? ' Se registró AJUSTE_EMPAQUE_NODO en Cta. Cte.' : ''}`
+                });
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#151e2e', color: '#f8fafc' });
             }
         }
 

@@ -10,7 +10,9 @@
 const ESTADOS_VC = {
     ESPERANDO_PEDIDO: 'ESPERANDO_PEDIDO',
     ESPERANDO_ARTICULOS: 'ESPERANDO_ARTICULOS',
-    ESPERANDO_EMPAQUE: 'ESPERANDO_EMPAQUE'
+    ESPERANDO_EMPAQUE: 'ESPERANDO_EMPAQUE',
+    AJUSTE_ESPERANDO_PEDIDO: 'AJUSTE_ESPERANDO_PEDIDO',
+    AJUSTE_ESPERANDO_BOLSA: 'AJUSTE_ESPERANDO_BOLSA'
 };
 
 // Códigos de hardware (comandos del sistema)
@@ -19,7 +21,8 @@ const SYSTEM_COMMANDS = {
     ENTER: 'CMD-ON',
     BOLSA_1: 'CMD-BOLSA-1',
     BOLSA_2: 'CMD-BOLSA-2',
-    SIN_BOLSA: 'CMD-SIN-BOLSA'
+    SIN_BOLSA: 'CMD-SIN-BOLSA',
+    EDIT_EMPAQUE: 'CMD-EDIT-EMPAQUE'
 };
 
 function vc_normalizarComando(raw) {
@@ -36,6 +39,11 @@ const vc_estado_actual = {
     vecino_info: null,
     empaque_config: null,
     empaque_bolsas_cantidad: null,
+    empaque_modalidad_elegida: '',
+    empaque_insumo_elegido: null,
+    empaque_override_sesion_modalidad: '',
+    empaque_override_sesion_insumo_id: null,
+    ajuste_pedido_data: null,
     empaques_extra: [],
     articulos: [],
     errores: {}, // Contenedor persistente de fallos
@@ -338,10 +346,77 @@ document.addEventListener('keydown', (e) => {
 // 4. LÓGICA DE TRANSICIÓN DE UI
 // ==========================================
 
+function vc_poblarSelectInsumosEmpaqueOverride() {
+    const sel = document.getElementById('vc-empaque-insumo-select');
+    if (!sel) return;
+    const modOv = String(vc_estado_actual.empaque_override_sesion_modalidad || '').toUpperCase();
+    const lista = (vc_insumosEmpaqueCache || []).filter(i => i.es_empaque_servicio_lamda !== false || modOv === 'PROPIO_GESTOR');
+    if (modOv === 'LAMDA_ESTANDAR' && lista.length > 0) {
+        sel.style.display = 'inline-block';
+        const actual = vc_estado_actual.empaque_override_sesion_insumo_id || '';
+        sel.innerHTML = lista.map(i => `<option value="${i.id}" ${String(i.id) === String(actual) ? 'selected' : ''}>${i.nombre} ($${Number(i.costo_unitario_final || (Number(i.costo_patron || 0) * 1.21)).toLocaleString('es-AR')} c/u)</option>`).join('');
+        if (!actual && lista[0]) {
+            vc_estado_actual.empaque_override_sesion_insumo_id = Number(lista[0].id);
+        }
+    } else {
+        sel.style.display = 'none';
+    }
+}
+
+window.vc_cambiarOverrideEmpaque = function(val) {
+    vc_estado_actual.empaque_override_sesion_modalidad = String(val || '').trim().toUpperCase();
+    if (vc_estado_actual.empaque_override_sesion_modalidad !== 'LAMDA_ESTANDAR') {
+        vc_estado_actual.empaque_override_sesion_insumo_id = null;
+    }
+    vc_poblarSelectInsumosEmpaqueOverride();
+    const hint = document.getElementById('vc-empaque-override-hint');
+    if (hint) {
+        if (vc_estado_actual.empaque_override_sesion_modalidad === 'LAMDA_ESTANDAR') hint.textContent = 'Forzado en esta sesión: Bolsa LAMDA (con cargo).';
+        else if (vc_estado_actual.empaque_override_sesion_modalidad === 'PROPIO_GESTOR') hint.textContent = 'Forzado en esta sesión: Bolsa Propia del Nodo ($0).';
+        else if (vc_estado_actual.empaque_override_sesion_modalidad === 'SIN_EMPAQUE') hint.textContent = 'Forzado en esta sesión: Sin Bolsa ($0, cierre directo).';
+        else hint.innerHTML = 'Podés cambiar antes/durante el pistoleo o pistolear <code>CMD-EDIT-EMPAQUE</code> luego de cerrar.';
+    }
+    if (vc_estado_actual.estado === ESTADOS_VC.ESPERANDO_EMPAQUE || vc_estado_actual.estado === ESTADOS_VC.AJUSTE_ESPERANDO_BOLSA) {
+        vc_actualizarUI_PorEstado();
+    }
+};
+
+window.vc_cambiarInsumoEmpaqueOverride = function(val) {
+    const id = Number(val || 0);
+    vc_estado_actual.empaque_override_sesion_insumo_id = id > 0 ? id : null;
+    vc_estado_actual.empaque_insumo_elegido = id > 0 ? id : null;
+};
+
+window.vc_setOrigenEmpaqueMesa = function(mod) {
+    const m = String(mod || '').trim().toUpperCase();
+    if (m === 'PROPIO_GESTOR') {
+        const propio = vc_estado_actual.empaque_config?.propio_vinculado || vc_estado_actual.ajuste_pedido_data?.empaque_config_viva?.propio_vinculado;
+        if (!propio) {
+            vc_beepError();
+            vc_mostrarFeedback('Esta tienda no tiene un stock de bolsas propias vinculado.', 'error');
+            return;
+        }
+        vc_estado_actual.empaque_modalidad_elegida = 'PROPIO_GESTOR';
+        vc_estado_actual.empaque_insumo_elegido = Number(propio.insumo_id);
+    } else {
+        const catDef = vc_estado_actual.empaque_config?.catalogo_estandar_vivo || vc_estado_actual.ajuste_pedido_data?.empaque_config_viva?.catalogo_estandar_vivo;
+        vc_estado_actual.empaque_modalidad_elegida = 'LAMDA_ESTANDAR';
+        vc_estado_actual.empaque_insumo_elegido = catDef?.insumo_id ? Number(catDef.insumo_id) : null;
+    }
+    vc_actualizarUI_PorEstado();
+};
+
+window.vc_iniciarAjusteEmpaqueCerrado = function() {
+    vc_estado_actual.estado = ESTADOS_VC.AJUSTE_ESPERANDO_PEDIDO;
+    vc_estado_actual.ajuste_pedido_data = null;
+    vc_beepSuccess();
+    vc_actualizarUI_PorEstado();
+};
+
 function vc_abrirModal() {
     // Inicializar Motor de Audio ante primer interacción real de usuario (para saltear políticas de autoplay del navegador)
     initAudioSystem();
-    vc_cargarInsumosEmpaque();
+    vc_cargarInsumosEmpaque().then(() => vc_poblarSelectInsumosEmpaqueOverride());
     
     const modal = document.getElementById('modal-verificacion-continua');
     if (modal) {
@@ -432,36 +507,88 @@ function vc_actualizarUI_PorEstado() {
         vc_renderizarTablaArticulos();
         vc_actualizarBarraDeProgreso();
         vc_limpiarFeedback();
-    } else if (vc_estado_actual.estado === ESTADOS_VC.ESPERANDO_EMPAQUE) {
-        headerDiv.style.backgroundColor = '#0f766e';
+    } else if (vc_estado_actual.estado === ESTADOS_VC.ESPERANDO_EMPAQUE || vc_estado_actual.estado === ESTADOS_VC.AJUSTE_ESPERANDO_BOLSA) {
+        const esAjusteCerrado = vc_estado_actual.estado === ESTADOS_VC.AJUSTE_ESPERANDO_BOLSA;
+        headerDiv.style.backgroundColor = esAjusteCerrado ? '#b45309' : '#0f766e';
         headerIcon.textContent = '🛍️';
-        estadoTexto.textContent = 'CONFIRMAR EMPAQUE EN MESA';
-        scannerBox.style.borderColor = '#0f766e';
-        scannerBox.style.backgroundColor = '#f0fdfa';
+        estadoTexto.textContent = esAjusteCerrado ? 'AJUSTAR EMPAQUE DE PEDIDO CERRADO' : 'CONFIRMAR EMPAQUE EN MESA';
+        scannerBox.style.borderColor = esAjusteCerrado ? '#b45309' : '#0f766e';
+        scannerBox.style.backgroundColor = esAjusteCerrado ? '#fffbeb' : '#f0fdfa';
         scannerBox.style.padding = '10px';
         scannerInput.style.padding = '10px';
         scannerInput.style.fontSize = '18px';
         scannerLabel.textContent = 'Pistoleá en la mesa: CON 1 BOLSA, CON 2 BOLSAS o SIN BOLSA:';
-        scannerLabel.style.color = '#115e59';
+        scannerLabel.style.color = esAjusteCerrado ? '#92400e' : '#115e59';
         scannerInput.placeholder = 'CMD-BOLSA-1 / CMD-BOLSA-2 / CMD-SIN-BOLSA...';
 
-        const cfgEmp = vc_estado_actual.empaque_config || {};
+        const cfgEmp = esAjusteCerrado
+            ? (vc_estado_actual.ajuste_pedido_data?.empaque_config_viva || {})
+            : (vc_estado_actual.empaque_config || {});
+        const propio = cfgEmp.propio_vinculado || null;
+        const catVivo = cfgEmp.catalogo_estandar_vivo || {};
+        const modDefault = String(cfgEmp.modalidad_default || cfgEmp.modalidad_default_nodo || cfgEmp.modalidad || 'SIN_EMPAQUE').toUpperCase();
+
+        // Determinar origen efectivo (si no fue elegido manualmente, usar override de sesión o default de tienda)
+        let modElegida = vc_estado_actual.empaque_modalidad_elegida
+            || vc_estado_actual.empaque_override_sesion_modalidad
+            || (modDefault === 'PROPIO_GESTOR' && propio && Number(propio.stock_actual || 0) > 0 ? 'PROPIO_GESTOR' : 'LAMDA_ESTANDAR');
+        if (modElegida === 'PROPIO_GESTOR' && !propio) modElegida = 'LAMDA_ESTANDAR';
+        if (modElegida === 'SIN_EMPAQUE') modElegida = 'LAMDA_ESTANDAR';
+        vc_estado_actual.empaque_modalidad_elegida = modElegida;
+
         const titEl = document.getElementById('vc-empaque-titulo');
         const subEl = document.getElementById('vc-empaque-subtitulo');
         const stEl = document.getElementById('vc-empaque-stock-badge');
+        const alertPropioEl = document.getElementById('vc-empaque-alerta-propio');
+        const btnLamda = document.getElementById('btn-vc-origen-lamda');
+        const btnPropio = document.getElementById('btn-vc-origen-propio');
+
+        const pedAjuste = esAjusteCerrado ? vc_estado_actual.ajuste_pedido_data?.pedido : null;
+        const precioFinalLamda = Number(catVivo.costo_unitario_final ?? 363);
+        const precioNetoLamda = Number(catVivo.costo_unitario_neto ?? 300);
+
         if (titEl) {
-            titEl.textContent = `🛍️ ¿Lleva ${cfgEmp.insumo_nombre || 'Bolsa papel madera 38 x 25,5 cm'}?`;
+            titEl.textContent = esAjusteCerrado && pedAjuste
+                ? `🛍️ Ajustar empaque #${pedAjuste.codigo_pedido} — ${pedAjuste.nombre_marca} (${pedAjuste.vecino_nombre})`
+                : `🛍️ ¿Lleva bolsa? (${modDefault === 'PROPIO_GESTOR' ? 'Default: Bolsa Propia' : (modDefault === 'LAMDA_ESTANDAR' ? 'Default: Bolsa LAMDA' : 'Default: Sin Empaque')})`;
         }
         if (subEl) {
-            const cargoTxt = cfgEmp.modalidad === 'PROPIO_GESTOR'
-                ? 'Bolsas propias del nodo ($0) · Descuenta inventario'
-                : (cfgEmp.criterio_cobro === 'FIJO_PRUDENCIAL'
-                    ? 'Pistoleá CON 1 BOLSA, CON 2 BOLSAS o SIN BOLSA en la mesa'
-                    : 'Se computa según las bolsas confirmadas en mesa');
-            subEl.textContent = cargoTxt;
+            subEl.textContent = modElegida === 'PROPIO_GESTOR'
+                ? `Usando Bolsa Propia del Nodo: ${propio?.nombre_bolsa || 'Bolsas propias'} ($0 en liquidación · descuenta inventario propio)`
+                : `Usando Bolsa LAMDA: ${catVivo.nombre_bolsa || 'Bolsa papel madera'} ($${precioNetoLamda.toLocaleString('es-AR')} + IVA = $${precioFinalLamda.toLocaleString('es-AR')} c/u)`;
+        }
+        if (btnLamda) {
+            const actL = modElegida === 'LAMDA_ESTANDAR';
+            btnLamda.style.background = actL ? '#0f766e' : '#f8fafc';
+            btnLamda.style.color = actL ? '#fff' : '#0f766e';
+            btnLamda.textContent = `📦 Bolsa LAMDA ($${precioFinalLamda.toLocaleString('es-AR')} c/u)`;
+        }
+        if (btnPropio) {
+            if (propio) {
+                btnPropio.style.display = 'inline-block';
+                const actP = modElegida === 'PROPIO_GESTOR';
+                btnPropio.style.background = actP ? '#059669' : '#ecfdf5';
+                btnPropio.style.color = actP ? '#fff' : '#065f46';
+                btnPropio.textContent = `🏷️ Bolsa Propia ($0 · Stock: ${propio.stock_actual ?? 'N/D'} u.)`;
+            } else {
+                btnPropio.style.display = 'none';
+            }
+        }
+        if (alertPropioEl) {
+            if (propio && Number(propio.stock_actual || 0) <= 0) {
+                alertPropioEl.style.display = 'block';
+                alertPropioEl.textContent = `🔴 Stock agotado de bolsas propias (${propio.nombre_bolsa}: ${propio.stock_actual} u.). Si lleva bolsa, usá Bolsa LAMDA ($${precioFinalLamda.toLocaleString('es-AR')} c/u) y avisá reposición al Nodo.`;
+            } else if (propio && propio.alerta_reserva) {
+                alertPropioEl.style.display = 'block';
+                alertPropioEl.textContent = `🟠 Reserva baja de bolsas propias (${propio.nombre_bolsa}: ${propio.stock_actual} u. · umbral ≤ ${propio.umbral_reserva || 30} u.). Avisar reposición al dueño del Nodo.`;
+            } else {
+                alertPropioEl.style.display = 'none';
+            }
         }
         if (stEl) {
-            const stockEmpNum = cfgEmp.insumo_stock_actual != null ? Number(cfgEmp.insumo_stock_actual) : null;
+            const stockEmpNum = modElegida === 'PROPIO_GESTOR'
+                ? (propio?.stock_actual != null ? Number(propio.stock_actual) : null)
+                : (catVivo.stock_actual != null ? Number(catVivo.stock_actual) : (cfgEmp.insumo_stock_actual != null ? Number(cfgEmp.insumo_stock_actual) : null));
             const umbralReserva = Number(cfgEmp.umbral_reserva || 30);
             const enReserva = stockEmpNum !== null && stockEmpNum <= umbralReserva;
             if (enReserva) {
@@ -471,15 +598,30 @@ function vc_actualizarUI_PorEstado() {
                 stEl.style.border = '1px solid #f59e0b';
             } else {
                 stEl.textContent = stockEmpNum != null ? `Stock: ${stockEmpNum} u.` : 'Stock: N/D';
-                stEl.style.background = '';
-                stEl.style.color = '';
-                stEl.style.border = '';
+                stEl.style.background = '#ccfbf1';
+                stEl.style.color = '#115e59';
+                stEl.style.border = '1px solid #5eead4';
             }
         }
         if (empaquePanel) empaquePanel.style.display = 'block';
-        infoPedidoContainer.style.display = 'flex';
-        progresoSection.style.display = 'block';
+        infoPedidoContainer.style.display = esAjusteCerrado ? 'none' : 'flex';
+        progresoSection.style.display = esAjusteCerrado ? 'none' : 'block';
         tablaContainer.style.display = 'none';
+    } else if (vc_estado_actual.estado === ESTADOS_VC.AJUSTE_ESPERANDO_PEDIDO) {
+        headerDiv.style.backgroundColor = '#b45309';
+        headerIcon.textContent = '🛍️';
+        estadoTexto.textContent = 'AJUSTAR EMPAQUE — ESCANEAR PEDIDO CERRADO';
+        scannerBox.style.borderColor = '#b45309';
+        scannerBox.style.backgroundColor = '#fffbeb';
+        scannerBox.style.padding = '16px';
+        scannerLabel.textContent = 'Pistoleá el código del pedido ya cerrado (#NB-..., QR o ID presupuesto):';
+        scannerLabel.style.color = '#92400e';
+        scannerInput.placeholder = 'Ej: NB-1007 o 8234969...';
+        if (empaquePanel) empaquePanel.style.display = 'none';
+        infoPedidoContainer.style.display = 'none';
+        progresoSection.style.display = 'none';
+        tablaContainer.style.display = 'none';
+        vc_mostrarFeedback('🛠️ Modo Ajuste Post-Cierre activo. Escaneá la hoja del pedido (o CMD-OFF para salir).', 'success');
     }
     
     // Forzar foco en transición
@@ -546,6 +688,9 @@ function vc_resetearMaquinaDeEstados() {
      vc_estado_actual.vecino_info = null;
      vc_estado_actual.empaque_config = null;
      vc_estado_actual.empaque_bolsas_cantidad = null;
+     vc_estado_actual.empaque_modalidad_elegida = '';
+     vc_estado_actual.empaque_insumo_elegido = null;
+     vc_estado_actual.ajuste_pedido_data = null;
      vc_estado_actual.empaques_extra = [];
      vc_estado_actual.articulos = [];
      vc_estado_actual.total_pedidos = 0;
@@ -565,12 +710,43 @@ async function vc_procesarEscaneo(codigo) {
         return;
     }
 
+    if (cmdNorm === vc_normalizarComando(SYSTEM_COMMANDS.EDIT_EMPAQUE)) {
+        vc_beepSuccess();
+        window.vc_iniciarAjusteEmpaqueCerrado();
+        return;
+    }
+
     if (vc_estado_actual.estado === ESTADOS_VC.ESPERANDO_PEDIDO) {
         await vc_buscarYActivarPedido(codigo);
     } else if (vc_estado_actual.estado === ESTADOS_VC.ESPERANDO_ARTICULOS) {
         vc_procesarArticuloFisico(codigo);
-    } else if (vc_estado_actual.estado === ESTADOS_VC.ESPERANDO_EMPAQUE) {
+    } else if (vc_estado_actual.estado === ESTADOS_VC.ESPERANDO_EMPAQUE || vc_estado_actual.estado === ESTADOS_VC.AJUSTE_ESPERANDO_BOLSA) {
         vc_procesarEscaneoEmpaque(codigo);
+    } else if (vc_estado_actual.estado === ESTADOS_VC.AJUSTE_ESPERANDO_PEDIDO) {
+        await vc_resolverPedidoParaAjuste(codigo);
+    }
+}
+
+async function vc_resolverPedidoParaAjuste(codigo) {
+    try {
+        const res = await fetch(`/api/produccion/nodos/pedidos/resolver-empaque?codigo=${encodeURIComponent(codigo)}`);
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            throw new Error(data.error || 'Pedido de Nodo no encontrado.');
+        }
+        if (!data.pedido.editable) {
+            throw new Error(`No editable: ${data.pedido.motivo_bloqueo || 'Pedido bloqueado'}`);
+        }
+        vc_estado_actual.ajuste_pedido_data = data;
+        vc_estado_actual.empaque_modalidad_elegida = '';
+        vc_estado_actual.empaque_insumo_elegido = null;
+        vc_estado_actual.estado = ESTADOS_VC.AJUSTE_ESPERANDO_BOLSA;
+        vc_beepSuccess();
+        vc_actualizarUI_PorEstado();
+        vc_mostrarFeedback(`✅ Pedido #${data.pedido.codigo_pedido} (${data.pedido.nombre_marca} · ${data.pedido.vecino_nombre}). Actual: ${data.pedido.empaque_cantidad_usada} bolsa(s). Pistoleá el nuevo empaque.`, 'success');
+    } catch (err) {
+        vc_beepError();
+        vc_mostrarFeedback(`❌ ${err.message}`, 'error');
     }
 }
 
@@ -585,10 +761,23 @@ function vc_procesarEscaneoEmpaque(codigo) {
     if (cmdNorm === vc_normalizarComando(SYSTEM_COMMANDS.SIN_BOLSA)) {
         return vc_confirmarEmpaqueMesa(0);
     }
-    const cfgEmp = vc_estado_actual.empaque_config || {};
-    const codInsumoCfg = String(cfgEmp.insumo_codigo || '').trim();
+    const cfgEmp = vc_estado_actual.estado === ESTADOS_VC.AJUSTE_ESPERANDO_BOLSA
+        ? (vc_estado_actual.ajuste_pedido_data?.empaque_config_viva || {})
+        : (vc_estado_actual.empaque_config || {});
+    const codInsumoCfg = String(cfgEmp.insumo_codigo || cfgEmp.catalogo_estandar_vivo?.codigo || '').trim();
+    const codPropio = String(cfgEmp.propio_vinculado?.codigo || '').trim();
     const ingEncontrado = vc_buscarInsumoEmpaquePorCodigo(codigo);
+    if (codPropio && String(codigo || '').trim() === codPropio) {
+        vc_estado_actual.empaque_modalidad_elegida = 'PROPIO_GESTOR';
+        vc_estado_actual.empaque_insumo_elegido = Number(cfgEmp.propio_vinculado.insumo_id);
+        return vc_confirmarEmpaqueMesa(1);
+    }
     if ((codInsumoCfg && String(codigo || '').trim() === codInsumoCfg) || ingEncontrado) {
+        if (ingEncontrado) {
+            const esPropio = cfgEmp.propio_vinculado && Number(ingEncontrado.id) === Number(cfgEmp.propio_vinculado.insumo_id);
+            vc_estado_actual.empaque_modalidad_elegida = esPropio ? 'PROPIO_GESTOR' : 'LAMDA_ESTANDAR';
+            vc_estado_actual.empaque_insumo_elegido = Number(ingEncontrado.id);
+        }
         return vc_confirmarEmpaqueMesa(1);
     }
 
@@ -596,10 +785,47 @@ function vc_procesarEscaneoEmpaque(codigo) {
     vc_mostrarFeedback(`⚠️ Código "${codigo}" no reconocido para empaque. Pistoleá CON 1 BOLSA, CON 2 BOLSAS o SIN BOLSA en la mesa.`, 'error');
 }
 
-function vc_confirmarEmpaqueMesa(cantidad) {
+async function vc_confirmarEmpaqueMesa(cantidad) {
     const cant = Math.max(0, Math.round(Number(cantidad || 0)));
+    const modalidadElegida = cant === 0
+        ? 'SIN_EMPAQUE'
+        : (vc_estado_actual.empaque_modalidad_elegida || vc_estado_actual.empaque_override_sesion_modalidad || 'LAMDA_ESTANDAR');
+    const insumoElegido = cant === 0
+        ? null
+        : (vc_estado_actual.empaque_insumo_elegido || vc_estado_actual.empaque_override_sesion_insumo_id || null);
+
+    if (vc_estado_actual.estado === ESTADOS_VC.AJUSTE_ESPERANDO_BOLSA && vc_estado_actual.ajuste_pedido_data?.pedido?.id) {
+        const pedAj = vc_estado_actual.ajuste_pedido_data.pedido;
+        try {
+            const res = await fetch(`/api/produccion/nodos/pedidos/${pedAj.id}/ajustar-empaque`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    modalidad: modalidadElegida,
+                    cantidad: cant,
+                    insumo_id: insumoElegido,
+                    actor: 'Manos Libres (CMD-EDIT-EMPAQUE)'
+                })
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) throw new Error(data.error || 'Error ajustando empaque');
+            vc_beepVictory();
+            vc_mostrarFeedback(`✅ Empaque actualizado en #${data.codigo_pedido}: ${data.empaque_cantidad_usada} u. (${data.empaque_modalidad === 'PROPIO_GESTOR' ? 'Bolsa Propia $0' : (data.empaque_modalidad === 'SIN_EMPAQUE' ? 'Sin Bolsa $0' : `Bolsa LAMDA $${Number(data.costo_empaque_lamda || 0).toLocaleString('es-AR')}`)})`, 'victory');
+            setTimeout(() => vc_resetearMaquinaDeEstados(), 1800);
+        } catch (err) {
+            vc_beepError();
+            vc_mostrarFeedback(`❌ ${err.message}`, 'error');
+        }
+        return;
+    }
+
     vc_estado_actual.empaque_bolsas_cantidad = cant;
-    vc_cerrarPedidoAutomáticamente({ empaque_bolsas_cantidad: cant });
+    vc_cerrarPedidoAutomáticamente({
+        empaque_bolsas_cantidad: cant,
+        empaque_modalidad_override: modalidadElegida,
+        empaque_insumo_id_override: insumoElegido,
+        forzar_consumo_real: true
+    });
 }
 window.vc_confirmarEmpaqueMesa = vc_confirmarEmpaqueMesa;
 
@@ -980,14 +1206,24 @@ function vc_procesarArticuloFisico(codigo_escaneado) {
     
     // Comprobación de final de pedido (tolerancia flotante para fracciones ej: 0.36)
     if (Math.abs(vc_estado_actual.total_escaneados - vc_estado_actual.total_pedidos) < 0.001 || vc_estado_actual.total_escaneados >= vc_estado_actual.total_pedidos) {
+        const overrideMod = String(vc_estado_actual.empaque_override_sesion_modalidad || '').toUpperCase();
+        if (vc_estado_actual.es_nodo_barrial && overrideMod === 'SIN_EMPAQUE') {
+            vc_cerrarPedidoAutomáticamente({
+                empaque_bolsas_cantidad: 0,
+                empaque_modalidad_override: 'SIN_EMPAQUE',
+                forzar_consumo_real: true
+            });
+            return;
+        }
         const requiereEmpaqueMesa = Boolean(
             vc_estado_actual.es_nodo_barrial &&
-            vc_estado_actual.empaque_config?.requiere_pregunta_mesa &&
             vc_estado_actual.empaque_bolsas_cantidad === null
         );
         if (requiereEmpaqueMesa) {
             vc_playTone(660, 'sine', 0.14);
             setTimeout(() => vc_playTone(880, 'sine', 0.18), 140);
+            vc_estado_actual.empaque_modalidad_elegida = overrideMod || '';
+            vc_estado_actual.empaque_insumo_elegido = vc_estado_actual.empaque_override_sesion_insumo_id || null;
             vc_estado_actual.estado = ESTADOS_VC.ESPERANDO_EMPAQUE;
             vc_actualizarUI_PorEstado();
             return;
@@ -1222,6 +1458,15 @@ function vc_cerrarPedidoAutomáticamente(opts = {}) {
     };
     if (bolsasCantidad !== null && bolsasCantidad !== undefined) {
         payloadCierre.empaque_bolsas_cantidad = bolsasCantidad;
+    }
+    if (opts.empaque_modalidad_override) {
+        payloadCierre.empaque_modalidad_override = opts.empaque_modalidad_override;
+    }
+    if (opts.empaque_insumo_id_override) {
+        payloadCierre.empaque_insumo_id_override = opts.empaque_insumo_id_override;
+    }
+    if (opts.forzar_consumo_real) {
+        payloadCierre.forzar_consumo_real = true;
     }
     if (extrasEmpaque.length > 0) {
         payloadCierre.empaque_insumos = extrasEmpaque;

@@ -584,6 +584,7 @@
         </a>
         <a href="/deposito-nodos" id="btn-top-mesa-armado" class="btn-top">📦 Mesa de Armado</a>
         <a href="/liquidacion-nodos" id="btn-top-liquidacion-nodos" class="btn-top">💰 Liquidación y Cobros</a>
+        <button type="button" id="btn-top-tarifario-empaque" class="btn-top" style="background:#fef3c7; border-color:#f59e0b; color:#92400e; font-weight:800;" onclick="abrirModalTarifarioEmpaqueLamdaCentro()">📦 Tarifario Empaque</button>
         <a href="/clientes-nodos" id="btn-top-clientes-nodos" class="btn-top">👥 Clientes Finales</a>
         <a href="/pages/listado-clientes.html" id="btn-top-clientes-bunker" class="btn-top">📒 Clientes Búnker</a>
         <button type="button" class="btn-top primary" onclick="recargarVistaActiva()">🔄 Actualizar</button>
@@ -4973,8 +4974,8 @@
               <div>
                 <label style="display:block; font-size:0.73rem; font-weight:800; color:#78350f; margin-bottom:3px;">Criterio de cobro</label>
                 <select id="abm-empaque-criterio" onchange="actualizarPreviewEmpaqueAbmCentro()" style="width:100%; padding:7px 9px; border-radius:8px; border:1px solid #f59e0b; font-size:0.78rem; font-weight:700; background:#fff;">
+                  <option value="CONSUMO_REAL" ${(cfgEmpaqueIni.criterio_cobro || 'CONSUMO_REAL') === 'CONSUMO_REAL' ? 'selected' : ''}>Consumo real en mesa</option>
                   <option value="FIJO_PRUDENCIAL" ${cfgEmpaqueIni.criterio_cobro === 'FIJO_PRUDENCIAL' ? 'selected' : ''}>Prudencial (mín. 1 por entrega)</option>
-                  <option value="CONSUMO_REAL" ${cfgEmpaqueIni.criterio_cobro === 'CONSUMO_REAL' ? 'selected' : ''}>Consumo real en mesa</option>
                 </select>
               </div>
             </div>
@@ -4991,8 +4992,8 @@
                 Se imputa en liquidación sin afectar precios del catálogo.
               </div>
             </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:9px; align-items:center;">
-              <label style="display:flex; align-items:center; gap:7px; padding:6px 9px; border-radius:8px; background:#fff; border:1px solid #fcd34d; cursor:pointer; font-size:0.74rem; font-weight:800; color:#78350f;">
+            <div style="display:grid; grid-template-columns:1fr 1.15fr 0.65fr; gap:9px; align-items:end;">
+              <label style="display:flex; align-items:center; gap:7px; padding:6px 9px; border-radius:8px; background:#fff; border:1px solid #fcd34d; cursor:pointer; font-size:0.74rem; font-weight:800; color:#78350f; min-height:36px;">
                 <input type="checkbox" id="abm-empaque-precio-vivo" ${cfgEmpaqueIni.usar_precio_insumo_vivo !== false ? 'checked' : ''} onchange="actualizarPreviewEmpaqueAbmCentro()" />
                 <span>⚡ Precio vivo sincronizado con costo patrón del insumo</span>
               </label>
@@ -5002,7 +5003,18 @@
                   <option value="">— Sin descuento automático de insumo propio —</option>
                 </select>
               </div>
+              <div>
+                <label style="display:block; font-size:0.71rem; font-weight:800; color:#78350f; margin-bottom:2px;">Umbral alerta (u.)</label>
+                <input type="number" step="1" min="1" max="500" id="abm-empaque-umbral" value="${Number(cfgEmpaqueIni.umbral_reserva ?? 30)}" style="width:100%; padding:6px 9px; border-radius:8px; border:1px solid #fcd34d; font-size:0.78rem; font-weight:800; background:#fff;" />
+              </div>
             </div>
+            ${editNodo?.id ? `
+              <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:9px; padding-top:9px; border-top:1px dashed #fcd34d;">
+                <button type="button" class="btn" style="background:#ecfdf5; border-color:#10b981; color:#065f46; font-size:0.75rem; font-weight:800;" onclick="abrirModalStockEmpaquePropioCentro(${Number(editNodo.id)}, '${esc(editNodo.nombre_marca || '')}')">📥 Ingresar / Crear Bolsas Propias del Nodo</button>
+                <button type="button" class="btn" style="background:#fff; border-color:#f59e0b; color:#92400e; font-size:0.75rem; font-weight:800;" onclick="avisarReposicionEmpaquePropioCentro(${Number(editNodo.id)}, '${esc(editNodo.nombre_marca || '')}')">📢 Avisar reposición al Gestor</button>
+                <button type="button" class="btn" style="background:#fef3c7; border-color:#d97706; color:#92400e; font-size:0.75rem; font-weight:800; margin-left:auto;" onclick="abrirModalTarifarioEmpaqueLamdaCentro()">⚡ Tarifario Empaque LAMDA (1 Clic)</button>
+              </div>
+            ` : ''}
           </div>
 
           <div id="abm-perfil-publico-section" style="margin-bottom:12px;">
@@ -6575,7 +6587,8 @@
           const insIdRaw = Number(document.getElementById('abm-empaque-insumo-id')?.value || 0);
           const insPropioRaw = Number(document.getElementById('abm-empaque-insumo-propio')?.value || 0);
           const usarPrecioVivo = Boolean(document.getElementById('abm-empaque-precio-vivo')?.checked ?? true);
-          const critEmp = document.getElementById('abm-empaque-criterio')?.value || 'FIJO_PRUDENCIAL';
+          const critEmp = document.getElementById('abm-empaque-criterio')?.value || 'CONSUMO_REAL';
+          const umbralEmp = Math.max(1, Math.min(500, Number(document.getElementById('abm-empaque-umbral')?.value || 30)));
           const netoEmp = modEmp === 'LAMDA_ESTANDAR'
             ? Math.max(0, Number(document.getElementById('abm-empaque-costo-neto')?.value ?? 300))
             : 0;
@@ -6588,6 +6601,7 @@
             insumo_propio_id: insPropioRaw > 0 ? insPropioRaw : null,
             usar_precio_insumo_vivo: usarPrecioVivo,
             criterio_cobro: critEmp,
+            umbral_reserva: umbralEmp,
             costo_unitario_neto: netoEmp,
             alicuota_iva_pct: ivaEmp
           };
@@ -6741,7 +6755,7 @@
       }
       if (nota) {
         if (mod === 'LAMDA_ESTANDAR') {
-          const crit = selCrit?.value || 'FIJO_PRUDENCIAL';
+          const crit = selCrit?.value || 'CONSUMO_REAL';
           nota.textContent = crit === 'FIJO_PRUDENCIAL'
             ? `Cobra mínimo 1 bolsa ($${fmtPrecio}) por entrega (o consumo real si lleva más).`
             : `Cobra $${fmtPrecio} por cada bolsa efectivamente marcada en mesa de armado.`;
@@ -6767,6 +6781,236 @@
       }
       CSTATE.nodoSeleccionadoId = CSTATE.nodos.find(x => Number(x.id) !== Number(nodoId))?.id || null;
       await cargarResumenNodos(true);
+    }
+
+    async function abrirModalTarifarioEmpaqueLamdaCentro() {
+      try {
+        const res = await fetch('/api/produccion/nodos/config-empaques-servicio');
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo cargar el tarifario');
+        const items = Array.isArray(data.empaques_servicio) ? data.empaques_servicio.map(x => ({ ...x })) : [];
+        const elegibles = Array.isArray(data.insumos_elegibles) ? data.insumos_elegibles : [];
+        let defaultId = Number(data.insumo_empaque_default_id || 199);
+        let ivaGlobal = Number(data.alicuota_iva_empaque_default_pct ?? 21);
+
+        const renderRows = () => items.map((it, idx) => {
+          const neto = Number(it.costo_unitario_neto || 0);
+          const iva = Number(it.alicuota_iva_pct ?? ivaGlobal);
+          const fin = (neto * (1 + iva / 100)).toFixed(2);
+          return `
+            <tr data-emp-row="${idx}">
+              <td style="text-align:center;"><input type="radio" name="emp-srv-default" value="${Number(it.insumo_id)}" ${Number(it.insumo_id) === defaultId ? 'checked' : ''} /></td>
+              <td style="text-align:left;"><strong>#${Number(it.insumo_id)}</strong> ${it.codigo ? `[${esc(it.codigo)}]` : ''} ${esc(it.nombre)}<div style="font-size:0.72rem; color:#64748b;">Stock: ${Number(it.stock_actual || 0)} u.</div></td>
+              <td><input type="number" step="0.01" min="0" data-emp-neto="${idx}" value="${neto}" style="width:92px; padding:5px; border:1px solid #cbd5e1; border-radius:6px; font-weight:700; text-align:right;" /></td>
+              <td><input type="number" step="0.5" min="0" max="50" data-emp-iva="${idx}" value="${iva}" style="width:68px; padding:5px; border:1px solid #cbd5e1; border-radius:6px; font-weight:700; text-align:right;" /></td>
+              <td data-emp-final="${idx}" style="text-align:right; font-weight:800; color:#047857;">$${fin}</td>
+            </tr>`;
+        }).join('');
+
+        const optsAgregar = elegibles
+          .filter(e => !items.some(it => Number(it.insumo_id) === Number(e.insumo_id)))
+          .map(e => `<option value="${Number(e.insumo_id)}">#${Number(e.insumo_id)} · ${esc(e.nombre)} ($${Number(e.costo_patron || 0).toFixed(0)} · Stock ${Number(e.stock_actual || 0)})</option>`)
+          .join('');
+
+        const result = await Swal.fire({
+          title: '📦 Tarifario e Insumos de Empaque LAMDA (1 Clic)',
+          width: '780px',
+          html: `
+            <div style="text-align:left; font-size:0.84rem; color:#0f172a;">
+              <div style="background:#fef3c7; border:1px solid #f59e0b; border-radius:8px; padding:8px 10px; margin-bottom:10px; font-size:0.78rem; color:#78350f;">
+                Actualizá el precio neto o el insumo estándar una sola vez: se propaga automáticamente a todos los Nodos en <strong>LAMDA Estándar</strong> con precio vivo, sin alterar pedidos históricos.
+              </div>
+              <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
+                <label style="font-weight:700;">IVA por defecto (%):</label>
+                <input type="number" id="swal-emp-iva-global" step="0.5" min="0" max="50" value="${ivaGlobal}" style="width:76px; padding:5px; border:1px solid #cbd5e1; border-radius:6px; font-weight:700;" />
+              </div>
+              <table style="width:100%; border-collapse:collapse; font-size:0.8rem;">
+                <thead><tr style="background:#f1f5f9;"><th style="padding:6px;">Default</th><th style="padding:6px; text-align:left;">Insumo</th><th style="padding:6px; text-align:right;">Neto ($)</th><th style="padding:6px; text-align:right;">IVA (%)</th><th style="padding:6px; text-align:right;">Final c/IVA</th></tr></thead>
+                <tbody id="swal-emp-srv-tbody">${renderRows()}</tbody>
+              </table>
+              ${optsAgregar ? `
+                <div style="display:flex; gap:8px; align-items:center; margin-top:12px;">
+                  <select id="swal-emp-add-select" style="flex:1; padding:6px; border:1px solid #cbd5e1; border-radius:6px; font-size:0.78rem;">
+                    <option value="">— Agregar otro insumo al catálogo de empaque —</option>${optsAgregar}
+                  </select>
+                  <button type="button" id="swal-emp-add-btn" class="btn solid-blue" style="padding:6px 10px; font-size:0.76rem;">➕ Agregar</button>
+                </div>` : ''}
+            </div>`,
+          showCancelButton: true,
+          confirmButtonText: '⚡ Guardar y propagar en 1 clic',
+          cancelButtonText: 'Cancelar',
+          confirmButtonColor: '#d97706',
+          didOpen: () => {
+            const recalc = () => {
+              items.forEach((_, idx) => {
+                const n = Number(document.querySelector(`[data-emp-neto="${idx}"]`)?.value || 0);
+                const iv = Number(document.querySelector(`[data-emp-iva="${idx}"]`)?.value || 0);
+                const td = document.querySelector(`[data-emp-final="${idx}"]`);
+                if (td) td.textContent = `$${(n * (1 + iv / 100)).toFixed(2)}`;
+              });
+            };
+            document.getElementById('swal-emp-srv-tbody')?.addEventListener('input', recalc);
+            document.getElementById('swal-emp-add-btn')?.addEventListener('click', () => {
+              const sel = document.getElementById('swal-emp-add-select');
+              const addId = Number(sel?.value || 0);
+              const found = elegibles.find(e => Number(e.insumo_id) === addId);
+              if (!found) return;
+              items.push({
+                insumo_id: Number(found.insumo_id),
+                codigo: found.codigo || '',
+                nombre: found.nombre || '',
+                stock_actual: Number(found.stock_actual || 0),
+                costo_unitario_neto: Number(found.costo_patron || 0),
+                alicuota_iva_pct: Number(document.getElementById('swal-emp-iva-global')?.value || ivaGlobal),
+                activo: true
+              });
+              document.getElementById('swal-emp-srv-tbody').innerHTML = renderRows();
+              sel.querySelector(`option[value="${addId}"]`)?.remove();
+              sel.value = '';
+            });
+          },
+          preConfirm: () => {
+            const defRadio = document.querySelector('input[name="emp-srv-default"]:checked');
+            const ivaDef = Math.max(0, Number(document.getElementById('swal-emp-iva-global')?.value || 21));
+            const payloadItems = items.map((it, idx) => ({
+              insumo_id: Number(it.insumo_id),
+              costo_unitario_neto: Math.max(0, Number(document.querySelector(`[data-emp-neto="${idx}"]`)?.value ?? it.costo_unitario_neto ?? 0)),
+              alicuota_iva_pct: Math.max(0, Number(document.querySelector(`[data-emp-iva="${idx}"]`)?.value ?? it.alicuota_iva_pct ?? ivaDef)),
+              activo: true,
+              es_default: Number(it.insumo_id) === Number(defRadio?.value || defaultId)
+            }));
+            return {
+              insumo_empaque_default_id: Number(defRadio?.value || defaultId),
+              alicuota_iva_empaque_default_pct: ivaDef,
+              empaques_servicio: payloadItems
+            };
+          }
+        });
+        if (!result.isConfirmed || !result.value) return;
+
+        const saveRes = await fetch('/api/produccion/nodos/config-empaques-servicio', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(result.value)
+        });
+        const saveData = await saveRes.json();
+        if (!saveRes.ok || !saveData.ok) throw new Error(saveData.error || 'No se pudo actualizar el tarifario');
+        await Swal.fire({
+          icon: 'success',
+          title: 'Tarifario actualizado',
+          text: `Propagado a ${Number(saveData.nodos_actualizados ?? saveData.nodos_propagados ?? 0)} Nodo(s) con precio vivo. Los pedidos históricos no se alteraron.`
+        });
+        if (document.getElementById('abm-empaque-insumo-id')) {
+          await cargarSelectInsumosEmpaqueAbmCentro();
+        }
+        await cargarResumenNodos(true);
+      } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error', text: err.message });
+      }
+    }
+
+    async function abrirModalStockEmpaquePropioCentro(nodoId, nombreMarca) {
+      const selPropio = document.getElementById('abm-empaque-insumo-propio');
+      const insActualId = Number(selPropio?.value || 0);
+      const umbralActual = Math.max(1, Number(document.getElementById('abm-empaque-umbral')?.value || 30));
+      const { value: form } = await Swal.fire({
+        title: `📥 Bolsas Propias — ${nombreMarca || 'Nodo #' + nodoId}`,
+        width: '540px',
+        html: `
+          <div style="text-align:left; font-size:0.84rem; display:flex; flex-direction:column; gap:9px;">
+            <label style="display:flex; gap:7px; align-items:center; font-weight:700;">
+              <input type="checkbox" id="swal-bp-crear" ${insActualId > 0 ? '' : 'checked'} onchange="document.getElementById('swal-bp-nombre-wrap').style.display=this.checked?'block':'none';" />
+              <span>Crear un insumo nuevo de bolsa propia para este Nodo</span>
+            </label>
+            <div id="swal-bp-nombre-wrap" style="display:${insActualId > 0 ? 'none' : 'block'};">
+              <label style="display:block; font-size:0.75rem; font-weight:700; margin-bottom:2px;">Nombre del insumo propio</label>
+              <input type="text" id="swal-bp-nombre" value="Bolsas propias ${esc(nombreMarca || '')}" style="width:100%; padding:7px; border:1px solid #cbd5e1; border-radius:6px;" />
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <div>
+                <label style="display:block; font-size:0.75rem; font-weight:700; margin-bottom:2px;">Cantidad a ingresar / ajustar (±)</label>
+                <input type="number" id="swal-bp-cant" value="50" style="width:100%; padding:7px; border:1px solid #cbd5e1; border-radius:6px; font-weight:800;" />
+              </div>
+              <div>
+                <label style="display:block; font-size:0.75rem; font-weight:700; margin-bottom:2px;">Umbral alerta (u.)</label>
+                <input type="number" id="swal-bp-umbral" min="1" max="500" value="${umbralActual}" style="width:100%; padding:7px; border:1px solid #cbd5e1; border-radius:6px; font-weight:800;" />
+              </div>
+            </div>
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:700; margin-bottom:2px;">Observaciones</label>
+              <input type="text" id="swal-bp-obs" placeholder="Ej: Ingreso de partida traída por el gestor" style="width:100%; padding:7px; border:1px solid #cbd5e1; border-radius:6px;" />
+            </div>
+            <label style="display:flex; gap:7px; align-items:center; font-weight:700; font-size:0.78rem;">
+              <input type="checkbox" id="swal-bp-activar" checked />
+              <span>Activar modalidad "Bolsas Propias del Gestor ($0)"</span>
+            </label>
+          </div>`,
+        showCancelButton: true,
+        confirmButtonText: '💾 Registrar Stock',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#059669',
+        preConfirm: () => {
+          const crear = Boolean(document.getElementById('swal-bp-crear')?.checked);
+          const cant = Number(document.getElementById('swal-bp-cant')?.value || 0);
+          if (!Number.isFinite(cant) || cant === 0) {
+            Swal.showValidationMessage('Ingresá una cantidad distinta de 0.');
+            return false;
+          }
+          return {
+            crear_insumo_nuevo: crear,
+            insumo_propio_id: crear ? undefined : (insActualId || undefined),
+            nombre_nuevo: crear ? (document.getElementById('swal-bp-nombre')?.value?.trim() || undefined) : undefined,
+            cantidad: cant,
+            umbral_reserva: Math.max(1, Number(document.getElementById('swal-bp-umbral')?.value || 30)),
+            observaciones: document.getElementById('swal-bp-obs')?.value?.trim() || 'Ingreso manual de bolsas propias',
+            activar_modalidad_propia: Boolean(document.getElementById('swal-bp-activar')?.checked)
+          };
+        }
+      });
+      if (!form) return;
+      try {
+        const res = await fetch(`/api/produccion/nodos/${Number(nodoId)}/empaque-propio/movimiento-stock`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(form)
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo registrar el movimiento');
+        await Swal.fire({
+          icon: 'success',
+          title: 'Stock actualizado',
+          text: `${data.insumo_nombre || 'Bolsas propias'}: ${data.stock_nuevo ?? data.stock_actual ?? ''} u. disponibles (umbral ${data.umbral_reserva ?? form.umbral_reserva} u.).`
+        });
+        await cargarSelectInsumosEmpaqueAbmCentro(null, Number(data.insumo_id || data.insumo_propio_id || 0));
+        const inpUmb = document.getElementById('abm-empaque-umbral');
+        if (inpUmb) inpUmb.value = String(data.umbral_reserva ?? form.umbral_reserva);
+        if (form.activar_modalidad_propia) {
+          const selMod = document.getElementById('abm-empaque-modalidad');
+          if (selMod) selMod.value = 'PROPIO_GESTOR';
+          actualizarPreviewEmpaqueAbmCentro();
+        }
+        await cargarResumenNodos(true);
+      } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error', text: err.message });
+      }
+    }
+
+    async function avisarReposicionEmpaquePropioCentro(nodoId, nombreMarca) {
+      if (typeof asegurarModalOmnicanalCargado === 'function') {
+        await asegurarModalOmnicanalCargado();
+      }
+      if (typeof window.abrirModalEnvioOmnicanalNodo !== 'function') {
+        Swal.fire({ icon: 'warning', title: 'Modal no disponible', text: 'El Modal Omnicanal aún no está disponible.' });
+        return;
+      }
+      const marca = String(nombreMarca || 'tu tienda').trim();
+      await window.abrirModalEnvioOmnicanalNodo({
+        nodoId: Number(nodoId),
+        adjuntarQrInicial: false,
+        tituloPlantillaPersonalizada: 'Reposición de bolsas propias en depósito',
+        asuntoPersonalizadoInicial: `Reposición de bolsas propias — ${marca}`,
+        mensajePersonalizadoInicial: `Hola! Te avisamos desde el depósito que el stock de bolsas propias de *${marca}* está bajo o agotado. Cuando puedas, acercanos una nueva partida para seguir preparando tus pedidos sin cargo de empaque estándar.`
+      });
     }
 
     document.addEventListener('DOMContentLoaded', async () => {

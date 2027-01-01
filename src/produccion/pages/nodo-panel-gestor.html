@@ -10010,12 +10010,22 @@
       const modActiva = String(pol.modalidad || 'SIN_EMPAQUE').toUpperCase();
       const vivo = pol.catalogo_estandar_vivo || null;
 
+      const propioVinc = pol.propio_vinculado || null;
+      const alertaPropioHtml = (propioVinc && propioVinc.alerta_reserva) ? `
+        <div data-testid="alerta-stock-bolsas-propias-gestor" style="margin-bottom:10px; padding:10px 12px; border-radius:10px; background:${Number(propioVinc.stock_actual || 0) <= 0 ? '#fef2f2' : '#fffbeb'}; border:1.5px solid ${Number(propioVinc.stock_actual || 0) <= 0 ? '#ef4444' : '#f59e0b'}; color:${Number(propioVinc.stock_actual || 0) <= 0 ? '#991b1b' : '#92400e'}; font-size:0.81rem; font-weight:800; line-height:1.4;">
+          ${Number(propioVinc.stock_actual || 0) <= 0
+            ? `🔴 Sin stock de tus bolsas propias en depósito (${esc(propioVinc.nombre_bolsa)}: ${propioVinc.stock_actual} u.). Acercá una nueva partida para evitar cargo de bolsa estándar.`
+            : `🟠 Reserva baja de tus bolsas propias en depósito (${esc(propioVinc.nombre_bolsa)}: quedan ${propioVinc.stock_actual} u. · umbral ≤ ${propioVinc.umbral_reserva || 30} u.). Acercá una reposición a tiempo.`}
+        </div>
+      ` : '';
+
       return `
         <div data-testid="bloque-empaque-tienda" style="background:var(--surface-warm); border:1.5px solid var(--border); border-radius:14px; padding:14px 15px; margin-bottom:16px;">
           <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
             <div style="font-size:0.94rem; font-weight:900; color:var(--text);">📦 Empaque de pedidos en depósito</div>
             ${vivo ? `<span style="font-size:0.74rem; font-weight:800; padding:3px 9px; border-radius:999px; background:#fff; border:1px solid var(--border); color:var(--text);">Tarifa estándar vigente: $${Number(vivo.costo_unitario_neto || 0).toLocaleString('es-AR')} + IVA ($${Number(vivo.costo_unitario_final || 0).toLocaleString('es-AR')} final)</span>` : ''}
           </div>
+          ${alertaPropioHtml}
           <div style="font-size:0.81rem; color:var(--muted); margin-bottom:10px; line-height:1.4;">
             Elegí con qué bolsa se preparan los pedidos de <strong>${esc(GSTATE.nodo?.nombre_marca || 'tu tienda')}</strong>. Los cambios se aplican solo sobre pedidos nuevos armados a partir de ahora.
           </div>
@@ -13831,6 +13841,13 @@
               <div style="font-size:0.72rem; font-weight:800; color:var(--muted); text-transform:uppercase; letter-spacing:0.04em;">Condición de empaque en depósito</div>
               <div style="font-size:0.95rem; font-weight:900; color:var(--text); margin-top:2px;">📦 ${esc(polEmp.titulo_gestor || 'Sin cargo de empaque en depósito')}</div>
               <div style="font-size:0.8rem; color:var(--muted); margin-top:4px; line-height:1.4;">${esc(polEmp.descripcion_gestor || '')}</div>
+              ${(polEmp.propio_vinculado && polEmp.propio_vinculado.alerta_reserva) ? `
+                <div data-testid="alerta-stock-bolsas-propias-liq-gestor" style="margin-top:6px; padding:6px 9px; border-radius:8px; background:${Number(polEmp.propio_vinculado.stock_actual || 0) <= 0 ? '#fef2f2' : '#fffbeb'}; border:1px solid ${Number(polEmp.propio_vinculado.stock_actual || 0) <= 0 ? '#fca5a5' : '#fcd34d'}; color:${Number(polEmp.propio_vinculado.stock_actual || 0) <= 0 ? '#991b1b' : '#92400e'}; font-size:0.75rem; font-weight:800;">
+                  ${Number(polEmp.propio_vinculado.stock_actual || 0) <= 0
+                    ? `🔴 Sin stock de tus bolsas propias (${esc(polEmp.propio_vinculado.nombre_bolsa)}: 0 u.). Acercá reposición para evitar cargo estándar.`
+                    : `🟠 Reserva baja de tus bolsas propias (${esc(polEmp.propio_vinculado.nombre_bolsa)}: quedan ${polEmp.propio_vinculado.stock_actual} u. · umbral ≤ ${polEmp.propio_vinculado.umbral_reserva || 30} u.).`}
+                </div>
+              ` : ''}
             </div>
             <span style="padding:4px 10px; border-radius:999px; font-size:0.74rem; font-weight:900; background:#ffffff; border:1px solid var(--border); color:var(--text);">
               ${polEmp.modalidad === 'DEPOSITO_ESTANDAR'
