@@ -17,6 +17,7 @@
 const db = require('../config/database');
 const BunkerService = require('../../logistica/services/bunkerService');
 const { construirCteReservasUnificadas } = require('../utils/reservasStockSqlHelper');
+const { resolverMargenLamdaEfectivoOferta } = require('./nodosCostosCanonicoService');
 
 let _esquemaCombosListo = false;
 
@@ -1650,9 +1651,11 @@ async function cotizarYAprobarCombo(payload = {}) {
                 LIMIT 1 FOR UPDATE
             `, [nid, catalogoRow.id]);
 
-            const margenLamdaNodo = (ofExRes.rowCount > 0 && ofExRes.rows[0].margen_lamda_override_pct !== null && ofExRes.rows[0].margen_lamda_override_pct !== undefined)
-                ? Number(ofExRes.rows[0].margen_lamda_override_pct)
-                : Number(nf.margen_lamda_def ?? 25);
+            const margenLamdaNodo = resolverMargenLamdaEfectivoOferta({
+                margenLamdaOverridePct: ofExRes.rowCount > 0 ? ofExRes.rows[0].margen_lamda_override_pct : null,
+                margenLamdaProductoPct: catalogoRow?.margen_lamda_pct ?? estructura.margen_lamda_pct,
+                margenLamdaDefaultNodoPct: nf.margen_lamda_def
+            });
             const baseNodoEfectivo = (estructura.precio_manual_override !== null && Number(estructura.precio_manual_override) > 0)
                 ? Math.round(Number(estructura.precio_manual_override))
                 : (estructura.modo_precio_combo === 'SUMA_BASES_HIJOS_AJUSTADA'
@@ -2235,9 +2238,11 @@ async function recalcularCombosAfectadosPorCambio(runner = null, {
             `, [m.catalogo_id]);
 
             for (const ofRow of ofRes.rows) {
-                const margenLamdaNodo = (ofRow.margen_lamda_override_pct !== null && ofRow.margen_lamda_override_pct !== undefined)
-                    ? Number(ofRow.margen_lamda_override_pct)
-                    : Number(ofRow.margen_lamda_def ?? 25);
+                const margenLamdaNodo = resolverMargenLamdaEfectivoOferta({
+                    margenLamdaOverridePct: ofRow.margen_lamda_override_pct,
+                    margenLamdaProductoPct: m.margen_lamda_pct ?? estructura.margen_lamda_pct,
+                    margenLamdaDefaultNodoPct: ofRow.margen_lamda_def
+                });
                 const baseNodoEfectivo = (estructura.precio_manual_override !== null && Number(estructura.precio_manual_override) > 0)
                     ? Math.round(Number(estructura.precio_manual_override))
                     : (estructura.modo_precio_combo === 'SUMA_BASES_HIJOS_AJUSTADA'

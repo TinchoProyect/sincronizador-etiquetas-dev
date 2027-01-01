@@ -98,7 +98,8 @@ const {
     calcularCostoUnicoProduccionArticulo,
     calcularPrecioBaseTiendaOpA,
     recalcularOfertaSimbioticaPorcentaje,
-    recalcularOfertaSegunModoGestor
+    recalcularOfertaSegunModoGestor,
+    resolverMargenLamdaEfectivoOferta
 } = require('./nodosCostosCanonicoService');
 const {
     normalizarClausulaGranLaPlataYEntreCalles,
@@ -12137,9 +12138,11 @@ async function cotizarYAprobarArticuloNodo(payload = {}) {
                  LIMIT 1 FOR UPDATE`,
                 [nid, articuloRow.id]
             );
-            const margenLamdaEf = (exOferta.rows[0]?.margen_lamda_override_pct !== null && exOferta.rows[0]?.margen_lamda_override_pct !== undefined)
-                ? Number(exOferta.rows[0].margen_lamda_override_pct)
-                : Number(nodo.margen_lamda_default_pct ?? 25);
+            const margenLamdaEf = resolverMargenLamdaEfectivoOferta({
+                margenLamdaOverridePct: exOferta.rows[0]?.margen_lamda_override_pct,
+                margenLamdaProductoPct: articuloRow.margen_lamda_pct ?? calc.margen_lamda_pct,
+                margenLamdaDefaultNodoPct: nodo.margen_lamda_default_pct
+            });
             const baseTienda = Number(baRefCot.costo_base || 0) > 0
                 ? calcularPrecioBaseTiendaOpA({
                     costoMercaderiaYEnvase: Number(baRefCot.costo_base),
@@ -12755,9 +12758,11 @@ async function recalcularOfertasYCatalogoDesdeCostoUnico(client, {
         const cat = catBySku.get(skuKey);
         if (!cu || !cat) continue;
 
-        const margenLamdaEf = (ofRow.margen_lamda_override_pct !== null && ofRow.margen_lamda_override_pct !== undefined)
-            ? Number(ofRow.margen_lamda_override_pct)
-            : Number(ofRow.margen_lamda_default_pct ?? 25);
+        const margenLamdaEf = resolverMargenLamdaEfectivoOferta({
+            margenLamdaOverridePct: ofRow.margen_lamda_override_pct,
+            margenLamdaProductoPct: cat.margen_lamda_pct,
+            margenLamdaDefaultNodoPct: ofRow.margen_lamda_default_pct
+        });
 
         let baseTienda = 0;
         if (cu.es_combo && cat.precio_manual_override !== null && Number(cat.precio_manual_override) > 0) {
@@ -12768,9 +12773,13 @@ async function recalcularOfertasYCatalogoDesdeCostoUnico(client, {
                 const cuH = costoUnicoBySku.get(cc.comp_key);
                 const catH = catBySku.get(cc.comp_key);
                 if (cuH) {
-                    const mH = overrideByNodoSku.has(`${Number(ofRow.nodo_id)}::${cc.comp_key}`)
-                        ? overrideByNodoSku.get(`${Number(ofRow.nodo_id)}::${cc.comp_key}`)
-                        : Number(ofRow.margen_lamda_default_pct ?? 25);
+                    const mH = resolverMargenLamdaEfectivoOferta({
+                        margenLamdaOverridePct: overrideByNodoSku.has(`${Number(ofRow.nodo_id)}::${cc.comp_key}`)
+                            ? overrideByNodoSku.get(`${Number(ofRow.nodo_id)}::${cc.comp_key}`)
+                            : null,
+                        margenLamdaProductoPct: catH?.margen_lamda_pct,
+                        margenLamdaDefaultNodoPct: ofRow.margen_lamda_default_pct
+                    });
                     const bh = calcularPrecioBaseTiendaOpA({
                         costoMercaderiaYEnvase: cuH.costo_mercaderia_y_envase,
                         costoManoObra: cuH.costo_mano_obra,
@@ -14167,7 +14176,11 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                     COALESCE(NULLIF(nog.precio_base_nodo_snapshot, 0), nac.precio_base_nodo_final) AS precio_base_nodo_final,
                     COALESCE(NULLIF(nog.precio_base_nodo_snapshot, 0), nac.precio_base_nodo_final) AS precio_base_tienda,
                     nog.margen_lamda_override_pct,
-                    COALESCE(nog.margen_lamda_override_pct, nm_of.margen_lamda_default_pct, 25.00) AS margen_lamda_efectivo_pct,
+                    CASE
+                        WHEN nog.margen_lamda_override_pct IS NOT NULL THEN nog.margen_lamda_override_pct
+                        WHEN nac.margen_lamda_pct IS NOT NULL AND ABS(nac.margen_lamda_pct - 25.00) > 0.009 THEN nac.margen_lamda_pct
+                        ELSE COALESCE(nm_of.margen_lamda_default_pct, nac.margen_lamda_pct, 25.00)
+                    END AS margen_lamda_efectivo_pct,
                     COALESCE(nac.es_combo, ba.es_combo, false) AS es_combo,
                     nac.firma_combo,
                     COALESCE(nac.disponibilidad_stock_modo, 'AUTO') AS disponibilidad_stock_modo,
@@ -39302,6 +39315,7 @@ async function obtenerMargenesLamdaTienda(nodoIdOrSlug) {
                     COALESCE(bf.nombre, ba.rubro, nac.familia_bunker_nombre, nac.categoria_familiar, 'Almacén') AS familia_nombre,
                     COALESCE(nac.es_combo, ba.es_combo, false) AS es_combo,
                     COALESCE(nac.modalidad_operativa, 'FRACCIONADO_PLANTA') AS modalidad_operativa,
+                    COALESCE(nac.margen_lamda_pct, 25.00)::numeric(6,2) AS nac_margen_lamda_pct,
                     COALESCE(ba.costo_base, nac.costo_puro_total, 0)::numeric(14,2) AS ba_costo_base,
                     ba.minutos_mano_obra AS ba_minutos_mano_obra,
                     ba.tarifa_colaborador_id AS ba_tarifa_colaborador_id,
@@ -39356,7 +39370,12 @@ async function obtenerMargenesLamdaTienda(nodoIdOrSlug) {
         const tieneOverride = r.margen_lamda_override_pct !== null && r.margen_lamda_override_pct !== undefined;
         if (tieneOverride) conExcepcion++;
         if (r.publicado_tienda === true) publicados++;
-        const margenLamdaEf = tieneOverride ? Number(r.margen_lamda_override_pct) : margenDefaultTienda;
+        const margenCatalogoPct = Number(r.nac_margen_lamda_pct ?? 25);
+        const margenLamdaEf = resolverMargenLamdaEfectivoOferta({
+            margenLamdaOverridePct: r.margen_lamda_override_pct,
+            margenLamdaProductoPct: margenCatalogoPct,
+            margenLamdaDefaultNodoPct: margenDefaultTienda
+        });
 
         const recetaDormida = Boolean(r.ba_tiene_receta && String(r.ba_modo_abastecimiento || 'AUTO').toUpperCase() === 'COMPRA_DIRECTA');
         let costMercYEnv = Number(r.ba_costo_base || 0);
@@ -39425,6 +39444,7 @@ async function obtenerMargenesLamdaTienda(nodoIdOrSlug) {
             iva_pct: ivaPct,
             iibb_tienda_pct: iibbTienda,
             margen_lamda_override_pct: tieneOverride ? Number(r.margen_lamda_override_pct) : null,
+            margen_lamda_catalogo_pct: margenCatalogoPct,
             margen_lamda_efectivo_pct: margenLamdaEf,
             es_excepcion: tieneOverride,
             precio_base_tienda: precioBaseTienda,
@@ -39474,7 +39494,12 @@ async function actualizarMargenLamdaGeneralTienda(nodoIdOrSlug, payload = {}) {
     const nodoId = dataActual.nodo.id;
     const margenAnterior = dataActual.nodo.margen_lamda_default_pct;
 
-    const afectados = dataActual.articulos.filter(a => resetearExcepciones || !a.es_excepcion);
+    const afectados = dataActual.articulos.filter(a => {
+        if (resetearExcepciones) {
+            return Math.abs(Number(a.margen_lamda_catalogo_pct ?? 25) - 25) <= 0.009;
+        }
+        return !a.es_excepcion && Math.abs(Number(a.margen_lamda_catalogo_pct ?? 25) - 25) <= 0.009;
+    });
     const excepcionesPreservadas = resetearExcepciones ? 0 : dataActual.resumen.con_excepcion;
     const excepcionesReseteadas = resetearExcepciones ? dataActual.resumen.con_excepcion : 0;
 

@@ -1371,11 +1371,15 @@
     }
 
     function obtenerEtiquetaBotonImpactar() {
-        const b2bCount = STATE.listasSeleccionadas.size;
+        const resMay = STATE.simulacionActual ? calcularResumenMayorista(STATE.simulacionActual, true) : { visibles: [] };
+        const b2bRealesCount = (resMay.visibles || []).filter(r =>
+            STATE.listasSeleccionadas.has(Number(r.lista_id)) &&
+            !STATE.skusExcluidos.has(norm(r.articulo_numero || r.sku))
+        ).length;
         const nodosCount = STATE.incluirCanalNodos ? STATE.nodosSeleccionados.size : 0;
-        if (b2bCount > 0 && nodosCount === 0) return '✅ Impactar Mayoristas (Nodos retenidos)';
-        if (b2bCount > 0 && nodosCount > 0) return `✅ Impactar Mayoristas + ${nodosCount} Nodo${nodosCount === 1 ? '' : 's'}`;
-        if (b2bCount === 0 && nodosCount > 0) return `✅ Actualizar ${nodosCount} Nodo${nodosCount === 1 ? '' : 's'}`;
+        if (b2bRealesCount === 0 && nodosCount > 0) return `✅ Impactar en ${nodosCount} Tienda${nodosCount === 1 ? '' : 's'} Nodo${nodosCount === 1 ? '' : 's'}`;
+        if (b2bRealesCount > 0 && nodosCount === 0) return '✅ Impactar Mayoristas (Nodos retenidos)';
+        if (b2bRealesCount > 0 && nodosCount > 0) return `✅ Impactar Mayoristas + ${nodosCount} Nodo${nodosCount === 1 ? '' : 's'}`;
         return '✅ Impactar selección';
     }
 

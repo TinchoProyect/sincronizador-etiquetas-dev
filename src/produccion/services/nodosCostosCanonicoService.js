@@ -790,9 +790,42 @@ function recalcularOfertaSegunModoGestor({
     });
 }
 
+const MARGEN_LAMDA_BASE_ESTANDAR_PCT = 25;
+
+/**
+ * Jerarquía canónica de Margen LAMDA para una oferta Tienda × Producto:
+ *   1. Excepción puntual cargada a mano para esa Tienda × Producto (`margen_lamda_override_pct`).
+ *   2. Margen propio escalonado del producto (`nodos_articulos_catalogo.margen_lamda_pct != 25`).
+ *   3. Margen general de la tienda (`nodos_maestro.margen_lamda_default_pct`).
+ *   4. Fallback estándar (25%).
+ */
+function resolverMargenLamdaEfectivoOferta({
+    margenLamdaOverridePct = null,
+    margenLamdaProductoPct = null,
+    margenLamdaDefaultNodoPct = null
+} = {}) {
+    if (margenLamdaOverridePct !== null && margenLamdaOverridePct !== undefined && String(margenLamdaOverridePct).trim() !== '') {
+        const n = Number(margenLamdaOverridePct);
+        if (Number.isFinite(n)) return round2(n);
+    }
+    if (margenLamdaProductoPct !== null && margenLamdaProductoPct !== undefined && String(margenLamdaProductoPct).trim() !== '') {
+        const p = Number(margenLamdaProductoPct);
+        if (Number.isFinite(p) && Math.abs(p - MARGEN_LAMDA_BASE_ESTANDAR_PCT) > 0.009) {
+            return round2(p);
+        }
+    }
+    if (margenLamdaDefaultNodoPct !== null && margenLamdaDefaultNodoPct !== undefined && String(margenLamdaDefaultNodoPct).trim() !== '') {
+        const d = Number(margenLamdaDefaultNodoPct);
+        if (Number.isFinite(d)) return round2(d);
+    }
+    return MARGEN_LAMDA_BASE_ESTANDAR_PCT;
+}
+
 module.exports = {
     round2,
     round4,
+    MARGEN_LAMDA_BASE_ESTANDAR_PCT,
+    resolverMargenLamdaEfectivoOferta,
     ESCALA_MARGEN_LAMDA_PESO_DEFAULT,
     normalizarEscalaMargenLamdaPeso,
     resolverMargenLamdaPorPeso,

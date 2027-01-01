@@ -49,7 +49,8 @@ const {
     resolverTarifaActivaColaborador,
     calcularCostoUnicoProduccionArticulo,
     calcularPrecioBaseTiendaOpA,
-    recalcularOfertaSimbioticaPorcentaje
+    recalcularOfertaSimbioticaPorcentaje,
+    resolverMargenLamdaEfectivoOferta
 } = require('./nodosCostosCanonicoService');
 
 const normSku = (s) => String(s || '').trim().toUpperCase();
@@ -3298,9 +3299,11 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
 
         const ofertas = snapshot.ofertasPorCatalogoId.get(cat.id) || [];
         for (const ofe of ofertas) {
-            const margenLamdaEfectivo = (ofe.margen_lamda_override_pct !== null && ofe.margen_lamda_override_pct !== undefined)
-                ? Number(ofe.margen_lamda_override_pct)
-                : Number(ofe.margen_lamda_default_pct ?? cat.margen_lamda_pct ?? 25);
+            const margenLamdaEfectivo = resolverMargenLamdaEfectivoOferta({
+                margenLamdaOverridePct: ofe.margen_lamda_override_pct,
+                margenLamdaProductoPct: cat.margen_lamda_pct,
+                margenLamdaDefaultNodoPct: ofe.margen_lamda_default_pct
+            });
 
             let baseEscalon1Nodo = nuevoBaseFinal;
             if (itemCanon.esCombo) {
@@ -3313,10 +3316,16 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                     for (const cc of compsCombo) {
                         const canonHijo = canonicoNodosPorSku.get(cc.componente_key);
                         if (canonHijo?.costoUnico) {
+                            const ofHijo = (snapshot.ofertasPorCatalogoId.get(canonHijo.cat.id) || []).find(x => Number(x.nodo_id) === Number(ofe.nodo_id));
+                            const margenHijoEf = resolverMargenLamdaEfectivoOferta({
+                                margenLamdaOverridePct: ofHijo?.margen_lamda_override_pct,
+                                margenLamdaProductoPct: canonHijo.cat.margen_lamda_pct,
+                                margenLamdaDefaultNodoPct: ofe.margen_lamda_default_pct
+                            });
                             const bh = calcularPrecioBaseTiendaOpA({
                                 costoMercaderiaYEnvase: canonHijo.costoUnico.costo_mercaderia_y_envase,
                                 costoManoObra: canonHijo.costoUnico.costo_mano_obra,
-                                margenLamdaPct: margenLamdaEfectivo,
+                                margenLamdaPct: margenHijoEf,
                                 ivaPct: canonHijo.costoUnico.iva_pct,
                                 coberturaFiscalMonto: canonHijo.costoUnico.cobertura_fiscal_monto,
                                 iibbPct: canonHijo.cat.iibb_pct ?? 4

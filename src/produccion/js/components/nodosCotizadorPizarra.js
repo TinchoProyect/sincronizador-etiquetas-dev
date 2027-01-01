@@ -157,6 +157,7 @@
     };
 
     let _timerBusquedaMatriz = null;
+    let _seqBusquedaMatriz = 0;
 
     function fmtMoneda(val, decimales = 0) {
         const num = Number(val) || 0;
@@ -629,6 +630,10 @@
     function renderizarSubTabActiva() {
         const body = document.getElementById('nodos-subtab-body');
         if (!body) return;
+        const activeEl = document.activeElement;
+        const conservarFocoSearch = activeEl && activeEl.id === 'matriz-search-input';
+        const caretStart = conservarFocoSearch ? activeEl.selectionStart : null;
+        const caretEnd = conservarFocoSearch ? activeEl.selectionEnd : null;
         if (ESTADO_NODOS.subTabActiva === 'entrada_a') {
             body.innerHTML = renderizarVistaEntradaA();
             if (ESTADO_NODOS.entradaA.modoOrigen === 'combo' && window.CombosPizarra && typeof window.CombosPizarra.inicializar === 'function') {
@@ -641,6 +646,15 @@
             body.innerHTML = renderizarVistaEntradaB();
         } else {
             body.innerHTML = renderizarVistaMatrizGobernanza();
+        }
+        if (conservarFocoSearch) {
+            const newSearch = document.getElementById('matriz-search-input');
+            if (newSearch && typeof newSearch.focus === 'function') {
+                newSearch.focus();
+                if (caretStart !== null && caretEnd !== null && typeof newSearch.setSelectionRange === 'function') {
+                    try { newSearch.setSelectionRange(caretStart, caretEnd); } catch (_) {}
+                }
+            }
         }
         renderizarDrawerNodosSiAbierto();
     }
@@ -677,7 +691,7 @@
                             🏘️ Por Nodo
                         </button>
                     </div>
-                    <div style="font-size:0.74rem; color:#94a3b8;">
+                    <div id="matriz-resultados-resumen" style="font-size:0.74rem; color:#94a3b8;">
                         Mostrando <strong>${ESTADO_NODOS.catalogo.length}</strong> de <strong>${ESTADO_NODOS.catalogoTotal}</strong> artículos · Página ${ESTADO_NODOS.catalogoPage} / ${ESTADO_NODOS.catalogoTotalPages}
                     </div>
                 </div>
@@ -718,6 +732,11 @@
             </div>
         `;
 
+        return `${barraFiltros}<div id="matriz-resultados-host">${renderizarBloqueResultadosMatriz()}</div>`;
+    }
+
+    function renderizarBloqueResultadosMatriz() {
+        const persp = ESTADO_NODOS.perspectivaMatriz || 'producto';
         const paginador = `
             <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px; font-size:0.78rem; color:#94a3b8;">
                 <span>Total: ${ESTADO_NODOS.catalogoTotal} artículos</span>
@@ -730,11 +749,24 @@
                 </div>
             </div>
         `;
-
         if (persp === 'nodo') {
-            return barraFiltros + renderizarTablaMatrizPorNodo() + paginador;
+            return renderizarTablaMatrizPorNodo() + paginador;
         }
-        return barraFiltros + renderizarTablaMatrizPorProducto() + paginador;
+        return renderizarTablaMatrizPorProducto() + paginador;
+    }
+
+    function actualizarResultadosMatrizSinPerderFoco() {
+        const host = document.getElementById('matriz-resultados-host');
+        if (!host) {
+            renderizarSubTabActiva();
+            return;
+        }
+        host.innerHTML = renderizarBloqueResultadosMatriz();
+        const resEl = document.getElementById('matriz-resultados-resumen');
+        if (resEl) {
+            resEl.innerHTML = `Mostrando <strong>${ESTADO_NODOS.catalogo.length}</strong> de <strong>${ESTADO_NODOS.catalogoTotal}</strong> artículos · Página ${ESTADO_NODOS.catalogoPage} / ${ESTADO_NODOS.catalogoTotalPages}`;
+        }
+        renderizarDrawerNodosSiAbierto();
     }
 
     function renderizarTablaMatrizPorProducto() {
@@ -1073,11 +1105,12 @@
             el.style.color = '#fbbf24';
             el.textContent = '⏳ Guardando…';
         } else if (tipo === 'ok') {
+            const msg = texto || '✓ Guardado';
             el.style.color = '#34d399';
-            el.textContent = '✓ Guardado';
+            el.textContent = msg;
             setTimeout(() => {
-                if (el.textContent === '✓ Guardado') el.textContent = '';
-            }, 2200);
+                if (el.textContent === msg) el.textContent = '';
+            }, 2600);
         } else if (tipo === 'error') {
             el.style.color = '#f87171';
             el.textContent = `✕ Error${texto ? ' · ' + texto.slice(0, 18) : ''}`;
@@ -1134,7 +1167,15 @@
             }
             const rowEl = document.querySelector(`[data-cat-row="${catalogoId}"]`);
             if (rowEl && art) rowEl.style.opacity = art.activo ? '1' : '0.62';
-            pintarEstadoCelda(statusKey, 'ok');
+            const esMargenUpdate = payload && payload.margen_lamda_pct !== undefined;
+            const nTiendas = Number(art?.tiendas_actualizadas || 0);
+            const textoOk = esMargenUpdate
+                ? (nTiendas > 0 ? `✓ Aplicado en ${nTiendas} tienda${nTiendas === 1 ? '' : 's'}` : '✓ Aplicado en tiendas')
+                : '✓ Guardado';
+            pintarEstadoCelda(statusKey, 'ok', textoOk);
+            if (esMargenUpdate && typeof window.refrescarRadarCostos === 'function') {
+                Promise.resolve(window.refrescarRadarCostos()).catch(() => {});
+            }
         } catch (err) {
             if (isCheckbox && controlEl) controlEl.checked = Boolean(prevChecked);
             else if (controlEl && prevVal !== null) controlEl.value = prevVal;
@@ -2684,8 +2725,14 @@
         onInputBusquedaMatriz: (val) => {
             ESTADO_NODOS.filtroBusqueda = val;
             ESTADO_NODOS.catalogoPage = 1;
+            const seq = ++_seqBusquedaMatriz;
             clearTimeout(_timerBusquedaMatriz);
-            _timerBusquedaMatriz = setTimeout(() => cargarCatalogoModular().then(() => renderizarSubTabActiva()), 240);
+            _timerBusquedaMatriz = setTimeout(() => {
+                cargarCatalogoModular().then(() => {
+                    if (seq !== _seqBusquedaMatriz) return;
+                    actualizarResultadosMatrizSinPerderFoco();
+                });
+            }, 200);
         },
         cambiarFiltroMatriz: (campo, val) => {
             ESTADO_NODOS[campo] = val;
