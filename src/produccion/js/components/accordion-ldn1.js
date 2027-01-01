@@ -3608,6 +3608,7 @@ window.auditarEstadoListasArticuloPizarra = function(art, costoBaseTotalSim, ins
     let maxDiffNodos = 0;
     let precioLista1BD = 0;
     let precioLista1Nuevo = 0;
+    let dispLista1 = false;
     let precioLista6BD = 0;
     let precioLista6Nuevo = 0;
     let dispLista6 = false;
@@ -3632,7 +3633,8 @@ window.auditarEstadoListasArticuloPizarra = function(art, costoBaseTotalSim, ins
                 Math.abs((parseFloat(laSim.precio_simulado) || 0) - (parseFloat(laSim.precio_inicial_simulado) || 0)) > 0.5
             ))
         );
-        if (esNodos && (!laActual || (laActual.disponible === false && !dispCambio))) return;
+        if (!laActual && !(laSim && laSim.disponible === true)) return;
+        if (esNodos && laActual && laActual.disponible === false && !dispCambio) return;
         if (!esNodos && laActual && laActual.disponible === false && !editManualSesion) return;
 
         if (laActual && laActual.disponible !== false) {
@@ -3663,9 +3665,10 @@ window.auditarEstadoListasArticuloPizarra = function(art, costoBaseTotalSim, ins
         const precioObjEff = esNodos ? Math.round(precioObj) : precioObj;
 
         const precioBD = parseFloat(laActual?.precio_final || 0);
-        if (idx === 0 || Number(l.id) === 1) {
+        if (Number(l.id) === 1 || (idx === 0 && !dispLista1 && precioLista1BD === 0)) {
             precioLista1BD = precioBD;
             precioLista1Nuevo = precioObjEff;
+            if (Number(l.id) === 1) dispLista1 = Boolean(laActual && laActual.disponible !== false);
         }
         if (Number(l.id) === 6 || String(l.nombre || '').toLowerCase().includes('consumidor')) {
             precioLista6BD = precioBD;
@@ -3678,16 +3681,7 @@ window.auditarEstadoListasArticuloPizarra = function(art, costoBaseTotalSim, ins
             dispLista8 = Boolean(laActual && laActual.disponible !== false);
         }
 
-        if (!laActual) {
-            if (esNodos) {
-                listasNodosPendientesCount++;
-                if (Math.abs(precioObjEff) > Math.abs(maxDiffNodos)) maxDiffNodos = precioObjEff;
-            } else {
-                listasMayoristasPendientesCount++;
-                if (Math.abs(precioObjEff) > Math.abs(maxDiffMayorista)) maxDiffMayorista = precioObjEff;
-            }
-            return;
-        }
+        if (!laActual) return;
         const costoSinInsSimLista = (casc && isFinite(casc.costoBaseSinInsumosLista))
             ? Number(casc.costoBaseSinInsumosLista.toFixed(2))
             : costoSinInsSim;
@@ -3737,6 +3731,7 @@ window.auditarEstadoListasArticuloPizarra = function(art, costoBaseTotalSim, ins
         listasOfrecidas,
         precioLista1BD,
         precioLista1Nuevo,
+        dispLista1,
         precioLista6BD,
         precioLista6Nuevo,
         dispLista6,
@@ -3954,12 +3949,8 @@ window.auditarEstadoFraccionesMono = function(ingredienteId) {
         const costoSinInsSim = costoBaseTotal - insListaAplicado;
 
         let costoSinInsBD = parseFloat(art.costo_base) || 0;
-        if (laArt && laArt.costo_base_sobrescrito !== null && laArt.costo_base_sobrescrito !== undefined && parseFloat(laArt.costo_base_sobrescrito) > 0) {
-            const costoKiloBD = parseFloat(laArt.costo_base_sobrescrito);
-            const costoBultoBD = costoKiloBD * kilos;
-            if (Math.abs(costoSinInsSim - costoBultoBD) < 0.05 || Math.abs(costoSinInsSim - costoSinInsBD) >= 0.05) {
-                costoSinInsBD = costoBultoBD;
-            }
+        if (costoSinInsBD <= 0 && laArt && laArt.disponible !== false && laArt.costo_base_sobrescrito !== null && laArt.costo_base_sobrescrito !== undefined && parseFloat(laArt.costo_base_sobrescrito) > 0) {
+            costoSinInsBD = parseFloat(laArt.costo_base_sobrescrito) * kilos;
         }
         const costoOficialBD = costoSinInsBD + insListaAplicado;
 
@@ -4004,6 +3995,7 @@ window.auditarEstadoFraccionesMono = function(ingredienteId) {
             varCostoPct,
             precioLista1BD,
             precioLista1Nuevo,
+            dispLista1: Boolean(auditListas.dispLista1),
             varL1Pct,
             precioLista6BD: auditListas.precioLista6BD,
             precioLista6Nuevo: auditListas.precioLista6Nuevo,
@@ -4059,16 +4051,35 @@ window.impactarFraccionQuirurgica = async function(sku, ingredienteId) {
 
     const art = (master?.articulosBunker || []).find(a => (a.articulo_id || '').trim().toLowerCase() === sku.trim().toLowerCase());
     const artName = art?.descripcion_generada || art?.descripcion || sku;
+    const listasActivasMaster = (master?.listasPrecios || []).filter(l => l.activa !== false);
+    const nodosListIds = new Set(listasActivasMaster.filter(l => String(l.canal_comercial || '').toUpperCase() === 'NODOS' || Number(l.id) === 8).map(l => Number(l.id)));
+    const laArtsSku = (master?.articulosListas || []).filter(la => String(la.articulo_numero || '').trim().toLowerCase() === sku.trim().toLowerCase() && la.disponible !== false);
+    const participaEnNodos = laArtsSku.some(la => nodosListIds.has(Number(la.lista_id)));
+    const tieneMayoristasActivas = laArtsSku.some(la => !nodosListIds.has(Number(la.lista_id)));
+    const esExclusivoNodos = participaEnNodos && !tieneMayoristasActivas;
 
-    const { isConfirmed } = await Swal.fire({
+    const chkNodosQuirurgicoHtml = participaEnNodos ? `
+        <div style="margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: rgba(139, 92, 246, 0.14); border: 1px solid rgba(167, 139, 250, 0.45); font-size: 0.78rem;">
+            <label style="display: flex; align-items: flex-start; gap: 7px; cursor: pointer; color: #e9d5ff; font-weight: 700;">
+                <input type="checkbox" id="chk-quirurgico-sinc-nodos" ${esExclusivoNodos ? 'checked' : ''} style="margin-top: 2px; accent-color: #8b5cf6; cursor: pointer;">
+                <span>🏘️ Sincronizar también Canal Nodos (Lista 8 + catálogo y tiendas preservando margen del gestor)</span>
+            </label>
+            <div style="font-size: 0.70rem; color: #cbd5e1; margin-top: 3px;">
+                ${esExclusivoNodos ? 'Artículo exclusivo de Canal Nodos (0 listas mayoristas activas): tildado automáticamente.' : 'Si lo dejás destildado, solo se actualizan las listas mayoristas B2B.'}
+            </div>
+        </div>
+    ` : '';
+
+    const swalRes = await Swal.fire({
         title: `💾 Impactar en Base de Datos`,
         html: `
             <div style="text-align: left; font-size: 0.85rem; color: #e2e8f0;">
                 <p style="margin-bottom: 6px;">¿Deseas impactar en la base de datos oficial <strong>únicamente</strong> este artículo?</p>
                 <div style="background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.3); padding: 8px 12px; border-radius: 6px; margin-top: 8px;">
                     <div style="font-weight: 700; color: #34d399;">[${sku}] ${artName}</div>
-                    <div style="font-size: 0.75rem; color: #94a3b8; margin-top: 4px;">Se actualizará el costo base y los precios de todas las listas activas en PostgreSQL respetando insumos y mano de obra.</div>
+                    <div style="font-size: 0.75rem; color: #94a3b8; margin-top: 4px;">Se actualizará el costo base y los precios de las listas activas asignadas en PostgreSQL respetando insumos y mano de obra.</div>
                 </div>
+                ${chkNodosQuirurgicoHtml}
             </div>
         `,
         icon: 'question',
@@ -4078,10 +4089,14 @@ window.impactarFraccionQuirurgica = async function(sku, ingredienteId) {
         confirmButtonColor: '#10b981',
         cancelButtonColor: '#64748b',
         confirmButtonText: 'Sí, Impactar Este Artículo',
-        cancelButtonText: 'Cancelar'
+        cancelButtonText: 'Cancelar',
+        preConfirm: () => ({
+            sincronizarNodos: participaEnNodos ? Boolean(document.getElementById('chk-quirurgico-sinc-nodos')?.checked) : false
+        })
     });
 
-    if (!isConfirmed) return;
+    if (!swalRes.isConfirmed) return;
+    const sincNodosQuirurgico = Boolean(swalRes.value?.sincronizarNodos);
 
     try {
         Swal.fire({
@@ -4099,7 +4114,8 @@ window.impactarFraccionQuirurgica = async function(sku, ingredienteId) {
                 articulos_target_ids: [sku],
                 nuevo_costo_patron: ctxIng ? ctxIng.costoVivoSim : undefined,
                 ap_codigo: (ctxIng && ctxIng.esTostaderoLDN4) ? ctxIng.apCodigo : undefined,
-                nuevo_costo_base_ap: (ctxIng && ctxIng.esTostaderoLDN4) ? ctxIng.costoBaseApSim : undefined
+                nuevo_costo_base_ap: (ctxIng && ctxIng.esTostaderoLDN4) ? ctxIng.costoBaseApSim : undefined,
+                sincronizar_nodos: sincNodosQuirurgico
             })
         });
 
@@ -4456,12 +4472,13 @@ window.propagarIngredienteAFraccionesMono = async function(ingredienteId, opcion
                 <div>${fmtVarPill(row.varCostoPct)}</div>
             </td>
             <td style="padding: 6px 4px; text-align: right; white-space:nowrap;">
+                ${(row.dispLista1 || !row.dispLista8) ? `
                 <div>
                     <span style="color:#94a3b8; font-size:0.68rem;">L1: $${(row.precioLista1BD || 0).toLocaleString('es-AR', {minimumFractionDigits: 2})}</span>
                     <span style="color:#64748b; margin:0 2px;">→</span>
                     <strong style="color:#38bdf8;">$${(row.precioLista1Nuevo || 0).toLocaleString('es-AR', {minimumFractionDigits: 2})}</strong>
                     ${fmtVarPill(row.varL1Pct)}
-                </div>
+                </div>` : (!row.dispLista6 ? `<div style="font-size:0.63rem; color:#94a3b8;">Exclusivo Canal Nodos</div>` : '')}
                 ${l6Html}
                 ${l8Html}
             </td>
@@ -4702,14 +4719,15 @@ window.propagarIngredienteAFraccionesMono = async function(ingredienteId, opcion
         const estadoPost = window.auditarEstadoFraccionesMono(ingredienteId);
         const omitidosList = Array.isArray(resData.omitidos) ? resData.omitidos : [];
         const advList = Array.isArray(resData.advertencias) ? resData.advertencias : [];
-        const hayObs = omitidosList.length > 0 || advList.length > 0 || estadoPost.pendientes > 0 || (nodosInfoMono.tieneNodos && !sincronizarNodosMono);
+        const quedanNodosPend = !sincronizarNodosMono && estadoPost.pendientesSoloNodos > 0;
+        const hayObs = omitidosList.length > 0 || advList.length > 0 || estadoPost.pendientes > 0 || (nodosInfoMono.tieneNodos && quedanNodosPend);
 
         const verifHtml = estadoPost.pendientes === 0
             ? `<div style="margin-top:8px; padding:6px 10px; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.4); border-radius:5px; font-size:0.76rem; color:#6ee7b7;">✅ <strong>Verificado contra PostgreSQL:</strong> 0 pendientes (${estadoPost.total}/${estadoPost.total} fracciones al día).</div>`
             : `<div style="margin-top:8px; padding:6px 10px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.4); border-radius:5px; font-size:0.76rem; color:#fcd34d;">🟡 <strong>Quedan ${estadoPost.pendientes} pendiente(s)</strong> (ej. artículos destildados o con revisión requerida).</div>`;
 
         const nodosPostHtml = (nodosInfoMono.tieneNodos && typeof window.renderAvisoPostNodosPizarra === 'function')
-            ? window.renderAvisoPostNodosPizarra(sincronizarNodosMono, nodosInfoMono, `Propagación [#${ing.id}] ${ing.nombre}`)
+            ? window.renderAvisoPostNodosPizarra(sincronizarNodosMono, { ...nodosInfoMono, hayCambiosPendientesNodos: quedanNodosPend }, `Propagación [#${ing.id}] ${ing.nombre}`)
             : '';
 
         const omitidosHtml = omitidosList.length > 0

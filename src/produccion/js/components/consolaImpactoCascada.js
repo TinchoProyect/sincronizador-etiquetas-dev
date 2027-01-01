@@ -1646,13 +1646,16 @@
         const artMap = new Map();
         const listasNombres = new Set();
         let filasMayoristas = 0;
+        let filasListaBaseNodos = 0;
         let filasGanBajaActivas = 0;
 
         for (const r of (c.listas_b2b || [])) {
             const skuKey = normSkuJs(r.articulo_numero);
             if (STATE.skusExcluidos.has(skuKey)) continue;
             if (!artMap.has(skuKey)) artMap.set(skuKey, r.descripcion_generada || r.articulo_numero);
-            if (String(r.canal_comercial || 'MAYORISTA').toUpperCase() !== 'NODOS') {
+            if (String(r.canal_comercial || 'MAYORISTA').toUpperCase() === 'NODOS') {
+                filasListaBaseNodos += 1;
+            } else {
                 filasMayoristas += 1;
                 if (r.lista_nombre) listasNombres.add(r.lista_nombre);
                 if (r.disponible && r.alerta_ganancia_baja) filasGanBajaActivas += 1;
@@ -1667,11 +1670,12 @@
         const nodosActualizadosIds = new Set(ofeNodos.map(o => Number(o.nodo_id)));
         const nodosRetenidos = Math.max(0, totalNodosActivos - nodosActualizadosIds.size);
 
-        const totalImpactos = filasMayoristas + catNodos.length + ofeNodos.length + artsBunker.length + ings.length + STATE.incluirManualesIds.size;
+        const totalImpactos = filasMayoristas + filasListaBaseNodos + catNodos.length + ofeNodos.length + artsBunker.length + ings.length + STATE.incluirManualesIds.size;
         return {
             totalImpactos,
             articulosCount: artMap.size,
             filasMayoristas,
+            filasListaBaseNodos,
             filasGanBajaActivas,
             listasNombres: Array.from(listasNombres),
             catNodosCount: catNodos.length,
@@ -1691,7 +1695,7 @@
                 ? `<div>• <strong>Listas Mayoristas:</strong> ${resumen.articulosCount} producto(s) · ${resumen.filasMayoristas} precio(s)${resumen.listasNombres.length > 0 ? ` (${esc(resumen.listasNombres.join(', '))})` : ''}.</div>`
                 : `<div style="color:#94a3b8;">• Listas Mayoristas: sin cambios en la selección.</div>`}
             ${STATE.incluirCanalNodos && STATE.nodosSeleccionados.size > 0
-                ? `<div>• <strong>Puerta de Nodos abierta:</strong> ${resumen.ofeNodosCount} oferta(s) en <strong>${esc(resumen.nodosNombres.join(', ') || `${STATE.nodosSeleccionados.size} nodo(s)`)}</strong> (aplica automáticamente el margen de cada titular).${resumen.nodosRetenidos > 0 ? ` <span style="color:#94a3b8;">${resumen.nodosRetenidos} nodo(s) quedan retenidos intactos.</span>` : ''}</div>`
+                ? `<div>• <strong>Puerta de Nodos abierta:</strong> ${resumen.ofeNodosCount} oferta(s) en <strong>${esc(resumen.nodosNombres.join(', ') || `${STATE.nodosSeleccionados.size} nodo(s)`)}</strong>${resumen.filasListaBaseNodos > 0 ? ` · Lista Base Nodos (L8): ${resumen.filasListaBaseNodos} precio(s)` : ''} (aplica automáticamente el margen de cada titular).${resumen.nodosRetenidos > 0 && resumen.ofeNodosCount > 0 ? ` <span style="color:#94a3b8;">${resumen.nodosRetenidos} nodo(s) quedan retenidos intactos.</span>` : ''}</div>`
                 : `<div style="color:#94a3b8;">• <strong>Puerta de Nodos cerrada:</strong> ninguna tienda vecinal será modificada.</div>`}
             ${resumen.filasGanBajaActivas > 0 ? `<div style="color:#fde68a;margin-top:4px;">• ⚠️ ${resumen.filasGanBajaActivas} fila(s) activa(s) quedan debajo del piso de Ganancia Real (${fmtMoney(STATE.pisoGananciaReal)}).</div>` : ''}
             ${resumen.manualesOptInCount > 0 ? `<div style="color:#93c5fd;">• ✏️ ${resumen.manualesOptInCount} precio(s) manual(es) marcado(s) serán actualizados.</div>` : ''}
@@ -1885,8 +1889,22 @@
         STATE.cargando = false;
         if (radar && STATE.modo === 'RADAR') {
             STATE.simulacionActual = sincronizarSimulacionDesdeRadar(radar);
-            if (!opts?.tabInicial) {
+            const tabIniRaw = String(opts?.tabInicial || '').trim();
+            if (!tabIniRaw) {
                 STATE.tabActiva = seleccionarTabInicialInteligente(STATE.simulacionActual);
+            }
+            if (['catalogo_nodos', 'puerta_nodos', 'ofertas_nodos'].includes(tabIniRaw)) {
+                const pnIni = obtenerPuertaNodos(STATE.simulacionActual);
+                const nodosConPend = (pnIni.por_nodo || []).filter(n => Number(n.ofertas_pendientes || 0) > 0);
+                const hayBaseNodosPend = ((STATE.simulacionActual?.cambios?.catalogo_nodos || []).some(c => pasaFiltroFocoSku(c.sku_nodo)))
+                    || ((STATE.simulacionActual?.cambios?.listas_b2b || []).some(r => String(r.canal_comercial || '').toUpperCase() === 'NODOS' && pasaFiltroFocoSku(r.articulo_numero)));
+                if (nodosConPend.length > 0) {
+                    STATE.incluirCanalNodos = true;
+                    nodosConPend.forEach(n => STATE.nodosSeleccionados.add(Number(n.nodo_id)));
+                } else if (hayBaseNodosPend && (pnIni.por_nodo || []).length > 0) {
+                    STATE.incluirCanalNodos = true;
+                    (pnIni.por_nodo || []).forEach(n => STATE.nodosSeleccionados.add(Number(n.nodo_id)));
+                }
             }
         }
         renderizarModal();

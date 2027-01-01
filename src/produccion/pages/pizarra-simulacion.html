@@ -1882,7 +1882,7 @@
     }
   </style>
   <script src="/shared/busqueda-articulo-helper.js?v=20270101_buscador_nomenclador_v2"></script>
-  <script src="/js/components/accordion-ldn1.js?v=20270101_buscador_nomenclador_v2"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20270101_nodos_exclusivos_y_cascada_v3"></script>
   <script src="/js/components/modalGestionCostos.js?v=20270101_promo_selector_v2"></script>
 </head>
 
@@ -4038,7 +4038,8 @@
             Math.abs((parseFloat(laSim.precio_simulado) || 0) - (parseFloat(laSim.precio_inicial_simulado) || 0)) > TOLERANCIA_REDONDEO_LDN4
           ))
         );
-        if (esNodos && (!laActual || (laActual.disponible === false && !dispCambio))) return;
+        if (!laActual && !(laSim && laSim.disponible === true)) return;
+        if (esNodos && laActual && laActual.disponible === false && !dispCambio) return;
         if (!esNodos && laActual && laActual.disponible === false && !editManualSesion) return;
 
         const cascadaL = calcularCascadaArticuloLista(art.articulo_id, l.id);
@@ -4054,16 +4055,7 @@
         const tolPrecio = esNodos ? 1.00 : TOLERANCIA_REDONDEO_LDN4;
         const tolCosto = esNodos ? 0.05 : TOLERANCIA_REDONDEO_LDN4;
 
-        if (!laActual) {
-          if (esNodos) {
-            listasNodosDesactualizadas++;
-            if (Math.abs(precioObjetivoEff) > Math.abs(maxDiffNodos)) maxDiffNodos = precioObjetivoEff;
-          } else {
-            listasMayoristasDesactualizadas++;
-            if (Math.abs(precioObjetivoEff) > Math.abs(maxDiffMayorista)) maxDiffMayorista = precioObjetivoEff;
-          }
-          return;
-        }
+        if (!laActual) return;
 
         const precioBD = Number((parseFloat(laActual.precio_final) || 0).toFixed(2));
         const diffP = Number((precioObjetivoEff - precioBD).toFixed(2));
@@ -7339,11 +7331,14 @@
           : 'Sin ofertas directas en esta categoría'
       };
 
-      // --- LDN 2: Transición / Transformados Mono-Ingrediente (Con Receta, sin mezclar Mixes de LDN 3) ---
+      // --- LDN 2: Transición / Transformados Mono-Ingrediente (Con Receta, excluyendo WIP/AP/UP internos) ---
       const transformadosLDN2 = articulosBunker.filter(art => {
         const esPackPadre = (art.es_pack === true || Boolean(art.pack_hijo_codigo)) && !art.tiene_receta;
         if (art.tiene_receta !== true && !esPackPadre) return false;
         if (Number(art.familia_id || 0) === 42) return false;
+        const tipoEstLdn2 = art.ldn_canonica?.tipoEstructura || '';
+        if (tipoEstLdn2 === 'WIP_AP' || tipoEstLdn2 === 'WIP_UP' || tipoEstLdn2 === 'WIP_PREMEZCLA') return false;
+        if (typeof esArticuloInternoNoComercialPizarra === 'function' && esArticuloInternoNoComercialPizarra(art)) return false;
 
         const skuEvaluado = esPackPadre ? (art.pack_hijo_codigo || '').trim() : art.articulo_id;
         const recsDelArt = recetas.filter(r => (r.articulo_numero || '').trim().toLowerCase() === skuEvaluado.toLowerCase());
@@ -7355,7 +7350,10 @@
       let pendientesLDN2 = 0;
       transformadosLDN2.forEach(art => {
         try {
-          if (typeof window.auditarEstadoListasArticuloPizarra === 'function' && typeof calcularCostoDirecto === 'function') {
+          if (typeof auditarArticuloHijoLDN4 === 'function') {
+            const aud = auditarArticuloHijoLDN4(art);
+            if (aud && !aud.estaAlDia) pendientesLDN2++;
+          } else if (typeof window.auditarEstadoListasArticuloPizarra === 'function' && typeof calcularCostoDirecto === 'function') {
             const cSim = parseFloat(calcularCostoDirecto(art.articulo_id)) || 0;
             const cBD = parseFloat(art.costo_base) || 0;
             const aud = window.auditarEstadoListasArticuloPizarra(art, cSim, 0, cBD, null);
@@ -9191,6 +9189,7 @@
 
       let catalogo = [];
       let ofertas = [];
+      let listasL8Pend = [];
       try {
         const resp = await fetch('/api/produccion/costos-grafo/simular', {
           method: 'POST',
@@ -9208,6 +9207,9 @@
           const json = await resp.json();
           catalogo = Array.isArray(json?.cambios?.catalogo_nodos) ? json.cambios.catalogo_nodos : [];
           ofertas = Array.isArray(json?.cambios?.ofertas_nodos) ? json.cambios.ofertas_nodos : [];
+          listasL8Pend = Array.isArray(json?.cambios?.listas_b2b)
+            ? json.cambios.listas_b2b.filter(r => String(r.canal_comercial || '').toUpperCase() === 'NODOS')
+            : [];
         }
       } catch (e) {
         console.warn('Aviso consultando impacto Canal Nodos:', e.message);
@@ -9216,12 +9218,16 @@
       const skusNodosSet = new Set([
         ...skusLista8Local,
         ...catalogo.map(c => String(c.sku_nodo || '').trim()),
-        ...ofertas.map(o => String(o.sku_nodo || '').trim())
+        ...ofertas.map(o => String(o.sku_nodo || '').trim()),
+        ...listasL8Pend.map(l => String(l.articulo_numero || '').trim())
       ].filter(Boolean));
       const skusNodos = Array.from(skusNodosSet);
+      const hayCambiosPendientesNodos = catalogo.length > 0 || ofertas.length > 0 || listasL8Pend.length > 0;
 
       return {
         tieneNodos: skusNodos.length > 0,
+        hayCambiosPendientesNodos,
+        listasNodosPendientesCount: listasL8Pend.length,
         skusNodos,
         catalogo,
         ofertas,
@@ -9233,13 +9239,16 @@
     function renderBloqueOptInNodosPizarra(nodosInfo, checkboxId = 'chk-sincronizar-canal-nodos', opts = {}) {
       if (!nodosInfo || !nodosInfo.tieneNodos) return '';
       const checkedByDefault = Boolean(opts && opts.checkedByDefault);
+      const alDiaNodos = nodosInfo.hayCambiosPendientesNodos === false && !checkedByDefault;
       const catResumen = (nodosInfo.catalogo || []).map(c =>
         `<span style="display:inline-block;margin-right:8px;"><strong>[${c.sku_nodo}]</strong> Base $${Number(c.precio_base_nodo_final_actual || 0).toLocaleString('es-AR')} ➔ <strong>$${Number(c.precio_base_nodo_final_nuevo || 0).toLocaleString('es-AR')}</strong></span>`
       ).join('');
       return `
-        <div style="margin-top:10px;padding:10px 12px;border-radius:8px;background:${checkedByDefault ? 'rgba(139,92,246,0.16)' : 'rgba(14,165,233,0.12)'};border:1px solid ${checkedByDefault ? 'rgba(167,139,250,0.55)' : 'rgba(56,189,248,0.45)'};text-align:left;">
-          <div style="font-size:0.78rem;font-weight:800;color:${checkedByDefault ? '#c4b5fd' : '#7dd3fc'};margin-bottom:4px;">
-            🏘️ Canal Nodos alcanzado (${nodosInfo.skusNodos.length} SKU(s) · ${nodosInfo.ofertasCount || 0} oferta(s) en tiendas)
+        <div style="margin-top:10px;padding:10px 12px;border-radius:8px;background:${checkedByDefault ? 'rgba(139,92,246,0.16)' : (alDiaNodos ? 'rgba(16,185,129,0.08)' : 'rgba(14,165,233,0.12)')};border:1px solid ${checkedByDefault ? 'rgba(167,139,250,0.55)' : (alDiaNodos ? 'rgba(16,185,129,0.35)' : 'rgba(56,189,248,0.45)')};text-align:left;">
+          <div style="font-size:0.78rem;font-weight:800;color:${checkedByDefault ? '#c4b5fd' : (alDiaNodos ? '#6ee7b7' : '#7dd3fc')};margin-bottom:4px;">
+            ${alDiaNodos
+              ? `🏘️ Canal Nodos ya al día (${nodosInfo.skusNodos.length} SKU(s) · 0 diferencias pendientes en tiendas)`
+              : `🏘️ Canal Nodos alcanzado (${nodosInfo.skusNodos.length} SKU(s) · ${nodosInfo.ofertasCount || 0} oferta(s) en tiendas)`}
           </div>
           <div style="font-size:0.73rem;color:#cbd5e1;margin-bottom:6px;">
             SKUs en Canal Nodos: <strong>${nodosInfo.skusNodos.join(', ')}</strong>
@@ -9265,6 +9274,13 @@
         return `
           <div style="margin-top:8px;padding:7px 10px;border-radius:6px;background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.4);color:#6ee7b7;font-size:0.76rem;font-weight:700;">
             🏘️ Canal Nodos sincronizado (${nodosInfo.skusNodos.join(', ')}): margen del gestor preservado y alerta de cambio de costo activada.
+          </div>
+        `;
+      }
+      if (nodosInfo.hayCambiosPendientesNodos === false) {
+        return `
+          <div style="margin-top:8px;padding:7px 10px;border-radius:6px;background:rgba(16,185,129,0.10);border:1px solid rgba(16,185,129,0.32);color:#6ee7b7;font-size:0.75rem;font-weight:600;">
+            🏘️ Canal Nodos ya estaba al día (${nodosInfo.skusNodos.join(', ')}) — sin cambios pendientes en tiendas.
           </div>
         `;
       }
@@ -14534,7 +14550,15 @@
             window.recargarModuloNodosBarriales().catch(() => {});
           }
           const postAudit = auditarEstadoSincronizacionMixLDN3(mixId);
-          const cierreSoloB2B = !sincronizarNodos && nodosInfoMix.tieneNodos && postAudit.estaAlDiaMayorista;
+          const nodosInfoPost = (!sincronizarNodos && nodosInfoMix.tieneNodos)
+            ? await consultarResumenCanalNodosPizarra(fraccs.map(f => f.articulo_id))
+            : nodosInfoMix;
+          const nodosQuedoPendienteReal = !sincronizarNodos && (
+            Boolean(nodosInfoPost.hayCambiosPendientesNodos) ||
+            postAudit.soloNodosPendiente ||
+            (postAudit.fraccsDetalle || []).some(f => f.listasNodosDesactualizadas > 0)
+          );
+          const cierreSoloB2B = !sincronizarNodos && nodosQuedoPendienteReal && postAudit.estaAlDiaMayorista;
           const cierreOk = postAudit.estaAlDia || cierreSoloB2B;
 
           Swal.fire({
@@ -14556,7 +14580,7 @@
                       : `⚠️ Verificación post-BD detectó ${postAudit.totalCambios} pendiente(s): ${postAudit.resumenDetalle}.`)
                   }
                 </div>
-                ${renderAvisoPostNodosPizarra(sincronizarNodos, nodosInfoMix, `Circuito Mix #${mixId} — ${mixObj.nombre}`)}
+                ${renderAvisoPostNodosPizarra(sincronizarNodos, { ...nodosInfoPost, hayCambiosPendientesNodos: nodosQuedoPendienteReal }, `Circuito Mix #${mixId} — ${mixObj.nombre}`)}
               </div>
             `,
             confirmButtonText: 'Continuar',
@@ -16332,7 +16356,7 @@
   <script src="/js/components/combosCotizadorPizarra.js?v=20261212_combos_vivos_antidup1"></script>
   <script src="/js/components/nodosCotizadorPizarra.js?v=20261221_etapa1_gobernanza"></script>
   <script src="/js/components/criterioCostoIngredienteModal.js?v=20261221_criterios_v2"></script>
-  <script src="/js/components/consolaImpactoCascada.js?v=20261221_criterios_v1"></script>
+  <script src="/js/components/consolaImpactoCascada.js?v=20270101_nodos_exclusivos_y_cascada_v3"></script>
   <script src="/js/components/modalSustitucionIngrediente.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
 </body>
 
