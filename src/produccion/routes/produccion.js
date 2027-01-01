@@ -23,6 +23,7 @@ const {
     sincronizarManifestIngredientesB2B
 } = require('../services/desgloseIngredientesComercialService');
 const produccionPropiaCostosService = require('../services/produccionPropiaCostosService');
+const costosGrafoService = require('../services/costosGrafoService');
 const sustitucionRecetaIngredienteService = require('../services/sustitucionRecetaIngredienteService');
 const { construirCteReservasUnificadas } = require('../utils/reservasStockSqlHelper');
 const {
@@ -6493,11 +6494,12 @@ router.get('/simulacion/inicializar', async (req, res) => {
             upRelacionesLdn,
             ingBunkerLinks,
             colaboradoresTarifasHora,
-            metricasTiemposArticulos
+            metricasTiemposArticulos,
+            radarOficial
         ] = await Promise.all([
             obtenerIngredientes(),
             db.query(`SELECT mix_id, ingrediente_id, cantidad FROM public.ingrediente_composicion`),
-            db.query(`SELECT id, articulo_numero, descripcion, enlazado_externo FROM public.recetas`),
+            db.query(`SELECT DISTINCT ON (UPPER(BTRIM(articulo_numero))) id, articulo_numero, descripcion, enlazado_externo FROM public.recetas WHERE COALESCE(BTRIM(articulo_numero), '') <> '' ORDER BY UPPER(BTRIM(articulo_numero)), fecha_creacion DESC NULLS LAST, id DESC`),
             db.query(`SELECT receta_id, ingrediente_id, cantidad, fase_produccion FROM public.receta_ingredientes`),
             db.query(`SELECT receta_id, articulo_numero, cantidad FROM public.receta_articulos`),
             db.query(`
@@ -6620,7 +6622,7 @@ router.get('/simulacion/inicializar', async (req, res) => {
                 ) res_padres ON true
             `),
             db.query(`SELECT id, nombre, COALESCE(canal_comercial, 'MAYORISTA') AS canal_comercial FROM public.bunker_listas_precios WHERE activa = true ORDER BY id ASC`),
-            db.query(`SELECT id, lista_id, articulo_numero, margen_ganancia, costo_base_sobrescrito, costo_tiempo, iva, precio_final, modo_calculo, modo_iva, es_patron, disponible, exencion_operativa, COALESCE(mano_obra_activa, true) as mano_obra_activa, COALESCE(en_suspenso, false) as en_suspenso, motivo_suspenso, suspenso_desde, COALESCE(exencion_margen_activa, false) as exencion_margen_activa, exencion_margen_motivo, exencion_margen_usuario, exencion_margen_fecha, exencion_margen_costo_base_ref FROM public.bunker_lista_articulos`),
+            db.query(`SELECT DISTINCT ON (lista_id, UPPER(BTRIM(articulo_numero))) id, lista_id, articulo_numero, margen_ganancia, costo_base_sobrescrito, costo_tiempo, iva, precio_final, modo_calculo, modo_iva, es_patron, disponible, exencion_operativa, COALESCE(mano_obra_activa, true) as mano_obra_activa, COALESCE(en_suspenso, false) as en_suspenso, motivo_suspenso, suspenso_desde, COALESCE(exencion_margen_activa, false) as exencion_margen_activa, exencion_margen_motivo, exencion_margen_usuario, exencion_margen_fecha, exencion_margen_costo_base_ref FROM public.bunker_lista_articulos ORDER BY lista_id ASC, UPPER(BTRIM(articulo_numero)) ASC, COALESCE(disponible, false) DESC, updated_at DESC NULLS LAST, id DESC`),
             db.query(`
                 SELECT li.id, li.lista_articulo_id, li.insumo_articulo_numero, li.cantidad, 
                        COALESCE(ing.costo_patron, ba.costo_base, p.costo, li.costo_unitario_capturado, 0) as costo_unitario_capturado,
@@ -6801,7 +6803,11 @@ router.get('/simulacion/inicializar', async (req, res) => {
                 FROM public.produccion_metricas_articulos
                 WHERE minutos_unitarios_total > 0
                 GROUP BY UPPER(BTRIM(articulo_numero))
-            `).catch(() => ({ rows: [] }))
+            `).catch(() => ({ rows: [] })),
+            costosGrafoService.obtenerRadarCostos(db, { incluirCatalogoSelectores: false }).catch(err => {
+                console.warn('⚠️ [simulacion/inicializar] No se pudo adjuntar radarOficial:', err.message);
+                return null;
+            })
         ]);
 
         const indiceLdn = construirIndiceClasificacionLdn({
@@ -6849,7 +6855,8 @@ router.get('/simulacion/inicializar', async (req, res) => {
             combosComponentes: combosComponentes.rows,
             ingredienteBunkerLinks: ingBunkerLinks.rows,
             colaboradoresTarifasHora: colaboradoresTarifasHora.rows,
-            metricasTiemposArticulos: metricasTiemposArticulos.rows
+            metricasTiemposArticulos: metricasTiemposArticulos.rows,
+            radarOficial: radarOficial || null
         });
     } catch (error) {
         console.error('❌ Error en GET /simulacion/inicializar:', error);

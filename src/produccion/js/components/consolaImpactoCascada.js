@@ -438,6 +438,10 @@
             if (!resp.ok) return null;
             const data = await resp.json();
             STATE.radarData = data;
+            window.pizarraRadarOficial = data;
+            if (typeof window.construirIndiceVeredictoRadarPizarra === 'function') {
+                window.construirIndiceVeredictoRadarPizarra(data);
+            }
             if (!STATE.listasInicializadas && Array.isArray(data?.selectores?.listas)) {
                 STATE.listasSeleccionadas.clear();
                 obtenerListasMayoristas().forEach(l => STATE.listasSeleccionadas.add(Number(l.id)));

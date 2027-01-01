@@ -681,10 +681,15 @@ function renderizarArticulosBunkerLDN1() {
 
         const costoBulto = costoKilo * kilosUnidad;
         let listasDesfasadasCount = 0;
-        if (costoBulto > 0 && articulosDelArt.length > 0) {
+        const vOficial = (typeof window.consultarVeredictoOficialRadarSku === 'function')
+            ? window.consultarVeredictoOficialRadarSku(art.articulo_id)
+            : null;
+        if (vOficial && vOficial.vigente) {
+            listasDesfasadasCount = Number(vOficial.mayoristasCount || 0) + Number(vOficial.nodosCount || 0);
+        } else if (costoBulto > 0 && articulosDelArt.length > 0) {
             articulosDelArt.forEach(la => {
                 if (la.disponible === false) return;
-                if (String(la.modo_calculo || 'AUTOMATIC').toUpperCase() === 'MANUAL') return;
+                if (String(la.modo_calculo || 'AUTOMATIC').trim().toUpperCase() === 'MANUAL') return;
                 const m = parseFloat(la.margen_ganancia || 0);
                 const mo = (art.receta_dormida !== true && la.mano_obra_activa !== false) ? parseFloat(la.costo_tiempo || 0) : 0;
                 const ivaBase = parseFloat(la.iva !== null && la.iva !== undefined ? la.iva : porcentajeIva);
@@ -697,7 +702,7 @@ function renderizarArticulosBunkerLDN1() {
                 const canalLista = listasCanalByIdMap.get(Number(la.lista_id)) || String(la.canal_comercial || 'MAYORISTA').toUpperCase();
                 const pEsp = canalLista === 'NODOS' ? Math.round(rawPEsp) : rawPEsp;
                 const pGrab = parseFloat(la.precio_final || 0);
-                if (Math.abs(pEsp - pGrab) > 2.0) listasDesfasadasCount++;
+                if (Math.abs(pEsp - pGrab) > 1.00) listasDesfasadasCount++;
             });
         }
 
@@ -1299,8 +1304,8 @@ function renderizarArticulosBunkerLDN1() {
                         btnMonoPropagarHtml = `
                             <button onclick="propagarIngredienteAFraccionesMono(${ing.id}, { premarcarNodos: true })" 
                                 style="width: 100%; background: ${semM.btnBg}; color: ${semM.btnColor}; border: 1px solid ${semM.btnBorder}; padding: 4px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 800; cursor: pointer;"
-                                title="B2B Mayorista al día. Solo difiere Canal Nodos (Lista 8) en ${estadoMono.pendientesSoloNodos} fracción(es).">
-                                🏠 Revisar Nodos [LDN 2] (${estadoMono.pendientesSoloNodos} solo Nodos)
+                                title="Listas mayoristas al día. Solo difiere Canal Nodos (Lista 8) en ${estadoMono.pendientesSoloNodos} fracción(es).">
+                                🏠 Impactar en Nodos [LDN 2] (${estadoMono.pendientesSoloNodos})
                             </button>
                         `;
                     } else {
@@ -1427,8 +1432,8 @@ function renderizarArticulosBunkerLDN1() {
                     btnMonoPropagarHtml = `
                         <button onclick="propagarIngredienteAFraccionesMono(${ing.id}, { premarcarNodos: true })" 
                             style="width: 100%; background: ${semM2.btnBg}; color: ${semM2.btnColor}; border: 1px solid ${semM2.btnBorder}; padding: 4px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 800; cursor: pointer;"
-                            title="B2B Mayorista al día. Solo difiere Canal Nodos (Lista 8) en ${estadoMono.pendientesSoloNodos} presentación(es).">
-                            🏠 Revisar Nodos (${estadoMono.pendientesSoloNodos} solo Nodos)
+                            title="Listas mayoristas al día. Solo difiere Canal Nodos (Lista 8) en ${estadoMono.pendientesSoloNodos} presentación(es).">
+                            🏠 Impactar en Nodos (${estadoMono.pendientesSoloNodos})
                         </button>
                     `;
                 } else {
@@ -2367,17 +2372,15 @@ function renderizarArticulosBunkerLDN1() {
                 ? `
                 <div style="margin-top: 6px; display: flex; justify-content: space-between; align-items: center; gap: 4px;">
                     ${btnRadiografiaHtml}
-                    <button class="btn-impactar-quirurgico" style="background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3); color: #34d399; padding: 2px 8px; border-radius: 4px; font-size: 0.70rem; font-weight: 700; cursor: default;" disabled title="Precios y costos 100% al día en base de datos PostgreSQL">
-                        ✓ Al día en BD
-                    </button>
+                    <span style="color: #34d399; font-size: 0.70rem; font-weight: 700; white-space: nowrap;" title="Precios y costos al día">🟢 ✓ Al día</span>
                 </div>
                 `
                 : (auditListas.soloNodosPendiente
                     ? `
                     <div style="margin-top: 6px; display: flex; justify-content: space-between; align-items: center; gap: 4px;">
                         ${btnRadiografiaHtml}
-                        <button class="btn-impactar-quirurgico" onclick="event.stopPropagation(); if (typeof window.guardarPresentacionCompletaSimulada === 'function') window.guardarPresentacionCompletaSimulada('${art.articulo_id}', { soloNodos: true }); else window.propagarIngredienteAFraccionesMono(${targetIngIdQuirurgico}, { premarcarNodos: true });" style="background: ${semCardL2.btnBg}; border: 1px solid ${semCardL2.btnBorder}; color: ${semCardL2.btnColor}; padding: 2px 8px; border-radius: 4px; font-size: 0.70rem; font-weight: 800; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="B2B al día. Revisar y actualizar Lista Base Nodos (L8)">
-                            🏠 Revisar Nodos
+                        <button class="btn-impactar-quirurgico" onclick="event.stopPropagation(); if (typeof window.guardarPresentacionCompletaSimulada === 'function') window.guardarPresentacionCompletaSimulada('${art.articulo_id}', { soloNodos: true }); else window.propagarIngredienteAFraccionesMono(${targetIngIdQuirurgico}, { premarcarNodos: true });" style="background: ${semCardL2.btnBg}; border: 1px solid ${semCardL2.btnBorder}; color: ${semCardL2.btnColor}; padding: 2px 8px; border-radius: 4px; font-size: 0.70rem; font-weight: 800; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="Listas mayoristas al día. Impactar actualización en Tiendas Nodos (Lista 8)">
+                            🏠 Impactar en Nodos
                         </button>
                     </div>
                     `
@@ -2431,7 +2434,7 @@ function renderizarArticulosBunkerLDN1() {
                     ? `🟣 B2B al día · Falta Nodos`
                     : (semCardL2.estado === 'BAJA'
                         ? `🔵 Bajó costo${varPctL2Txt} (${nListL2})`
-                        : `🟠 Falta subir${varPctL2Txt} (${nListL2})`));
+                        : `🟠 Precio desactualizado${varPctL2Txt} (${nListL2})`));
             const tooltipDirectoL2 = estaSincronizado
                 ? `Costo base y listas comerciales sincronizados con PostgreSQL: $${costoOficialBD.toLocaleString('es-AR', {minimumFractionDigits: 2})}`
                 : (auditListas.soloNodosPendiente
@@ -2442,7 +2445,7 @@ function renderizarArticulosBunkerLDN1() {
             const btnPrincipalMonoHtml = estaSincronizado
                 ? `<span style="font-size:0.68rem; color:#34d399; font-weight:700; white-space:nowrap;">✓ Al día</span>`
                 : (auditListas.soloNodosPendiente
-                    ? `<button type="button" class="btn-impactar-quirurgico" onclick="event.stopPropagation(); if (typeof window.guardarPresentacionCompletaSimulada === 'function') window.guardarPresentacionCompletaSimulada('${art.articulo_id}', { soloNodos: true }); else window.propagarIngredienteAFraccionesMono(${targetIngIdQuirurgico}, { premarcarNodos: true });" style="background: ${semCardL2.btnBg}; border: 1px solid ${semCardL2.btnBorder}; color: ${semCardL2.btnColor}; padding: 2px 8px; border-radius: 4px; font-size: 0.68rem; font-weight: 800; cursor: pointer; white-space: nowrap;">🏠 Actualizar Nodos</button>`
+                    ? `<button type="button" class="btn-impactar-quirurgico" onclick="event.stopPropagation(); if (typeof window.guardarPresentacionCompletaSimulada === 'function') window.guardarPresentacionCompletaSimulada('${art.articulo_id}', { soloNodos: true }); else window.propagarIngredienteAFraccionesMono(${targetIngIdQuirurgico}, { premarcarNodos: true });" style="background: ${semCardL2.btnBg}; border: 1px solid ${semCardL2.btnBorder}; color: ${semCardL2.btnColor}; padding: 2px 8px; border-radius: 4px; font-size: 0.68rem; font-weight: 800; cursor: pointer; white-space: nowrap;">🏠 Impactar en Nodos</button>`
                     : `<button type="button" class="btn-impactar-quirurgico" onclick="event.stopPropagation(); window.impactarFraccionQuirurgica('${art.articulo_id}', ${targetIngIdQuirurgico})" style="background: ${semCardL2.btnBg}; border: 1px solid ${semCardL2.btnBorder}; color: ${semCardL2.btnColor}; padding: 2px 8px; border-radius: 4px; font-size: 0.68rem; font-weight: 800; cursor: pointer; white-space: nowrap;">⚡ Actualizar</button>`);
             const detailsOpenMonoAttr = window.pizarraCardsDetalleAbierto ? 'open' : '';
 
@@ -2562,7 +2565,7 @@ function renderizarArticulosBunkerLDN1() {
                     btnMasterMonoHtml = estadoMono.todosAlDia
                         ? `<button onclick="propagarIngredienteAFraccionesMono(${ingPrincipalId})" style="margin-left: 10px; background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); padding: 3px 10px; border-radius: 4px; font-size: 0.72rem; font-weight: 700; cursor: pointer;" title="Fracciones al día en BD. Ver auditoría">🟢 Fracciones al Día (${estadoMono.total})</button>`
                         : (estadoMono.soloNodosPendiente
-                            ? `<button onclick="propagarIngredienteAFraccionesMono(${ingPrincipalId}, { premarcarNodos: true })" style="margin-left: 10px; background: ${semMasterM.btnBg}; color: ${semMasterM.btnColor}; border: 1px solid ${semMasterM.btnBorder}; padding: 3px 10px; border-radius: 4px; font-size: 0.72rem; font-weight: 800; cursor: pointer;" title="B2B al día. Revisar Canal Nodos (Lista 8)">🏠 Revisar Nodos (${estadoMono.pendientesSoloNodos})</button>`
+                            ? `<button onclick="propagarIngredienteAFraccionesMono(${ingPrincipalId}, { premarcarNodos: true })" style="margin-left: 10px; background: ${semMasterM.btnBg}; color: ${semMasterM.btnColor}; border: 1px solid ${semMasterM.btnBorder}; padding: 3px 10px; border-radius: 4px; font-size: 0.72rem; font-weight: 800; cursor: pointer;" title="Listas mayoristas al día. Impactar Canal Nodos (Lista 8)">🏠 Impactar en Nodos (${estadoMono.pendientesSoloNodos})</button>`
                             : `<button onclick="propagarIngredienteAFraccionesMono(${ingPrincipalId})" style="margin-left: 10px; background: ${semMasterM.btnBg}; color: ${semMasterM.btnColor}; border: 1px solid ${semMasterM.btnBorder}; padding: 3px 10px; border-radius: 4px; font-size: 0.72rem; font-weight: 800; cursor: pointer;" title="Impactar todas las fracciones mono en BD">⚡ Impactar B2B (${estadoMono.pendientes} pendientes)</button>`);
                 }
             }
@@ -3682,7 +3685,7 @@ window.auditarEstadoListasArticuloPizarra = function(art, costoBaseTotalSim, ins
         }
 
         if (!laActual) return;
-        const esModoManualLista = String(laActual.modo_calculo || 'AUTOMATIC').toUpperCase() === 'MANUAL';
+        const esModoManualLista = String(laActual.modo_calculo || 'AUTOMATIC').trim().toUpperCase() === 'MANUAL';
         if (esModoManualLista && !editManualSesion) return;
         const costoSinInsSimLista = (casc && isFinite(casc.costoBaseSinInsumosLista))
             ? Number(casc.costoBaseSinInsumosLista.toFixed(2))
@@ -3694,7 +3697,7 @@ window.auditarEstadoListasArticuloPizarra = function(art, costoBaseTotalSim, ins
         const diffCostoLista = Math.abs(diffCostoListaSigned);
         const diffPrecioSigned = Number((precioObjEff - precioBD).toFixed(2));
         const diffPrecio = Math.abs(diffPrecioSigned);
-        const tolPrecio = esNodos ? 1.00 : 0.5;
+        const tolPrecio = 1.00;
         if ((precioBD > 0 && diffPrecio >= tolPrecio) || diffCostoLista >= 0.05) {
             if (esNodos) {
                 listasNodosPendientesCount++;
@@ -3708,25 +3711,44 @@ window.auditarEstadoListasArticuloPizarra = function(art, costoBaseTotalSim, ins
         }
     });
 
-    const listasPendientesCount = listasMayoristasPendientesCount + listasNodosPendientesCount;
-    const alDiaMayorista = !costoDesactualizado && !hayDesfaseIng && listasMayoristasPendientesCount === 0;
-    const soloNodosPendiente = alDiaMayorista && listasNodosPendientesCount > 0;
-    const alDiaEnTodasListas = alDiaMayorista && listasNodosPendientesCount === 0;
+    let listasPendientesCount = listasMayoristasPendientesCount + listasNodosPendientesCount;
+    let alDiaMayorista = !costoDesactualizado && !hayDesfaseIng && listasMayoristasPendientesCount === 0;
+    let soloNodosPendiente = alDiaMayorista && listasNodosPendientesCount > 0;
+    let alDiaEnTodasListas = alDiaMayorista && listasNodosPendientesCount === 0;
+    let costoDesactualizadoOut = costoDesactualizado;
+    let maxDiffMayOut = maxDiffMayorista;
+    let maxDiffNodosOut = maxDiffNodos;
+
+    const vOf = (!hayDesfaseIng && typeof window.consultarVeredictoOficialRadarSku === 'function')
+        ? window.consultarVeredictoOficialRadarSku(art.articulo_id)
+        : null;
+    if (vOf && vOf.vigente) {
+        listasMayoristasPendientesCount = Number(vOf.mayoristasCount || 0);
+        listasNodosPendientesCount = Number(vOf.nodosCount || 0);
+        listasPendientesCount = listasMayoristasPendientesCount + listasNodosPendientesCount;
+        alDiaMayorista = listasMayoristasPendientesCount === 0;
+        soloNodosPendiente = alDiaMayorista && listasNodosPendientesCount > 0;
+        alDiaEnTodasListas = alDiaMayorista && listasNodosPendientesCount === 0;
+        costoDesactualizadoOut = Boolean(vOf.costoDesactualizado);
+        maxDiffMayOut = Number(vOf.maxDiffMayorista || 0);
+        maxDiffNodosOut = Number(vOf.maxDiffNodos || 0);
+    }
+
     const diffRef = Math.abs(diffCosto) >= 0.05
         ? diffCosto
-        : (Math.abs(diffIng) >= 0.02 ? diffIng : (alDiaMayorista ? maxDiffNodos : maxDiffMayorista));
+        : (Math.abs(diffIng) >= 0.02 ? diffIng : (alDiaMayorista ? maxDiffNodosOut : maxDiffMayOut));
     const estadoSemaforo = alDiaEnTodasListas ? 'AL_DIA' : (soloNodosPendiente ? 'SOLO_NODOS' : (diffRef < -0.02 ? 'BAJA' : 'SUBA'));
 
     return {
         alDiaEnTodasListas,
         alDiaMayorista,
         soloNodosPendiente,
-        costoDesactualizado,
+        costoDesactualizado: costoDesactualizadoOut,
         listasPendientesCount,
         listasMayoristasPendientesCount,
         listasNodosPendientesCount,
-        maxDiffMayorista,
-        maxDiffNodos,
+        maxDiffMayorista: maxDiffMayOut,
+        maxDiffNodos: maxDiffNodosOut,
         diffCosto,
         diffRef,
         estadoSemaforo,
@@ -4434,7 +4456,7 @@ window.propagarIngredienteAFraccionesMono = async function(ingredienteId, opcion
         return `<span style="font-size:0.63rem; font-weight:800; color:${color}; background:${bg}; padding:1px 4px; border-radius:3px; margin-left:4px;">${pct > 0 ? '+' : ''}${pct.toFixed(1).replace('.', ',')}%</span>`;
     };
 
-    const tableRowsHtml = rowsData.map((row) => {
+    const renderFilaMono = (row) => {
         const diagHtml = typeof window.renderBadgesDiagnosticoLDN2 === 'function'
             ? window.renderBadgesDiagnosticoLDN2(row.diagnosticos, true)
             : '';
@@ -4494,12 +4516,25 @@ window.propagarIngredienteAFraccionesMono = async function(ingredienteId, opcion
                     const lblR = row.estaSincronizado
                         ? '🟢 Al día'
                         : (row.soloNodosPendiente ? '🏠 Solo Nodos' : `${semR.icono} ${semR.flecha} ${semR.etiqueta}`);
-                    return `<span style="background: ${semR.bg}; color: ${semR.color}; border: 1px solid ${semR.border}; padding: 2px 5px; border-radius: 3px; font-size: 0.65rem; font-weight: 700;" title="Grabado en BD: $${row.costoOficialBD.toFixed(2)}">${lblR}</span>`;
+                    return `<span style="background: ${semR.bg}; color: ${semR.color}; border: 1px solid ${semR.border}; padding: 2px 5px; border-radius: 3px; font-size: 0.65rem; font-weight: 700;" title="Grabado actual: $${row.costoOficialBD.toFixed(2)}">${lblR}</span>`;
                 })()}
             </td>
         </tr>
         `;
-    }).join('');
+    };
+    const rowsPendientesMono = rowsData.filter(r => !r.estaSincronizado);
+    const rowsAlDiaMono = rowsData.filter(r => r.estaSincronizado);
+    const tableRowsHtml = (todosAlDia || rowsPendientesMono.length === 0 ? rowsData : rowsPendientesMono).map(renderFilaMono).join('');
+    const foldedAlDiaMonoHtml = (!todosAlDia && rowsAlDiaMono.length > 0)
+        ? `<details style="margin-top:8px; border:1px solid rgba(16,185,129,0.22); border-radius:6px; background:rgba(16,185,129,0.04);">
+             <summary style="cursor:pointer; padding:6px 10px; font-size:0.72rem; color:#6ee7b7; font-weight:700;">🟢 Ver ${rowsAlDiaMono.length} presentación(es) que ya están al día</summary>
+             <div style="max-height:200px; overflow-y:auto; border-top:1px solid rgba(255,255,255,0.07);">
+               <table style="width:100%; border-collapse:collapse; text-align:left;">
+                 <tbody>${rowsAlDiaMono.map(renderFilaMono).join('')}</tbody>
+               </table>
+             </div>
+           </details>`
+        : '';
 
     const bannerHtml = todosAlDia
         ? `
@@ -4568,6 +4603,7 @@ window.propagarIngredienteAFraccionesMono = async function(ingredienteId, opcion
                     </tbody>
                 </table>
             </div>
+            ${foldedAlDiaMonoHtml}
         </div>
     `;
 
@@ -4592,10 +4628,10 @@ window.propagarIngredienteAFraccionesMono = async function(ingredienteId, opcion
     });
     const confirmResult = await Swal.fire({
         title: todosAlDia
-            ? `Auditoría: Fracciones al Día`
+            ? `🟢 Presentaciones al día`
             : (estadoMono.soloNodosPendiente
-                ? `🏠 Revisar Canal Nodos (${estadoMono.pendientesSoloNodos} SKU(s) en Lista 8)`
-                : `${semModalMono.icono} ${semModalMono.flecha} Auditoría y Propagación (${pendientes > 0 ? pendientes : rowsData.length} a sincronizar)`),
+                ? `🏠 Impactar en Nodos (${estadoMono.pendientesSoloNodos} presentación(es))`
+                : `${semModalMono.icono} Actualizar precios (${pendientes > 0 ? pendientes : rowsData.length} pendiente(s))`),
         html: modalHtmlFinal,
         width: '960px',
         background: '#151e2e',
@@ -4603,8 +4639,8 @@ window.propagarIngredienteAFraccionesMono = async function(ingredienteId, opcion
         showCancelButton: true,
         confirmButtonColor: todosAlDia ? '#10b981' : (estadoMono.soloNodosPendiente ? '#7c3aed' : (semModalMono.estado === 'BAJA' ? '#0284c7' : '#f59e0b')),
         cancelButtonColor: todosAlDia ? '#475569' : '#64748b',
-        confirmButtonText: todosAlDia ? '✓ Cerrar (Ya al Día)' : (estadoMono.soloNodosPendiente ? '🏠 Actualizar Canal Nodos' : '⚡ Confirmar Impacto en Base de Datos'),
-        cancelButtonText: todosAlDia ? '⚡ Forzar Re-Impacto en BD' : 'Cancelar'
+        confirmButtonText: todosAlDia ? '✓ Cerrar (Ya al día)' : (estadoMono.soloNodosPendiente ? '🏠 Impactar en Nodos' : '⚡ Confirmar actualización'),
+        cancelButtonText: todosAlDia ? '↻ Re-aplicar igual' : 'Cancelar'
     });
 
     if (todosAlDia) {

@@ -333,7 +333,7 @@ async function correrEnSavepoint(client, nombre, fn) {
           if (ch.innerHTML && ch.innerHTML.includes('MFSPXK')) apCardHtml += ch.innerHTML;
         }
       }
-      assert(apCardHtml.includes('Actualizar Nodos'), `Caso 5: tarjeta [MFSPXK] debe mostrar "Actualizar Nodos"`);
+      assert(apCardHtml.includes('Impactar en Nodos'), `Caso 5: tarjeta [MFSPXK] debe mostrar "Impactar en Nodos"`);
       assert(apCardHtml.includes('premarcarNodos: true'), `Caso 5: botón en [MFSPXK] debe pasar { premarcarNodos: true }`);
 
       // Verificar que el modal pre-tilda chk-nodos-mix-individual incluso sin premarcarNodos explícito

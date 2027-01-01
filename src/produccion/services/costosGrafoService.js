@@ -199,7 +199,7 @@ function calcularPrecioB2BLista(listaRow, kilosUnidad, costoBaseKilo, insumosTot
     const kilos = Math.max(0.001, Number(kilosUnidad) || 1);
     const baseBulto = (cBaseKg * kilos) + Number(insumosTotal || 0);
 
-    if (String(listaRow.modo_calculo || 'AUTOMATIC').toUpperCase() === 'MANUAL') {
+    if (String(listaRow.modo_calculo || 'AUTOMATIC').trim().toUpperCase() === 'MANUAL') {
         return {
             omitido_manual: true,
             precio_final: round2(listaRow.precio_final),
@@ -1178,6 +1178,21 @@ function resolverMoBultoHijoL1(snapshot, hijoKey) {
 }
 
 function resolverInsumosLista(snapshot, listaArtRow, artCostosBase) {
+    const skuKey = normSku(listaArtRow.articulo_numero);
+    const art = snapshot.artBySku.get(skuKey);
+    const esPackEstricto = Boolean(art && art.es_pack === true && art.pack_hijo_codigo);
+    if (!esPackEstricto && art && art.receta_dormida !== true) {
+        const rec = snapshot.recetaBySku.get(skuKey);
+        if (rec && Array.isArray(rec.items) && rec.items.length > 0) {
+            const yaTieneEnvaseEnReceta = rec.items.some(it => {
+                const ing = snapshot.ingById.get(Number(it.ingrediente_id));
+                const rol = String(ing?.rol_ingrediente || '').toUpperCase();
+                const um = String(it.unidad_medida || ing?.unidad_medida || '').trim().toLowerCase();
+                return Boolean(ing?.es_insumo) || rol === 'INSUMO_EMPAQUE' || um === 'unidades';
+            });
+            if (yaTieneEnvaseEnReceta) return 0;
+        }
+    }
     const insRows = snapshot.insumosPorListaArtId.get(listaArtRow.id) || [];
     let total = 0;
     for (const ins of insRows) {
@@ -2054,7 +2069,9 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         const skuStr = String(sku || '');
         const skuK = normSku(skuStr);
         const k = `${skuK}#${ingId}#${contexto || ''}`;
-        bloqueadosCostoCero.add(skuK);
+        if (extras.bloquearSkuCompleto !== false) {
+            bloqueadosCostoCero.add(skuK);
+        }
         if (!alertasMapSeen.has(k)) {
             alertasMapSeen.add(k);
             let artNombre = obtenerNombreOficialArt(skuStr, '');
@@ -2863,7 +2880,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             const canonNodo = esListaCanalNodos ? canonicoNodosPorSku.get(skuKey) : null;
             const insTotal = canonNodo ? 0 : resolverInsumosLista(snapshot, la, artCost);
             const precioBdCmp = esListaCanalNodos ? Math.round(la.precio_final) : round2(la.precio_final);
-            const esManual = String(la.modo_calculo || 'AUTOMATIC').toUpperCase() === 'MANUAL';
+            const esManual = String(la.modo_calculo || 'AUTOMATIC').trim().toUpperCase() === 'MANUAL';
             const descOficialArt = obtenerNombreOficialArt(la.articulo_numero);
 
             const filaBloqueada = bloqueadosCostoCero.has(skuKey);
@@ -2936,7 +2953,8 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                     : 'Costo base efectivo en $0,00 (protección anti-baja a $0)';
                 registrarCostoCero(art.articulo_id, 0, motivoUniv, 'COSTO_EFECTIVO_CERO', {
                     motivo_humano: motivoUniv,
-                    lista_id: la.lista_id
+                    lista_id: la.lista_id,
+                    bloquearSkuCompleto: false
                 });
             }
 
@@ -4038,7 +4056,7 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
                  FROM unnest($1::int[], $2::numeric[], $3::numeric[], $4::boolean[], $5::boolean[], $6::numeric[], $7::boolean[], $8::int[], $9::numeric[], $10::boolean[], $11::numeric[], $12::numeric[])
                       AS u(id, costo_sob, precio_nuevo, puede_manual, es_nodos, costo_tiempo, mo_activa, tarifa_id, min_mo, tiene_canon_nodo, margen_gan, iva_aplicado)
                  WHERE bla.id = u.id
-                   AND (u.puede_manual = true OR UPPER(COALESCE(bla.modo_calculo, 'AUTOMATIC')) <> 'MANUAL')
+                   AND (u.puede_manual = true OR UPPER(BTRIM(COALESCE(bla.modo_calculo, 'AUTOMATIC'))) <> 'MANUAL')
                  RETURNING bla.id`,
                 [
                     laCambios.map(x => Number(x.lista_articulo_id)),
@@ -4095,7 +4113,7 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
                      FROM unnest($1::int[], $2::numeric[], $3::numeric[], $4::numeric[]) AS u(id, costo_sob, precio_nuevo, iva_aplicado)
                      WHERE bla.id = u.id
                        AND COALESCE(bla.disponible, true) = false
-                       AND UPPER(COALESCE(bla.modo_calculo, 'AUTOMATIC')) <> 'MANUAL'`,
+                       AND UPPER(BTRIM(COALESCE(bla.modo_calculo, 'AUTOMATIC'))) <> 'MANUAL'`,
                     [
                         techApagadas.map(x => Number(x.lista_articulo_id)),
                         techApagadas.map(x => x.costo_base_sobrescrito_nuevo !== null && x.costo_base_sobrescrito_nuevo !== undefined ? Number(x.costo_base_sobrescrito_nuevo) : null),
