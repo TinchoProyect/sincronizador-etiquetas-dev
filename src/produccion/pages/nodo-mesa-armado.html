@@ -2694,19 +2694,24 @@
                 const res = await fetch(`/api/produccion/nodos/pedidos/resolver-empaque?codigo=${encodeURIComponent(codigoPedido || pedidoId)}`);
                 const data = await res.json();
                 if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo resolver el pedido');
-                const act = data.empaque_actual || {};
+                const ped = data.pedido || {};
+                const act = data.empaque_actual || ped;
                 const viva = data.empaque_config_viva || {};
                 const srvList = Array.isArray(viva.empaques_servicio) ? viva.empaques_servicio : [];
                 const propio = viva.propio_vinculado || null;
                 if (!act.editable) {
-                    return Swal.fire({ icon: 'warning', title: 'No editable', text: act.motivo_bloqueo || 'Pedido bloqueado', background: '#151e2e', color: '#f8fafc' });
+                    return Swal.fire({ icon: 'warning', title: 'No editable', text: act.motivo_bloqueo || ped.motivo_bloqueo || 'Pedido bloqueado', background: '#151e2e', color: '#f8fafc' });
                 }
-                const modIni = String(act.modalidad || 'SIN_EMPAQUE').toUpperCase();
-                const cantIni = Number(act.cantidad_usada || (modIni === 'SIN_EMPAQUE' ? 0 : 1));
-                const insIni = Number(act.insumo_id || viva.insumo_default_id || 199);
+                const modIni = String(act.modalidad || ped.empaque_modalidad || 'SIN_EMPAQUE').toUpperCase();
+                const cantIni = Number(act.cantidad_usada ?? ped.empaque_cantidad_usada ?? (modIni === 'SIN_EMPAQUE' ? 0 : 1));
+                const insIni = Number(act.insumo_id || ped.empaque_insumo_id || viva.insumo_default_id || 199);
+                const codDisp = ped.codigo_pedido || data.codigo_pedido || codigoPedido;
+                const costoPrevio = Number(act.costo_empaque_lamda ?? ped.costo_empaque_lamda ?? 0);
+                const tieneTotalVec = Number(ped.total_vecino || 0) > 0;
+                const utilPrevia = Number(ped.ganancia_total_gestor ?? 0);
 
                 const r = await Swal.fire({
-                    title: `🛍️ Ajustar Empaque — #${esc(data.codigo_pedido || codigoPedido)}`,
+                    title: `🛍️ Ajustar Empaque — #${esc(codDisp)}`,
                     width: '560px',
                     background: '#151e2e',
                     color: '#f8fafc',
@@ -2754,7 +2759,10 @@
                             const c = Math.max(0, Number(cantEl.value || 0));
                             const unit = Number(insEl?.selectedOptions?.[0]?.dataset?.final || viva.catalogo_estandar_vivo?.costo_unitario_final || 363);
                             const costo = m === 'LAMDA_ESTANDAR' ? Number((unit * c).toFixed(2)) : 0;
-                            prevEl.innerHTML = `Cargo empaque: <strong style="color:${costo > 0 ? '#fda4af' : '#6ee7b7'};">${fmtMoneda(costo)}</strong> (previo: ${fmtMoneda(act.costo_empaque_lamda || 0)})`;
+                            const utilHtml = tieneTotalVec
+                                ? `<div style="margin-top:4px; font-size:0.78rem; color:#cbd5e1;">Nueva Utilidad Neta estimada: <strong style="color:#34d399;">${fmtMoneda(Number((utilPrevia + costoPrevio - costo).toFixed(2)))}</strong> <span style="color:#94a3b8;">(previa: ${fmtMoneda(utilPrevia)})</span></div>`
+                                : '';
+                            prevEl.innerHTML = `Cargo empaque: <strong style="color:${costo > 0 ? '#fda4af' : '#6ee7b7'};">${fmtMoneda(costo)}</strong> <span style="color:#94a3b8;">(previo: ${fmtMoneda(costoPrevio)})</span>${utilHtml}`;
                         };
                         modEl.addEventListener('change', refresh);
                         insEl.addEventListener('change', refresh);

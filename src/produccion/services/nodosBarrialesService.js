@@ -2030,8 +2030,32 @@ async function resolverPedidoNodoParaAjusteEmpaque(codigoRaw = '') {
     const esLiquidado = Boolean(p.liquidacion_id) || Boolean(p.canasto_liquidacion_cerrada);
     const esAnulado = ['ANULADO', 'DEVUELTO_SIN_ENTREGAR'].includes(String(p.estado_operativo || '').toUpperCase());
 
+    const debitoYaReg = Boolean(p.debito_cta_cte_registrado || p.canasto_debito_registrado);
+    const editablePed = !esLiquidado && !esAnulado;
+    const motivoBloq = esAnulado ? 'Pedido anulado' : (esLiquidado ? 'Pedido ya liquidado en un Acta' : null);
+    const empModAct = p.empaque_modalidad || 'SIN_EMPAQUE';
+    const empInsAct = p.empaque_insumo_id ? Number(p.empaque_insumo_id) : null;
+    const empCantUsadaAct = Number(p.empaque_cantidad_usada || 0);
+    const empCantFactAct = Number(p.empaque_cantidad_facturada || 0);
+    const empCostoNetoAct = Number(p.costo_empaque_neto || 0);
+    const empIvaAct = Number(p.iva_empaque || 0);
+    const empCostoTotalAct = Number(p.costo_empaque_lamda || 0);
+
     return {
         ok: true,
+        codigo_pedido: p.codigo_pedido,
+        empaque_actual: {
+            modalidad: empModAct,
+            insumo_id: empInsAct,
+            cantidad_usada: empCantUsadaAct,
+            cantidad_facturada: empCantFactAct,
+            costo_empaque_neto: empCostoNetoAct,
+            iva_empaque: empIvaAct,
+            costo_empaque_lamda: empCostoTotalAct,
+            debito_ya_registrado: debitoYaReg,
+            editable: editablePed,
+            motivo_bloqueo: motivoBloq
+        },
         pedido: {
             id: Number(p.id),
             codigo_pedido: p.codigo_pedido,
@@ -2048,16 +2072,16 @@ async function resolverPedidoNodoParaAjusteEmpaque(codigoRaw = '') {
             total_base_lamda: Number(p.total_base_lamda || 0),
             retencion_fiscal_margen: Number(p.retencion_fiscal_margen || 0),
             ganancia_total_gestor: calcularUtilidadNetaOrdenNodo(p),
-            empaque_modalidad: p.empaque_modalidad || 'SIN_EMPAQUE',
-            empaque_insumo_id: p.empaque_insumo_id ? Number(p.empaque_insumo_id) : null,
-            empaque_cantidad_usada: Number(p.empaque_cantidad_usada || 0),
-            empaque_cantidad_facturada: Number(p.empaque_cantidad_facturada || 0),
-            costo_empaque_neto: Number(p.costo_empaque_neto || 0),
-            iva_empaque: Number(p.iva_empaque || 0),
-            costo_empaque_lamda: Number(p.costo_empaque_lamda || 0),
-            debito_ya_registrado: Boolean(p.debito_cta_cte_registrado || p.canasto_debito_registrado),
-            editable: !esLiquidado && !esAnulado,
-            motivo_bloqueo: esAnulado ? 'Pedido anulado' : (esLiquidado ? 'Pedido ya liquidado en un Acta' : null)
+            empaque_modalidad: empModAct,
+            empaque_insumo_id: empInsAct,
+            empaque_cantidad_usada: empCantUsadaAct,
+            empaque_cantidad_facturada: empCantFactAct,
+            costo_empaque_neto: empCostoNetoAct,
+            iva_empaque: empIvaAct,
+            costo_empaque_lamda: empCostoTotalAct,
+            debito_ya_registrado: debitoYaReg,
+            editable: editablePed,
+            motivo_bloqueo: motivoBloq
         },
         empaque_config_viva: {
             modalidad_default: viva.modalidad,

@@ -418,6 +418,15 @@ async function main() {
         assert(ret4, 'Retiro de canasto 4 debe confirmar');
 
         const stkBefore4 = Number((await db.query(`SELECT stock_actual FROM public.ingredientes WHERE id = 199`)).rows[0].stock_actual);
+        const resEmp4 = await httpJson(`${PROD_URL}/api/produccion/nodos/pedidos/resolver-empaque?codigo=${encodeURIComponent(p4.codigo_pedido)}`);
+        assert.strictEqual(resEmp4.status, 200, `GET resolver-empaque falló: ${resEmp4.text}`);
+        assert.strictEqual(resEmp4.json?.ok, true, 'resolver-empaque ok debe ser true');
+        assert.strictEqual(resEmp4.json?.codigo_pedido, p4.codigo_pedido, 'codigo_pedido raíz debe coincidir');
+        assert.strictEqual(resEmp4.json?.pedido?.editable, true, 'pedido.editable debe ser true');
+        assert.strictEqual(resEmp4.json?.empaque_actual?.editable, true, 'empaque_actual.editable debe ser true');
+        assert.strictEqual(resEmp4.json?.empaque_actual?.debito_ya_registrado, true, 'empaque_actual.debito_ya_registrado debe ser true');
+        assert(Array.isArray(resEmp4.json?.empaque_config_viva?.empaques_servicio), 'empaques_servicio debe ser array');
+
         const aj4 = await httpJson(`${PROD_URL}/api/produccion/nodos/pedidos/${p4.id}/ajustar-empaque`, 'POST', {
             modalidad: 'LAMDA_ESTANDAR',
             cantidad: 1,
