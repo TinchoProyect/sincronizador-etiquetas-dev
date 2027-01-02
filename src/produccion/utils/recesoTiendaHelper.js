@@ -23,6 +23,17 @@ const MESES_LARGO = Object.freeze([
     'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'
 ]);
 
+const MODOS_OPERACION_RECESO = Object.freeze({
+    RECIBIR_PEDIDOS_DIFERIR_ENTREGA: Object.freeze({
+        codigo: 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA',
+        label: 'Seguir recibiendo pedidos para entregar al volver'
+    }),
+    PAUSAR_PEDIDOS: Object.freeze({
+        codigo: 'PAUSAR_PEDIDOS',
+        label: 'Solo mostrar catálogo (pausar pedidos hasta volver)'
+    })
+});
+
 const MOTIVOS_RECESO_CATALOGO = Object.freeze({
     VACACIONES: Object.freeze({
         codigo: 'VACACIONES',
@@ -107,12 +118,20 @@ function formatearFechaHumanaReceso(fechaIso) {
     };
 }
 
+function normalizarModoOperacionReceso(rawModo) {
+    const m = String(rawModo || '').trim().toUpperCase();
+    return m === 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA'
+        ? 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA'
+        : 'PAUSAR_PEDIDOS';
+}
+
 function normalizarConfigRecesoCrudo(raw = {}) {
     const obj = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
     const motivoRaw = String(obj.motivo_tipo || 'VACACIONES').trim().toUpperCase();
     const motivoTipo = Object.prototype.hasOwnProperty.call(MOTIVOS_RECESO_CATALOGO, motivoRaw)
         ? motivoRaw
         : 'VACACIONES';
+    const modoOperacion = normalizarModoOperacionReceso(obj.modo_operacion);
     const inicioRaw = obj.fecha_inicio !== null && obj.fecha_inicio !== undefined
         ? String(obj.fecha_inicio).trim()
         : '';
@@ -121,12 +140,80 @@ function normalizarConfigRecesoCrudo(raw = {}) {
         : '';
     return {
         activo: Boolean(obj.activo),
+        modo_operacion: modoOperacion,
         motivo_tipo: motivoTipo,
         motivo_personalizado: String(obj.motivo_personalizado || '').trim().slice(0, 120),
         fecha_inicio: esFechaIsoValida(inicioRaw) ? inicioRaw : null,
         fecha_reapertura: esFechaIsoValida(reapRaw) ? reapRaw : null,
         mensaje_personalizado: String(obj.mensaje_personalizado || '').trim().slice(0, 280)
     };
+}
+
+function _restarDiasIsoUtc(isoA, isoB) {
+    if (!esFechaIsoValida(isoA) || !esFechaIsoValida(isoB)) return 0;
+    const msA = Date.parse(`${isoA}T12:00:00Z`);
+    const msB = Date.parse(`${isoB}T12:00:00Z`);
+    return Math.round((msA - msB) / 86400000);
+}
+
+function estaFechaEntregaDentroDeReceso(fechaEntregaIso, rawCfg = {}, opciones = {}) {
+    const config = normalizarConfigRecesoCrudo(rawCfg);
+    if (!config.activo || !esFechaIsoValida(fechaEntregaIso) || !config.fecha_reapertura) {
+        return false;
+    }
+    const hoyAr = obtenerFechaIsoArgentina(opciones?.fechaReferencia || null);
+    if (hoyAr >= config.fecha_reapertura) {
+        return false;
+    }
+    const clean = String(fechaEntregaIso).trim();
+    if (config.fecha_inicio) {
+        return clean >= config.fecha_inicio && clean < config.fecha_reapertura;
+    }
+    return clean < config.fecha_reapertura;
+}
+
+function calcularDiasExtrasHorizonteReceso(rawCfg = {}, fechaReferencia = null) {
+    const config = normalizarConfigRecesoCrudo(rawCfg);
+    if (!config.activo || !config.fecha_reapertura) {
+        return 0;
+    }
+    const hoyAr = obtenerFechaIsoArgentina(fechaReferencia);
+    const diasHastaReapertura = _restarDiasIsoUtc(config.fecha_reapertura, hoyAr);
+    if (diasHastaReapertura > 0) {
+        return Math.min(100, diasHastaReapertura + 21);
+    }
+    return 0;
+}
+
+function resolverTipoServicioNodoReceso(nodo = {}) {
+    if (!nodo || typeof nodo !== 'object') return 'GENERAL';
+    if (Boolean(nodo.permitir_envio_barrial) || Boolean(nodo.tiene_rutas_locales) || Boolean(nodo.solo_ruta_local)) {
+        return 'REPARTO_DOMICILIO';
+    }
+    if (Boolean(nodo.permitir_retiro_nodo)) {
+        return 'PUNTO_RETIRO';
+    }
+    if (Boolean(nodo.permitir_encomienda)) {
+        return 'CORREO_NACIONAL';
+    }
+    return 'GENERAL';
+}
+
+function _formatearCierreDesdeAsignada(asig = null) {
+    if (!asig || typeof asig !== 'object') return '';
+    const tsCorte = Number(asig.timestamp_corte || 0);
+    const hora = asig.cierre_hora ? String(asig.cierre_hora).trim() : '';
+    if (Number.isFinite(tsCorte) && tsCorte > 0) {
+        try {
+            const isoCorte = new Date(tsCorte).toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+            const fmtCorte = formatearFechaHumanaReceso(isoCorte);
+            if (fmtCorte.larga) {
+                return hora ? `${fmtCorte.larga} a las ${hora} hs` : fmtCorte.larga;
+            }
+        } catch (_) {}
+    }
+    const labelRaw = String(asig.label_corte || '').trim();
+    return labelRaw ? labelRaw.charAt(0).toLowerCase() + labelRaw.slice(1) : '';
 }
 
 function evaluarEstadoRecesoTienda(rawCfg = {}, opciones = {}) {
@@ -139,6 +226,11 @@ function evaluarEstadoRecesoTienda(rawCfg = {}, opciones = {}) {
     const finalizadoAutomatico = Boolean(activoConfig && config.fecha_reapertura && hoyAr >= config.fecha_reapertura);
     const enRecesoAhora = Boolean(activoConfig && !programadoFuturo && !finalizadoAutomatico);
 
+    const modoOperacion = config.modo_operacion;
+    const permiteComprarEnReceso = modoOperacion === 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA';
+    const bloqueaPedidosAhora = Boolean(enRecesoAhora && !permiteComprarEnReceso);
+    const tipoServicioNodo = resolverTipoServicioNodoReceso(opciones?.nodo || {});
+
     const tituloBanner = (config.motivo_tipo === 'OTRO' && config.motivo_personalizado)
         ? `Tienda en receso · ${config.motivo_personalizado}`
         : cat.titulo_banner;
@@ -146,13 +238,48 @@ function evaluarEstadoRecesoTienda(rawCfg = {}, opciones = {}) {
     const reapFmt = formatearFechaHumanaReceso(config.fecha_reapertura);
     const iniFmt = formatearFechaHumanaReceso(config.fecha_inicio);
 
-    const mensajeCatalogo = reapFmt.larga
-        ? `Podés recorrer todo el catálogo y mirar precios. A partir del ${reapFmt.larga} vas a poder hacer pedidos.`
-        : 'Podés recorrer todo el catálogo y mirar precios. Pronto volveremos a habilitar los pedidos.';
+    const asig = (opciones?.proximaEntrega && opciones.proximaEntrega.asignada)
+        ? opciones.proximaEntrega.asignada
+        : null;
+    const primeraEntregaIso = (asig && esFechaIsoValida(String(asig.fecha_entrega_iso || '')))
+        ? String(asig.fecha_entrega_iso).trim()
+        : '';
+    const primeraFmt = formatearFechaHumanaReceso(primeraEntregaIso);
+    const cierreTxt = _formatearCierreDesdeAsignada(asig);
 
-    const mensajeIntentoCompra = reapFmt.larga
-        ? `A partir del ${reapFmt.larga} vas a poder hacer pedidos.`
-        : 'Por el momento la toma de pedidos está en pausa temporal.';
+    let mensajeCatalogo = '';
+    let mensajeIntentoCompra = '';
+    let pillHeaderTexto = '';
+
+    if (permiteComprarEnReceso) {
+        if (tipoServicioNodo === 'REPARTO_DOMICILIO' && primeraFmt.larga) {
+            mensajeCatalogo = `Podés hacer tu pedido ahora y dejarlo guardado${cierreTxt ? ` (tenés tiempo hasta el ${cierreTxt})` : ''}. Retomamos las entregas el ${primeraFmt.larga}.`;
+            mensajeIntentoCompra = mensajeCatalogo;
+            pillHeaderTexto = `${cat.icono} Entrega ${primeraFmt.corta}`;
+        } else if (tipoServicioNodo === 'PUNTO_RETIRO' && primeraFmt.larga) {
+            mensajeCatalogo = `Podés dejar tu pedido encargado ahora${cierreTxt ? ` (tenés tiempo hasta el ${cierreTxt})` : ''}. Estará disponible para retirar en el local a partir del ${primeraFmt.larga}.`;
+            mensajeIntentoCompra = mensajeCatalogo;
+            pillHeaderTexto = `${cat.icono} Retiro ${primeraFmt.corta}`;
+        } else if (primeraFmt.larga) {
+            mensajeCatalogo = `Podés dejar tu pedido hecho ahora${cierreTxt ? ` (tenés tiempo hasta el ${cierreTxt})` : ''}. Retomamos las entregas el ${primeraFmt.larga}.`;
+            mensajeIntentoCompra = mensajeCatalogo;
+            pillHeaderTexto = `${cat.icono} Entrega ${primeraFmt.corta}`;
+        } else {
+            mensajeCatalogo = reapFmt.larga
+                ? `Podés dejar tu pedido hecho ahora. Retomamos las entregas a partir del ${reapFmt.larga}.`
+                : 'Podés dejar tu pedido hecho ahora y lo entregamos al retomar actividades.';
+            mensajeIntentoCompra = mensajeCatalogo;
+            pillHeaderTexto = reapFmt.corta ? `${cat.icono} Entregas ${reapFmt.corta}` : `${cat.icono} En receso`;
+        }
+    } else {
+        mensajeCatalogo = reapFmt.larga
+            ? `Podés recorrer todo el catálogo y mirar precios. A partir del ${reapFmt.larga} vas a poder hacer pedidos.`
+            : 'Podés recorrer todo el catálogo y mirar precios. Pronto volveremos a habilitar los pedidos.';
+        mensajeIntentoCompra = reapFmt.larga
+            ? `A partir del ${reapFmt.larga} vas a poder hacer pedidos.`
+            : 'Por el momento la toma de pedidos está en pausa temporal.';
+        pillHeaderTexto = reapFmt.corta ? `${cat.icono} Pedidos desde ${reapFmt.corta}` : `${cat.icono} En receso`;
+    }
 
     return {
         config,
@@ -161,6 +288,15 @@ function evaluarEstadoRecesoTienda(rawCfg = {}, opciones = {}) {
         programado_futuro: programadoFuturo,
         finalizado_automatico: finalizadoAutomatico,
         en_receso_ahora: enRecesoAhora,
+        modo_operacion: modoOperacion,
+        permite_comprar_en_receso: permiteComprarEnReceso,
+        bloquea_pedidos_ahora: bloqueaPedidosAhora,
+        tipo_servicio_nodo: tipoServicioNodo,
+        primera_entrega_iso: primeraEntregaIso || null,
+        primera_entrega_larga: primeraFmt.larga,
+        primera_entrega_corta: primeraFmt.corta,
+        cierre_primera_entrega_label: cierreTxt,
+        pill_header_texto: pillHeaderTexto,
         icono: cat.icono,
         motivo_label: cat.label,
         titulo_banner: tituloBanner,
@@ -177,6 +313,7 @@ function evaluarEstadoRecesoTienda(rawCfg = {}, opciones = {}) {
 function validarYNormalizarConfigReceso(raw = {}) {
     const obj = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
     const activo = Boolean(obj.activo);
+    const modoOperacion = normalizarModoOperacionReceso(obj.modo_operacion);
     const motivoRaw = String(obj.motivo_tipo || 'VACACIONES').trim().toUpperCase();
     const motivoTipo = Object.prototype.hasOwnProperty.call(MOTIVOS_RECESO_CATALOGO, motivoRaw)
         ? motivoRaw
@@ -197,12 +334,12 @@ function validarYNormalizarConfigReceso(raw = {}) {
             throw err;
         }
         if (reapRaw && !esFechaIsoValida(reapRaw)) {
-            const err = new Error('La fecha de reapertura de pedidos no es válida.');
+            const err = new Error('La fecha de reapertura no es válida.');
             err.statusCode = 400;
             throw err;
         }
         if (inicioRaw && reapRaw && reapRaw <= inicioRaw) {
-            const err = new Error('La fecha a partir de la cual volvés a tomar pedidos debe ser posterior a la fecha de inicio del receso.');
+            const err = new Error('La fecha de regreso / reapertura debe ser posterior a la fecha de inicio del receso.');
             err.statusCode = 400;
             throw err;
         }
@@ -215,6 +352,7 @@ function validarYNormalizarConfigReceso(raw = {}) {
 
     const config = {
         activo,
+        modo_operacion: modoOperacion,
         motivo_tipo: motivoTipo,
         motivo_personalizado: motivoPersonalizado,
         fecha_inicio: inicioRaw && esFechaIsoValida(inicioRaw) ? inicioRaw : null,
@@ -229,10 +367,15 @@ function validarYNormalizarConfigReceso(raw = {}) {
 }
 
 module.exports = {
+    MODOS_OPERACION_RECESO,
     MOTIVOS_RECESO_CATALOGO,
     esFechaIsoValida,
     obtenerFechaIsoArgentina,
     formatearFechaHumanaReceso,
+    normalizarModoOperacionReceso,
+    estaFechaEntregaDentroDeReceso,
+    calcularDiasExtrasHorizonteReceso,
+    resolverTipoServicioNodoReceso,
     evaluarEstadoRecesoTienda,
     validarYNormalizarConfigReceso
 };

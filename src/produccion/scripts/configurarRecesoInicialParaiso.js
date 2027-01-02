@@ -19,8 +19,10 @@ const db = require('../config/database');
 const { asegurarEsquemaEtapa20Nodos } = require('../migrations/asegurarEsquemaEtapa20Nodos');
 
 const MIGRACION_KEY = 'receso_vacaciones_paraiso_ene2027_v1';
+const MIGRACION_KEY_V2 = 'receso_vacaciones_paraiso_diferido_ene2027_v2';
 const CONFIG_RECESO_PARAISO = Object.freeze({
     activo: true,
+    modo_operacion: 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA',
     motivo_tipo: 'VACACIONES',
     motivo_personalizado: '',
     fecha_inicio: '2027-01-01',
@@ -61,22 +63,25 @@ async function configurarRecesoInicialParaiso(opciones = {}) {
     );
 
     const checkRes = await db.query(
-        `SELECT migraciones_puntuales_aplicadas ->> $1 AS aplicada_at
+        `SELECT migraciones_puntuales_aplicadas ->> $1 AS aplicada_v1_at,
+                migraciones_puntuales_aplicadas ->> $2 AS aplicada_v2_at
          FROM public.nodos_configuracion_canal
          WHERE id = 1`,
-        [MIGRACION_KEY]
+        [MIGRACION_KEY, MIGRACION_KEY_V2]
     );
-    const aplicadaAt = checkRes.rows[0]?.aplicada_at || null;
+    const aplicadaV1At = checkRes.rows[0]?.aplicada_v1_at || null;
+    const aplicadaV2At = checkRes.rows[0]?.aplicada_v2_at || null;
 
-    if (aplicadaAt && !force) {
+    if (aplicadaV1At && aplicadaV2At && !force) {
         if (logActivo) {
-            console.log(`ℹ️ [RECESO-PARAISO] Ya aplicada previamente (${aplicadaAt}). Sin cambios.`);
+            console.log(`ℹ️ [RECESO-PARAISO] Ya aplicada previamente v1 (${aplicadaV1At}) / v2 (${aplicadaV2At}). Sin cambios.`);
         }
         return {
             ok: true,
             ya_aplicada: true,
             migracion_key: MIGRACION_KEY,
-            aplicada_at: aplicadaAt
+            migracion_key_v2: MIGRACION_KEY_V2,
+            aplicada_at: aplicadaV2At
         };
     }
 
@@ -92,20 +97,28 @@ async function configurarRecesoInicialParaiso(opciones = {}) {
         const row = parRes.rows[0];
         const cfgActual = (row.config_receso && typeof row.config_receso === 'object') ? row.config_receso : {};
         const estaVacia = Object.keys(cfgActual).length === 0;
-        if (estaVacia || force) {
+        const esInicialV1SinModo = Boolean(
+            cfgActual.activo === true &&
+            cfgActual.fecha_reapertura === '2027-01-18' &&
+            !cfgActual.modo_operacion
+        );
+        if (estaVacia || esInicialV1SinModo || force) {
+            const nuevaCfg = estaVacia || force
+                ? CONFIG_RECESO_PARAISO
+                : { ...cfgActual, modo_operacion: 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA' };
             await db.query(
                 `UPDATE public.nodos_maestro
                  SET config_receso = $1::jsonb,
                      updated_at = NOW()
                  WHERE id = $2`,
-                [JSON.stringify(CONFIG_RECESO_PARAISO), row.id]
+                [JSON.stringify(nuevaCfg), row.id]
             );
             actualizado = true;
             if (logActivo) {
-                console.log('✅ [RECESO-PARAISO] Receso por vacaciones configurado: 2027-01-01 -> 2027-01-18.');
+                console.log('✅ [RECESO-PARAISO] Receso por vacaciones actualizado a RECIBIR_PEDIDOS_DIFERIR_ENTREGA (2027-01-01 -> 2027-01-18, primera entrega jue 21/01).');
             }
         } else if (logActivo) {
-            console.log('ℹ️ [RECESO-PARAISO] Paraíso ya tenía config_receso cargada. Se preserva sin sobrescribir.');
+            console.log('ℹ️ [RECESO-PARAISO] Paraíso ya tenía config_receso personalizada. Se preserva sin sobrescribir.');
         }
     } else if (logActivo) {
         console.warn('⚠️ [RECESO-PARAISO] Nodo paraiso no encontrado.');
@@ -113,16 +126,19 @@ async function configurarRecesoInicialParaiso(opciones = {}) {
 
     await db.query(
         `UPDATE public.nodos_configuracion_canal
-         SET migraciones_puntuales_aplicadas = COALESCE(migraciones_puntuales_aplicadas, '{}'::jsonb) || jsonb_build_object($1::text, to_jsonb(NOW()::text)),
+         SET migraciones_puntuales_aplicadas = COALESCE(migraciones_puntuales_aplicadas, '{}'::jsonb)
+             || CASE WHEN $3::boolean THEN '{}'::jsonb ELSE jsonb_build_object($1::text, to_jsonb(NOW()::text)) END
+             || jsonb_build_object($2::text, to_jsonb(NOW()::text)),
              updated_at = NOW()
          WHERE id = 1`,
-        [MIGRACION_KEY]
+        [MIGRACION_KEY, MIGRACION_KEY_V2, Boolean(aplicadaV1At)]
     );
 
     return {
         ok: true,
         ya_aplicada: false,
         migracion_key: MIGRACION_KEY,
+        migracion_key_v2: MIGRACION_KEY_V2,
         actualizado,
         config_receso: actualizado ? CONFIG_RECESO_PARAISO : null
     };
@@ -143,6 +159,7 @@ if (require.main === module) {
 
 module.exports = {
     MIGRACION_KEY,
+    MIGRACION_KEY_V2,
     CONFIG_RECESO_PARAISO,
     configurarRecesoInicialParaiso
 };

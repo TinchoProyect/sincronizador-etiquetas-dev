@@ -242,7 +242,8 @@ async function obtenerResumenRutasMaestrasParaNodo(queryRunner, nodo, opciones =
             ? null
             : CalHelper.calcularProximasSalidasRuta(link, {
                 fechaReferencia,
-                nombreMarcaNodo: nodo.nombre_marca
+                nombreMarcaNodo: nodo.nombre_marca,
+                configReceso: nodo.config_receso || null
             });
         if (cal) calendarios.push(cal);
 
@@ -582,7 +583,8 @@ async function evaluarOpcionesRutasMaestrasParaCheckout(queryRunner, nodo, param
 
         const cal = CalHelper.calcularProximasSalidasRuta(link, {
             fechaReferencia: params.fechaReferencia || null,
-            nombreMarcaNodo: nodo.nombre_marca
+            nombreMarcaNodo: nodo.nombre_marca,
+            configReceso: nodo.config_receso || null
         });
         const asig = cal.asignada;
         if (!asig) continue;

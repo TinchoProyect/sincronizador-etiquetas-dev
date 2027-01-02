@@ -69,6 +69,8 @@ const {
 const {
     evaluarEstadoRecesoTienda,
     validarYNormalizarConfigReceso,
+    estaFechaEntregaDentroDeReceso,
+    calcularDiasExtrasHorizonteReceso,
     MOTIVOS_RECESO_CATALOGO
 } = require('../utils/recesoTiendaHelper');
 const BunkerService = require('../../logistica/services/bunkerService');
@@ -13856,8 +13858,10 @@ function formatearFechaCortaEs(dateObj) {
  * Si el vecino entra después del horario de corte de la entrega más próxima,
  * asigna automáticamente la siguiente fecha de entrega disponible e informa el motivo.
  */
-function calcularProximaEntregaNodo(configVentanas = [], fechaReferenciaInput = null) {
+function calcularProximaEntregaNodo(configVentanas = [], fechaReferenciaInput = null, opciones = {}) {
     const ahora = fechaReferenciaInput ? new Date(fechaReferenciaInput) : new Date();
+    const configReceso = (opciones && typeof opciones === 'object') ? opciones.configReceso : null;
+    const horizonteDias = Math.max(21, calcularDiasExtrasHorizonteReceso(configReceso, ahora));
     const reglas = Array.isArray(configVentanas) && configVentanas.length > 0
         ? configVentanas
         : [
@@ -13866,8 +13870,9 @@ function calcularProximaEntregaNodo(configVentanas = [], fechaReferenciaInput = 
         ];
 
     const candidatas = [];
+    let saltoPorReceso = false;
 
-    for (let offsetDias = 0; offsetDias <= 21; offsetDias++) {
+    for (let offsetDias = 0; offsetDias <= horizonteDias; offsetDias++) {
         const fechaEntrega = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate() + offsetDias, 12, 0, 0);
         const dowEntrega = fechaEntrega.getDay();
 
@@ -13928,6 +13933,10 @@ function calcularProximaEntregaNodo(configVentanas = [], fechaReferenciaInput = 
             const nombreDiaCierre = NOMBRES_DIAS[fechaCorte.getDay()];
             const fechaCorta = formatearFechaCortaEs(fechaEntregaEff);
             const fechaIso = `${fechaEntregaEff.getFullYear()}-${String(fechaEntregaEff.getMonth() + 1).padStart(2, '0')}-${String(fechaEntregaEff.getDate()).padStart(2, '0')}`;
+            if (estaFechaEntregaDentroDeReceso(fechaIso, configReceso, { fechaReferencia: ahora })) {
+                saltoPorReceso = true;
+                continue;
+            }
             const horaCierreFmt = `${String(fechaCorte.getHours()).padStart(2, '0')}:${String(fechaCorte.getMinutes()).padStart(2, '0')}`;
 
             candidatas.push({
@@ -13958,6 +13967,8 @@ function calcularProximaEntregaNodo(configVentanas = [], fechaReferenciaInput = 
     let mensajeVecinoFinal = '';
     if (cerradaReciente) {
         mensajeVecinoFinal = `El cierre para la entrega del ${cerradaReciente.dia_entrega_nombre} ${cerradaReciente.fecha_entrega_corta} finalizó el ${cerradaReciente.cierre_dia_nombre} a las ${cerradaReciente.cierre_hora} hs. Tu pedido se agenda automáticamente para el ${primeraAbierta.label_completo}.`;
+    } else if (saltoPorReceso && primeraAbierta) {
+        mensajeVecinoFinal = `Pedidos abiertos hasta el ${primeraAbierta.label_corte} para recibir o retirar el ${primeraAbierta.label_completo}.`;
     } else if (primeraAbierta?.mensaje_vecino_custom) {
         mensajeVecinoFinal = primeraAbierta.es_excepcion
             ? `${primeraAbierta.motivo_excepcion ? `${primeraAbierta.motivo_excepcion}: ` : ''}Cierre especial el ${primeraAbierta.label_corte} · Entrega ${primeraAbierta.label_completo}.`
@@ -14165,7 +14176,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
         }
         : ((usarCalendarioRutasLocales && rutasLocalesInfo?.calendario_combinado)
             ? rutasLocalesInfo.calendario_combinado
-            : calcularProximaEntregaNodo(nodo.config_ventanas_corte, fechaHoraSimulada));
+            : calcularProximaEntregaNodo(nodo.config_ventanas_corte, fechaHoraSimulada, { configReceso: nodo.config_receso }));
 
     const mostrarIngredientesNodo = nodo.mostrar_ingredientes_tienda !== false;
 
@@ -15077,10 +15088,26 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             cobertura_nacional_activa: Boolean(modulosActivosNodo.envio_paqueteria && configPaqueteriaNodo.cobertura_nacional_activa !== false && !rutasLocalesInfo?.solo_ruta_local),
             config_ventanas_corte: nodo.config_ventanas_corte,
             config_receso: (() => {
-                const ev = evaluarEstadoRecesoTienda(nodo.config_receso, { fechaReferencia: fechaHoraSimulada });
+                const ev = evaluarEstadoRecesoTienda(nodo.config_receso, {
+                    fechaReferencia: fechaHoraSimulada,
+                    nodo: {
+                        ...nodo,
+                        tiene_rutas_locales: tieneRutasLocalesActivas,
+                        solo_ruta_local: Boolean(rutasLocalesInfo?.solo_ruta_local)
+                    },
+                    proximaEntrega
+                });
                 return ev.config;
             })(),
-            receso_tienda: evaluarEstadoRecesoTienda(nodo.config_receso, { fechaReferencia: fechaHoraSimulada }),
+            receso_tienda: evaluarEstadoRecesoTienda(nodo.config_receso, {
+                fechaReferencia: fechaHoraSimulada,
+                nodo: {
+                    ...nodo,
+                    tiene_rutas_locales: tieneRutasLocalesActivas,
+                    solo_ruta_local: Boolean(rutasLocalesInfo?.solo_ruta_local)
+                },
+                proximaEntrega
+            }),
             color_primario: nodo.color_primario,
             tema_visual: enriquecerTemaVisualConVersionAssets(nodo.tema_visual),
             logo_original_base64: nodo.logo_original_base64
@@ -15525,7 +15552,13 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
 async function actualizarConfigRecesoNodo(nodoId, payload = {}) {
     await asegurarEsquemaNodosBarriales();
     const cur = await db.query(
-        'SELECT id, slug, nombre_marca, activo, COALESCE(config_receso, \'{}\'::jsonb) AS config_receso FROM public.nodos_maestro WHERE id = $1 LIMIT 1',
+        `SELECT id, slug, nombre_marca, activo, perfil_operativo,
+                permitir_envio_barrial, permitir_retiro_nodo, permitir_encomienda,
+                config_ventanas_corte,
+                COALESCE(config_receso, '{}'::jsonb) AS config_receso
+         FROM public.nodos_maestro
+         WHERE id = $1
+         LIMIT 1`,
         [Number(nodoId)]
     );
     if (cur.rows.length === 0) {
@@ -15539,7 +15572,7 @@ async function actualizarConfigRecesoNodo(nodoId, payload = {}) {
         err.statusCode = 403;
         throw err;
     }
-    const { config, estado } = validarYNormalizarConfigReceso(payload || {});
+    const { config } = validarYNormalizarConfigReceso(payload || {});
     await db.query(
         `UPDATE public.nodos_maestro
          SET config_receso = $1::jsonb,
@@ -15547,12 +15580,32 @@ async function actualizarConfigRecesoNodo(nodoId, payload = {}) {
          WHERE id = $2`,
         [JSON.stringify(config), Number(nodoId)]
     );
+    const rutasInfoPost = await nodosRutasMaestrasService.obtenerResumenRutasMaestrasParaNodo(db, {
+        ...actual,
+        config_receso: config
+    });
+    const proximaPost = (rutasInfoPost?.tiene_rutas_locales && !rutasInfoPost?.modo_captura_abierta && rutasInfoPost?.calendario_combinado && (
+        normalizarPerfilOperativoNodo(actual.perfil_operativo) === 'REDES' ||
+        Boolean(rutasInfoPost.solo_ruta_local) ||
+        !Array.isArray(actual.config_ventanas_corte) ||
+        actual.config_ventanas_corte.length === 0
+    ))
+        ? rutasInfoPost.calendario_combinado
+        : calcularProximaEntregaNodo(actual.config_ventanas_corte, null, { configReceso: config });
+    const estadoEnriquecido = evaluarEstadoRecesoTienda(config, {
+        nodo: {
+            ...actual,
+            tiene_rutas_locales: Boolean(rutasInfoPost?.tiene_rutas_locales),
+            solo_ruta_local: Boolean(rutasInfoPost?.solo_ruta_local)
+        },
+        proximaEntrega: proximaPost
+    });
     return {
         nodo_id: Number(nodoId),
         slug: actual.slug,
         nombre_marca: actual.nombre_marca,
         config_receso: config,
-        receso_tienda: estado,
+        receso_tienda: estadoEnriquecido,
         motivos_catalogo: MOTIVOS_RECESO_CATALOGO
     };
 }
@@ -16528,9 +16581,10 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
             throw new Error('Esta tienda se encuentra temporalmente pausada o archivada y no recibe pedidos.');
         }
         const recesoPedido = evaluarEstadoRecesoTienda(nodo.config_receso, {
-            fechaReferencia: payload?.fecha_hora_simulada || null
+            fechaReferencia: payload?.fecha_hora_simulada || null,
+            nodo
         });
-        if (recesoPedido.en_receso_ahora) {
+        if (recesoPedido.bloquea_pedidos_ahora) {
             const errReceso = new Error(`${recesoPedido.titulo_banner}. ${recesoPedido.mensaje_intento_compra}`);
             errReceso.statusCode = 409;
             errReceso.code = 'TIENDA_EN_RECESO';
@@ -16550,7 +16604,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
 
         // CASO B — Solo productos locales (ej. solo miel): 0 paso por Banco Galicia, ARCA, presupuestos ni depósito LAMDA
         if (esSoloReservaLocal) {
-            const proximaLocal = calcularProximaEntregaNodo(nodo.config_ventanas_corte, payload.fecha_hora_simulada || null);
+            const proximaLocal = calcularProximaEntregaNodo(nodo.config_ventanas_corte, payload.fecha_hora_simulada || null, { configReceso: nodo.config_receso });
             const entregaAsigLocal = proximaLocal.asignada;
             const cfgRetLoc = normalizarConfigRetiroLocal(nodo.config_retiro_local, nodo);
             const fechaRetiroLabelLoc = cfgRetLoc.horario_resumen
@@ -16914,7 +16968,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
             throw errFranja;
         }
 
-        const proxima = calcularProximaEntregaNodo(nodo.config_ventanas_corte, payload.fecha_hora_simulada || null);
+        const proxima = calcularProximaEntregaNodo(nodo.config_ventanas_corte, payload.fecha_hora_simulada || null, { configReceso: nodo.config_receso });
         const entregaAsignada = proxima.asignada;
 
         // Consultar las ofertas publicadas del Nodo ancladas a SKU + nomenclatura oficial de LAMDA (respetando 3 Niveles de Disponibilidad)
@@ -36181,6 +36235,7 @@ async function obtenerKitCompartirNodo(nodoId) {
                     permitir_envio_barrial, permitir_retiro_nodo, permitir_reparto_propio, permitir_encomienda,
                     cargo_envio_barrial, perfil_operativo, config_paqueteria,
                     color_primario, tema_visual, config_ventanas_corte,
+                    COALESCE(config_receso, '{}'::jsonb) AS config_receso,
                     COALESCE(config_video_bienvenida, '{}'::jsonb) AS config_video_bienvenida,
                     COALESCE(config_perfil_publico, '{}'::jsonb) AS config_perfil_publico,
                     COALESCE(modo_prueba, false) AS modo_prueba,
@@ -36227,7 +36282,7 @@ async function obtenerKitCompartirNodo(nodoId) {
         err.statusCode = 403;
         throw err;
     }
-    const proximaEntrega = calcularProximaEntregaNodo(n.config_ventanas_corte);
+    const proximaEntrega = calcularProximaEntregaNodo(n.config_ventanas_corte, null, { configReceso: n.config_receso });
     const puedeRepartoKit = Boolean(n.permitir_reparto_propio ?? n.permitir_envio_barrial);
 
     return {

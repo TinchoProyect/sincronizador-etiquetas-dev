@@ -8411,6 +8411,10 @@
       } else if (diffDias === 1) {
         frase = `mañana ${rango.fechaCompleta}`;
         prefijoCorto = pEnt ? `Mañ. ${pEnt.diaCorto}` : 'Mañana';
+      } else if (diffDias !== null && (diffSem > 1 || diffDias >= 14)) {
+        frase = `el ${rango.fechaCompleta}`;
+        prefijoCorto = pEnt ? `${pEnt.diaCorto} ${pEnt.day}/${String(pEnt.month).padStart(2, '0')}` : 'Próx.';
+        esSemanaQueViene = true;
       } else if (diffDias !== null && (diffDias >= 7 || (diffDias === 6 && (pasoCorte || diffSem >= 1)))) {
         frase = `el ${diaIni} de la semana que viene (${rango.rangoNumericoConMes})`;
         prefijoCorto = pEnt ? `Próx. ${pEnt.diaCorto} ${pEnt.day}` : 'Próx.';
@@ -8454,6 +8458,8 @@
         frase = `hoy ${fechaLarga}${horaTxt}`;
       } else if (diffDias === 1) {
         frase = `mañana ${fechaLarga}${horaTxt}`;
+      } else if (diffDias !== null && diffDias >= 14) {
+        frase = `el ${fechaLarga}${horaTxt}`;
       } else if (diffDias !== null && diffDias >= 7) {
         frase = `el próximo ${fechaLarga}${horaTxt}`;
       } else if (diffDias !== null && diffDias >= 2) {
@@ -8714,7 +8720,24 @@
         ? nodoObj.receso_tienda
         : null;
       if (!rec) {
-        return { en_receso_ahora: false, icono: '🏖️', titulo_banner: '', mensaje_catalogo: '', mensaje_intento_compra: '', reapertura_larga: '', reapertura_corta: '', mensaje_personalizado: '' };
+        return {
+          en_receso_ahora: false,
+          modo_operacion: 'PAUSAR_PEDIDOS',
+          permite_comprar_en_receso: false,
+          bloquea_pedidos_ahora: false,
+          tipo_servicio_nodo: 'GENERAL',
+          primera_entrega_larga: '',
+          primera_entrega_corta: '',
+          cierre_primera_entrega_label: '',
+          pill_header_texto: '',
+          icono: '🏖️',
+          titulo_banner: '',
+          mensaje_catalogo: '',
+          mensaje_intento_compra: '',
+          reapertura_larga: '',
+          reapertura_corta: '',
+          mensaje_personalizado: ''
+        };
       }
       const cfg = (rec.config && typeof rec.config === 'object') ? rec.config : {};
       const hoyArLocal = _obtenerFechaIsoArTienda();
@@ -8722,14 +8745,22 @@
       // Usa la fecha del servidor (o la del navegador solo si la pestaña cruzó medianoche hacia adelante)
       const hoyAr = (hoySrv && hoyArLocal <= hoySrv) ? hoySrv : hoyArLocal;
       const activoCfg = Boolean(rec.activo_config ?? cfg.activo);
+      const modoOp = String(rec.modo_operacion || cfg.modo_operacion || 'PAUSAR_PEDIDOS').trim().toUpperCase() === 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA'
+        ? 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA'
+        : 'PAUSAR_PEDIDOS';
+      const permiteComprar = modoOp === 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA';
       const fechaIni = cfg.fecha_inicio ? String(cfg.fecha_inicio) : '';
       const fechaReap = cfg.fecha_reapertura ? String(cfg.fecha_reapertura) : '';
       const progFuturo = Boolean(activoCfg && fechaIni && hoyAr < fechaIni);
       const finAuto = Boolean(activoCfg && fechaReap && hoyAr >= fechaReap);
       const enReceso = Boolean(activoCfg && !progFuturo && !finAuto);
+      const bloqueaPedidos = Boolean(enReceso && !permiteComprar);
       return {
         ...rec,
         hoy_ar: hoyAr,
+        modo_operacion: modoOp,
+        permite_comprar_en_receso: permiteComprar,
+        bloquea_pedidos_ahora: bloqueaPedidos,
         programado_futuro: progFuturo,
         finalizado_automatico: finAuto,
         en_receso_ahora: enReceso
@@ -8745,6 +8776,9 @@
         el.innerHTML = '';
         return;
       }
+      const badgeDiferido = rec.permite_comprar_en_receso
+        ? `<div style="display:inline-flex; align-items:center; gap:5px; margin-top:6px; padding:3px 9px; border-radius:999px; background:var(--ok-soft); border:1px solid var(--ok-border); font-size:0.74rem; font-weight:900; color:var(--ok);">🛒 Carrito habilitado${rec.primera_entrega_larga ? ` · ${rec.tipo_servicio_nodo === 'PUNTO_RETIRO' ? 'Retiro desde' : 'Primera entrega'}: ${esc(rec.primera_entrega_larga)}` : (rec.reapertura_larga ? ` · Entregas desde ${esc(rec.reapertura_larga)}` : '')}</div>`
+        : '';
       el.style.display = 'block';
       el.innerHTML = `
         <div style="display:flex; align-items:flex-start; gap:10px;">
@@ -8752,6 +8786,7 @@
           <div style="min-width:0; flex:1;">
             <div style="font-size:0.93rem; font-weight:900; color:var(--brand-dark); line-height:1.25;">${esc(rec.titulo_banner || 'Tienda en receso temporal')}</div>
             <div style="font-size:0.83rem; font-weight:700; color:var(--text); margin-top:3px; line-height:1.38;">${esc(rec.mensaje_catalogo || '')}</div>
+            ${badgeDiferido}
             ${rec.mensaje_personalizado ? `<div style="font-size:0.79rem; color:var(--muted); margin-top:4px; line-height:1.35; font-style:italic;">"${esc(rec.mensaje_personalizado)}"</div>` : ''}
           </div>
         </div>
@@ -8801,7 +8836,7 @@
       if (!btn || !txtEl) return;
 
       const rec = obtenerEstadoRecesoTiendaPublica(STATE.nodo);
-      if (rec.en_receso_ahora) {
+      if (rec.bloquea_pedidos_ahora) {
         txtEl.textContent = rec.reapertura_corta
           ? `${rec.icono || '🏖️'} Pedidos desde ${rec.reapertura_corta}`
           : `${rec.icono || '🏖️'} En receso`;
@@ -8855,9 +8890,12 @@
 
       const datosCierre = construirDatosModalCierreTandaTienda(STATE.nodo, prox, ahoraMs);
       const pillFinal = datosCierre?.contador_pill || formatearTiempoRestanteCierreTienda(msRestantes).pill;
-      txtEl.textContent = pillFinal;
-      btn.classList.toggle('is-post-corte', Boolean(datosCierre?.es_post_corte_semana));
-      btn.setAttribute('aria-label', `${pillFinal}. Tocá para ver cuándo recibís tu pedido y hasta qué hora podés pedir.`);
+      const esRecesoDiferido = Boolean(rec.en_receso_ahora && rec.permite_comprar_en_receso);
+      txtEl.textContent = (esRecesoDiferido && rec.pill_header_texto) ? rec.pill_header_texto : pillFinal;
+      btn.classList.toggle('is-post-corte', Boolean(datosCierre?.es_post_corte_semana || esRecesoDiferido));
+      btn.setAttribute('aria-label', esRecesoDiferido
+        ? `${rec.titulo_banner}. ${rec.mensaje_catalogo}`
+        : `${pillFinal}. Tocá para ver cuándo recibís tu pedido y hasta qué hora podés pedir.`);
       btn.classList.add('visible');
       if (heroInner) heroInner.classList.add('has-live-cierre');
 
@@ -8876,7 +8914,7 @@
       const btn = document.getElementById('btn-cierre-vivo-header');
       const heroInner = document.querySelector('.hero-inner');
       const rec = obtenerEstadoRecesoTiendaPublica(STATE.nodo);
-      if (rec.en_receso_ahora) {
+      if (rec.bloquea_pedidos_ahora) {
         actualizarTickRelojCierreTienda();
         return;
       }
@@ -8903,6 +8941,14 @@
       if (!card) return;
       const datos = construirDatosModalCierreTandaTienda(STATE.nodo, STATE.proximaEntrega, ahoraMsOverride);
       if (!datos) return;
+      const recModal = obtenerEstadoRecesoTiendaPublica(STATE.nodo);
+      const franjaRecesoModal = (recModal.en_receso_ahora && recModal.permite_comprar_en_receso)
+        ? `
+          <div data-testid="aviso-receso-diferido-modal" style="background:#fff7ed; border:1px solid #fdba74; border-radius:14px; padding:11px 13px; font-size:0.83rem; font-weight:800; color:#9a3412; line-height:1.4;">
+            ${esc(recModal.icono || '🏖️')} <strong>${esc(recModal.titulo_banner || 'Tienda en receso temporal')}:</strong> ${esc(recModal.mensaje_catalogo || '')}
+          </div>
+        `
+        : '';
 
       card.innerHTML = `
         <div class="cierre-sheet-handle" aria-hidden="true"></div>
@@ -8924,6 +8970,7 @@
         </div>
 
         <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:14px;">
+          ${franjaRecesoModal}
           ${datos.aviso_post_corte ? `
             <div data-testid="aviso-cierre-semanal-pasado" style="background:#fffbeb; border:1px solid #fcd34d; border-radius:14px; padding:11px 13px; font-size:0.83rem; font-weight:800; color:#92400e; line-height:1.4;">
               ⏭️ ${esc(datos.aviso_post_corte)}
@@ -8978,7 +9025,7 @@
     }
 
     function abrirModalCierreTandaTienda() {
-      if (obtenerEstadoRecesoTiendaPublica(STATE.nodo).en_receso_ahora) {
+      if (obtenerEstadoRecesoTiendaPublica(STATE.nodo).bloquea_pedidos_ahora) {
         abrirModalAvisoRecesoTienda();
         return;
       }
@@ -9878,7 +9925,7 @@
     }
 
     function modificarCarritoLocal(productoLocalId, delta) {
-      if (delta > 0 && obtenerEstadoRecesoTiendaPublica(STATE.nodo).en_receso_ahora) {
+      if (delta > 0 && obtenerEstadoRecesoTiendaPublica(STATE.nodo).bloquea_pedidos_ahora) {
         abrirModalAvisoRecesoTienda();
         return;
       }
@@ -10962,7 +11009,7 @@
     }
 
     function modificarCarrito(ofertaId, delta) {
-      if (delta > 0 && obtenerEstadoRecesoTiendaPublica(STATE.nodo).en_receso_ahora) {
+      if (delta > 0 && obtenerEstadoRecesoTiendaPublica(STATE.nodo).bloquea_pedidos_ahora) {
         abrirModalAvisoRecesoTienda();
         return;
       }
@@ -11530,7 +11577,7 @@
 
     function abrirAccionCarritoTienda() {
       cerrarDrawerNodoTienda();
-      if (obtenerEstadoRecesoTiendaPublica(STATE.nodo).en_receso_ahora) {
+      if (obtenerEstadoRecesoTiendaPublica(STATE.nodo).bloquea_pedidos_ahora) {
         abrirModalAvisoRecesoTienda();
         return;
       }
@@ -11565,7 +11612,7 @@
       renderBarraProgresoEnvioGratis();
       const bar = document.getElementById('cart-bar');
       if (bar) {
-        if (res.unidades === 0 || STATE.vistaMiCuentaActiva || obtenerEstadoRecesoTiendaPublica(STATE.nodo).en_receso_ahora) {
+        if (res.unidades === 0 || STATE.vistaMiCuentaActiva || obtenerEstadoRecesoTiendaPublica(STATE.nodo).bloquea_pedidos_ahora) {
           bar.style.display = 'none';
         } else {
           bar.style.display = 'flex';
@@ -12101,7 +12148,7 @@
     }
 
     function abrirModalCheckout() {
-      if (obtenerEstadoRecesoTiendaPublica(STATE.nodo).en_receso_ahora) {
+      if (obtenerEstadoRecesoTiendaPublica(STATE.nodo).bloquea_pedidos_ahora) {
         abrirModalAvisoRecesoTienda();
         return;
       }
@@ -15154,14 +15201,19 @@
       const infoLocal = obtenerInfoRetiroLocalTienda(nodo);
       const cfgPaq = obtenerConfigPaqueteriaTienda(nodo);
       const prox = STATE.proximaEntrega?.asignada;
+      const recHdr = obtenerEstadoRecesoTiendaPublica(nodo);
       const plazoOptHdr = STATE.checkoutWiz?.opcionEnvioSeleccionada?.plazo_label;
       const proxLabel = esLocalProgHdr
         ? (plazoOptHdr || (esModoCapturaAbiertaTienda(nodo) ? 'Envío a domicilio · Día a confirmar' : (prox ? formatearResumenEntregaTienda(prox, { capitalizar: true }) : 'Entrega local programada')))
         : (esPostal
             ? (cfgPaq.sla_despacho_label || 'Envíos a todo el país')
             : (esLocal
-                ? `${infoLocal.direccion_corta || infoLocal.nombre_punto}${infoLocal.horario_resumen ? ' · ' + infoLocal.horario_resumen : ''}`
-                : (prox ? formatearResumenEntregaTienda(prox, { capitalizar: true }) : 'Próxima ventana')));
+                ? ((recHdr.en_receso_ahora && recHdr.permite_comprar_en_receso && prox)
+                    ? `Retiro desde ${formatearResumenEntregaTienda(prox, { capitalizar: false })}`
+                    : `${infoLocal.direccion_corta || infoLocal.nombre_punto}${infoLocal.horario_resumen ? ' · ' + infoLocal.horario_resumen : ''}`)
+                : ((recHdr.en_receso_ahora && recHdr.permite_comprar_en_receso && prox)
+                    ? `Entrega: ${formatearResumenEntregaTienda(prox, { capitalizar: false })}`
+                    : (prox ? formatearResumenEntregaTienda(prox, { capitalizar: true }) : 'Próxima ventana'))));
       const logoHorizontal = resolverUrlAssetTienda(nodo.tema_visual?.logos?.horizontal || '', nodo);
       const logoIncluyeTexto = Boolean(logoHorizontal && nodo.tema_visual?.logo_incluye_texto);
       const logoFallback = logoHorizontal || nodo.logo_original_base64 || nodo.logo_mono_preview_base64 || obtenerLogoIconoNodo(nodo) || '';

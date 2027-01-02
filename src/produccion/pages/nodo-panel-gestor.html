@@ -4650,7 +4650,13 @@
                   <div class="gdrawer-item-title">Receso o vacaciones</div>
                   <div class="gdrawer-item-sub">${esc((() => {
                     const rec = obtenerEstadoRecesoGestor();
-                    if (rec.en_receso_ahora) return `⏸️ En receso${rec.reapertura_corta ? ' · Pedidos desde ' + rec.reapertura_corta : ''}`;
+                    if (rec.en_receso_ahora) {
+                      if (rec.permite_comprar_en_receso) {
+                        const detEnt = rec.primera_entrega_corta || rec.reapertura_corta;
+                        return `🏖️ En receso · Toma pedidos${detEnt ? ' (' + (rec.tipo_servicio_nodo === 'PUNTO_RETIRO' ? 'retiro ' : 'entrega ') + detEnt + ')' : ''}`;
+                      }
+                      return `⏸️ En receso${rec.reapertura_corta ? ' · Pausado hasta ' + rec.reapertura_corta : ''}`;
+                    }
                     if (rec.programado_futuro) return `📅 Programado desde ${rec.inicio_corta}`;
                     return '🟢 Tienda abierta tomando pedidos';
                   })())}</div>
@@ -11100,6 +11106,60 @@
       };
     }
 
+    function _resolverTipoServicioNodoGestor(nodo = GSTATE.nodo) {
+      if (!nodo || typeof nodo !== 'object') return 'GENERAL';
+      if (Boolean(nodo.permitir_envio_barrial) || Boolean(nodo.tiene_rutas_locales) || Boolean(nodo.solo_ruta_local)) {
+        return 'REPARTO_DOMICILIO';
+      }
+      if (Boolean(nodo.permitir_retiro_nodo)) return 'PUNTO_RETIRO';
+      if (Boolean(nodo.permitir_encomienda)) return 'CORREO_NACIONAL';
+      return 'GENERAL';
+    }
+
+    function _normalizarDowNombreGestor(diaTxt) {
+      const s = String(diaTxt || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const map = { domingo: 0, dom: 0, lunes: 1, lun: 1, martes: 2, mar: 2, miercoles: 3, mie: 3, jueves: 4, jue: 4, viernes: 5, vie: 5, sabado: 6, sab: 6 };
+      return Object.prototype.hasOwnProperty.call(map, s) ? map[s] : 4;
+    }
+
+    function _calcularPrimeraEntregaPostRecesoPreviewGestor(reapIso, nodo = GSTATE.nodo) {
+      if (!reapIso || !/^\d{4}-\d{2}-\d{2}$/.test(String(reapIso))) return null;
+      const reglas = Array.isArray(nodo?.config_ventanas_corte) && nodo.config_ventanas_corte.length > 0
+        ? nodo.config_ventanas_corte
+        : [];
+      if (reglas.length === 0) return null;
+      const [ry, rm, rd] = String(reapIso).split('-').map(Number);
+      const baseMs = Date.UTC(ry, rm - 1, rd, 12, 0, 0);
+      let mejor = null;
+      for (let off = 0; off <= 21; off++) {
+        const dtEnt = new Date(baseMs + off * 86400000);
+        const dowEnt = dtEnt.getUTCDay();
+        for (const r of reglas) {
+          const targetEnt = _normalizarDowNombreGestor(r.dia_entrega);
+          if (dowEnt !== targetEnt) continue;
+          const hasCierre = Boolean(String(r.cierre_dia || '').trim());
+          const targetCierre = _normalizarDowNombreGestor(r.cierre_dia);
+          let diff = (targetEnt - targetCierre + 7) % 7;
+          if (diff === 0 && !hasCierre) diff = 1;
+          const dtCorte = new Date(dtEnt.getTime() - diff * 86400000);
+          const isoEnt = `${dtEnt.getUTCFullYear()}-${String(dtEnt.getUTCMonth() + 1).padStart(2, '0')}-${String(dtEnt.getUTCDate()).padStart(2, '0')}`;
+          const isoCorte = `${dtCorte.getUTCFullYear()}-${String(dtCorte.getUTCMonth() + 1).padStart(2, '0')}-${String(dtCorte.getUTCDate()).padStart(2, '0')}`;
+          const fmtEnt = _formatearFechaIsoHumanaGestor(isoEnt);
+          const fmtCorte = _formatearFechaIsoHumanaGestor(isoCorte);
+          const hora = String(r.cierre_hora || '14:00').trim();
+          const cand = {
+            iso_entrega: isoEnt,
+            entrega_larga: fmtEnt.larga,
+            entrega_corta: fmtEnt.corta,
+            cierre_largo: `${fmtCorte.larga} a las ${hora} hs`,
+            ts: dtEnt.getTime()
+          };
+          if (!mejor || cand.ts < mejor.ts) mejor = cand;
+        }
+      }
+      return mejor;
+    }
+
     function obtenerEstadoRecesoGestor() {
       const srv = (GSTATE.nodo?.receso_tienda && typeof GSTATE.nodo.receso_tienda === 'object')
         ? GSTATE.nodo.receso_tienda
@@ -11107,10 +11167,18 @@
       const cfg = (srv?.config && typeof srv.config === 'object')
         ? srv.config
         : ((GSTATE.nodo?.config_receso && typeof GSTATE.nodo.config_receso === 'object') ? GSTATE.nodo.config_receso : {});
+      const tipoServicio = srv?.tipo_servicio_nodo || _resolverTipoServicioNodoGestor(GSTATE.nodo);
       const motivoKey = MOTIVOS_RECESO_GESTOR[String(cfg.motivo_tipo || 'VACACIONES').toUpperCase()]
         ? String(cfg.motivo_tipo || 'VACACIONES').toUpperCase()
         : 'VACACIONES';
       const meta = MOTIVOS_RECESO_GESTOR[motivoKey];
+      const modoRaw = String(cfg.modo_operacion || srv?.modo_operacion || '').trim().toUpperCase();
+      const modoOperacion = modoRaw === 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA'
+        ? 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA'
+        : (modoRaw === 'PAUSAR_PEDIDOS'
+          ? 'PAUSAR_PEDIDOS'
+          : (tipoServicio === 'CORREO_NACIONAL' ? 'PAUSAR_PEDIDOS' : 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA'));
+      const permiteComprar = modoOperacion === 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA';
       const hoyArLocal = obtenerFechaIsoArgentinaHoyGestor();
       const hoySrv = srv?.hoy_ar ? String(srv.hoy_ar) : '';
       const hoyAr = (hoySrv && hoyArLocal <= hoySrv) ? hoySrv : hoyArLocal;
@@ -11124,9 +11192,11 @@
       const reapFmt = _formatearFechaIsoHumanaGestor(fechaReap);
       const motivoPers = String(cfg.motivo_personalizado || '').trim();
       const titulo = (motivoKey === 'OTRO' && motivoPers) ? `Tienda en receso · ${motivoPers}` : meta.titulo;
+      const primPreview = fechaReap ? _calcularPrimeraEntregaPostRecesoPreviewGestor(fechaReap, GSTATE.nodo) : null;
       return {
         config: {
           activo: activoCfg,
+          modo_operacion: modoOperacion,
           motivo_tipo: motivoKey,
           motivo_personalizado: motivoPers,
           fecha_inicio: fechaInicio,
@@ -11135,6 +11205,13 @@
         },
         hoy_ar: hoyAr,
         activo_config: activoCfg,
+        modo_operacion: modoOperacion,
+        permite_comprar_en_receso: permiteComprar,
+        bloquea_pedidos_ahora: Boolean(enRecesoAhora && !permiteComprar),
+        tipo_servicio_nodo: tipoServicio,
+        primera_entrega_larga: srv?.primera_entrega_larga || primPreview?.entrega_larga || '',
+        primera_entrega_corta: srv?.primera_entrega_corta || primPreview?.entrega_corta || '',
+        cierre_primera_entrega_label: srv?.cierre_primera_entrega_label || primPreview?.cierre_largo || '',
         programado_futuro: programadoFuturo,
         finalizado_automatico: finalizadoAuto,
         en_receso_ahora: enRecesoAhora,
@@ -11151,22 +11228,27 @@
       const rec = obtenerEstadoRecesoGestor();
       if (!rec.en_receso_ahora && !rec.programado_futuro) return '';
       const esAhora = rec.en_receso_ahora;
+      const detalleModo = rec.permite_comprar_en_receso
+        ? (rec.primera_entrega_larga
+          ? `Sigue recibiendo pedidos · ${rec.tipo_servicio_nodo === 'PUNTO_RETIRO' ? 'Retiro en local desde' : 'Primera entrega'}: ${rec.primera_entrega_larga}${rec.cierre_primera_entrega_label ? ' (cierra ' + rec.cierre_primera_entrega_label + ')' : ''}.`
+          : `Sigue recibiendo pedidos para entregar al volver${rec.reapertura_larga ? ' (desde el ' + rec.reapertura_larga + ')' : ''}.`)
+        : (rec.reapertura_larga
+          ? `Los clientes ven todo el catálogo · Vuelve a tomar pedidos el ${rec.reapertura_larga}.`
+          : 'Los clientes ven todo el catálogo · Pedidos en pausa hasta que lo reactives.');
       return `
         <section class="card" data-testid="alerta-receso-portada-gestor"
-          style="border:1.5px solid ${esAhora ? '#fdba74' : '#93c5fd'}; background:${esAhora ? 'linear-gradient(180deg, #fff7ed 0%, #ffffff 100%)' : 'linear-gradient(180deg, #eff6ff 0%, #ffffff 100%)'}; margin-bottom:12px;">
+          style="border:1.5px solid ${esAhora ? (rec.permite_comprar_en_receso ? '#93c5fd' : '#fdba74') : '#93c5fd'}; background:${esAhora && !rec.permite_comprar_en_receso ? 'linear-gradient(180deg, #fff7ed 0%, #ffffff 100%)' : 'linear-gradient(180deg, #eff6ff 0%, #ffffff 100%)'}; margin-bottom:12px;">
           <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
             <div style="min-width:0; flex:1;">
-              <div style="font-size:0.93rem; font-weight:900; color:${esAhora ? '#9a3412' : '#1e40af'}; line-height:1.25;">
+              <div style="font-size:0.93rem; font-weight:900; color:${esAhora && !rec.permite_comprar_en_receso ? '#9a3412' : '#1e40af'}; line-height:1.25;">
                 ${rec.icono} ${esAhora ? esc(rec.titulo_banner) : `Receso programado desde el ${esc(rec.inicio_larga || rec.inicio_corta)}`}
               </div>
-              <div style="font-size:0.78rem; color:${esAhora ? '#c2410c' : '#1d4ed8'}; font-weight:700; margin-top:2px;">
-                ${rec.reapertura_larga
-                  ? `Los clientes ven todo el catálogo · Vuelve a tomar pedidos el ${esc(rec.reapertura_larga)}.`
-                  : 'Los clientes ven todo el catálogo · Pedidos en pausa hasta que lo reactives.'}
+              <div style="font-size:0.78rem; color:${esAhora && !rec.permite_comprar_en_receso ? '#c2410c' : '#1d4ed8'}; font-weight:700; margin-top:2px;">
+                ${esc(detalleModo)}
               </div>
             </div>
             <button type="button" class="btn-soft" onclick="abrirSeccionGestor('receso')"
-              style="font-size:0.76rem; padding:6px 11px; min-height:34px; font-weight:900; border-color:${esAhora ? '#fdba74' : '#93c5fd'}; color:${esAhora ? '#9a3412' : '#1e40af'}; background:#fff; white-space:nowrap;">
+              style="font-size:0.76rem; padding:6px 11px; min-height:34px; font-weight:900; border-color:${esAhora && !rec.permite_comprar_en_receso ? '#fdba74' : '#93c5fd'}; color:${esAhora && !rec.permite_comprar_en_receso ? '#9a3412' : '#1e40af'}; background:#fff; white-space:nowrap;">
               Gestionar receso
             </button>
           </div>
@@ -11177,13 +11259,15 @@
     function renderTiraAccesoRecesoEnLogisticaHtml() {
       const rec = obtenerEstadoRecesoGestor();
       const txtEstado = rec.en_receso_ahora
-        ? `${rec.icono} En receso${rec.reapertura_corta ? ' · Vuelve ' + rec.reapertura_corta : ''}`
+        ? (rec.permite_comprar_en_receso
+          ? `${rec.icono} En receso · Toma pedidos${rec.primera_entrega_corta ? ' (' + (rec.tipo_servicio_nodo === 'PUNTO_RETIRO' ? 'retiro ' : 'entrega ') + rec.primera_entrega_corta + ')' : ''}`
+          : `${rec.icono} En receso · Pausado${rec.reapertura_corta ? ' hasta ' + rec.reapertura_corta : ''}`)
         : (rec.programado_futuro
           ? `📅 Receso programado (${rec.inicio_corta}${rec.reapertura_corta ? ' → ' + rec.reapertura_corta : ''})`
           : '🟢 Tienda abierta tomando pedidos');
       return `
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:8px 11px; margin-bottom:12px; border-radius:11px; background:${rec.en_receso_ahora ? '#fff7ed' : 'var(--surface-warm)'}; border:1px solid ${rec.en_receso_ahora ? '#fdba74' : 'var(--border)'};">
-          <span style="font-size:0.8rem; font-weight:800; color:${rec.en_receso_ahora ? '#9a3412' : 'var(--text)'};">${esc(txtEstado)}</span>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:8px 11px; margin-bottom:12px; border-radius:11px; background:${rec.en_receso_ahora ? (rec.permite_comprar_en_receso ? '#eff6ff' : '#fff7ed') : 'var(--surface-warm)'}; border:1px solid ${rec.en_receso_ahora ? (rec.permite_comprar_en_receso ? '#93c5fd' : '#fdba74') : 'var(--border)'};">
+          <span style="font-size:0.8rem; font-weight:800; color:${rec.en_receso_ahora ? (rec.permite_comprar_en_receso ? '#1e40af' : '#9a3412') : 'var(--text)'};">${esc(txtEstado)}</span>
           <button type="button" class="btn-soft" data-testid="btn-logistica-ir-receso" onclick="abrirSeccionGestor('receso')"
             style="font-size:0.74rem; padding:5px 10px; min-height:30px; font-weight:900; white-space:nowrap;">
             Configurar receso / vacaciones →
@@ -11196,6 +11280,7 @@
       const rec = obtenerEstadoRecesoGestor();
       const cfg = rec.config;
       const activo = Boolean(cfg.activo);
+      const esCorreoPuro = rec.tipo_servicio_nodo === 'CORREO_NACIONAL';
       const paso2Style = activo
         ? 'opacity:1; pointer-events:auto;'
         : 'opacity:0.42; pointer-events:none; background:#f8fafc;';
@@ -11203,6 +11288,12 @@
 
       return `
         <div class="card" style="display:flex; flex-direction:column; gap:12px;">
+          ${esCorreoPuro ? `
+            <div style="border-radius:11px; padding:10px 12px; background:#eff6ff; border:1px solid #93c5fd; font-size:0.79rem; color:#1e40af; line-height:1.4;">
+              📦 <strong>Envíos nacionales por correo:</strong> como los pedidos de tu tienda se arman y despachan directamente desde depósito central, no hace falta pausar la tienda si te tomás vacaciones. Usá esta opción solo si querés pausar las ventas manualmente.
+            </div>
+          ` : ''}
+
           <div style="border:1.5px solid var(--brand); border-radius:12px; padding:12px; background:#fffdfb;">
             <div style="font-size:0.72rem; font-weight:900; color:var(--brand-dark); text-transform:uppercase; letter-spacing:0.03em; margin-bottom:6px;">Paso 1 · Estado de la tienda</div>
             <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; font-weight:900; font-size:0.94rem; color:var(--text);">
@@ -11213,17 +11304,47 @@
               <span>Activar o programar período de receso en mi tienda</span>
             </label>
             <div style="font-size:0.79rem; color:var(--muted); margin-top:6px; line-height:1.38;">
-              Tus clientes podrán entrar y recorrer todo el catálogo, fotos y precios. Al intentar comprar, verán el aviso y la fecha en que retomás pedidos.
+              Elegí en el Paso 2 si querés <strong>seguir tomando pedidos para entregar al volver</strong> (sin perder ventas) o pausar las compras hasta tu regreso.
             </div>
           </div>
 
           <div id="cfg-receso-paso2" style="border:1.5px solid ${activo ? 'var(--brand-border)' : 'var(--border)'}; border-radius:12px; padding:12px; transition:opacity 0.15s; ${paso2Style}">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
-              <div style="font-size:0.72rem; font-weight:900; color:var(--brand-dark); text-transform:uppercase; letter-spacing:0.03em;">Paso 2 · Motivo, fechas y aviso</div>
+              <div style="font-size:0.72rem; font-weight:900; color:var(--brand-dark); text-transform:uppercase; letter-spacing:0.03em;">Paso 2 · Modalidad, fechas y aviso</div>
               <span id="cfg-receso-paso2-hint" style="font-size:0.71rem; color:var(--muted); font-weight:700; display:${activo ? 'none' : 'inline'};">Activá el Paso 1 para configurar</span>
             </div>
 
             <div style="display:flex; flex-direction:column; gap:10px;">
+              <div>
+                <div style="font-size:0.78rem; font-weight:800; color:var(--text); margin-bottom:6px;">¿Cómo querés manejar los pedidos durante el receso?</div>
+                <div id="cfg-receso-modo-wrap" data-testid="cfg-receso-modo" style="display:flex; flex-direction:column; gap:8px;">
+                  <label style="display:flex; align-items:flex-start; gap:10px; padding:10px 12px; border-radius:10px; border:1.5px solid ${cfg.modo_operacion === 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA' ? 'var(--ok)' : 'var(--border)'}; background:${cfg.modo_operacion === 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA' ? 'var(--ok-soft)' : '#fff'}; cursor:pointer;">
+                    <input type="radio" name="cfg-receso-modo" value="RECIBIR_PEDIDOS_DIFERIR_ENTREGA"
+                      data-testid="cfg-receso-modo-diferir"
+                      ${cfg.modo_operacion === 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA' ? 'checked' : ''}
+                      ${activo ? '' : 'disabled'}
+                      onchange="actualizarVistaPreviaRecesoGestor()"
+                      style="margin-top:3px; accent-color:var(--ok); flex-shrink:0;" />
+                    <span>
+                      <span style="display:block; font-size:0.86rem; font-weight:900; color:var(--text);">🟢 Seguir recibiendo pedidos para entregar al volver ${esCorreoPuro ? '' : '(Recomendado)'}</span>
+                      <span style="display:block; font-size:0.76rem; color:var(--muted); margin-top:2px; line-height:1.35;">Tus clientes pueden armar su pedido y dejarlo guardado. El sistema saltea los días del receso y agenda la primera entrega hábil tras tu regreso.</span>
+                    </span>
+                  </label>
+                  <label style="display:flex; align-items:flex-start; gap:10px; padding:10px 12px; border-radius:10px; border:1.5px solid ${cfg.modo_operacion === 'PAUSAR_PEDIDOS' ? 'var(--brand)' : 'var(--border)'}; background:${cfg.modo_operacion === 'PAUSAR_PEDIDOS' ? '#fff7ed' : '#fff'}; cursor:pointer;">
+                    <input type="radio" name="cfg-receso-modo" value="PAUSAR_PEDIDOS"
+                      data-testid="cfg-receso-modo-pausar"
+                      ${cfg.modo_operacion === 'PAUSAR_PEDIDOS' ? 'checked' : ''}
+                      ${activo ? '' : 'disabled'}
+                      onchange="actualizarVistaPreviaRecesoGestor()"
+                      style="margin-top:3px; accent-color:var(--brand); flex-shrink:0;" />
+                    <span>
+                      <span style="display:block; font-size:0.86rem; font-weight:900; color:var(--text);">⏸️ Solo mostrar catálogo (pausar pedidos hasta volver)</span>
+                      <span style="display:block; font-size:0.76rem; color:var(--muted); margin-top:2px; line-height:1.35;">Muestra productos y precios, pero pausa nuevas compras hasta la fecha de regreso.</span>
+                    </span>
+                  </label>
+                </div>
+              </div>
+
               <div>
                 <label for="cfg-receso-motivo" style="display:block; font-size:0.78rem; font-weight:800; color:var(--text); margin-bottom:4px;">Motivo del receso</label>
                 <select id="cfg-receso-motivo" data-testid="cfg-receso-motivo" class="input-sm" style="width:100%;" ${activo ? '' : 'disabled'} onchange="actualizarVistaPreviaRecesoGestor()">
@@ -11247,10 +11368,10 @@
                     value="${esc(fechaIniDefault)}" ${activo ? '' : 'disabled'} onchange="actualizarVistaPreviaRecesoGestor()" />
                 </div>
                 <div>
-                  <label for="cfg-receso-reapertura" style="display:block; font-size:0.78rem; font-weight:800; color:var(--text); margin-bottom:4px;">Volvemos a tomar pedidos el día</label>
+                  <label for="cfg-receso-reapertura" style="display:block; font-size:0.78rem; font-weight:800; color:var(--text); margin-bottom:4px;">Fecha de regreso / reapertura</label>
                   <input type="date" id="cfg-receso-reapertura" data-testid="cfg-receso-reapertura" class="input-sm" style="width:100%;"
                     value="${esc(cfg.fecha_reapertura)}" ${activo ? '' : 'disabled'} onchange="actualizarVistaPreviaRecesoGestor()" />
-                  <div style="font-size:0.7rem; color:var(--muted); margin-top:3px;">Ese día a las 00:00 hs se reactiva sola automáticamente.</div>
+                  <div style="font-size:0.7rem; color:var(--muted); margin-top:3px;">Ese día se apaga el aviso automáticamente.</div>
                 </div>
               </div>
 
@@ -11273,6 +11394,14 @@
       `;
     }
 
+    function _obtenerModoRecesoSeleccionadoGestor() {
+      const radios = document.querySelectorAll ? document.querySelectorAll('input[name="cfg-receso-modo"]') : [];
+      for (const r of radios) {
+        if (r && r.checked) return r.value;
+      }
+      return obtenerEstadoRecesoGestor().modo_operacion || 'PAUSAR_PEDIDOS';
+    }
+
     function actualizarVistaPreviaRecesoGestor() {
       const activo = Boolean(document.getElementById('cfg-receso-activo')?.checked);
       const paso2 = document.getElementById('cfg-receso-paso2');
@@ -11288,6 +11417,9 @@
       }
       if (hint) hint.style.display = activo ? 'none' : 'inline';
 
+      const modoOp = _obtenerModoRecesoSeleccionadoGestor();
+      const permiteComprar = modoOp === 'RECIBIR_PEDIDOS_DIFERIR_ENTREGA';
+      const tipoServicio = _resolverTipoServicioNodoGestor(GSTATE.nodo);
       const motivoKey = String(document.getElementById('cfg-receso-motivo')?.value || 'VACACIONES').toUpperCase();
       const otroWrap = document.getElementById('cfg-receso-motivo-otro-wrap');
       if (otroWrap) otroWrap.style.display = motivoKey === 'OTRO' ? 'block' : 'none';
@@ -11297,19 +11429,34 @@
       const meta = MOTIVOS_RECESO_GESTOR[motivoKey] || MOTIVOS_RECESO_GESTOR.VACACIONES;
       const titulo = (motivoKey === 'OTRO' && otroTxt) ? `Tienda en receso · ${otroTxt}` : meta.titulo;
       const reapFmt = _formatearFechaIsoHumanaGestor(reapIso);
+      const primEnt = reapIso ? _calcularPrimeraEntregaPostRecesoPreviewGestor(reapIso, GSTATE.nodo) : null;
       const prevEl = document.getElementById('cfg-receso-preview');
       if (!prevEl) return;
       if (!activo) {
         prevEl.innerHTML = `<div style="font-size:0.8rem; font-weight:800; color:var(--ok);">🟢 Vista previa: tienda abierta normalmente recibiendo pedidos.</div>`;
         return;
       }
-      const txtCompra = reapFmt.larga
-        ? `Podés recorrer todo el catálogo y mirar precios. A partir del ${reapFmt.larga} vas a poder hacer pedidos.`
-        : 'Podés recorrer todo el catálogo y mirar precios. Pronto volveremos a habilitar los pedidos.';
+      let txtCompra = '';
+      if (permiteComprar) {
+        if (tipoServicio === 'PUNTO_RETIRO' && primEnt?.entrega_larga) {
+          txtCompra = `Podés dejar tu pedido encargado ahora${primEnt.cierre_largo ? ` (tenés tiempo hasta el ${primEnt.cierre_largo})` : ''}. Estará disponible para retirar en el local a partir del ${primEnt.entrega_larga}.`;
+        } else if (primEnt?.entrega_larga) {
+          txtCompra = `Podés hacer tu pedido ahora y dejarlo guardado${primEnt.cierre_largo ? ` (tenés tiempo hasta el ${primEnt.cierre_largo})` : ''}. Retomamos las entregas el ${primEnt.entrega_larga}.`;
+        } else {
+          txtCompra = reapFmt.larga
+            ? `Podés dejar tu pedido hecho ahora. Retomamos las entregas a partir del ${reapFmt.larga}.`
+            : 'Podés dejar tu pedido hecho ahora y lo entregamos al retomar actividades.';
+        }
+      } else {
+        txtCompra = reapFmt.larga
+          ? `Podés recorrer todo el catálogo y mirar precios. A partir del ${reapFmt.larga} vas a poder hacer pedidos.`
+          : 'Podés recorrer todo el catálogo y mirar precios. Pronto volveremos a habilitar los pedidos.';
+      }
       prevEl.innerHTML = `
         <div style="font-size:0.68rem; font-weight:900; color:var(--muted); text-transform:uppercase; margin-bottom:4px;">Así lo verán tus clientes en la tienda:</div>
         <div style="font-size:0.9rem; font-weight:900; color:var(--brand-dark);">${meta.icono} ${esc(titulo)}</div>
         <div style="font-size:0.8rem; color:var(--text); margin-top:2px; line-height:1.35;">${esc(txtCompra)}</div>
+        ${permiteComprar ? `<div style="font-size:0.74rem; font-weight:900; color:var(--ok); margin-top:5px;">🛒 Carrito habilitado${primEnt?.entrega_larga ? ` · ${tipoServicio === 'PUNTO_RETIRO' ? 'Retiro' : 'Primera entrega'}: ${esc(primEnt.entrega_larga)}` : ''}</div>` : `<div style="font-size:0.74rem; font-weight:900; color:#9a3412; margin-top:5px;">⏸️ Compras pausadas hasta la reapertura</div>`}
         ${msgPers ? `<div style="font-size:0.78rem; color:var(--muted); margin-top:4px; font-style:italic;">"${esc(msgPers)}"</div>` : ''}
       `;
     }
@@ -11319,6 +11466,7 @@
       const activo = Boolean(document.getElementById('cfg-receso-activo')?.checked);
       const payload = {
         activo,
+        modo_operacion: _obtenerModoRecesoSeleccionadoGestor(),
         motivo_tipo: document.getElementById('cfg-receso-motivo')?.value || 'VACACIONES',
         motivo_personalizado: document.getElementById('cfg-receso-motivo-otro')?.value?.trim() || '',
         fecha_inicio: document.getElementById('cfg-receso-inicio')?.value?.trim() || null,

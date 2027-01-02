@@ -1061,7 +1061,9 @@
                       ? `<span class="badge-pill" style="background:#dcfce7; color:#166534;">ACTIVO</span>`
                       : `<span class="badge-pill" style="background:#f1f5f9; color:#64748b;">ARCHIVADO</span>`)}
                 ${n.receso_tienda?.en_receso_ahora
-                  ? `<span class="badge-pill" data-testid="badge-receso-card-${Number(n.id)}" style="background:#fff7ed; color:#9a3412; border:1px solid #fdba74;">${esc(n.receso_tienda.icono || '🏖️')} EN RECESO${n.receso_tienda.reapertura_corta ? ' · ' + esc(n.receso_tienda.reapertura_corta) : ''}</span>`
+                  ? (n.receso_tienda.permite_comprar_en_receso
+                      ? `<span class="badge-pill" data-testid="badge-receso-card-${Number(n.id)}" style="background:#eff6ff; color:#1e40af; border:1px solid #93c5fd;">${esc(n.receso_tienda.icono || '🏖️')} RECESO · ${n.receso_tienda.tipo_servicio_nodo === 'PUNTO_RETIRO' ? 'RETIRO' : 'ENTREGA'} ${esc(n.receso_tienda.primera_entrega_corta || n.receso_tienda.reapertura_corta || '')}</span>`
+                      : `<span class="badge-pill" data-testid="badge-receso-card-${Number(n.id)}" style="background:#fff7ed; color:#9a3412; border:1px solid #fdba74;">⏸️ EN RECESO · PAUSADO${n.receso_tienda.reapertura_corta ? ' HASTA ' + esc(n.receso_tienda.reapertura_corta) : ''}</span>`)
                   : ''}
                 ${badgePerfil}
                 ${badgeApariencia}

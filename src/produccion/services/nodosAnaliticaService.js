@@ -1958,7 +1958,14 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             modo_prueba: Boolean(r.modo_prueba),
             modo_prueba_activado_at: r.modo_prueba_activado_at || null,
             modo_prueba_activado_por: r.modo_prueba_activado_por || null,
-            receso_tienda: evaluarEstadoRecesoTienda(r.config_receso),
+            receso_tienda: evaluarEstadoRecesoTienda(r.config_receso, {
+                nodo: r,
+                proximaEntrega: require('./nodosBarrialesService').calcularProximaEntregaNodo(
+                    r.config_ventanas_corte,
+                    null,
+                    { configReceso: r.config_receso }
+                )
+            }),
             pedidos_simulados: Number(r.pedidos_simulados || 0),
             propuestas_simuladas: Number(r.propuestas_simuladas || 0),
             perfil_operativo: perfilCanon,

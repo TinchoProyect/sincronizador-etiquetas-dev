@@ -184,7 +184,16 @@
 
         const franjaBase = String(regla.franja_horaria_entrega || '09:00 a 16:00 hs').trim();
         const excepciones = normalizarExcepcionesCalendario(regla.excepciones_calendario);
-        const horizonteDias = Math.max(14, Math.min(90, Number(opciones.horizonteDias) || 42));
+        let recesoHelper = null;
+        if (opciones && opciones.configReceso && typeof require === 'function') {
+            try {
+                recesoHelper = require('../produccion/utils/recesoTiendaHelper');
+            } catch (_) {
+                recesoHelper = null;
+            }
+        }
+        const diasExtrasReceso = recesoHelper ? recesoHelper.calcularDiasExtrasHorizonteReceso(opciones.configReceso, new Date(ahoraMs)) : 0;
+        const horizonteDias = Math.max(14, Math.min(100, Math.max(Number(opciones.horizonteDias) || 42, diasExtrasReceso)));
         const maxVentanas = Math.max(1, Math.min(8, Number(opciones.maxVentanas) || 4));
 
         const candidatas = [];
@@ -259,6 +268,10 @@
             const fechaCortaCierre = formatearFechaCortaDesdeWall(wallCorte);
             const horaCierreFmt = `${pad2(wallCorte.getUTCHours())}:${pad2(wallCorte.getUTCMinutes())}`;
             const fechaIsoEff = formatearIsoArDesdeWall(wallEntrega);
+
+            if (recesoHelper && recesoHelper.estaFechaEntregaDentroDeReceso(fechaIsoEff, opciones.configReceso, { fechaReferencia: new Date(ahoraMs) })) {
+                continue;
+            }
 
             const tituloPublico = sanitizarTituloPublico(regla.titulo_checkout_override, nombreDiaEntrega);
 
