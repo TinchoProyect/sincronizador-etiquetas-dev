@@ -63,7 +63,7 @@ function calcularPrecioYGananciaNetaTienda(costoBase, margenPct, ivaPct = 21, ii
     return {
         precio_venta_vecino: precioVecino,
         ganancia_unitaria_gestor: gananciaNeta,
-        margen_gestor_pct: base > 0 ? Number((((precioVecino - base) / base) * 100).toFixed(2)) : margen
+        margen_gestor_pct: base > 0 ? Number((((precioVecino - base) / base) * 100).toFixed(4)) : margen
     };
 }
 

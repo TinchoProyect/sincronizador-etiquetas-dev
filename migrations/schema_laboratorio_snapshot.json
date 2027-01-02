@@ -18852,8 +18852,8 @@
         "data_type": "numeric",
         "udt_name": "numeric",
         "character_maximum_length": null,
-        "numeric_precision": 8,
-        "numeric_scale": 2,
+        "numeric_precision": 10,
+        "numeric_scale": 4,
         "is_nullable": "NO",
         "column_default": "28.00"
       },

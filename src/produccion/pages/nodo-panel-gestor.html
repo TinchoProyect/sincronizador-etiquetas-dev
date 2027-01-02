@@ -1038,14 +1038,50 @@
     }
     .gestor-pres-fin-grid {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 6px;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 7px;
       align-items: end;
     }
     @media (max-width: 520px) {
       .gestor-pres-fin-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
       }
+      .gestor-pres-fin-grid .oferta-fin-input {
+        font-size: 1rem;
+        min-height: 38px;
+      }
+      .gestor-pres-fin-grid .oferta-fin-input.has-prefix {
+        padding: 6px 6px 6px 18px;
+      }
+      .gestor-pres-fin-grid .oferta-fin-input.has-suffix {
+        padding: 6px 20px 6px 6px;
+      }
+      .gestor-pres-fin-grid .oferta-fin-affix.is-prefix {
+        left: 7px;
+      }
+      .gestor-pres-fin-grid .oferta-fin-affix.is-suffix {
+        right: 7px;
+      }
+    }
+    .gestor-grp-cfg-toggle {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 9px;
+      border: 1px dashed var(--brand-border);
+      background: #fffaf5;
+      color: var(--brand-dark);
+      font-family: inherit;
+      font-size: 0.75rem;
+      font-weight: 800;
+      cursor: pointer;
+      text-align: left;
+    }
+    .gestor-grp-cfg-toggle:hover {
+      background: var(--brand-soft);
     }
     .oferta-status-pill {
       display: inline-flex;
@@ -1139,8 +1175,16 @@
     }
     .oferta-fin-inputs-row {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 9px;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+    @media (max-width: 480px) {
+      .oferta-fin-inputs-row {
+        gap: 6px;
+      }
+      .oferta-fin-inputs-row .oferta-fin-input {
+        font-size: 1rem;
+      }
     }
     .oferta-fin-affix-wrap {
       position: relative;
@@ -1158,6 +1202,9 @@
     .oferta-fin-affix.is-prefix {
       left: 10px;
       color: var(--ok);
+    }
+    .oferta-fin-affix.is-price-prefix {
+      color: var(--brand-dark);
     }
     .oferta-fin-affix.is-suffix {
       right: 10px;
@@ -1184,6 +1231,16 @@
       padding: 7px 9px 7px 23px;
       border-color: rgba(47, 111, 78, 0.38);
       color: var(--ok);
+    }
+    .oferta-fin-input.is-price {
+      border-color: var(--brand);
+      background: #fffaf5;
+      color: var(--brand-dark);
+    }
+    .oferta-fin-input.is-below-base {
+      border-color: #dc2626 !important;
+      background: #fef2f2 !important;
+      color: #b91c1c !important;
     }
     .oferta-fin-input.has-suffix {
       padding: 7px 26px 7px 10px;
@@ -3422,6 +3479,7 @@
       ofertasBusquedaTexto: '',
       ofertasExpandedFamilias: new Set(),
       ofertasExpandedGrupos: new Set(),
+      ofertasExpandedGruposConfig: new Set(),
       ofertasExpandedPresentacionesDetalle: new Set(),
       _pendienteFotoGrupoClave: '',
       nodo: null,
@@ -7012,16 +7070,29 @@
           <div class="oferta-fin-box">
             <div class="oferta-fin-head">
               <div>
-                <div style="font-size:0.7rem; color:var(--muted); font-weight:800; text-transform:uppercase; letter-spacing:0.02em;">Costo base</div>
+                <div style="font-size:0.7rem; color:var(--muted); font-weight:800; text-transform:uppercase; letter-spacing:0.02em;">Base LAMDA</div>
                 <div style="font-size:0.96rem; font-weight:800; color:var(--text); margin-top:1px;">${fmt(of.precio_base_nodo_final)}</div>
               </div>
-              <div style="text-align:right;">
-                <div style="font-size:0.7rem; color:var(--brand-dark); font-weight:800; text-transform:uppercase; letter-spacing:0.02em;">Precio en tienda</div>
-                <div data-oferta-precio-tienda="${of.id}" style="font-size:1.14rem; font-weight:900; color:var(--brand-dark); margin-top:1px;">${fmt(of.precio_venta_vecino)}</div>
+              <div style="font-size:0.7rem; color:var(--muted); font-weight:700; text-align:right;">
+                Editá cualquiera de los 3 campos
               </div>
             </div>
 
             <div class="oferta-fin-inputs-row">
+              <div>
+                <label style="display:block; font-size:0.73rem; color:var(--brand-dark); font-weight:900; margin-bottom:4px;">En tienda $</label>
+                <div class="oferta-fin-affix-wrap">
+                  <span class="oferta-fin-affix is-prefix is-price-prefix">$</span>
+                  <input type="number" step="1" min="0" inputmode="numeric"
+                    class="oferta-fin-input has-prefix is-price"
+                    data-oferta-input-precio="${of.id}"
+                    data-oferta-precio-tienda="${of.id}"
+                    value="${Math.round(Number(of.precio_venta_vecino || 0))}"
+                    oninput="alEditarPrecioTiendaOfertaEnVivo(${of.id}, ${Number(of.precio_base_nodo_final || 0)}, this.value)"
+                    onchange="guardarPrecioTiendaOfertaGestor(${of.id}, ${Number(of.precio_base_nodo_final || 0)}, this.value)" />
+                </div>
+              </div>
+
               <div>
                 <label style="display:block; font-size:0.73rem; color:var(--muted); font-weight:800; margin-bottom:4px;">Margen %</label>
                 <div class="oferta-fin-affix-wrap">
@@ -7036,7 +7107,7 @@
               </div>
 
               <div>
-                <label style="display:block; font-size:0.73rem; color:var(--ok); font-weight:800; margin-bottom:4px;">Ganancia limpia $</label>
+                <label style="display:block; font-size:0.73rem; color:var(--ok); font-weight:800; margin-bottom:4px;">Gano limpio $</label>
                 <div class="oferta-fin-affix-wrap">
                   <span class="oferta-fin-affix is-prefix">$</span>
                   <input type="number" step="1" min="0" inputmode="numeric"
@@ -7049,10 +7120,7 @@
               </div>
             </div>
 
-            <div class="oferta-fin-caption">${esc(obtenerLeyendaFiscalMargenGestor())}</div>
-            <div style="font-size:0.69rem; color:var(--muted); margin-top:4px; line-height:1.3;">
-              Al guardar una ganancia en $, se traduce a tu <strong>% de margen</strong>: si cambia el costo base, tu precio de vidriera se ajusta solo manteniendo ese %.
-            </div>
+            <div class="oferta-fin-caption">ⓘ ${esc(obtenerLeyendaFiscalMargenGestor())} Tus precios acompañan en % si cambia el costo base.</div>
           </div>
         </div>
       `;
@@ -7144,6 +7212,13 @@
     function toggleAcordeonGrupoGestor(claveBase) {
       if (GSTATE.ofertasExpandedGrupos.has(claveBase)) GSTATE.ofertasExpandedGrupos.delete(claveBase);
       else GSTATE.ofertasExpandedGrupos.add(claveBase);
+      const listEl = document.getElementById('ofertas-lista-container');
+      if (listEl) listEl.innerHTML = renderizarListadoTarjetasOfertasHtml();
+    }
+
+    function toggleConfigGrupoGestor(claveBase) {
+      if (GSTATE.ofertasExpandedGruposConfig.has(claveBase)) GSTATE.ofertasExpandedGruposConfig.delete(claveBase);
+      else GSTATE.ofertasExpandedGruposConfig.add(claveBase);
       const listEl = document.getElementById('ofertas-lista-container');
       if (listEl) listEl.innerHTML = renderizarListadoTarjetasOfertasHtml();
     }
@@ -7277,7 +7352,7 @@
       return `
         <div class="gestor-pres-row ${estaActivo ? 'is-published' : 'is-unpublished'}" data-oferta-card-id="${of.id}">
           <div class="gestor-pres-top">
-            <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap; min-width:0;">
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; min-width:0; flex:1;">
               <label class="oferta-toggle-switch" title="Mostrar u ocultar esta presentación">
                 <input type="checkbox" role="switch" aria-checked="${estaActivo ? 'true' : 'false'}"
                   data-btn-pub-oferta="${of.id}"
@@ -7286,32 +7361,42 @@
                 <span class="oferta-toggle-slider"></span>
               </label>
               <strong style="font-size:0.9rem; color:var(--text);">${esc(presCorta)}</strong>
-              ${skuOficial ? `<span style="font-family:monospace; font-size:0.71rem; font-weight:800; padding:1px 6px; border-radius:5px; background:var(--surface-warm); border:1px solid var(--border); color:var(--brand-dark);">[${esc(skuOficial)}]</span>` : ''}
-              ${of.es_combo && of.stock_armable !== null ? `<span style="font-size:0.7rem; color:var(--ok); font-weight:800;">Stock: ${Number(of.stock_armable)}</span>` : ''}
+              ${skuOficial ? `<span style="font-family:monospace; font-size:0.68rem; font-weight:700; padding:1px 5px; border-radius:5px; background:var(--surface-warm); border:1px solid var(--border); color:var(--muted);">[${esc(skuOficial)}]</span>` : ''}
+              <span style="font-size:0.71rem; font-weight:800; color:var(--muted); white-space:nowrap;">Base ${fmt(of.precio_base_nodo_final)}</span>
+              ${of.es_combo && of.stock_armable !== null ? `<span style="font-size:0.69rem; color:var(--ok); font-weight:800;">Stock: ${Number(of.stock_armable)}</span>` : ''}
             </div>
             <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
               ${estaActivo ? `
                 <button type="button" class="btn-soft" style="font-size:0.72rem; padding:4px 8px; min-height:28px;"
-                  onclick="abrirModalDifusionTienda(${Number(of.id)})">📣</button>
+                  onclick="abrirModalDifusionTienda(${Number(of.id)})" title="Compartir">📣</button>
               ` : ''}
-              <button type="button" class="btn-soft" style="font-size:0.72rem; padding:4px 9px; min-height:28px;"
+              <button type="button" class="btn-soft" style="font-size:0.72rem; padding:4px 8px; min-height:28px;"
                 data-btn-pres-detalle="${of.id}"
                 onclick="toggleDetallePresentacionGestor(${of.id})">
-                ${detalleAbierto ? 'Cerrar ▴' : '⋯ Opciones'}
+                ${detalleAbierto ? 'Cerrar ▴' : '⋯'}
               </button>
             </div>
           </div>
 
           <div class="gestor-pres-fin-grid">
             <div>
-              <div style="font-size:0.66rem; color:var(--muted); font-weight:800;">Base LAMDA</div>
-              <div style="font-size:0.86rem; font-weight:800; color:var(--text);">${fmt(of.precio_base_nodo_final)}</div>
+              <label style="display:block; font-size:0.67rem; color:var(--brand-dark); font-weight:900; margin-bottom:2px;">En tienda $</label>
+              <div class="oferta-fin-affix-wrap">
+                <span class="oferta-fin-affix is-prefix is-price-prefix">$</span>
+                <input type="number" step="1" min="0" inputmode="numeric"
+                  class="oferta-fin-input has-prefix is-price" style="min-height:36px; padding:5px 7px 5px 19px; font-size:0.88rem;"
+                  data-oferta-input-precio="${of.id}"
+                  data-oferta-precio-tienda="${of.id}"
+                  value="${Math.round(Number(of.precio_venta_vecino || 0))}"
+                  oninput="alEditarPrecioTiendaOfertaEnVivo(${of.id}, ${Number(of.precio_base_nodo_final || 0)}, this.value)"
+                  onchange="guardarPrecioTiendaOfertaGestor(${of.id}, ${Number(of.precio_base_nodo_final || 0)}, this.value)" />
+              </div>
             </div>
             <div>
-              <label style="display:block; font-size:0.66rem; color:var(--muted); font-weight:800;">Margen %</label>
+              <label style="display:block; font-size:0.67rem; color:var(--muted); font-weight:800; margin-bottom:2px;">Margen %</label>
               <div class="oferta-fin-affix-wrap">
                 <input type="number" step="0.01" min="0" inputmode="decimal"
-                  class="oferta-fin-input has-suffix" style="min-height:34px; padding:4px 22px 4px 7px; font-size:0.84rem;"
+                  class="oferta-fin-input has-suffix" style="min-height:36px; padding:5px 21px 5px 7px; font-size:0.86rem;"
                   data-oferta-input-margen="${of.id}"
                   value="${Number(Number(of.margen_gestor_pct || 0).toFixed(2))}"
                   oninput="alEditarMargenOfertaEnVivo(${of.id}, ${Number(of.precio_base_nodo_final || 0)}, this.value)"
@@ -7320,24 +7405,17 @@
               </div>
             </div>
             <div>
-              <label style="display:block; font-size:0.66rem; color:var(--ok); font-weight:800;">Gano limpio</label>
+              <label style="display:block; font-size:0.67rem; color:var(--ok); font-weight:800; margin-bottom:2px;">Gano limpio</label>
               <div class="oferta-fin-affix-wrap">
                 <span class="oferta-fin-affix is-prefix">$</span>
                 <input type="number" step="1" min="0" inputmode="numeric"
-                  class="oferta-fin-input has-prefix" style="min-height:34px; padding:4px 7px 4px 18px; font-size:0.84rem;"
+                  class="oferta-fin-input has-prefix" style="min-height:36px; padding:5px 7px 5px 19px; font-size:0.86rem;"
                   data-oferta-input-ganancia="${of.id}"
                   value="${Math.round(Number(of.ganancia_unitaria_gestor || 0))}"
                   oninput="alEditarGananciaLimpiaOfertaEnVivo(${of.id}, ${Number(of.precio_base_nodo_final || 0)}, this.value)"
                   onchange="guardarGananciaLimpiaOfertaGestor(${of.id}, ${Number(of.precio_base_nodo_final || 0)}, this.value)" />
               </div>
             </div>
-            <div style="text-align:right;">
-              <div style="font-size:0.66rem; color:var(--brand-dark); font-weight:800;">En tienda</div>
-              <div data-oferta-precio-tienda="${of.id}" style="font-size:0.96rem; font-weight:900; color:var(--brand-dark);">${fmt(of.precio_venta_vecino)}</div>
-            </div>
-          </div>
-          <div style="font-size:0.68rem; color:var(--muted); margin-top:2px; line-height:1.25;">
-            Se guarda como <strong>% de margen</strong> simbiótico: si varía el costo base, el precio de tienda acompaña manteniendo tu %.
           </div>
 
           ${detalleAbierto ? `
@@ -7425,65 +7503,80 @@
             </div>
           </div>
 
-          ${estaAbierto ? `
+          ${estaAbierto ? (() => {
+            const cfgGrupoAbierta = GSTATE.ofertasExpandedGruposConfig.has(clave);
+            const resumenImg = modoImg === 'PROPIA' ? '📷 Mi foto' : (modoImg === 'SIN_IMAGEN' ? '🚫 Sin foto' : '🏛️ Foto LAMDA');
+            return `
             <div class="gestor-grp-body" data-testid="grp-body-${esc(clave)}">
-              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:8px; padding:8px 10px; border-radius:10px; background:#fffaf5; border:1px dashed var(--brand-border);">
-                <div>
-                  <label style="display:block; font-size:0.7rem; color:var(--brand-dark); font-weight:800; margin-bottom:3px;">🏪 Nombre en mi tienda (todas las presentaciones)</label>
-                  <input type="text" class="input-sm" style="width:100%;"
-                    data-grupo-nombre="${esc(clave)}"
-                    value="${esc(g.nombre_vidriera_grupo)}"
-                    placeholder="${esc(g.nombre_base_oficial)} (oficial LAMDA)"
-                    onchange="guardarConfigGrupoVidrieraGestor('${esc(clave)}', { nombre_vidriera_grupo: this.value })" />
-                </div>
-                <div>
-                  <label style="display:block; font-size:0.7rem; color:var(--muted); font-weight:800; margin-bottom:3px;">Categoría en mi tienda (opcional)</label>
-                  <input type="text" class="input-sm" style="width:100%;"
-                    list="datalist-familias-oficiales-lamda"
-                    value="${esc(g.categoria_vidriera_grupo)}"
-                    placeholder="${esc(g.familia_nombre)} (por defecto)"
-                    onchange="guardarConfigGrupoVidrieraGestor('${esc(clave)}', { categoria_vidriera_grupo: this.value })" />
-                </div>
-              </div>
-
-              <div style="padding:8px 10px; border-radius:10px; background:#f8fafc; border:1px solid var(--border);">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
-                  <span style="font-size:0.74rem; font-weight:900; color:var(--text);">🖼️ Imagen en tu tienda para este producto</span>
-                  ${modoImg === 'LAMDA_BASE'
-                    ? `<span style="font-size:0.69rem; color:${lamdaUrl ? '#166534' : 'var(--muted)'}; font-weight:800;">${lamdaUrl ? '✓ Heredando foto base LAMDA' : 'LAMDA aún no cargó foto base'}</span>`
-                    : (modoImg === 'PROPIA'
-                      ? `<button type="button" class="btn-soft" style="font-size:0.71rem; padding:3px 9px; min-height:28px;" onclick="dispararSubidaFotoGrupoGestor('${esc(clave)}')">📤 ${propiaUrl ? 'Cambiar foto del producto' : 'Subir foto del producto'}</button>`
-                      : `<span style="font-size:0.69rem; color:#92400e; font-weight:800;">Sin imagen en tienda</span>`)
-                  }
-                </div>
-                <div class="gestor-img-mode-grid" data-testid="img-mode-group-${esc(clave)}">
-                  <button type="button" data-img-mode="LAMDA_BASE"
-                    class="gestor-img-mode-btn${modoImg === 'LAMDA_BASE' ? ' is-active' : ''}"
-                    onclick="seleccionarModoImagenGrupoGestor('${esc(clave)}', 'LAMDA_BASE')">
-                    <span>🏛️ Foto LAMDA</span>
-                    <span style="font-size:0.65rem; font-weight:700;">${lamdaUrl ? 'Disponible' : 'Sin cargar'}</span>
-                  </button>
-                  <button type="button" data-img-mode="PROPIA"
-                    class="gestor-img-mode-btn${modoImg === 'PROPIA' ? ' is-active' : ''}"
-                    onclick="seleccionarModoImagenGrupoGestor('${esc(clave)}', 'PROPIA')">
-                    <span>📷 Mi foto</span>
-                    <span style="font-size:0.65rem; font-weight:700;">${propiaUrl ? 'Cargada' : 'Personalizada'}</span>
-                  </button>
-                  <button type="button" data-img-mode="SIN_IMAGEN"
-                    class="gestor-img-mode-btn${modoImg === 'SIN_IMAGEN' ? ' is-active' : ''}"
-                    onclick="seleccionarModoImagenGrupoGestor('${esc(clave)}', 'SIN_IMAGEN')">
-                    <span>🚫 Sin imagen</span>
-                    <span style="font-size:0.65rem; font-weight:700;">Oculta</span>
-                  </button>
-                </div>
-              </div>
-
               <div style="display:flex; flex-direction:column; gap:7px;">
                 ${g.presentaciones.map(p => renderizarFilaPresentacionGrupoHtml(p)).join('')}
               </div>
-              <div style="font-size:0.7rem; color:var(--muted);">${esc(obtenerLeyendaFiscalMargenGestor())}</div>
+
+              <button type="button" class="gestor-grp-cfg-toggle"
+                data-testid="btn-toggle-cfg-grupo-${esc(clave)}"
+                aria-expanded="${cfgGrupoAbierta ? 'true' : 'false'}"
+                onclick="toggleConfigGrupoGestor('${esc(clave)}')">
+                <span>🎨 Nombre, categoría y foto del producto</span>
+                <span style="font-size:0.7rem; color:var(--muted); font-weight:700; white-space:nowrap;">${resumenImg}${esNombreCustom ? ' · 🏷️' : ''} ${cfgGrupoAbierta ? '▾' : '▸'}</span>
+              </button>
+
+              ${cfgGrupoAbierta ? `
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:8px; padding:8px 10px; border-radius:10px; background:#fffaf5; border:1px dashed var(--brand-border);">
+                  <div>
+                    <label style="display:block; font-size:0.7rem; color:var(--brand-dark); font-weight:800; margin-bottom:3px;">🏪 Nombre en mi tienda (todas las presentaciones)</label>
+                    <input type="text" class="input-sm" style="width:100%;"
+                      data-grupo-nombre="${esc(clave)}"
+                      value="${esc(g.nombre_vidriera_grupo)}"
+                      placeholder="${esc(g.nombre_base_oficial)} (oficial LAMDA)"
+                      onchange="guardarConfigGrupoVidrieraGestor('${esc(clave)}', { nombre_vidriera_grupo: this.value })" />
+                  </div>
+                  <div>
+                    <label style="display:block; font-size:0.7rem; color:var(--muted); font-weight:800; margin-bottom:3px;">Categoría en mi tienda (opcional)</label>
+                    <input type="text" class="input-sm" style="width:100%;"
+                      list="datalist-familias-oficiales-lamda"
+                      value="${esc(g.categoria_vidriera_grupo)}"
+                      placeholder="${esc(g.familia_nombre)} (por defecto)"
+                      onchange="guardarConfigGrupoVidrieraGestor('${esc(clave)}', { categoria_vidriera_grupo: this.value })" />
+                  </div>
+                </div>
+
+                <div style="padding:8px 10px; border-radius:10px; background:#f8fafc; border:1px solid var(--border);">
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
+                    <span style="font-size:0.74rem; font-weight:900; color:var(--text);">🖼️ Imagen en tu tienda para este producto</span>
+                    ${modoImg === 'LAMDA_BASE'
+                      ? `<span style="font-size:0.69rem; color:${lamdaUrl ? '#166534' : 'var(--muted)'}; font-weight:800;">${lamdaUrl ? '✓ Heredando foto base LAMDA' : 'LAMDA aún no cargó foto base'}</span>`
+                      : (modoImg === 'PROPIA'
+                        ? `<button type="button" class="btn-soft" style="font-size:0.71rem; padding:3px 9px; min-height:28px;" onclick="dispararSubidaFotoGrupoGestor('${esc(clave)}')">📤 ${propiaUrl ? 'Cambiar foto del producto' : 'Subir foto del producto'}</button>`
+                        : `<span style="font-size:0.69rem; color:#92400e; font-weight:800;">Sin imagen en tienda</span>`)
+                    }
+                  </div>
+                  <div class="gestor-img-mode-grid" data-testid="img-mode-group-${esc(clave)}">
+                    <button type="button" data-img-mode="LAMDA_BASE"
+                      class="gestor-img-mode-btn${modoImg === 'LAMDA_BASE' ? ' is-active' : ''}"
+                      onclick="seleccionarModoImagenGrupoGestor('${esc(clave)}', 'LAMDA_BASE')">
+                      <span>🏛️ Foto LAMDA</span>
+                      <span style="font-size:0.65rem; font-weight:700;">${lamdaUrl ? 'Disponible' : 'Sin cargar'}</span>
+                    </button>
+                    <button type="button" data-img-mode="PROPIA"
+                      class="gestor-img-mode-btn${modoImg === 'PROPIA' ? ' is-active' : ''}"
+                      onclick="seleccionarModoImagenGrupoGestor('${esc(clave)}', 'PROPIA')">
+                      <span>📷 Mi foto</span>
+                      <span style="font-size:0.65rem; font-weight:700;">${propiaUrl ? 'Cargada' : 'Personalizada'}</span>
+                    </button>
+                    <button type="button" data-img-mode="SIN_IMAGEN"
+                      class="gestor-img-mode-btn${modoImg === 'SIN_IMAGEN' ? ' is-active' : ''}"
+                      onclick="seleccionarModoImagenGrupoGestor('${esc(clave)}', 'SIN_IMAGEN')">
+                      <span>🚫 Sin imagen</span>
+                      <span style="font-size:0.65rem; font-weight:700;">Oculta</span>
+                    </button>
+                  </div>
+                </div>
+              ` : ''}
+
+              <div style="font-size:0.68rem; color:var(--muted); line-height:1.25;">ⓘ ${esc(obtenerLeyendaFiscalMargenGestor())} Tus precios acompañan en % si cambia el costo base.</div>
             </div>
-          ` : ''}
+            `;
+          })() : ''}
         </div>
       `;
     }
@@ -7622,6 +7715,7 @@
       // Regla estricta: al buscar, jamás auto-desplegar acordeones
       GSTATE.ofertasExpandedFamilias.clear();
       GSTATE.ofertasExpandedGrupos.clear();
+      GSTATE.ofertasExpandedGruposConfig.clear();
       const listEl = document.getElementById('ofertas-lista-container');
       if (listEl) listEl.innerHTML = renderizarListadoTarjetasOfertasHtml();
       const clearBtn = document.getElementById('ofertas-clear-search');
@@ -7904,10 +7998,6 @@
         <div class="card">
           ${renderizarSelectorModoVidrieraGestorHtml()}
 
-          <p style="margin:0 0 11px 0; font-size:0.83rem; color:var(--muted);">
-            Activá o pausá cada artículo cuando quieras sin perder su configuración ni su galería, y definí cómo se muestra en tu tienda.
-          </p>
-
           <div id="ofertas-tabs-bar" class="ofertas-tabs-row" role="tablist" aria-label="Estado de artículos">
             ${renderizarTabsEstadoOfertasHtml()}
           </div>
@@ -8032,11 +8122,11 @@
 
     function calcularDesdeMargenPctGestor(costoBase, margenPct) {
       const base = Math.max(0, Math.round(Number(costoBase || 0)));
-      const m = Math.max(0, Number(Number(margenPct || 0).toFixed(2)));
+      const m = Math.max(0, Number(Number(margenPct || 0).toFixed(4)));
       const { factorNeto } = obtenerAlicuotasFiscalesGestor();
       const precioTienda = Math.max(base, Math.round(base * (1 + m / 100)));
       const gananciaLimpia = Math.round(Math.max(0, precioTienda - base) * factorNeto);
-      return { margen_pct: m, precio_tienda: precioTienda, ganancia_limpia: gananciaLimpia };
+      return { margen_pct: m, margen_visual_pct: Number(m.toFixed(2)), precio_tienda: precioTienda, ganancia_limpia: gananciaLimpia };
     }
 
     function calcularDesdeGananciaLimpiaGestor(costoBase, gananciaDeseada) {
@@ -8045,15 +8135,61 @@
       const { factorNeto } = obtenerAlicuotasFiscalesGestor();
       const excedenteNecesario = gan / factorNeto;
       const precioTienda = Math.max(base, Math.round(base + excedenteNecesario));
-      const margenPct = base > 0 ? Number((((precioTienda - base) / base) * 100).toFixed(2)) : 0;
+      const margenPct = base > 0 ? Number((((precioTienda - base) / base) * 100).toFixed(4)) : 0;
       const gananciaLimpia = Math.round(Math.max(0, precioTienda - base) * factorNeto);
-      return { margen_pct: margenPct, precio_tienda: precioTienda, ganancia_limpia: gananciaLimpia };
+      return { margen_pct: margenPct, margen_visual_pct: Number(margenPct.toFixed(2)), precio_tienda: precioTienda, ganancia_limpia: gananciaLimpia };
+    }
+
+    function calcularDesdePrecioTiendaGestor(costoBase, precioDeseado) {
+      const base = Math.max(0, Math.round(Number(costoBase || 0)));
+      const raw = Number(precioDeseado);
+      const esMenorABase = !Number.isFinite(raw) || Math.round(raw) < base;
+      const precioTienda = esMenorABase ? base : Math.round(raw);
+      const { factorNeto } = obtenerAlicuotasFiscalesGestor();
+      const margenExacto = base > 0 ? Number((((precioTienda - base) / base) * 100).toFixed(4)) : 0;
+      const margenVisual = Number(margenExacto.toFixed(2));
+      const gananciaLimpia = Math.round(Math.max(0, precioTienda - base) * factorNeto);
+      return {
+        margen_pct: margenExacto,
+        margen_visual_pct: margenVisual,
+        precio_tienda: precioTienda,
+        ganancia_limpia: gananciaLimpia,
+        es_menor_a_base: esMenorABase
+      };
+    }
+
+    function _actualizarPrecioDomOfertaGestor(ofertaId, precioTienda) {
+      const precioInp = document.querySelector(`[data-oferta-input-precio="${ofertaId}"]`);
+      if (precioInp && document.activeElement !== precioInp) {
+        precioInp.value = String(Math.round(Number(precioTienda || 0)));
+        if (precioInp.classList) precioInp.classList.remove('is-below-base');
+      }
+      const precioEl = document.querySelector(`[data-oferta-precio-tienda="${ofertaId}"]`);
+      if (precioEl && String(precioEl.tagName || '').toUpperCase() !== 'INPUT') {
+        precioEl.textContent = fmt(precioTienda);
+      }
+    }
+
+    function alEditarPrecioTiendaOfertaEnVivo(ofertaId, costoBase, rawValor) {
+      const calc = calcularDesdePrecioTiendaGestor(costoBase, rawValor);
+      const precioInp = document.querySelector(`[data-oferta-input-precio="${ofertaId}"]`);
+      if (precioInp && precioInp.classList) {
+        const tieneTexto = String(rawValor ?? '').trim() !== '';
+        precioInp.classList.toggle('is-below-base', tieneTexto && calc.es_menor_a_base);
+      }
+      const margInp = document.querySelector(`[data-oferta-input-margen="${ofertaId}"]`);
+      if (margInp && document.activeElement !== margInp) {
+        margInp.value = String(calc.margen_visual_pct);
+      }
+      const ganInp = document.querySelector(`[data-oferta-input-ganancia="${ofertaId}"]`);
+      if (ganInp && document.activeElement !== ganInp) {
+        ganInp.value = String(calc.ganancia_limpia);
+      }
     }
 
     function alEditarMargenOfertaEnVivo(ofertaId, costoBase, rawValor) {
       const calc = calcularDesdeMargenPctGestor(costoBase, rawValor);
-      const precioEl = document.querySelector(`[data-oferta-precio-tienda="${ofertaId}"]`);
-      if (precioEl) precioEl.textContent = fmt(calc.precio_tienda);
+      _actualizarPrecioDomOfertaGestor(ofertaId, calc.precio_tienda);
       const ganInp = document.querySelector(`[data-oferta-input-ganancia="${ofertaId}"]`);
       if (ganInp && document.activeElement !== ganInp) {
         ganInp.value = String(calc.ganancia_limpia);
@@ -8062,11 +8198,10 @@
 
     function alEditarGananciaLimpiaOfertaEnVivo(ofertaId, costoBase, rawValor) {
       const calc = calcularDesdeGananciaLimpiaGestor(costoBase, rawValor);
-      const precioEl = document.querySelector(`[data-oferta-precio-tienda="${ofertaId}"]`);
-      if (precioEl) precioEl.textContent = fmt(calc.precio_tienda);
+      _actualizarPrecioDomOfertaGestor(ofertaId, calc.precio_tienda);
       const margInp = document.querySelector(`[data-oferta-input-margen="${ofertaId}"]`);
       if (margInp && document.activeElement !== margInp) {
-        margInp.value = String(calc.margen_pct);
+        margInp.value = String(calc.margen_visual_pct);
       }
     }
 
@@ -8081,8 +8216,7 @@
           ganancia_unitaria_gestor: Number(ofData.ganancia_unitaria_gestor)
         };
       }
-      const precioEl = document.querySelector(`[data-oferta-precio-tienda="${ofertaId}"]`);
-      if (precioEl) precioEl.textContent = fmt(ofData.precio_venta_vecino);
+      _actualizarPrecioDomOfertaGestor(ofertaId, ofData.precio_venta_vecino);
       const margInp = document.querySelector(`[data-oferta-input-margen="${ofertaId}"]`);
       if (margInp && document.activeElement !== margInp) {
         margInp.value = String(Number(Number(ofData.margen_gestor_pct || 0).toFixed(2)));
@@ -8090,6 +8224,57 @@
       const ganInp = document.querySelector(`[data-oferta-input-ganancia="${ofertaId}"]`);
       if (ganInp && document.activeElement !== ganInp) {
         ganInp.value = String(Math.round(Number(ofData.ganancia_unitaria_gestor || 0)));
+      }
+    }
+
+    async function guardarPrecioTiendaOfertaGestor(ofertaId, costoBase, rawValor) {
+      const base = Math.max(0, Math.round(Number(costoBase || 0)));
+      const txt = String(rawValor ?? '').trim();
+      const num = Number(txt);
+      const precioInp = document.querySelector(`[data-oferta-input-precio="${ofertaId}"]`);
+      if (txt === '' || !Number.isFinite(num) || Math.round(num) < base) {
+        const prevOferta = (GSTATE.ofertas || []).find(o => Number(o.id) === Number(ofertaId)) || {
+          precio_venta_vecino: base,
+          margen_gestor_pct: 0,
+          ganancia_unitaria_gestor: 0
+        };
+        sincronizarOfertaActualizadaEnMemoriaYDom(ofertaId, prevOferta);
+        if (precioInp) {
+          precioInp.value = String(Math.round(Number(prevOferta.precio_venta_vecino || base)));
+          if (precioInp.classList) precioInp.classList.remove('is-below-base');
+        }
+        mostrarAvisoPantallaGestor(`El precio en tienda no puede ser menor al costo base (${fmt(base)}).`, 'error');
+        return false;
+      }
+      const precioFinal = Math.round(num);
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/ofertas-gestor/${ofertaId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ precio_venta_vecino: precioFinal })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          const prevOferta = (GSTATE.ofertas || []).find(o => Number(o.id) === Number(ofertaId));
+          if (prevOferta) {
+            sincronizarOfertaActualizadaEnMemoriaYDom(ofertaId, prevOferta);
+            if (precioInp) {
+              precioInp.value = String(Math.round(Number(prevOferta.precio_venta_vecino || base)));
+              if (precioInp.classList) precioInp.classList.remove('is-below-base');
+            }
+          }
+          mostrarAvisoPantallaGestor('No se pudo guardar el precio en tienda: ' + (data.error || `Error HTTP ${resp.status}`), 'error');
+          return false;
+        }
+        sincronizarOfertaActualizadaEnMemoriaYDom(ofertaId, data.oferta);
+        if (precioInp && data.oferta) {
+          precioInp.value = String(Math.round(Number(data.oferta.precio_venta_vecino || 0)));
+          if (precioInp.classList) precioInp.classList.remove('is-below-base');
+        }
+        return true;
+      } catch (_) {
+        mostrarAvisoPantallaGestor('Falla de comunicación al guardar el precio en tienda.', 'error');
+        return false;
       }
     }
 
@@ -18787,22 +18972,15 @@
         : 'Clásico';
       return `
         <div class="vidriera-modo-box" data-testid="banner-apariencia-ofertas-gestor"
-          style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
-          <div style="min-width:0;">
-            <div style="font-size:0.78rem; font-weight:900; color:var(--text);">
-              🎨 Estética actual de tu tienda: <span style="color:var(--brand-dark);">${esc(resumenTxt)}</span>
-            </div>
-            <div style="font-size:0.72rem; color:var(--muted); margin-top:2px;">
-              ${bloqueado
-                ? 'Estética fijada por Administración LAMDA.'
-                : 'Cambiá el diseño, quitá emojis o probá la vista previa en vivo antes de guardar.'}
-            </div>
+          style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:7px 10px; margin-bottom:9px;">
+          <div style="min-width:0; font-size:0.76rem; font-weight:800; color:var(--text);">
+            🎨 <span style="color:var(--brand-dark);">${esc(resumenTxt)}</span>
           </div>
           ${bloqueado
-            ? `<span style="font-size:0.72rem; font-weight:800; color:#92400e;">🔒 Fijado por LAMDA</span>`
+            ? `<span style="font-size:0.71rem; font-weight:800; color:#92400e;">🔒 Fijado por LAMDA</span>`
             : `<button type="button" data-testid="btn-ofertas-ir-apariencia-gestor" class="btn-soft" onclick="abrirAparienciaGestor()"
-                style="font-size:0.76rem; padding:7px 12px; font-weight:900; border-color:var(--brand); color:var(--brand-dark); background:#fff; white-space:nowrap;">
-                Personalizar y previsualizar →
+                style="font-size:0.73rem; padding:4px 10px; min-height:28px; font-weight:900; border-color:var(--brand); color:var(--brand-dark); background:#fff; white-space:nowrap;">
+                Estética →
               </button>`}
         </div>
       `;

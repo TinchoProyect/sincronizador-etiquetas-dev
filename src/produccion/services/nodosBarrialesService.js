@@ -4938,12 +4938,12 @@ function calcularPrecioYGananciaNetaOfertaNodo(opts = {}) {
         const ganDeseada = Math.max(0, Number(ganDeseadaRaw || 0));
         const excedenteBrutoNecesario = ganDeseada / factorNeto;
         precioFinal = Math.max(base, Math.round(base + excedenteBrutoNecesario));
-        margenFinal = base > 0 ? Number((((precioFinal - base) / base) * 100).toFixed(2)) : 0;
+        margenFinal = base > 0 ? Number((((precioFinal - base) / base) * 100).toFixed(4)) : 0;
     } else if (modoEfectivo === 'precio') {
         precioFinal = Math.max(base, Math.round(Number(precioRaw || 0)));
-        margenFinal = base > 0 ? Number((((precioFinal - base) / base) * 100).toFixed(2)) : 0;
+        margenFinal = base > 0 ? Number((((precioFinal - base) / base) * 100).toFixed(4)) : 0;
     } else {
-        margenFinal = Math.max(0, Number(Number(margenRaw || 0).toFixed(2)));
+        margenFinal = Math.max(0, Number(Number(margenRaw || 0).toFixed(4)));
         precioFinal = Math.max(base, Math.round(base * (1 + margenFinal / 100)));
     }
 
@@ -6967,7 +6967,7 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
                 nodo_id INTEGER NOT NULL REFERENCES public.nodos_maestro(id) ON DELETE CASCADE,
                 articulo_catalogo_id INTEGER NOT NULL REFERENCES public.nodos_articulos_catalogo(id) ON DELETE CASCADE,
                 precio_base_nodo_snapshot NUMERIC(14,2) NOT NULL DEFAULT 0.00,
-                margen_gestor_pct NUMERIC(8,2) NOT NULL DEFAULT 28.00,
+                margen_gestor_pct NUMERIC(10,4) NOT NULL DEFAULT 28.00,
                 precio_venta_vecino NUMERIC(14,2) NOT NULL DEFAULT 0.00,
                 ganancia_unitaria_gestor NUMERIC(14,2) NOT NULL DEFAULT 0.00,
                 publicado_tienda BOOLEAN DEFAULT true,
@@ -13464,10 +13464,18 @@ async function actualizarOfertaGestor(ofertaId, payload = {}, opciones = {}) {
             modo: 'ganancia_neta'
         });
     } else if (payload.precio_venta_vecino !== undefined && payload.precio_venta_vecino !== null && payload.precio_venta_vecino !== '') {
+        const precioSolicitado = Number(payload.precio_venta_vecino);
+        if (!Number.isFinite(precioSolicitado) || (baseActual > 0 && Math.round(precioSolicitado) < Math.round(baseActual))) {
+            const err = new Error(
+                `El precio en tienda ($${Math.round(Number.isFinite(precioSolicitado) ? precioSolicitado : 0).toLocaleString('es-AR')}) no puede ser menor al costo base ($${Math.round(baseActual).toLocaleString('es-AR')}).`
+            );
+            err.statusCode = 400;
+            throw err;
+        }
         editoMargenOPrecio = true;
         calcOferta = calcularPrecioYGananciaNetaOfertaNodo({
             costoBaseLamda: baseActual,
-            precioTienda: payload.precio_venta_vecino,
+            precioTienda: precioSolicitado,
             ivaPct: ivaMargenPct,
             iibbPct: iibbMargenPct,
             modo: 'precio'

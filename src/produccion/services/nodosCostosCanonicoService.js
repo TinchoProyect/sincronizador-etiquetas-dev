@@ -193,7 +193,7 @@ function calcularEscaleraTiendaNodo({
     iibbPct = 4
 } = {}) {
     const base = Math.max(0, Math.round(Number(costoBaseLamda || 0)));
-    const margen = Math.max(0, round2(Number(margenPct || 0)));
+    const margen = Math.max(0, round4(Number(margenPct || 0)));
     const iva = normalizarAlicuotaFiscal(ivaPct, 21);
     const iibb = normalizarAlicuotaFiscal(iibbPct, 4);
     const factorNeto = obtenerFactorNetoMargen(iva, iibb);
@@ -754,7 +754,7 @@ function recalcularOfertaSimbioticaPorcentaje({
     const rawMargen = (ofertaPrev && ofertaPrev.margen_gestor_pct !== undefined && ofertaPrev.margen_gestor_pct !== null && ofertaPrev.margen_gestor_pct !== '')
         ? Number(ofertaPrev.margen_gestor_pct)
         : Number(margenDefaultNodo ?? 28);
-    const margenPct = Math.max(0, round2(Number.isFinite(rawMargen) ? rawMargen : Number(margenDefaultNodo ?? 28)));
+    const margenPct = Math.max(0, round4(Number.isFinite(rawMargen) ? rawMargen : Number(margenDefaultNodo ?? 28)));
     const precioTienda = base > 0 ? Math.max(base, Math.round(base * (1 + (margenPct / 100)))) : 0;
     const desglose = desglosarRetencionFiscalExcedente(Math.max(0, precioTienda - base), iva, iibb);
 

@@ -250,7 +250,7 @@ function calcularEscalon2OfertaGestor(precioBaseNodoFinal, margenGestorPct, ivaP
     const gananciaUnitariaGestor = Math.round(excedente * factorNeto);
     const retencionFiscalUnitaria = Math.max(0, round2(excedente - gananciaUnitariaGestor));
     return {
-        margen_gestor_pct: round2(margen),
+        margen_gestor_pct: round4(margen),
         precio_venta_vecino: precioVentaVecino,
         ganancia_unitaria_gestor: gananciaUnitariaGestor,
         retencion_fiscal_unitaria: retencionFiscalUnitaria
@@ -515,7 +515,7 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
         q.query(`
             SELECT og.id, og.nodo_id, og.articulo_catalogo_id,
                    COALESCE(og.precio_base_nodo_snapshot, 0)::numeric(14,2) AS precio_base_nodo_snapshot,
-                   COALESCE(og.margen_gestor_pct, 28)::numeric(8,2) AS margen_gestor_pct,
+                   COALESCE(og.margen_gestor_pct, 28)::numeric(10,4) AS margen_gestor_pct,
                    COALESCE(og.precio_venta_vecino, 0)::numeric(14,2) AS precio_venta_vecino,
                    og.precio_venta_vecino_anterior::numeric(14,2) AS precio_venta_vecino_anterior,
                    COALESCE(og.ganancia_unitaria_gestor, 0)::numeric(14,2) AS ganancia_unitaria_gestor,

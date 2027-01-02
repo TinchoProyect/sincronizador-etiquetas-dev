@@ -131,7 +131,7 @@ async function run() {
 
         // 3) Escalón 2 por tienda + excepciones puntuales
         const prevManso = (await db.query(`SELECT nog.id, nog.articulo_catalogo_id, nac.sku_nodo, nog.margen_gestor_pct FROM public.nodos_ofertas_gestor nog JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id WHERE nog.nodo_id = 2 AND UPPER(BTRIM(nac.sku_nodo)) = 'MFSPX500' LIMIT 1`)).rows[0];
-        const otroManso = (await db.query(`SELECT nog.id, nog.articulo_catalogo_id, nac.sku_nodo, nog.margen_gestor_pct FROM public.nodos_ofertas_gestor nog JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id WHERE nog.nodo_id = 2 AND UPPER(BTRIM(nac.sku_nodo)) <> 'MFSPX500' AND COALESCE(nac.es_combo, false) = false LIMIT 1`)).rows[0];
+        const otroManso = (await db.query(`SELECT nog.id, nog.articulo_catalogo_id, nac.sku_nodo, nog.margen_gestor_pct FROM public.nodos_ofertas_gestor nog JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id WHERE nog.nodo_id = 2 AND UPPER(BTRIM(nac.sku_nodo)) <> 'MFSPX500' AND COALESCE(nac.es_combo, false) = false AND ABS(COALESCE(nac.margen_lamda_pct, 25) - 25) <= 0.009 ORDER BY nac.id ASC LIMIT 1`)).rows[0];
         assert(prevManso && otroManso, 'MANSO debe tener MFSPx500 y otro artículo');
 
         await nodosService.actualizarMargenLamdaGeneralTienda(1, { margen_lamda_default_pct: 28, preview: false });
