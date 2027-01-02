@@ -4138,6 +4138,10 @@
       <!-- Oferta prioritaria de acceso directo (solo visible si el navegador aún no tiene la tienda instalada) -->
       <div id="pwa-tienda-install-bar" class="pwa-hero-shortcut-card" data-testid="pwa-tienda-install-bar" style="display:none;" role="region" aria-label="Crear acceso directo de la tienda"></div>
 
+      <!-- Banner informativo de Receso / Vacaciones (catálogo visible, compras pausadas hasta reapertura) -->
+      <div id="tienda-receso-banner" data-testid="banner-receso-tienda" role="status"
+        style="display:none; margin:0 0 11px 0; padding:12px 14px; border-radius:14px; background:var(--brand-light); border:1.5px solid var(--brand-border); color:var(--text);"></div>
+
       <!-- Única franja horizontal compacta bajo la marca: Envíos + Pago/Pedido -->
       <div class="tienda-compact-strip" id="tienda-franja-compacta" data-testid="tienda-franja-compacta">
         <button type="button" class="strip-chip-envios" id="btn-chip-envios" data-testid="btn-chip-envios" onclick="abrirModalEnviosTienda()" title="Ver modalidades de envío y envíos bonificados">
@@ -4288,6 +4292,11 @@
   <!-- Bottom-Sheet / Modal Informativo Sereno de Cierre y Entrega Semanal -->
   <div class="cierre-sheet-backdrop" id="cierre-tanda-modal" data-testid="modal-cierre-tanda" role="dialog" aria-modal="true" aria-labelledby="cierre-tanda-modal-titulo" onclick="if(event.target===this) cerrarModalCierreTandaTienda()">
     <div class="cierre-sheet-card" id="cierre-tanda-modal-content"></div>
+  </div>
+
+  <!-- Modal amable cuando el cliente intenta comprar durante un período de receso / vacaciones -->
+  <div class="modal-backdrop" id="receso-tienda-modal" data-testid="modal-aviso-receso-tienda" role="dialog" aria-modal="true" style="z-index:296;" onclick="if(event.target===this) cerrarModalAvisoRecesoTienda()">
+    <div class="modal-card" id="receso-tienda-modal-content" style="max-width:410px; padding:22px 20px; text-align:center;"></div>
   </div>
 
   <!-- Modal / Sheet de Pago y Aviso de Transferencia -->
@@ -6864,6 +6873,7 @@
       _autoExpandirFamiliasPreviewTienda();
       aplicarAparienciaTienda(STATE.nodo);
       renderSubtituloCatalogoTienda();
+      renderizarBannerRecesoTienda();
       renderBannerEntrega();
       renderizarDrawerNodoTienda();
       renderCategorias();
@@ -7038,6 +7048,7 @@
         _autoExpandirFamiliasPreviewTienda();
       }
       renderSubtituloCatalogoTienda();
+      renderizarBannerRecesoTienda();
       renderBannerEntrega();
       renderizarDrawerNodoTienda();
       renderCategorias();
@@ -8689,11 +8700,117 @@
     }
     window.construirDatosModalCierreTandaTienda = construirDatosModalCierreTandaTienda;
 
+    function _obtenerFechaIsoArTienda() {
+      try {
+        return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+      } catch (_) {
+        const arMs = Date.now() - (3 * 60 * 60 * 1000);
+        return new Date(arMs).toISOString().slice(0, 10);
+      }
+    }
+
+    function obtenerEstadoRecesoTiendaPublica(nodoObj = STATE.nodo) {
+      const rec = (nodoObj?.receso_tienda && typeof nodoObj.receso_tienda === 'object')
+        ? nodoObj.receso_tienda
+        : null;
+      if (!rec) {
+        return { en_receso_ahora: false, icono: '🏖️', titulo_banner: '', mensaje_catalogo: '', mensaje_intento_compra: '', reapertura_larga: '', reapertura_corta: '', mensaje_personalizado: '' };
+      }
+      const cfg = (rec.config && typeof rec.config === 'object') ? rec.config : {};
+      const hoyArLocal = _obtenerFechaIsoArTienda();
+      const hoySrv = rec.hoy_ar ? String(rec.hoy_ar) : '';
+      // Usa la fecha del servidor (o la del navegador solo si la pestaña cruzó medianoche hacia adelante)
+      const hoyAr = (hoySrv && hoyArLocal <= hoySrv) ? hoySrv : hoyArLocal;
+      const activoCfg = Boolean(rec.activo_config ?? cfg.activo);
+      const fechaIni = cfg.fecha_inicio ? String(cfg.fecha_inicio) : '';
+      const fechaReap = cfg.fecha_reapertura ? String(cfg.fecha_reapertura) : '';
+      const progFuturo = Boolean(activoCfg && fechaIni && hoyAr < fechaIni);
+      const finAuto = Boolean(activoCfg && fechaReap && hoyAr >= fechaReap);
+      const enReceso = Boolean(activoCfg && !progFuturo && !finAuto);
+      return {
+        ...rec,
+        hoy_ar: hoyAr,
+        programado_futuro: progFuturo,
+        finalizado_automatico: finAuto,
+        en_receso_ahora: enReceso
+      };
+    }
+
+    function renderizarBannerRecesoTienda() {
+      const el = document.getElementById('tienda-receso-banner');
+      if (!el) return;
+      const rec = obtenerEstadoRecesoTiendaPublica(STATE.nodo);
+      if (!rec.en_receso_ahora) {
+        el.style.display = 'none';
+        el.innerHTML = '';
+        return;
+      }
+      el.style.display = 'block';
+      el.innerHTML = `
+        <div style="display:flex; align-items:flex-start; gap:10px;">
+          <span style="font-size:1.35rem; line-height:1.1; flex-shrink:0;" aria-hidden="true">${esc(rec.icono || '🏖️')}</span>
+          <div style="min-width:0; flex:1;">
+            <div style="font-size:0.93rem; font-weight:900; color:var(--brand-dark); line-height:1.25;">${esc(rec.titulo_banner || 'Tienda en receso temporal')}</div>
+            <div style="font-size:0.83rem; font-weight:700; color:var(--text); margin-top:3px; line-height:1.38;">${esc(rec.mensaje_catalogo || '')}</div>
+            ${rec.mensaje_personalizado ? `<div style="font-size:0.79rem; color:var(--muted); margin-top:4px; line-height:1.35; font-style:italic;">"${esc(rec.mensaje_personalizado)}"</div>` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    function abrirModalAvisoRecesoTienda() {
+      const modal = document.getElementById('receso-tienda-modal');
+      const card = document.getElementById('receso-tienda-modal-content');
+      if (!modal || !card) return;
+      const rec = obtenerEstadoRecesoTiendaPublica(STATE.nodo);
+      const nombreMarca = String(STATE.nodo?.nombre_marca || 'Nuestra tienda').trim();
+      card.innerHTML = `
+        <div style="font-size:2.4rem; line-height:1; margin-bottom:8px;" aria-hidden="true">${esc(rec.icono || '🏖️')}</div>
+        <div style="font-size:0.76rem; font-weight:800; color:var(--muted); text-transform:uppercase; letter-spacing:0.04em; margin-bottom:4px;">${esc(nombreMarca)}</div>
+        <h2 style="margin:0 0 8px 0; font-size:1.16rem; font-weight:900; color:var(--brand-dark); line-height:1.25;">${esc(rec.titulo_banner || 'Tienda en receso temporal')}</h2>
+        <div style="padding:11px 13px; border-radius:12px; background:var(--brand-light); border:1px solid var(--brand-border); font-size:0.93rem; font-weight:900; color:var(--text); line-height:1.38; margin-bottom:10px;">
+          ${esc(rec.mensaje_intento_compra || 'Por el momento la toma de pedidos está en pausa temporal.')}
+        </div>
+        <p style="margin:0 0 14px 0; font-size:0.84rem; color:var(--muted); line-height:1.42;">
+          Mientras tanto, podés seguir recorriendo todo el catálogo, fotos y precios.
+          ${rec.mensaje_personalizado ? `<br><span style="display:inline-block; margin-top:6px; font-style:italic; color:var(--text);">"${esc(rec.mensaje_personalizado)}"</span>` : ''}
+        </p>
+        <button type="button" data-testid="btn-entendido-receso-tienda" onclick="cerrarModalAvisoRecesoTienda()"
+          style="width:100%; min-height:44px; border:none; border-radius:12px; background:var(--brand); color:#ffffff; font-family:inherit; font-size:0.92rem; font-weight:900; cursor:pointer;">
+          Seguir mirando el catálogo
+        </button>
+      `;
+      modal.style.display = 'flex';
+      modal.classList.add('open');
+    }
+    window.abrirModalAvisoRecesoTienda = abrirModalAvisoRecesoTienda;
+
+    function cerrarModalAvisoRecesoTienda() {
+      const modal = document.getElementById('receso-tienda-modal');
+      if (modal) {
+        modal.classList.remove('open');
+        modal.style.display = 'none';
+      }
+    }
+    window.cerrarModalAvisoRecesoTienda = cerrarModalAvisoRecesoTienda;
+
     function actualizarTickRelojCierreTienda(ahoraOverrideMs = null) {
       const btn = document.getElementById('btn-cierre-vivo-header');
       const txtEl = document.getElementById('cierre-vivo-texto');
       const heroInner = document.querySelector('.hero-inner');
       if (!btn || !txtEl) return;
+
+      const rec = obtenerEstadoRecesoTiendaPublica(STATE.nodo);
+      if (rec.en_receso_ahora) {
+        txtEl.textContent = rec.reapertura_corta
+          ? `${rec.icono || '🏖️'} Pedidos desde ${rec.reapertura_corta}`
+          : `${rec.icono || '🏖️'} En receso`;
+        btn.classList.add('is-post-corte');
+        btn.classList.add('visible');
+        btn.setAttribute('aria-label', `${rec.titulo_banner}. ${rec.mensaje_intento_compra}`);
+        if (heroInner) heroInner.classList.add('has-live-cierre');
+        return;
+      }
 
       const prox = STATE.proximaEntrega;
       const asig = prox?.asignada;
@@ -8758,6 +8875,11 @@
       }
       const btn = document.getElementById('btn-cierre-vivo-header');
       const heroInner = document.querySelector('.hero-inner');
+      const rec = obtenerEstadoRecesoTiendaPublica(STATE.nodo);
+      if (rec.en_receso_ahora) {
+        actualizarTickRelojCierreTienda();
+        return;
+      }
       const prox = STATE.proximaEntrega;
       const mostrarPorRutas = tieneRutasLocalesActivasTienda(STATE.nodo) && !esModoCapturaAbiertaTienda(STATE.nodo);
       if (esModoCapturaAbiertaTienda(STATE.nodo) || (esPerfilEcommerceTienda(STATE.nodo) && !mostrarPorRutas) || !prox?.asignada?.timestamp_corte) {
@@ -8856,6 +8978,10 @@
     }
 
     function abrirModalCierreTandaTienda() {
+      if (obtenerEstadoRecesoTiendaPublica(STATE.nodo).en_receso_ahora) {
+        abrirModalAvisoRecesoTienda();
+        return;
+      }
       const modal = document.getElementById('cierre-tanda-modal');
       if (!modal || !STATE.proximaEntrega?.asignada) return;
       renderContenidoModalCierreTandaTienda();
@@ -8879,6 +9005,9 @@
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape' && CIERRE_VIVO_STATE.abierto) {
         cerrarModalCierreTandaTienda();
+      }
+      if (ev.key === 'Escape' && document.getElementById('receso-tienda-modal')?.classList.contains('open')) {
+        cerrarModalAvisoRecesoTienda();
       }
     });
 
@@ -9749,6 +9878,10 @@
     }
 
     function modificarCarritoLocal(productoLocalId, delta) {
+      if (delta > 0 && obtenerEstadoRecesoTiendaPublica(STATE.nodo).en_receso_ahora) {
+        abrirModalAvisoRecesoTienda();
+        return;
+      }
       const pid = Number(productoLocalId || 0);
       const prod = (STATE.productosLocales || []).find(x => Number(x.id) === pid);
       if (!prod) return;
@@ -10829,6 +10962,10 @@
     }
 
     function modificarCarrito(ofertaId, delta) {
+      if (delta > 0 && obtenerEstadoRecesoTiendaPublica(STATE.nodo).en_receso_ahora) {
+        abrirModalAvisoRecesoTienda();
+        return;
+      }
       const prodCheck = (STATE.productos || []).find(x => Number(x.oferta_id) === Number(ofertaId));
       if (delta > 0 && esOfertaSinStockConsultar(prodCheck)) {
         abrirModalConsultarStock(Number(ofertaId));
@@ -11393,6 +11530,10 @@
 
     function abrirAccionCarritoTienda() {
       cerrarDrawerNodoTienda();
+      if (obtenerEstadoRecesoTiendaPublica(STATE.nodo).en_receso_ahora) {
+        abrirModalAvisoRecesoTienda();
+        return;
+      }
       const res = calcularResumenCarrito();
       if (res.unidades > 0) {
         abrirModalCheckout();
@@ -11424,7 +11565,7 @@
       renderBarraProgresoEnvioGratis();
       const bar = document.getElementById('cart-bar');
       if (bar) {
-        if (res.unidades === 0 || STATE.vistaMiCuentaActiva) {
+        if (res.unidades === 0 || STATE.vistaMiCuentaActiva || obtenerEstadoRecesoTiendaPublica(STATE.nodo).en_receso_ahora) {
           bar.style.display = 'none';
         } else {
           bar.style.display = 'flex';
@@ -11960,6 +12101,10 @@
     }
 
     function abrirModalCheckout() {
+      if (obtenerEstadoRecesoTiendaPublica(STATE.nodo).en_receso_ahora) {
+        abrirModalAvisoRecesoTienda();
+        return;
+      }
       if (esModoPreviewAparienciaTienda()) {
         mostrarToastTienda('Vista previa activa · Guardá los cambios en el panel antes de probar pedidos reales.');
         return;

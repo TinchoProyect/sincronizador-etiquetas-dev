@@ -1060,6 +1060,9 @@
                   : (n.activo
                       ? `<span class="badge-pill" style="background:#dcfce7; color:#166534;">ACTIVO</span>`
                       : `<span class="badge-pill" style="background:#f1f5f9; color:#64748b;">ARCHIVADO</span>`)}
+                ${n.receso_tienda?.en_receso_ahora
+                  ? `<span class="badge-pill" data-testid="badge-receso-card-${Number(n.id)}" style="background:#fff7ed; color:#9a3412; border:1px solid #fdba74;">${esc(n.receso_tienda.icono || '🏖️')} EN RECESO${n.receso_tienda.reapertura_corta ? ' · ' + esc(n.receso_tienda.reapertura_corta) : ''}</span>`
+                  : ''}
                 ${badgePerfil}
                 ${badgeApariencia}
                 ${badgeCobertura}

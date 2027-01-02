@@ -86,6 +86,10 @@ const {
     esquemaEtapa19YaAplicado,
     ejecutarMigracionEsquemaEtapa19Nodos
 } = require('./asegurarEsquemaEtapa19Nodos');
+const {
+    esquemaEtapa20YaAplicado,
+    ejecutarMigracionEsquemaEtapa20Nodos
+} = require('./asegurarEsquemaEtapa20Nodos');
 const { asegurarEsquemaDesarmePack } = require('../../shared/desarmePackSchemaHelper');
 
 const ADVISORY_LOCK_KEY_ETAPA1 = 884201;
@@ -254,10 +258,11 @@ async function evaluarEstadoEtapasNodos(client) {
     const etapa17Ok = await esquemaEtapa17YaAplicado(client);
     const etapa18Ok = await esquemaEtapa18YaAplicado(client);
     const etapa19Ok = await esquemaEtapa19YaAplicado(client);
+    const etapa20Ok = await esquemaEtapa20YaAplicado(client);
     const todasOk = Boolean(
         etapa1BaseOk && etapa2Ok && etapa3Ok && etapa4Ok && etapa5Ok &&
         etapa6Ok && etapa7Ok && etapa8Ok && etapa9Ok && etapa10Ok &&
-        etapa11Ok && etapa12Ok && etapa13Ok && etapa14Ok && etapa15Ok && etapa16Ok && etapa17Ok && etapa18Ok && etapa19Ok
+        etapa11Ok && etapa12Ok && etapa13Ok && etapa14Ok && etapa15Ok && etapa16Ok && etapa17Ok && etapa18Ok && etapa19Ok && etapa20Ok
     );
     return {
         todasOk,
@@ -279,7 +284,8 @@ async function evaluarEstadoEtapasNodos(client) {
         etapa16Ok,
         etapa17Ok,
         etapa18Ok,
-        etapa19Ok
+        etapa19Ok,
+        etapa20Ok
     };
 }
 
@@ -611,7 +617,8 @@ async function inicializarEsquemaEtapa1Nodos(opciones = {}) {
                     etapa16Ok: false,
                     etapa17Ok: false,
                     etapa18Ok: false,
-                    etapa19Ok: false
+                    etapa19Ok: false,
+                    etapa20Ok: false
                 };
 
             if (estadoEtapas.todasOk) {
@@ -657,6 +664,7 @@ async function inicializarEsquemaEtapa1Nodos(opciones = {}) {
             if (!estadoEtapas.etapa17Ok) await ejecutarMigracionEsquemaEtapa17Nodos(client);
             if (!estadoEtapas.etapa18Ok) await ejecutarMigracionEsquemaEtapa18Nodos(client);
             if (!estadoEtapas.etapa19Ok) await ejecutarMigracionEsquemaEtapa19Nodos(client);
+            if (!estadoEtapas.etapa20Ok) await ejecutarMigracionEsquemaEtapa20Nodos(client);
             await asegurarEsquemaDesarmePack(client);
             await client.query('COMMIT');
 

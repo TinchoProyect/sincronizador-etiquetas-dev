@@ -66,6 +66,11 @@ const {
     debeInterceptarComunicacionSandbox,
     construirResultadoSandboxInterceptado
 } = require('../utils/nodosSandboxPolicy');
+const {
+    evaluarEstadoRecesoTienda,
+    validarYNormalizarConfigReceso,
+    MOTIVOS_RECESO_CATALOGO
+} = require('../utils/recesoTiendaHelper');
 const BunkerService = require('../../logistica/services/bunkerService');
 const pagosBancariosService = require('./nodosPagosBancariosService');
 const recibosMarcaBlancaService = require('./nodosRecibosMarcaBlancaService');
@@ -7201,6 +7206,7 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
                 ADD COLUMN IF NOT EXISTS config_retiro_local JSONB NOT NULL DEFAULT '{}'::jsonb,
                 ADD COLUMN IF NOT EXISTS config_video_bienvenida JSONB NOT NULL DEFAULT '{}'::jsonb,
                 ADD COLUMN IF NOT EXISTS config_perfil_publico JSONB NOT NULL DEFAULT '{}'::jsonb,
+                ADD COLUMN IF NOT EXISTS config_receso JSONB NOT NULL DEFAULT '{}'::jsonb,
                 ADD COLUMN IF NOT EXISTS diccionario_textos JSONB NOT NULL DEFAULT '{}'::jsonb,
                 ADD COLUMN IF NOT EXISTS plantilla_origen_id INTEGER REFERENCES public.nodos_maestro(id) ON DELETE SET NULL;
 
@@ -15070,6 +15076,11 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             modo_captura_abierta: capturaAbiertaRutas,
             cobertura_nacional_activa: Boolean(modulosActivosNodo.envio_paqueteria && configPaqueteriaNodo.cobertura_nacional_activa !== false && !rutasLocalesInfo?.solo_ruta_local),
             config_ventanas_corte: nodo.config_ventanas_corte,
+            config_receso: (() => {
+                const ev = evaluarEstadoRecesoTienda(nodo.config_receso, { fechaReferencia: fechaHoraSimulada });
+                return ev.config;
+            })(),
+            receso_tienda: evaluarEstadoRecesoTienda(nodo.config_receso, { fechaReferencia: fechaHoraSimulada }),
             color_primario: nodo.color_primario,
             tema_visual: enriquecerTemaVisualConVersionAssets(nodo.tema_visual),
             logo_original_base64: nodo.logo_original_base64
@@ -15504,6 +15515,46 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
     }
 
     return upd.rows[0];
+}
+
+/**
+ * Permite a cualquier Nodo (o Administración LAMDA) autogestionar períodos
+ * de receso / vacaciones manteniendo visible la vidriera y pausando compras
+ * hasta la fecha de reapertura configurada.
+ */
+async function actualizarConfigRecesoNodo(nodoId, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const cur = await db.query(
+        'SELECT id, slug, nombre_marca, activo, COALESCE(config_receso, \'{}\'::jsonb) AS config_receso FROM public.nodos_maestro WHERE id = $1 LIMIT 1',
+        [Number(nodoId)]
+    );
+    if (cur.rows.length === 0) {
+        const err = new Error('Tienda no encontrada.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const actual = cur.rows[0];
+    if (actual.activo === false) {
+        const err = new Error('Esta tienda se encuentra archivada y no puede modificar su configuración de receso.');
+        err.statusCode = 403;
+        throw err;
+    }
+    const { config, estado } = validarYNormalizarConfigReceso(payload || {});
+    await db.query(
+        `UPDATE public.nodos_maestro
+         SET config_receso = $1::jsonb,
+             updated_at = NOW()
+         WHERE id = $2`,
+        [JSON.stringify(config), Number(nodoId)]
+    );
+    return {
+        nodo_id: Number(nodoId),
+        slug: actual.slug,
+        nombre_marca: actual.nombre_marca,
+        config_receso: config,
+        receso_tienda: estado,
+        motivos_catalogo: MOTIVOS_RECESO_CATALOGO
+    };
 }
 
 /**
@@ -16475,6 +16526,16 @@ async function crearPedidoVecinoTienda(slug, payload = {}, opcionesServidor = {}
         const nodo = nodoRes.rows[0];
         if (nodo.activo === false) {
             throw new Error('Esta tienda se encuentra temporalmente pausada o archivada y no recibe pedidos.');
+        }
+        const recesoPedido = evaluarEstadoRecesoTienda(nodo.config_receso, {
+            fechaReferencia: payload?.fecha_hora_simulada || null
+        });
+        if (recesoPedido.en_receso_ahora) {
+            const errReceso = new Error(`${recesoPedido.titulo_banner}. ${recesoPedido.mensaje_intento_compra}`);
+            errReceso.statusCode = 409;
+            errReceso.code = 'TIENDA_EN_RECESO';
+            errReceso.receso_tienda = recesoPedido;
+            throw errReceso;
         }
         const esSimulacion = Boolean(nodo.modo_prueba);
 
@@ -40028,5 +40089,6 @@ module.exports = {
     resolverConfigEmpaqueVivaNodo,
     registrarMovimientoStockEmpaquePropioNodo,
     resolverPedidoNodoParaAjusteEmpaque,
-    ajustarEmpaquePedidoVecinoNodo
+    ajustarEmpaquePedidoVecinoNodo,
+    actualizarConfigRecesoNodo
 };

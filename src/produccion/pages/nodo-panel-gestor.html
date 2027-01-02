@@ -4643,6 +4643,22 @@
               <span class="gdrawer-item-chevron">›</span>
             </button>
 
+            <button type="button" class="gdrawer-item" data-testid="menu-item-receso" onclick="abrirSeccionDesdeMenuGestor('receso')">
+              <div class="gdrawer-item-left">
+                <span class="gdrawer-item-icon">🏖️</span>
+                <div style="min-width:0;">
+                  <div class="gdrawer-item-title">Receso o vacaciones</div>
+                  <div class="gdrawer-item-sub">${esc((() => {
+                    const rec = obtenerEstadoRecesoGestor();
+                    if (rec.en_receso_ahora) return `⏸️ En receso${rec.reapertura_corta ? ' · Pedidos desde ' + rec.reapertura_corta : ''}`;
+                    if (rec.programado_futuro) return `📅 Programado desde ${rec.inicio_corta}`;
+                    return '🟢 Tienda abierta tomando pedidos';
+                  })())}</div>
+                </div>
+              </div>
+              <span class="gdrawer-item-chevron">›</span>
+            </button>
+
             ${mostrarHojaDeRuta ? `
               <button type="button" class="gdrawer-item" data-testid="menu-item-reparto" onclick="abrirSeccionDesdeMenuGestor('reparto')">
                 <div class="gdrawer-item-left">
@@ -4859,7 +4875,7 @@
         GSTATE.vista = 'inicio';
       } else if (hash === 'ayuda' && !GSTATE.nodo?.tiene_ayuda_gestor) {
         GSTATE.vista = 'inicio';
-      } else if (['reparto', 'ofertas', 'propuestas', 'logistica', 'perfil', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'actividad', 'postventa', 'ayuda'].includes(hash)) {
+      } else if (['reparto', 'ofertas', 'propuestas', 'logistica', 'receso', 'perfil', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'actividad', 'postventa', 'ayuda'].includes(hash)) {
         GSTATE.vista = hash;
       } else {
         GSTATE.vista = 'inicio';
@@ -4891,7 +4907,7 @@
       const mod = obtenerModulosActivosGestor();
       const esEc = esPerfilEcommerceGestor();
 
-      const esInicio = !['reparto', 'ofertas', 'propuestas', 'logistica', 'perfil', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'actividad', 'postventa', 'ayuda'].includes(GSTATE.vista) ||
+      const esInicio = !['reparto', 'ofertas', 'propuestas', 'logistica', 'receso', 'perfil', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'actividad', 'postventa', 'ayuda'].includes(GSTATE.vista) ||
         (GSTATE.vista === 'reparto' && (!mod.hoja_de_ruta || esEc)) ||
         (GSTATE.vista === 'ayuda' && !GSTATE.nodo?.tiene_ayuda_gestor);
       document.body.classList.toggle('is-home-portada', esInicio);
@@ -4905,6 +4921,9 @@
       } else if (GSTATE.vista === 'logistica') {
         box.innerHTML = envolverSeccionInterna(tMarca(GSTATE.nodo, 'bloque_3_heading'), renderSeccionLogistica());
         setTimeout(() => inicializarMiniMapaRetiroGestor(), 40);
+      } else if (GSTATE.vista === 'receso') {
+        box.innerHTML = envolverSeccionInterna('🏖️ Receso y vacaciones de mi tienda', renderSeccionRecesoGestor());
+        setTimeout(() => actualizarVistaPreviaRecesoGestor(), 0);
       } else if (GSTATE.vista === 'perfil') {
         box.innerHTML = envolverSeccionInterna('👤 Mi Perfil y Contacto', renderSeccionPerfilGestor());
         setTimeout(() => actualizarEstadoFormularioPerfilGestor(false), 0);
@@ -5332,11 +5351,13 @@
 
       const enModoPrueba = Boolean(GSTATE.nodo?.modo_prueba);
       const simuladorHtml = enModoPrueba ? renderTarjetaSimuladorGananciasGestor() : '';
+      const alertaRecesoHtml = renderTarjetaAlertaRecesoPortadaGestor();
       const alertaFueraZonaHtml = renderTarjetaAprobacionFueraZonaPortada(pedidosFueraZonaPend);
       const alertaEntregasPendientesHtml = renderTarjetaAlertaEntregasPendientesPortada(pedidosPendientesDefinir);
 
       return `
         ${simuladorHtml}
+        ${alertaRecesoHtml}
         ${alertaFueraZonaHtml}
         ${alertaEntregasPendientesHtml}
         <div class="gestor-home-grid-2x2" data-testid="gestor-home-grid-2x2">
@@ -10339,6 +10360,7 @@
 
         return `
           <div class="card">
+            ${renderTiraAccesoRecesoEnLogisticaHtml()}
             <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
               <span id="badge-estado-cobertura-nacional" data-testid="badge-estado-cobertura-nacional"
                 style="padding:4px 10px; border-radius:999px; background:${cobNacActiva ? '#ecfdf5' : '#f3e8ff'}; color:${cobNacActiva ? '#047857' : '#5b21b6'}; border:1px solid ${cobNacActiva ? '#a7f3d0' : '#ddd6fe'}; font-size:0.78rem; font-weight:900;">
@@ -10462,6 +10484,7 @@
       const lngRetiroInit = (GSTATE.nodo.retiro_lng ?? GSTATE.nodo.longitud ?? '');
       return `
         <div class="card">
+          ${renderTiraAccesoRecesoEnLogisticaHtml()}
           <div id="cfg-retiro-horarios-wrap" style="display:${permitirRetiroInit ? 'block' : 'none'}; background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:14px; margin-bottom:16px;">
             <div style="font-size:0.94rem; font-weight:900; color:var(--text); margin-bottom:8px;">🏪 Punto de Retiro · Dirección, GPS y Horarios</div>
             <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:10px;">
@@ -11049,6 +11072,283 @@
         await cargarPanelGestor();
       } catch (_) {
         mostrarAvisoPantallaGestor('Error de comunicación al guardar la configuración logística.', 'error');
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3a-bis. MODO RECESO / VACACIONES (AUTOGESTIONABLE POR CADA NODO)
+    // -------------------------------------------------------------------------
+    const MOTIVOS_RECESO_GESTOR = {
+      VACACIONES: { icono: '🏖️', label: 'Vacaciones', titulo: 'Tienda en receso por vacaciones' },
+      RECESO_TEMPORAL: { icono: '⏸️', label: 'Receso temporal', titulo: 'Tienda en receso temporal' },
+      REFORMAS_INVENTARIO: { icono: '🛠️', label: 'Mejoras e inventario', titulo: 'Receso por mejoras e inventario' },
+      FERIADO_ESPECIAL: { icono: '📅', label: 'Feriado especial', titulo: 'Receso por feriado' },
+      OTRO: { icono: '📢', label: 'Otro motivo', titulo: 'Tienda en receso temporal' }
+    };
+
+    function _formatearFechaIsoHumanaGestor(iso) {
+      if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(String(iso))) return { larga: '', corta: '' };
+      const diasL = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+      const diasC = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+      const meses = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+      const dt = new Date(`${iso}T12:00:00Z`);
+      const dd = String(dt.getUTCDate()).padStart(2, '0');
+      const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+      return {
+        larga: `${diasL[dt.getUTCDay()]} ${dt.getUTCDate()} de ${meses[dt.getUTCMonth()]}`,
+        corta: `${diasC[dt.getUTCDay()]} ${dd}/${mm}`
+      };
+    }
+
+    function obtenerEstadoRecesoGestor() {
+      const srv = (GSTATE.nodo?.receso_tienda && typeof GSTATE.nodo.receso_tienda === 'object')
+        ? GSTATE.nodo.receso_tienda
+        : null;
+      const cfg = (srv?.config && typeof srv.config === 'object')
+        ? srv.config
+        : ((GSTATE.nodo?.config_receso && typeof GSTATE.nodo.config_receso === 'object') ? GSTATE.nodo.config_receso : {});
+      const motivoKey = MOTIVOS_RECESO_GESTOR[String(cfg.motivo_tipo || 'VACACIONES').toUpperCase()]
+        ? String(cfg.motivo_tipo || 'VACACIONES').toUpperCase()
+        : 'VACACIONES';
+      const meta = MOTIVOS_RECESO_GESTOR[motivoKey];
+      const hoyArLocal = obtenerFechaIsoArgentinaHoyGestor();
+      const hoySrv = srv?.hoy_ar ? String(srv.hoy_ar) : '';
+      const hoyAr = (hoySrv && hoyArLocal <= hoySrv) ? hoySrv : hoyArLocal;
+      const fechaInicio = cfg.fecha_inicio && /^\d{4}-\d{2}-\d{2}$/.test(String(cfg.fecha_inicio)) ? String(cfg.fecha_inicio) : '';
+      const fechaReap = cfg.fecha_reapertura && /^\d{4}-\d{2}-\d{2}$/.test(String(cfg.fecha_reapertura)) ? String(cfg.fecha_reapertura) : '';
+      const activoCfg = Boolean(cfg.activo);
+      const programadoFuturo = Boolean(activoCfg && fechaInicio && hoyAr < fechaInicio);
+      const finalizadoAuto = Boolean(activoCfg && fechaReap && hoyAr >= fechaReap);
+      const enRecesoAhora = Boolean(activoCfg && !programadoFuturo && !finalizadoAuto);
+      const iniFmt = _formatearFechaIsoHumanaGestor(fechaInicio);
+      const reapFmt = _formatearFechaIsoHumanaGestor(fechaReap);
+      const motivoPers = String(cfg.motivo_personalizado || '').trim();
+      const titulo = (motivoKey === 'OTRO' && motivoPers) ? `Tienda en receso · ${motivoPers}` : meta.titulo;
+      return {
+        config: {
+          activo: activoCfg,
+          motivo_tipo: motivoKey,
+          motivo_personalizado: motivoPers,
+          fecha_inicio: fechaInicio,
+          fecha_reapertura: fechaReap,
+          mensaje_personalizado: String(cfg.mensaje_personalizado || '').trim()
+        },
+        hoy_ar: hoyAr,
+        activo_config: activoCfg,
+        programado_futuro: programadoFuturo,
+        finalizado_automatico: finalizadoAuto,
+        en_receso_ahora: enRecesoAhora,
+        icono: meta.icono,
+        titulo_banner: titulo,
+        inicio_larga: iniFmt.larga,
+        inicio_corta: iniFmt.corta,
+        reapertura_larga: reapFmt.larga,
+        reapertura_corta: reapFmt.corta
+      };
+    }
+
+    function renderTarjetaAlertaRecesoPortadaGestor() {
+      const rec = obtenerEstadoRecesoGestor();
+      if (!rec.en_receso_ahora && !rec.programado_futuro) return '';
+      const esAhora = rec.en_receso_ahora;
+      return `
+        <section class="card" data-testid="alerta-receso-portada-gestor"
+          style="border:1.5px solid ${esAhora ? '#fdba74' : '#93c5fd'}; background:${esAhora ? 'linear-gradient(180deg, #fff7ed 0%, #ffffff 100%)' : 'linear-gradient(180deg, #eff6ff 0%, #ffffff 100%)'}; margin-bottom:12px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+            <div style="min-width:0; flex:1;">
+              <div style="font-size:0.93rem; font-weight:900; color:${esAhora ? '#9a3412' : '#1e40af'}; line-height:1.25;">
+                ${rec.icono} ${esAhora ? esc(rec.titulo_banner) : `Receso programado desde el ${esc(rec.inicio_larga || rec.inicio_corta)}`}
+              </div>
+              <div style="font-size:0.78rem; color:${esAhora ? '#c2410c' : '#1d4ed8'}; font-weight:700; margin-top:2px;">
+                ${rec.reapertura_larga
+                  ? `Los clientes ven todo el catálogo · Vuelve a tomar pedidos el ${esc(rec.reapertura_larga)}.`
+                  : 'Los clientes ven todo el catálogo · Pedidos en pausa hasta que lo reactives.'}
+              </div>
+            </div>
+            <button type="button" class="btn-soft" onclick="abrirSeccionGestor('receso')"
+              style="font-size:0.76rem; padding:6px 11px; min-height:34px; font-weight:900; border-color:${esAhora ? '#fdba74' : '#93c5fd'}; color:${esAhora ? '#9a3412' : '#1e40af'}; background:#fff; white-space:nowrap;">
+              Gestionar receso
+            </button>
+          </div>
+        </section>
+      `;
+    }
+
+    function renderTiraAccesoRecesoEnLogisticaHtml() {
+      const rec = obtenerEstadoRecesoGestor();
+      const txtEstado = rec.en_receso_ahora
+        ? `${rec.icono} En receso${rec.reapertura_corta ? ' · Vuelve ' + rec.reapertura_corta : ''}`
+        : (rec.programado_futuro
+          ? `📅 Receso programado (${rec.inicio_corta}${rec.reapertura_corta ? ' → ' + rec.reapertura_corta : ''})`
+          : '🟢 Tienda abierta tomando pedidos');
+      return `
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:8px 11px; margin-bottom:12px; border-radius:11px; background:${rec.en_receso_ahora ? '#fff7ed' : 'var(--surface-warm)'}; border:1px solid ${rec.en_receso_ahora ? '#fdba74' : 'var(--border)'};">
+          <span style="font-size:0.8rem; font-weight:800; color:${rec.en_receso_ahora ? '#9a3412' : 'var(--text)'};">${esc(txtEstado)}</span>
+          <button type="button" class="btn-soft" data-testid="btn-logistica-ir-receso" onclick="abrirSeccionGestor('receso')"
+            style="font-size:0.74rem; padding:5px 10px; min-height:30px; font-weight:900; white-space:nowrap;">
+            Configurar receso / vacaciones →
+          </button>
+        </div>
+      `;
+    }
+
+    function renderSeccionRecesoGestor() {
+      const rec = obtenerEstadoRecesoGestor();
+      const cfg = rec.config;
+      const activo = Boolean(cfg.activo);
+      const paso2Style = activo
+        ? 'opacity:1; pointer-events:auto;'
+        : 'opacity:0.42; pointer-events:none; background:#f8fafc;';
+      const fechaIniDefault = cfg.fecha_inicio || rec.hoy_ar;
+
+      return `
+        <div class="card" style="display:flex; flex-direction:column; gap:12px;">
+          <div style="border:1.5px solid var(--brand); border-radius:12px; padding:12px; background:#fffdfb;">
+            <div style="font-size:0.72rem; font-weight:900; color:var(--brand-dark); text-transform:uppercase; letter-spacing:0.03em; margin-bottom:6px;">Paso 1 · Estado de la tienda</div>
+            <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; font-weight:900; font-size:0.94rem; color:var(--text);">
+              <input type="checkbox" id="cfg-receso-activo" data-testid="cfg-receso-activo"
+                ${activo ? 'checked' : ''}
+                onchange="actualizarVistaPreviaRecesoGestor()"
+                style="width:20px; height:20px; margin-top:2px; accent-color:var(--brand); flex-shrink:0;" />
+              <span>Activar o programar período de receso en mi tienda</span>
+            </label>
+            <div style="font-size:0.79rem; color:var(--muted); margin-top:6px; line-height:1.38;">
+              Tus clientes podrán entrar y recorrer todo el catálogo, fotos y precios. Al intentar comprar, verán el aviso y la fecha en que retomás pedidos.
+            </div>
+          </div>
+
+          <div id="cfg-receso-paso2" style="border:1.5px solid ${activo ? 'var(--brand-border)' : 'var(--border)'}; border-radius:12px; padding:12px; transition:opacity 0.15s; ${paso2Style}">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+              <div style="font-size:0.72rem; font-weight:900; color:var(--brand-dark); text-transform:uppercase; letter-spacing:0.03em;">Paso 2 · Motivo, fechas y aviso</div>
+              <span id="cfg-receso-paso2-hint" style="font-size:0.71rem; color:var(--muted); font-weight:700; display:${activo ? 'none' : 'inline'};">Activá el Paso 1 para configurar</span>
+            </div>
+
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              <div>
+                <label for="cfg-receso-motivo" style="display:block; font-size:0.78rem; font-weight:800; color:var(--text); margin-bottom:4px;">Motivo del receso</label>
+                <select id="cfg-receso-motivo" data-testid="cfg-receso-motivo" class="input-sm" style="width:100%;" ${activo ? '' : 'disabled'} onchange="actualizarVistaPreviaRecesoGestor()">
+                  ${Object.entries(MOTIVOS_RECESO_GESTOR).map(([k, m]) => `
+                    <option value="${k}" ${cfg.motivo_tipo === k ? 'selected' : ''}>${m.icono} ${esc(m.label)}</option>
+                  `).join('')}
+                </select>
+              </div>
+
+              <div id="cfg-receso-motivo-otro-wrap" style="display:${cfg.motivo_tipo === 'OTRO' ? 'block' : 'none'};">
+                <label for="cfg-receso-motivo-otro" style="display:block; font-size:0.78rem; font-weight:800; color:var(--text); margin-bottom:4px;">Detallá el motivo</label>
+                <input type="text" id="cfg-receso-motivo-otro" maxlength="120" class="input-sm" style="width:100%;"
+                  value="${esc(cfg.motivo_personalizado)}" placeholder="Ej: Mudanza de local"
+                  ${activo ? '' : 'disabled'} oninput="actualizarVistaPreviaRecesoGestor()" />
+              </div>
+
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:10px;">
+                <div>
+                  <label for="cfg-receso-inicio" style="display:block; font-size:0.78rem; font-weight:800; color:var(--text); margin-bottom:4px;">Inicio del receso</label>
+                  <input type="date" id="cfg-receso-inicio" data-testid="cfg-receso-inicio" class="input-sm" style="width:100%;"
+                    value="${esc(fechaIniDefault)}" ${activo ? '' : 'disabled'} onchange="actualizarVistaPreviaRecesoGestor()" />
+                </div>
+                <div>
+                  <label for="cfg-receso-reapertura" style="display:block; font-size:0.78rem; font-weight:800; color:var(--text); margin-bottom:4px;">Volvemos a tomar pedidos el día</label>
+                  <input type="date" id="cfg-receso-reapertura" data-testid="cfg-receso-reapertura" class="input-sm" style="width:100%;"
+                    value="${esc(cfg.fecha_reapertura)}" ${activo ? '' : 'disabled'} onchange="actualizarVistaPreviaRecesoGestor()" />
+                  <div style="font-size:0.7rem; color:var(--muted); margin-top:3px;">Ese día a las 00:00 hs se reactiva sola automáticamente.</div>
+                </div>
+              </div>
+
+              <div>
+                <label for="cfg-receso-mensaje" style="display:block; font-size:0.78rem; font-weight:800; color:var(--text); margin-bottom:4px;">Nota adicional para tus clientes (opcional)</label>
+                <input type="text" id="cfg-receso-mensaje" data-testid="cfg-receso-mensaje" maxlength="280" class="input-sm" style="width:100%;"
+                  value="${esc(cfg.mensaje_personalizado)}" placeholder="Ej: ¡Gracias por acompañarnos! Volvemos con novedades."
+                  ${activo ? '' : 'disabled'} oninput="actualizarVistaPreviaRecesoGestor()" />
+              </div>
+
+              <div id="cfg-receso-preview" data-testid="cfg-receso-preview" style="border-radius:11px; padding:11px 12px; background:var(--brand-light); border:1px solid var(--brand-border);"></div>
+            </div>
+          </div>
+
+          <button type="button" id="btn-guardar-receso-gestor" data-testid="btn-guardar-receso-gestor" class="btn-primary" style="width:100%; max-width:340px;"
+            onclick="guardarConfigRecesoGestor()">
+            💾 Guardar configuración de receso
+          </button>
+        </div>
+      `;
+    }
+
+    function actualizarVistaPreviaRecesoGestor() {
+      const activo = Boolean(document.getElementById('cfg-receso-activo')?.checked);
+      const paso2 = document.getElementById('cfg-receso-paso2');
+      const hint = document.getElementById('cfg-receso-paso2-hint');
+      if (paso2) {
+        paso2.style.opacity = activo ? '1' : '0.42';
+        paso2.style.pointerEvents = activo ? 'auto' : 'none';
+        paso2.style.background = activo ? '' : '#f8fafc';
+        paso2.style.borderColor = activo ? 'var(--brand-border)' : 'var(--border)';
+        paso2.querySelectorAll('input, select, textarea').forEach(el => {
+          el.disabled = !activo;
+        });
+      }
+      if (hint) hint.style.display = activo ? 'none' : 'inline';
+
+      const motivoKey = String(document.getElementById('cfg-receso-motivo')?.value || 'VACACIONES').toUpperCase();
+      const otroWrap = document.getElementById('cfg-receso-motivo-otro-wrap');
+      if (otroWrap) otroWrap.style.display = motivoKey === 'OTRO' ? 'block' : 'none';
+      const otroTxt = String(document.getElementById('cfg-receso-motivo-otro')?.value || '').trim();
+      const reapIso = String(document.getElementById('cfg-receso-reapertura')?.value || '').trim();
+      const msgPers = String(document.getElementById('cfg-receso-mensaje')?.value || '').trim();
+      const meta = MOTIVOS_RECESO_GESTOR[motivoKey] || MOTIVOS_RECESO_GESTOR.VACACIONES;
+      const titulo = (motivoKey === 'OTRO' && otroTxt) ? `Tienda en receso · ${otroTxt}` : meta.titulo;
+      const reapFmt = _formatearFechaIsoHumanaGestor(reapIso);
+      const prevEl = document.getElementById('cfg-receso-preview');
+      if (!prevEl) return;
+      if (!activo) {
+        prevEl.innerHTML = `<div style="font-size:0.8rem; font-weight:800; color:var(--ok);">🟢 Vista previa: tienda abierta normalmente recibiendo pedidos.</div>`;
+        return;
+      }
+      const txtCompra = reapFmt.larga
+        ? `Podés recorrer todo el catálogo y mirar precios. A partir del ${reapFmt.larga} vas a poder hacer pedidos.`
+        : 'Podés recorrer todo el catálogo y mirar precios. Pronto volveremos a habilitar los pedidos.';
+      prevEl.innerHTML = `
+        <div style="font-size:0.68rem; font-weight:900; color:var(--muted); text-transform:uppercase; margin-bottom:4px;">Así lo verán tus clientes en la tienda:</div>
+        <div style="font-size:0.9rem; font-weight:900; color:var(--brand-dark);">${meta.icono} ${esc(titulo)}</div>
+        <div style="font-size:0.8rem; color:var(--text); margin-top:2px; line-height:1.35;">${esc(txtCompra)}</div>
+        ${msgPers ? `<div style="font-size:0.78rem; color:var(--muted); margin-top:4px; font-style:italic;">"${esc(msgPers)}"</div>` : ''}
+      `;
+    }
+
+    async function guardarConfigRecesoGestor() {
+      if (!GSTATE.nodo?.id) return;
+      const activo = Boolean(document.getElementById('cfg-receso-activo')?.checked);
+      const payload = {
+        activo,
+        motivo_tipo: document.getElementById('cfg-receso-motivo')?.value || 'VACACIONES',
+        motivo_personalizado: document.getElementById('cfg-receso-motivo-otro')?.value?.trim() || '',
+        fecha_inicio: document.getElementById('cfg-receso-inicio')?.value?.trim() || null,
+        fecha_reapertura: document.getElementById('cfg-receso-reapertura')?.value?.trim() || null,
+        mensaje_personalizado: document.getElementById('cfg-receso-mensaje')?.value?.trim() || ''
+      };
+      const btn = document.getElementById('btn-guardar-receso-gestor');
+      if (btn) btn.disabled = true;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/config-receso`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          mostrarAvisoPantallaGestor(data.error || `No se pudo guardar el receso (HTTP ${resp.status}).`, 'error');
+          return;
+        }
+        GSTATE.nodo.config_receso = data.config_receso;
+        GSTATE.nodo.receso_tienda = data.receso_tienda;
+        await cargarPanelGestor();
+        mostrarAvisoPantallaGestor(
+          activo ? '✅ Receso guardado y actualizado en tu tienda.' : '🟢 Receso desactivado: tu tienda está abierta para recibir pedidos.',
+          'ok'
+        );
+      } catch (_) {
+        mostrarAvisoPantallaGestor('Error de red al guardar la configuración de receso.', 'error');
+      } finally {
+        if (btn) btn.disabled = false;
       }
     }
 

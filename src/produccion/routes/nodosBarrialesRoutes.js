@@ -3117,6 +3117,23 @@ router.put('/gestor/:nodoId/config-logistica', autenticarGestorSiPublicoOToken, 
 });
 
 /**
+ * PUT /api/produccion/nodos/gestor/:nodoId/config-receso
+ * Autogestión de períodos de receso / vacaciones por tienda.
+ */
+router.put('/gestor/:nodoId/config-receso', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado para configurar el receso de otro Nodo.' });
+        }
+        const resultado = await nodosService.actualizarConfigRecesoNodo(req.params.nodoId, req.body || {});
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en PUT /gestor/:nodoId/config-receso:', error);
+        res.status(error.statusCode || 400).json({ ok: false, ...(error.code ? { code: error.code } : {}), error: error.message });
+    }
+});
+
+/**
  * PUT /api/produccion/nodos/gestor/:nodoId/cobertura-barrial
  * Permite al Gestor configurar la zona geográfica (polígono o radio + 2° anillo opcional)
  * para ENVIO_BARRIAL cuando no está bloqueada por Administración.

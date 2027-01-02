@@ -22,6 +22,7 @@ require('dotenv').config({ path: path.resolve(__dirname, '../../../.env') });
 const db = require('../config/database');
 const nodosService = require('../services/nodosBarrialesService');
 const { calibrarEscaleraBarritasNodos } = require('./calibrarEscaleraBarritasNodos');
+const { configurarRecesoInicialParaiso } = require('./configurarRecesoInicialParaiso');
 
 const MANSO_SEED_PATH = path.join(__dirname, '..', 'assets', 'mansoSeedData.json');
 
@@ -407,12 +408,22 @@ async function migrarPerfilesOperativosNodos(opciones = {}) {
         }
     }
 
+    let recesoParaiso = null;
+    try {
+        recesoParaiso = await configurarRecesoInicialParaiso({ log: logActivo });
+    } catch (errReceso) {
+        if (logActivo) {
+            console.warn('⚠️ [MIGRACION-PERFILES-NODOS] Aviso en receso Paraíso:', errReceso.message);
+        }
+    }
+
     const resultado = {
         ok: true,
         total_nodos: rows.length,
         actualizados,
         standby_sync: standbySync,
-        calibracion_barritas: calibracionBarritas
+        calibracion_barritas: calibracionBarritas,
+        receso_paraiso: recesoParaiso
     };
 
     if (logActivo) {

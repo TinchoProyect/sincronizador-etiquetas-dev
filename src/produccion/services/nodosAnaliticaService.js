@@ -1,6 +1,7 @@
 const db = require('../config/database');
 const aparienciaSchema = require('../../shared/aparienciaTiendaSchema');
 const coberturaBarrialHelper = require('../../shared/coberturaBarrialHelper');
+const { evaluarEstadoRecesoTienda } = require('../utils/recesoTiendaHelper');
 
 let _esquemaAnaliticaReady = false;
 
@@ -1618,6 +1619,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             COALESCE(nm.modo_prueba, false) AS modo_prueba,
             nm.modo_prueba_activado_at,
             nm.modo_prueba_activado_por,
+            COALESCE(nm.config_receso, '{}'::jsonb) AS config_receso,
             (nm.logo_original_base64 IS NOT NULL AND LENGTH(nm.logo_original_base64) > 0) AS tiene_logo_imagen,
             (nm.logo_zpl_gfa IS NOT NULL AND LENGTH(nm.logo_zpl_gfa) > 0) AS tiene_logo_zpl,
             bc_propia.codigo_bunker_cliente AS propia_codigo_bc,
@@ -1956,6 +1958,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             modo_prueba: Boolean(r.modo_prueba),
             modo_prueba_activado_at: r.modo_prueba_activado_at || null,
             modo_prueba_activado_por: r.modo_prueba_activado_por || null,
+            receso_tienda: evaluarEstadoRecesoTienda(r.config_receso),
             pedidos_simulados: Number(r.pedidos_simulados || 0),
             propuestas_simuladas: Number(r.propuestas_simuladas || 0),
             perfil_operativo: perfilCanon,
